@@ -321,6 +321,31 @@ The owner authorized prevention on 30 November 2026
   and it was admitted at least seven days earlier. Any conflicting, ambiguous or
   partial alignment keeps it provisional with the reason and a retry.
 
+### Remaining identity holds
+
+On 30 November 2026 the owner authorized further rules for the pairs still held
+([decision](../evidence/owner-decision-resolve-remaining-identity-holds-2026-11-30.json),
+`RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1`). Every other gate still applies.
+
+- **Own-copy resolution.** An active `DUPLICATE_RESOLVED` that already pairs the
+  pair's own two copies of a match, whichever copy it kept, is the same decision.
+  It is kept and no longer holds the merge.
+- **Resolution discovery.** An active duplicate resolution whose two fixtures
+  share competition, kickoff and one side's club makes the two teams on the other
+  side a candidate pair, if their category markers agree.
+- **Opponent-copy quarantine.** The quarantine scope rule also covers a twin whose
+  opponent is an already merged copy of the same opponent.
+- **Competition reconciliation (COMP-01).** Provisional and season-named copies
+  of one competition are reconciled to the verified competition under the
+  `schedule_corroborated_crosswalk_v1` competition thresholds, reversibly and
+  without deleting fixtures. Two rules record a redirect:
+  - `crosswalk_successor_v1`: every mapping of the copy is closed and the same
+    provider IDs are open on exactly one verified competition;
+  - `schedule_corroborated_competition_v1`: the copy's fixtures, read as
+    observations with its teams as native IDs, align with the root's fixtures.
+    The aligned one-to-one team pairs become team identity candidates, which
+    settles leagues where both clubs of every match were duplicated.
+
 ### Owner decisions
 
 - Approve the merge contract.

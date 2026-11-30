@@ -31,8 +31,8 @@ CONTRACT = "ProductTeamMergeV1"
 # preview still checks side and score per pair and the thresholds are unchanged.
 _HISTORY_PAIRS = """
 WITH eligible AS MATERIALIZED (
-    SELECT fixture_id,competition_id,kickoff_at,home_team_id,away_team_id,
-           home_goals,away_goals,source_provider_code
+    SELECT fixture_id,football.product_competition_root(competition_id) AS competition_id,
+           kickoff_at,home_team_id,away_team_id,home_goals,away_goals,source_provider_code
     FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp()))
     WHERE source_kickoff_precision IN ('EXACT','DATE_ONLY')
 )
@@ -141,14 +141,18 @@ def _providers(connection: Connection[Any], team: UUID) -> dict[str, list[str]]:
 # Every recorded copy of a team's matches: serving fixtures, and eligible history rows
 # with no serving fixture. The census pairs history, so the preview must see the same
 # copies; a history-only copy is a finished match with its recorded score.
+# A team's copies of its matches. Competitions compare by root
+# (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1, COMP-01): one match stored under a
+# superseded competition copy and under its verified root is one match.
 _TEAM_COPIES = """
-SELECT f.fixture_id,f.competition_id,f.kickoff_at,f.status,f.home_score,f.away_score,
+SELECT f.fixture_id,football.product_competition_root(f.competition_id) AS competition_id,
+       f.kickoff_at,f.status,f.home_score,f.away_score,
        f.home_team_id,f.away_team_id
 FROM football.product_fixtures f
 WHERE %(team)s IN (f.home_team_id,f.away_team_id)
 UNION ALL
-SELECT h.fixture_id,h.competition_id,h.kickoff_at,'FINISHED',h.home_goals,h.away_goals,
-       h.home_team_id,h.away_team_id
+SELECT h.fixture_id,football.product_competition_root(h.competition_id),h.kickoff_at,
+       'FINISHED',h.home_goals,h.away_goals,h.home_team_id,h.away_team_id
 FROM football.product_eligible_fixture_history_at(statement_timestamp(), ARRAY(
     SELECT DISTINCT d.fixture_id FROM football.product_match_history_decisions d
     WHERE %(team)s IN (d.home_team_id,d.away_team_id))) h
@@ -465,6 +469,12 @@ def _blocking_resolutions(
         if status == "DUPLICATE_RESOLVED" and expected.get(member) == representative:
             done.add(member)
             continue
+        # RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: an earlier resolution that already
+        # settled this pair's own two copies of the match, with the other copy as its
+        # representative, is the same decision; it is kept, not overwritten.
+        if status == "DUPLICATE_RESOLVED" and expected.get(representative) == member:
+            done.add(representative)
+            continue
         # APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1: a
         # quarantine the pair itself caused is superseded by this merge.
         if status == "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED" and member in superseded:
@@ -585,9 +595,7 @@ def apply_merge(
                FROM football.product_team_merge_current(%s,'infinity')""",
             (absorbed,),
         ).fetchone()
-        blocked, done = _blocking_resolutions(
-            connection, evidence["pairs"], superseded_quarantines
-        )
+        blocked, done = _blocking_resolutions(connection, evidence["pairs"], superseded_quarantines)
         result: dict[str, Any] = {
             "survivor_team_id": str(survivor),
             "absorbed_team_id": str(absorbed),

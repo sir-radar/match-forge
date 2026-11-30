@@ -1,0 +1,20 @@
+{
+  "decision_id": "RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1",
+  "recorded_at": "2026-11-30T05:00:00Z",
+  "date": "2026-11-30",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 30 November 2026, after the read-only production plan showed 188 pairs held by other fixture resolutions and 207 group pairs held by same-day conflicts: \"If there is any other gate yo call apply to the remaining 188 and 207 for them to be resolved, do it. I authorize it\".",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1",
+    "AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1"
+  ],
+  "approved": {
+    "own_copy_resolution": "An active DUPLICATE_RESOLVED that already pairs the candidate pair's own two copies of one match, with either copy as representative, is the same decision: it is kept and no longer holds the merge.",
+    "resolution_discovery": "An active DUPLICATE_RESOLVED whose two fixtures share competition, kickoff (within 15 minutes) and one side's club (merge root) makes the two teams on the other side a candidate pair, if their category markers agree. Every merge gate still applies.",
+    "opponent_copy_quarantine": "The quarantine scope rule also explains an IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED fixture whose twin's opponent is an already merged copy of the same opponent (one merge root).",
+    "competition_reconciliation": "Duplicate competition IDs (COMP-01: provisional and season-named copies of one competition) are reconciled to their verified competition under the schedule_corroborated_crosswalk_v1 competition thresholds, reversibly and without deleting fixtures, so the same match stored under two competitions stops holding team groups as a same-day conflict.",
+    "integrity": "Nothing merges on name similarity alone; women's, youth and reserve markers, country and the existing gates (scores, sides, provider IDs, meetings, season coverage) still apply. Holds that remain after these rules and the Football-Data kickoff repair are re-planned every 6 hours and reported with their reasons."
+  },
+  "standing": "Recorded in the R08_ID policy and config/v3-programme.json authorities."
+}

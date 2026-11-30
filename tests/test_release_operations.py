@@ -375,7 +375,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """V3 R08_ID: 3 merges first, then 10, each batch after its own verified backup."""
-    from football.product import team_admission
+    from football.product import competition_redirects, team_admission
     from football.product import team_identity_reconciliation as team_identity
 
     from scripts import release_operation_worker as module
@@ -410,7 +410,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     limits: list[int] = []
 
-    def run_batch(db: object, eligible: list[Any], limit: int) -> dict[str, Any]:
+    def run_batch(db: object, eligible: list[Any], limit: int, budget: Any) -> dict[str, Any]:
         limits.append(limit)
         applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
         return {"applied": applied, "stopped": None}
@@ -420,6 +420,8 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     # Provisional admission is settled before every plan.
     admitted: list[int] = []
     monkeypatch.setattr(team_admission, "assess_due", lambda db, now: [object()])
+    monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
+    monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
     monkeypatch.setattr(
         team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}
     )
@@ -427,14 +429,14 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert admitted == [1, 1] and progress["admission"]["deferred"] == 1
-    assert limits == [3, 10] and len(backups) == 2
+    assert limits == [3, 12] and len(backups) == 2
     assert progress["merged"] == 4 and progress["status"] == "RUNNING"
     assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
 
     monkeypatch.setattr(
         team_identity,
         "run_batch",
-        lambda db, eligible, limit: {"applied": [], "stopped": "after-merge check failed"},
+        lambda db, eligible, limit, budget: {"applied": [], "stopped": "after-merge check failed"},
     )
     with pytest.raises(Block, match="after-merge check failed"):
         worker.reconcile_team_identities(operation, progress, state["running"])

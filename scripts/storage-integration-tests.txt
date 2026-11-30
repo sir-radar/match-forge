@@ -161,3 +161,6 @@ critical tests/integration/test_read_report_retirement.py
 critical tests/integration/test_migration_20261130080741.py
 identity tests/integration/test_v3_team_admission.py
 critical tests/integration/test_migration_20261130083218.py
+identity tests/integration/test_v3_team_hold_scope.py
+critical tests/integration/test_migration_20261130091501.py
+identity tests/integration/test_v3_competition_redirects.py

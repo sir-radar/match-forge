@@ -1,0 +1,128 @@
+"""V3 R08_ID: RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1 team-side rules.
+
+- An earlier duplicate resolution of the pair's own two copies, whichever copy it
+  kept, is the same decision and no longer holds the merge.
+- An active duplicate resolution whose copies differ only in one side's club makes
+  those two teams a candidate pair, so a club's unnamed third ID is discovered.
+- A schedule quarantine whose twin's opponent is an already merged copy of the same
+  opponent is explained by the pair, like a twin with the identical opponent.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+from uuid import UUID
+
+import psycopg
+from football.product import team_identity_reconciliation as reconciliation
+from football.product.team_merge import _team_pair, apply_merge
+from psycopg.types.json import Jsonb
+
+from tests.integration.test_team_merge import (
+    COMPETITION,
+    HISTORICAL,
+    HISTORICAL_OPPONENTS,
+    KICKOFF,
+    OPERATIONAL,
+    OPERATIONAL_OPPONENTS,
+    SEASON,
+    _fixture,
+    _fixture_id,
+    _merge,
+)
+from tests.integration.test_team_merge_apply import APPROVAL
+from tests.integration.test_team_merge_apply import connection as connection  # noqa: F401
+
+
+def _resolution(
+    c: psycopg.Connection[Any], member: UUID, representative: UUID, status: str
+) -> None:
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=false "
+        "WHERE member_fixture_id=%s AND active",
+        (member,),
+    )
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           VALUES (%s,%s,%s,%s,%s,'test',%s,%s,'test',true,clock_timestamp())""",
+        (representative, member, representative, status, COMPETITION, Jsonb({}), "c" * 64),
+    )
+
+
+def test_an_earlier_resolution_of_the_pairs_own_copies_is_kept(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # The same-event resolver already kept the HISTORICAL copy of match 0.
+    _resolution(
+        connection,
+        _fixture_id("operational", 0),
+        _fixture_id("historical", 0),
+        "DUPLICATE_RESOLVED",
+    )
+    connection.commit()
+    applied = apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True)
+    connection.commit()
+    assert applied["status"] == "APPLIED", applied
+    assert (applied["blocked"], applied["already_resolved"], applied["resolved_pairs"]) == (
+        [],
+        1,
+        3,
+    )
+    kept = connection.execute(
+        """SELECT representative_fixture_id FROM football.fixture_identity_resolutions
+           WHERE active AND member_fixture_id=%s""",
+        (_fixture_id("operational", 0),),
+    ).fetchone()
+    assert kept == (_fixture_id("historical", 0),)
+
+
+def test_a_duplicate_resolution_surfaces_an_unnamed_copy_of_a_club(
+    connection: psycopg.Connection[Any],
+) -> None:
+    copy, original = UUID(int=9701), UUID(int=9702)
+    for team in (copy, original):
+        connection.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+        connection.execute(
+            "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,%s)",
+            (team, "Same Club", KICKOFF),
+        )
+    kickoff = KICKOFF + timedelta(days=200)
+    # Two serving copies of one match (no history rows: history refuses the conflict).
+    for fixture, team in ((UUID(int=9711), copy), (UUID(int=9712), original)):
+        connection.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (fixture, COMPETITION, SEASON),
+        )
+        connection.execute(
+            """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+                   away_team_id,kickoff_at,status,home_score,away_score,
+                   forecast_availability,updated_at)
+               VALUES (%s,%s,%s,%s,%s,'FINISHED',1,1,'NOT_ENOUGH_HISTORY',%s)""",
+            (fixture, COMPETITION, team, HISTORICAL_OPPONENTS[0], kickoff, kickoff),
+        )
+    _resolution(connection, UUID(int=9711), UUID(int=9712), "DUPLICATE_RESOLVED")
+    connection.commit()
+    assert _team_pair(copy, original) in reconciliation.discover(connection)
+
+
+def test_a_quarantine_with_an_already_merged_opponent_copy_is_explained(
+    connection: psycopg.Connection[Any],
+) -> None:
+    kickoff = KICKOFF + timedelta(days=300)
+    quarantined, twin = UUID(int=9721), UUID(int=9722)
+    # Both the club and its opponent were recorded under two IDs.
+    _fixture(
+        connection, quarantined, HISTORICAL, HISTORICAL_OPPONENTS[1], kickoff, "hist_test", (0, 0)
+    )
+    _fixture(connection, twin, OPERATIONAL, OPERATIONAL_OPPONENTS[1], kickoff, "ops_test", (0, 0))
+    _resolution(connection, quarantined, quarantined, "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED")
+    connection.commit()
+    pair = (HISTORICAL, OPERATIONAL)
+    assert str(quarantined) not in reconciliation.explained_quarantines(connection, pair)
+    _merge(connection, HISTORICAL_OPPONENTS[1], OPERATIONAL_OPPONENTS[1])
+    connection.commit()
+    assert str(quarantined) in reconciliation.explained_quarantines(connection, pair)
