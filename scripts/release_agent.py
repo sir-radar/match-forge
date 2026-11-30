@@ -268,6 +268,13 @@ class Config:
     restore_reserve_bytes: int = 20 * 1024**3
     # Parallel restore workers for rehearsals; 1 keeps the serial streamed restore.
     restore_jobs: int = 4
+    # Migrations are rehearsed on the verified restore of each release point before any
+    # writer stops. A release whose rehearsed migrations fail, or take longer than the
+    # budget after the safety factor (the rehearsal server runs bulk-load settings), is
+    # blocked with the API serving. The live run is capped by a server-side timeout.
+    migration_budget_seconds: int = 300
+    migration_rehearsal_factor: float = 2.0
+    migration_statement_timeout_seconds: int = 900
     backup_destinations: tuple[dict[str, Any], ...] = ()
     backup_role_env: Path | None = None
     protected_paths: tuple[Path, ...] = ()
@@ -673,11 +680,33 @@ class Database(Protocol):
     def observe(self) -> dict[str, Any]: ...
 
 
+def with_statement_timeout(url: str, seconds: int) -> str:
+    """Add a server-side statement_timeout to a URL or key=value connection string."""
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    params = conninfo_to_dict(url)
+    options = str(params.get("options") or "").strip()
+    setting = f"-c statement_timeout={int(seconds) * 1000}"
+    params["options"] = f"{options} {setting}".strip()
+    return make_conninfo("", **params)
+
+
+def goose_up_sql(text: str) -> str:
+    """The Up section of a Goose migration, as psql runs it."""
+    up = text.split("-- +goose Down", 1)[0]
+    if "-- +goose NO TRANSACTION" in up:
+        raise ValueError("NO TRANSACTION migrations cannot be rehearsed in one transaction.")
+    return up
+
+
 class PostgresDatabase:
     """Read-only observations plus Goose for the migrations a release carries."""
 
-    def __init__(self, environment: dict[str, str], tools: Path) -> None:
+    def __init__(
+        self, environment: dict[str, str], tools: Path, statement_timeout_seconds: int = 900
+    ) -> None:
         self.environment, self.tools = environment, tools
+        self.statement_timeout_seconds = statement_timeout_seconds
 
     def connect(self) -> Any:
         import psycopg
@@ -715,8 +744,13 @@ class PostgresDatabase:
                     str(release / "infrastructure/migrations"),
                     "postgres",
                     # V3 role split: the migrate role owns schema changes when configured.
-                    self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
-                    or self.environment["DATABASE_URL"],
+                    # The server cancels a runaway statement itself, so a slow migration
+                    # rolls back instead of holding locks after the client gives up.
+                    with_statement_timeout(
+                        self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+                        or self.environment["DATABASE_URL"],
+                        self.statement_timeout_seconds,
+                    ),
                     "up",
                 ],
                 check=True,
@@ -812,6 +846,7 @@ class Backups(Protocol):
         requirement: str,
         kind: str = "RELEASE",
         progress: Callable[[str], None] | None = None,
+        migrations: list[Path] | None = None,
     ) -> dict[str, Any]: ...
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]: ...
 
@@ -1098,8 +1133,11 @@ class ResticBackups:
         requirement: str,
         kind: str = "RELEASE",
         progress: Callable[[str], None] | None = None,
+        migrations: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Capture, verify and (when required) rehearse one point.
+
+        ``migrations`` are applied to the rehearsal restore and timed before it is removed.
 
         ``progress`` is called with each phase name as it starts, so a long
         gate shows where it is instead of only BACKING_UP.
@@ -1160,7 +1198,9 @@ class ResticBackups:
             point["protects_against"] = list(LOCAL_PROTECTS_AGAINST)
             point["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
         if requirement == "VERIFIED_RESTORE":
-            point["restore_rehearsal"] = self.verify_and_rehearse(target, point, observed, phase)
+            point["restore_rehearsal"] = self.verify_and_rehearse(
+                target, point, observed, phase, migrations or []
+            )
         else:
             started = time.monotonic()
             phase("CHECKSUM_READ")
@@ -1283,6 +1323,7 @@ class ResticBackups:
         point: dict[str, Any],
         observed: dict[str, Any],
         phase: Callable[[str], None] = lambda _: None,
+        migrations: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Verify the stored point and rehearse its restore, reading Restic once if possible.
 
@@ -1307,7 +1348,12 @@ class ResticBackups:
                 point["verified_at"] = iso(utcnow())
                 phase("RESTORE_REHEARSAL")
                 rehearsal = self.rehearse(
-                    target, point, observed, archive=staged, jobs=plan["jobs"]
+                    target,
+                    point,
+                    observed,
+                    archive=staged,
+                    jobs=plan["jobs"],
+                    migrations=migrations or [],
                 )
             finally:
                 started = time.monotonic()
@@ -1324,7 +1370,7 @@ class ResticBackups:
             point["verified_at"] = iso(utcnow())
             timings["checksum_read_seconds"] = elapsed(started)
             phase("RESTORE_REHEARSAL")
-            rehearsal = self.rehearse(target, point, observed)
+            rehearsal = self.rehearse(target, point, observed, migrations=migrations or [])
         timings["restore_seconds"] = rehearsal["duration_seconds"]
         return rehearsal
 
@@ -1693,17 +1739,22 @@ class ResticBackups:
         observed: dict[str, Any],
         archive: Path | None = None,
         jobs: int = 1,
+        migrations: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Restore a verified point, retrying a failed parallel restore on a fresh volume."""
         started = time.monotonic()
         fallback = None
         try:
-            tables = self.rehearse_once(target, point, observed, archive, jobs)
+            tables, rehearsed = self.rehearse_once(
+                target, point, observed, archive, jobs, migrations or []
+            )
         except ParallelRestoreFailed as error:
             fallback = str(error)
             jobs = 1
             try:
-                tables = self.rehearse_once(target, point, observed, archive, jobs)
+                tables, rehearsed = self.rehearse_once(
+                    target, point, observed, archive, jobs, migrations or []
+                )
             except Retry as serial_error:
                 raise Retry(f"{fallback} Serial fallback failed: {serial_error}") from serial_error
         return {
@@ -1718,6 +1769,7 @@ class ResticBackups:
             ),
             "jobs": jobs,
             "fallback": fallback,
+            "migrations": rehearsed,
         }
 
     def rehearse_once(
@@ -1727,8 +1779,9 @@ class ResticBackups:
         observed: dict[str, Any],
         archive: Path | None,
         jobs: int,
-    ) -> int:
-        """Restore and validate in a new disposable container."""
+        migrations: list[Path] | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        """Restore and validate in a new disposable container, then rehearse migrations."""
         parallel = jobs > 1
         image = self.rehearsal_image()
         name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
@@ -1818,6 +1871,9 @@ class ResticBackups:
                 .strip()
                 .split("|")
             )
+            rehearsed = (
+                self.rehearse_migrations(name, user, database, migrations) if migrations else None
+            )
         finally:
             subprocess.run(
                 ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
@@ -1825,7 +1881,78 @@ class ResticBackups:
         restored = [int(v) for v in versions.split(",") if v]
         if int(tables) != observed["football_tables"] or restored != point["applied_migrations"]:
             raise Retry("Isolated restore differs from the operating database.")
-        return int(tables)
+        return int(tables), rehearsed
+
+    def rehearse_migrations(
+        self, name: str, user: str, database: str, migrations: list[Path]
+    ) -> dict[str, Any]:
+        """Apply each migration's Up section to the restored copy, one transaction each.
+
+        The copy is the release point itself, so row counts and triggers are production's.
+        A migration that does not finish within the budget is stopped there.
+        """
+        budget = self.config.migration_budget_seconds
+        results: list[dict[str, Any]] = []
+        status = "PASS"
+        started_all = time.monotonic()
+        for path in sorted(migrations):
+            version = int(path.name.split("_", 1)[0])
+            started = time.monotonic()
+            remaining = max(1.0, budget - (started - started_all))
+            try:
+                result = subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        "-i",
+                        name,
+                        "psql",
+                        "-X",
+                        "-q",
+                        "-U",
+                        user,
+                        "-d",
+                        database,
+                        "-v",
+                        "ON_ERROR_STOP=1",
+                        "--single-transaction",
+                    ],
+                    input=goose_up_sql(path.read_text()).encode(),
+                    capture_output=True,
+                    timeout=remaining,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                results.append(
+                    {"version": version, "status": "TIMEOUT", "seconds": elapsed(started)}
+                )
+                status = "TIMEOUT"
+                break
+            except ValueError as error:
+                results.append(
+                    {"version": version, "status": "NOT_REHEARSED", "detail": str(error)}
+                )
+                status = "NOT_REHEARSED"
+                break
+            entry: dict[str, Any] = {
+                "version": version,
+                "status": "PASS" if result.returncode == 0 else "FAIL",
+                "seconds": elapsed(started),
+            }
+            if result.returncode != 0:
+                lines = result.stderr.decode(errors="replace").strip().splitlines()
+                entry["error"] = lines[-1][:300] if lines else "no output"
+                results.append(entry)
+                status = "FAIL"
+                break
+            results.append(entry)
+        return {
+            "status": status,
+            "budget_seconds": budget,
+            "factor": self.config.migration_rehearsal_factor,
+            "total_seconds": elapsed(started_all),
+            "migrations": results,
+        }
 
     def restore_archive(
         self,
@@ -3378,7 +3505,10 @@ class Agent:
                 if not acquired:
                     raise Block("Waiting for an operation recovery point to finish.")
                 record["backup_point"] = self.backups.create(
-                    record, requirement, progress=lambda name: self.backup_phase(record, name)
+                    record,
+                    requirement,
+                    progress=lambda name: self.backup_phase(record, name),
+                    migrations=self.rehearsal_migrations(record),
                 )
         except Block:
             record["gates"]["backup"] = "BLOCKED"
@@ -3441,7 +3571,38 @@ class Agent:
             self.state["schema_sha"] = record["sha"]
         record["migration_version"] = max(self.database.applied(), default=None)
 
+    def rehearsal_migrations(self, record: dict[str, Any]) -> list[Path]:
+        release = self.release_dir(record["sha"]) / "infrastructure/migrations"
+        added = set(record.get("added_migrations", []))
+        if not added or not release.is_dir():
+            return []
+        return sorted(p for p in release.glob("*.sql") if int(p.name.split("_", 1)[0]) in added)
+
+    def check_migration_rehearsal(self, record: dict[str, Any]) -> None:
+        """Refuse, with the API still serving, migrations the restored copy shows unsafe."""
+        rehearsal = (record.get("backup_point") or {}).get("restore_rehearsal") or {}
+        result = rehearsal.get("migrations")
+        if result is None:
+            return
+        projected = result["total_seconds"] * self.config.migration_rehearsal_factor
+        if result["status"] == "PASS" and projected <= self.config.migration_budget_seconds:
+            return
+        record["gates"]["migration"] = "BLOCKED"
+        last = result["migrations"][-1] if result["migrations"] else {}
+        raise Block(
+            f"Migration rehearsal on the restored release point: {result['status']}"
+            f" after {result['total_seconds']} s (x{self.config.migration_rehearsal_factor}"
+            f" against a {self.config.migration_budget_seconds} s budget)"
+            + (
+                f" at {last.get('version')}: {last.get('error', last.get('status'))}"
+                if last
+                else ""
+            )
+            + ". The API keeps serving; a faster forward migration is needed."
+        )
+
     def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
+        self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
         try:
             self.check_runtime(record)
@@ -3768,7 +3929,9 @@ def launchctl_run(arguments: list[str]) -> int:
 def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
-    database = PostgresDatabase(environment, config.workspace / ".tools")
+    database = PostgresDatabase(
+        environment, config.workspace / ".tools", config.migration_statement_timeout_seconds
+    )
     return Agent(
         config=config,
         github=GitHubCLI(config.repository, config.required_checks, config.branch),

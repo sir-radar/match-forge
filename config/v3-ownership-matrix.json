@@ -435,6 +435,11 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "kickoff_zone_repairs": {
+      "domain": "core",
+      "kind": "evidence",
+      "writer": "matchforge_owner"
+    },
     "match_corner_labels": {
       "domain": "science",
       "kind": "scientific",

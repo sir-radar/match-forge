@@ -262,7 +262,9 @@ def test_staged_rehearsal_reads_restic_once_and_always_removes_the_archive(
         calls.append("stage")
         staged.write_bytes(b"archive")
 
-    def rehearse(_t: Any, _p: Any, _o: Any, archive: Path | None = None, jobs: int = 1) -> Any:
+    def rehearse(
+        _t: Any, _p: Any, _o: Any, archive: Path | None = None, jobs: int = 1, **_: Any
+    ) -> Any:
         calls.append(f"rehearse:{'file' if archive and archive.exists() else 'restic'}:{jobs}")
         return {"status": "PASS", "duration_seconds": 1.0}
 
