@@ -22,8 +22,8 @@
   {
     "version": 20261129155821,
     "disposition": "SUPERSEDED_LEDGER_MARKED",
-    "reason": "Recorded applied in the operating Goose ledger without running, under owner authorization (29-30 November 2026), because its row trigger ran the history-decision query once per row: release 028f3395 kept the API stopped for 49 minutes before the statement was cancelled and rolled back. Its repair is performed once by the set-based 20261130022529, which skips any fixture whose lineage already shows the correction. The ledger row carries no effects of its own.",
-    "superseded_by": 20261130022529,
+    "reason": "Recorded applied in the operating Goose ledger without running, under owner authorization (29-30 November 2026), because its row trigger ran the history-decision query once per row: release 028f3395 kept the API stopped for 49 minutes before the statement was cancelled and rolled back. Its repair is performed once by the set-based 20261130032020, which skips any fixture whose lineage already shows the correction. The ledger row carries no effects of its own.",
+    "superseded_by": 20261130032020,
     "reference": "docs/evidence/migration-supersession-20261129155821-2026-11-30.json"
   }
 ]

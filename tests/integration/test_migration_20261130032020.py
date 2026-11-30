@@ -23,7 +23,7 @@ from tests.integration.test_migration_20261129155821 import (
 )
 from tests.integration.test_team_identity_correction import isolated_database
 
-VERSION = "20261130022529"
+VERSION = "20261130032020"
 FIXED = datetime(2022, 3, 12, 14, tzinfo=UTC)
 WRONG = datetime(2022, 3, 12, 13, tzinfo=UTC)
 LATEST = """SELECT d.kickoff_at FROM football.product_match_history_decisions d

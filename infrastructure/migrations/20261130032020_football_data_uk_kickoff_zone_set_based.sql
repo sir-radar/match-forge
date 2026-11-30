@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Set-based replacement for 20261129155821, which the operating ledger records as superseded (infrastructure/release/applied-only-migrations.json): its row trigger ran the history-decision query once per row and kept the API stopped for 49 minutes before it was cancelled. Football-Data.co.uk main-league kick-off times are UK local time; parser v1/v2 read them in the host country's zone. This re-reads each such exact kickoff once as UK wall time in product_team_match_history and in the product fixtures still carrying it, records every correction in kickoff_zone_repairs, and appends the history decisions in batches through record_product_history_decisions under one identity-admission lock. Product-fixture triggers (effects journal, refresh queues, same-event queue) fire as usual. A fixture whose decision lineage already shows the correction is skipped, so the shift can never apply twice, including on a database where 20261129155821 itself ran."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Set-based replacement for 20261129155821, which the operating ledger records as superseded (infrastructure/release/applied-only-migrations.json): its row trigger ran the history-decision query once per row and kept the API stopped for 49 minutes before it was cancelled. Football-Data.co.uk main-league kick-off times are UK local time; parser v1/v2 read them in the host country's zone. This re-reads each such exact kickoff once as UK wall time in product_team_match_history and in the product fixtures still carrying it, records every correction in kickoff_zone_repairs, and appends the history decisions in batches of 5,000 through record_product_history_decisions under one identity-admission lock. Product-fixture triggers (effects journal, refresh queues, same-event queue) fire as usual. A fixture whose decision lineage already shows the correction is skipped, so the shift can never apply twice, including on a database where 20261129155821 itself ran."}
 -- +goose Up
 CREATE TABLE football.kickoff_zone_repairs (
     fixture_id uuid PRIMARY KEY,
@@ -10,7 +10,7 @@ CREATE TABLE football.kickoff_zone_repairs (
     repaired_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 COMMENT ON TABLE football.kickoff_zone_repairs IS
-    'Audit of one-time kickoff corrections (migration 20261130022529); append-only evidence.';
+    'Audit of one-time kickoff corrections (migration 20261130032020); append-only evidence.';
 
 -- The zone each wrong kickoff was read in, by the competition country the parser used.
 CREATE TEMPORARY TABLE football_data_uk_zone (country text PRIMARY KEY, zone text NOT NULL)
@@ -73,7 +73,7 @@ DECLARE batch uuid[];
 BEGIN
     FOR batch IN
         SELECT array_agg(fixture_id ORDER BY fixture_id)
-        FROM (SELECT fixture_id, (row_number() OVER (ORDER BY fixture_id) - 1) / 1000 AS chunk
+        FROM (SELECT fixture_id, (row_number() OVER (ORDER BY fixture_id) - 1) / 5000 AS chunk
               FROM football.kickoff_zone_repairs) numbered
         GROUP BY chunk ORDER BY chunk
     LOOP
