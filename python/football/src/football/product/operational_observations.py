@@ -20,7 +20,7 @@ from football.product.domain import sha256_json
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.kickoff_time import OUTSIDE_REQUESTED_DAY
-from football.product.operational_identity import OperationalIdentityMixin
+from football.product.operational_identity import NATIVE_COLLISION, OperationalIdentityMixin
 from football.product.operational_support import (
     IDENTITY_CONFLICT,
     IDENTITY_CONFLICT_BLOCKED,
@@ -122,15 +122,20 @@ class OperationalObservationMixin(OperationalIdentityMixin):
             except (Error, ValueError) as error:
                 reason = str(error).splitlines()[0]
                 self._record_failed_observation(row, snapshot_id, reason)
-                if (
+                if reason == NATIVE_COLLISION or (
                     defer_identity_conflicts
                     and isinstance(error, RaiseException)
                     and reason == IDENTITY_CONFLICT
                 ):
-                    deferred = counts.deferred_reasons
-                    deferred[IDENTITY_CONFLICT_BLOCKED] = (
-                        deferred.get(IDENTITY_CONFLICT_BLOCKED, 0) + 1
+                    # A refused second native is recorded with its reason and held,
+                    # never a failed acquisition (V3 R08_ID).
+                    held = (
+                        NATIVE_COLLISION
+                        if reason == NATIVE_COLLISION
+                        else IDENTITY_CONFLICT_BLOCKED
                     )
+                    deferred = counts.deferred_reasons
+                    deferred[held] = deferred.get(held, 0) + 1
                 else:
                     counts.failed += 1
                     counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1

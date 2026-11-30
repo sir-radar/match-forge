@@ -49,7 +49,6 @@ from football.product.identity_backlog import add_backlog_arguments, run_backlog
 from football.product.official_sources import run_operation as run_official_operation
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.operational_support import SyncCounts
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
 from football.product.public_reports import (
     drain_context_reports,
@@ -65,7 +64,7 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
-from football.product.schedule_corroboration import repair_trusted_mappings
+from football.product.schedule_corroboration import repair_retained_mappings
 from football.product.soccerway_live import DEFAULT_RUN_SECONDS as DEFAULT_LIVE_SECONDS
 from football.product.soccerway_live import LIVE_MODES, run_soccerway_live
 from football.product.soccerway_live import MAX_RUN_SECONDS as MAX_LIVE_SECONDS
@@ -1271,9 +1270,8 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
             # so a provider refusing access does not stop identity repair (V3 R08_ID).
             repair: dict[str, object]
             try:
-                repair = repair_trusted_mappings(
-                    OperationalProviderSync(connection, args.data_root, provider_code=provider),
-                    SyncCounts(),
+                repair = repair_retained_mappings(
+                    OperationalProviderSync(connection, args.data_root, provider_code=provider)
                 )
             except Exception as error:
                 # Reassessment never blocks acquisition; the run summary keeps the error.
