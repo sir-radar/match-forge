@@ -10,7 +10,7 @@ CREATE TABLE football.kickoff_zone_repairs (
     repaired_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 COMMENT ON TABLE football.kickoff_zone_repairs IS
-    'Audit of one-time kickoff corrections (migration 20261130032020); append-only evidence.';
+    'Audit of one-time kickoff corrections (migration 20261130041139); append-only evidence.';
 
 -- The zone each wrong kickoff was read in, by the competition country the parser used.
 CREATE TEMPORARY TABLE football_data_uk_zone (country text PRIMARY KEY, zone text NOT NULL)

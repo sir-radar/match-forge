@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import psycopg
 
-from tests.integration.test_migration_20261130032020 import _goose
+from tests.integration.test_migration_20261130041139 import _goose
 from tests.integration.test_team_identity_correction import isolated_database
 
 
