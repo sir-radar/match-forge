@@ -6,5 +6,17 @@
     "recovered_source": "docs/evidence/recovered/202610220100_fixture_identity_quarantine_serving.sql.recovered",
     "recovered_source_sha256": "b73b236edfca242696efb37521a4e6e78d805406da1cc8d01d70e00e3e94be92",
     "reference": "docs/evidence/applied-only-migration-202610220100-2026-11-17.json"
+  },
+  {
+    "version": 20261129155636,
+    "disposition": "PARTIAL_FAILED_RELEASE_COMPATIBLE_RETAINED",
+    "reason": "Applied by failed release r20261129T180836-af2189b7 (#664) before 20261129155821 failed; Goose commits each file. The competition source-role set trigger is previous-build compatible, recorded as allowed for b92450c9, and ships unchanged in every later source. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/664"
+  },
+  {
+    "version": 20261129155700,
+    "disposition": "PARTIAL_FAILED_RELEASE_COMPATIBLE_RETAINED",
+    "reason": "Applied by failed release r20261129T180836-af2189b7 (#664) before 20261129155821 failed; Goose commits each file. The kickoff same-event queue is previous-build compatible, recorded as allowed for b92450c9, and ships unchanged in every later source. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/664"
   }
 ]
