@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -398,7 +398,10 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     for pair in pairs:
         pair.status, pair.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
 
+    admission_stages: list[str] = []
+
     def planned(db: object) -> dict[str, Any]:
+        admission_stages.append("plan")
         return {
             "planned_at": NOW.isoformat(),
             "pairs": len(pairs),
@@ -417,9 +420,19 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     monkeypatch.setattr(team_identity, "plan", planned)
     monkeypatch.setattr(team_identity, "run_batch", run_batch)
-    # Provisional admission is settled before every plan.
     admitted: list[int] = []
-    monkeypatch.setattr(team_admission, "assess_due", lambda db, now: [object()])
+
+    def reopen_placeholders(db: object) -> dict[str, int]:
+        admission_stages.append("reopen")
+        return {"reopened": 1, "refused": 0}
+
+    def assess_due(db: object, now: datetime, budget: timedelta) -> list[object]:
+        assert now == NOW and timedelta(0) < budget <= module.ADMISSION_BUDGET
+        admission_stages.append("assess")
+        return [object()]
+
+    monkeypatch.setattr(team_admission, "reopen_legacy_placeholders", reopen_placeholders)
+    monkeypatch.setattr(team_admission, "assess_due", assess_due)
     monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
     monkeypatch.setattr(competition_rehoming, "run", lambda db, budget: {"fixtures": 0})
     monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
@@ -439,6 +452,8 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     cycle()
     cycle()
+    assert admission_stages == ["reopen", "assess", "plan"] * 2
+    assert progress["legacy_placeholders"] == {"reopened": 1, "refused": 0}
     assert admitted == [1, 1] and progress["admission"]["deferred"] == 1
     assert limits == [3, 12] and len(backups) == 2
     assert progress["merged"] == 4 and progress["status"] == "RUNNING"
