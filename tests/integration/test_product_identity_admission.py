@@ -1324,8 +1324,13 @@ def test_non_played_terminal_status_excludes_history_prospectively(
             (before, [fixture]),
         ).fetchone() == (1,)
 
+        # A cancelled match has no score (product_fixtures_unplayed_score_check).
         c.execute(
-            "UPDATE football.product_fixtures SET status=%s WHERE fixture_id=%s", (status, fixture)
+            """UPDATE football.product_fixtures SET status=%s,
+                   home_score=CASE WHEN %s='CANCELLED' THEN NULL ELSE home_score END,
+                   away_score=CASE WHEN %s='CANCELLED' THEN NULL ELSE away_score END
+               WHERE fixture_id=%s""",
+            (status, status, status, fixture),
         )
         after = _cutoff(c)
 

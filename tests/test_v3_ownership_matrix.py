@@ -52,3 +52,10 @@ def test_specialist_families_never_read_each_other() -> None:
         assert name not in family["may_read"]
         assert specialists - {name} <= set(family["must_not_read"]), name
         assert not set(family["may_read"]) & set(family["must_not_read"]), name
+
+
+def test_every_migration_table_is_declared() -> None:
+    """A table without a declared writer gets no reviewed grants or routines."""
+    from scripts.v3_census import migration_tables
+
+    assert not migration_tables(ROOT) - set(MATRIX["tables"])

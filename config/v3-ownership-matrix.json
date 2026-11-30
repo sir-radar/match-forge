@@ -978,6 +978,20 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "read_report_retention_holds": {
+      "direct_writes": false,
+      "domain": "analytics",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
+    "read_report_retirement_state": {
+      "direct_writes": false,
+      "domain": "analytics",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "reconciliation_conflicts": {
       "domain": "identity",
       "kind": "identity_decision",
@@ -1243,6 +1257,13 @@
       "domain": "operations",
       "kind": "operational",
       "writer": "matchforge_worker"
+    },
+    "work_attempt_metric_rollups": {
+      "direct_writes": false,
+      "domain": "operations",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
     },
     "work_attempt_metrics": {
       "domain": "operations",

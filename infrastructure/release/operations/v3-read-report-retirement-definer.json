@@ -1,0 +1,16 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-read-report-retirement-definer",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify migration 20261130083218 lets the worker role run read-report retirement.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": ["20261130083218"],
+            "depends_on": []
+        }
+    ]
+}
