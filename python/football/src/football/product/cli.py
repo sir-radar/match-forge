@@ -64,6 +64,7 @@ from football.product.result_recovery import (
     summarize_recovery,
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
+from football.product.schedule_corroboration import repair_retained_mappings
 from football.product.soccerway_live import DEFAULT_RUN_SECONDS as DEFAULT_LIVE_SECONDS
 from football.product.soccerway_live import LIVE_MODES, run_soccerway_live
 from football.product.soccerway_live import MAX_RUN_SECONDS as MAX_LIVE_SECONDS
@@ -1264,6 +1265,18 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
             minimum_interval = float(
                 os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
             )
+            provider = "fotmob" if args.command == "fotmob-sync" else "pitchapi"
+            # Held natives are reassessed from retained evidence before any request,
+            # so a provider refusing access does not stop identity repair (V3 R08_ID).
+            repair: dict[str, object]
+            try:
+                repair = repair_retained_mappings(
+                    OperationalProviderSync(connection, args.data_root, provider_code=provider)
+                )
+            except Exception as error:
+                # Reassessment never blocks acquisition; the run summary keeps the error.
+                connection.rollback()
+                repair = {"error": f"{type(error).__name__}: {error}"[:500]}
             if args.command == "fotmob-sync":
                 result = _with_progress(
                     OperationalProviderSync(
@@ -1304,6 +1317,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     live_client=_live_pitchapi_client(connection, max_attempts=1),
                     **live_settings,
                 )
+            result["mapping_repair"] = repair
             connection.commit()
     except _DATA_OPERATION_ERRORS as error:
         print(f"error: {error}", file=sys.stderr)

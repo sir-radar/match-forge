@@ -20,6 +20,7 @@ from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
     fixture_schedule_candidates,
+    record_fixture_mapping_decision,
     retained_fotmob_schedule,
     schedule_context,
 )
@@ -39,6 +40,12 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 
 # A provider may move a kickoff by days; a longer move stays in identity review.
 REVISED_KICKOFF_WINDOW = timedelta(days=7)
+# A demoted binding resolved again through admitted native entities (V3 R08_ID).
+TRUSTED_BINDING_RULE = "trusted_native_binding_requalified_v1"
+# One active native per provider and fixture; an unplayed listing may be reissued.
+NATIVE_COLLISION = "PROVIDER_NATIVE_COLLISION"
+REISSUE_RULE = "provider_native_reissue_v1"
+REISSUED_STATUSES = frozenset({"SCHEDULED", "POSTPONED", "CANCELLED", "ABANDONED", "SUSPENDED"})
 
 
 class OperationalIdentityMixin(OperationalSeasonMixin):
@@ -355,6 +362,90 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         _, competition, home, away, season, kickoff, updated, origin = candidate
         return competition, season, home, away, kickoff, updated, origin
 
+    def _settle_native_collision(
+        self,
+        row: FixtureObservation,
+        snapshot_id: UUID,
+        provider_id: UUID,
+        fixture_id: UUID,
+        table: str,
+        mapping_method: str,
+    ) -> None:
+        """Keep one active native of a provider per fixture (V3 R08_ID).
+
+        A provider that cancels, postpones or abandons a match and lists it again
+        under a new ID reissues it: the old binding is closed and recorded as
+        superseded. Any other second native is a collision and is refused, so the
+        binding owner records the reason instead of serving two natives. An
+        operator's explicit review keeps precedence and is never refused here.
+        """
+        if table != "match_provider_mappings" or mapping_method == "manual":
+            return
+        others = self.connection.execute(
+            """SELECT m.id,m.provider_match_id,(
+                   SELECT o.canonical_status FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code=%s AND o.provider_match_id=m.provider_match_id
+                   ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1)
+               FROM football.match_provider_mappings m
+               WHERE m.provider_id=%s AND m.match_id=%s AND m.valid_to IS NULL
+                 AND m.provider_match_id<>%s FOR UPDATE""",
+            (self.provider_code, provider_id, fixture_id, row.provider_match_id),
+        ).fetchall()
+        for mapping_id, native, status in others:
+            if status not in REISSUED_STATUSES:
+                raise ValueError(NATIVE_COLLISION)
+            self.connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to=greatest(clock_timestamp(),coalesce(valid_from,first_seen_at)
+                                         + interval '1 microsecond')
+                   WHERE id=%s""",
+                (mapping_id,),
+            )
+            record_fixture_mapping_decision(
+                self.connection,
+                self.provider_code,
+                native,
+                row.observed_at,
+                snapshot_id,
+                None,
+                "REVIEW_REQUIRED",
+                "provider reissued the match under a new native ID",
+                {
+                    "rule": REISSUE_RULE,
+                    "superseded_fixture_id": str(fixture_id),
+                    "superseded_status": status,
+                    "reissued_as": row.provider_match_id,
+                },
+            )
+
+    def _requalify_trusted_binding(
+        self, row: FixtureObservation, snapshot_id: UUID | None, fixture_id: UUID
+    ) -> None:
+        """Record once that a binding is trusted again (V3 R08_ID).
+
+        A binding accepted before stricter admission was demoted by later review
+        decisions while it stayed active. When its competition and teams qualify
+        again it resolves directly; without a decision its native kept showing the
+        stale review. An open contradiction keeps precedence over this decision.
+        """
+        if snapshot_id is None:
+            return
+        state = self.connection.execute(
+            """SELECT state,latest_decision_id FROM football.native_identity_states
+               WHERE provider_code=%s AND provider_match_id=%s""",
+            (self.provider_code, row.provider_match_id),
+        ).fetchone()
+        if state is None or state[0] != "REVIEW_REQUIRED":
+            return
+        self._record_mapping_decision(
+            row,
+            snapshot_id,
+            fixture_id,
+            "AUTO_ACCEPTED",
+            "trusted native binding requalified",
+            {"rule": TRUSTED_BINDING_RULE, "supersedes_decision_id": str(state[1])},
+        )
+
     def _trusted_direct_fixture(self, fixture_id: UUID, row: FixtureObservation) -> bool:
         if not self._verified_provider_entities(row):
             return False
@@ -645,6 +736,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 and direct[0][0]
                 != stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
             ):
+                self._requalify_trusted_binding(row, snapshot_id, cast(UUID, direct[0][0]))
                 return cast(UUID, direct[0][0])
             cursor.execute(
                 """
@@ -1015,6 +1107,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                             ),
                         )
                         continue
+                self._settle_native_collision(
+                    row, snapshot_id, provider_id, fixture_id, table, mapping_method
+                )
                 cursor.execute(
                     f"""INSERT INTO football.{table} (
                             {canonical_column}, provider_id, {identity_column},

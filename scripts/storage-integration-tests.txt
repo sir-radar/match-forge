@@ -117,6 +117,7 @@ critical tests/integration/test_migration_20261127104415.py
 critical tests/integration/test_v3_census.py
 critical tests/integration/test_v3_roles.py
 identity tests/integration/test_v3_identity_races.py
+identity tests/integration/test_v3_held_mapping_reassessment.py
 feature tests/integration/test_v3_evidence_authority.py
 critical tests/integration/test_migration_20261128090000.py
 critical tests/integration/test_migration_20261128091304.py
@@ -165,3 +166,5 @@ identity tests/integration/test_v3_team_hold_scope.py
 critical tests/integration/test_migration_20261130091501.py
 critical tests/integration/test_migration_20261130103012.py
 identity tests/integration/test_v3_competition_redirects.py
+critical tests/integration/test_migration_20261130114345.py
+identity tests/integration/test_v3_competition_rehoming.py

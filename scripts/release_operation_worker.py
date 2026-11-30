@@ -17,7 +17,12 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from football.product import competition_redirects, result_review, team_admission
+from football.product import (
+    competition_redirects,
+    competition_rehoming,
+    result_review,
+    team_admission,
+)
 from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
@@ -50,6 +55,9 @@ from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
+REHOMING_BUDGET = timedelta(minutes=15)
+ADMISSION_BUDGET = timedelta(minutes=20)
+TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -122,6 +130,9 @@ class Worker:
         self.environment = environment
         self.directory = agent.config.state_dir
         self.now = agent.clock
+        # run_operation_worker.sh stops a worker after MATCHFORGE_WORKER_TIMEOUT.
+        self.started = time.monotonic()
+        self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
         directory = self.directory / "operation-status"
@@ -725,60 +736,46 @@ class Worker:
         """V3 R08_ID: plan, back up, merge one policy batch, verify; then re-evaluate.
 
         The operation stays open as standing reconciliation: with nothing eligible it
-        waits and re-plans, so later identity conflicts are settled the same way.
+        waits and re-plans, so later identity conflicts are settled the same way. A
+        cycle runs in three saved phases (plan, backup, batch), each well inside the
+        worker's time limit, so a stopped worker resumes at the next phase instead of
+        losing the whole cycle.
         """
         key = operation["id"]
-        # Provisional team admission first: confirm new clubs and propose crosswalks,
-        # which the plan below then evaluates as ordinary candidate pairs.
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
-            # Duplicate competition IDs first (COMP-01): the team gates compare
-            # competitions by root.
-            redirects = competition_redirects.plan(db)
-            progress["competition_redirects"] = {
-                "recorded": competition_redirects.record(db, redirects),
-                "at": iso(self.now()),
-            }
-            assessed = team_admission.assess_due(db, self.now())
-            progress["admission"] = team_admission.record(db, assessed) | {
-                "assessed": len(assessed),
-                "at": iso(self.now()),
-            }
-            db.commit()
-        with self.connect() as db:
-            db.execute("SET statement_timeout = '45min'")
-            identity = operating_identity(db)
-            planned = team_identity.plan(db)
-        evaluations = planned.pop("evaluations")
-        eligible = [item for item in evaluations if item.eligible]
         directory = self.directory / "operation-evidence" / key
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_private(
-            directory / "team-identity-plan.json",
-            planned | {"evaluations": [item.record() for item in evaluations]},
+        cycle = progress.get("team_cycle") or {}
+        # A plan survives later releases (each merge still rebuilds and compares its
+        # evidence under the identity fence); it is redone only once it is old, so
+        # frequent releases no longer restart the 25-minute plan before every batch.
+        stale = (
+            not cycle.get("planned_at")
+            or self.now() - parse_time(cycle["planned_at"]) > TEAM_PLAN_MAX_AGE
         )
-        progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
-        if not eligible:
-            progress.update(
-                status="WAITING_FOR_PREREQUISITES",
-                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
-                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
-                next_attempt_at=iso(self.now() + timedelta(hours=6)),
-            )
-            self.save(key, progress)
+        if stale or not cycle.get("eligible"):
+            return self.plan_team_identities(key, directory, progress, running)
+        if not progress.get("backup_evidence"):
+            self.backup(key, cycle["identity"], progress)
             return False
-        # The first batch proves the path on 3 merges; later batches take every
-        # eligible unit within a time budget (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1:
-        # no artificial batch cap). A failed check still reverses and stops.
-        limit = 3 if not progress.get("merged") else len(eligible)
-        self.backup(key, identity, progress)
         self.require_reviewed_target(running, operation)
+        records = json.loads((directory / "team-identity-plan.json").read_text())["evaluations"]
+        eligible = [
+            team_identity.PairEvaluation.from_record(record)
+            for record in records
+            if record["status"] == "ELIGIBLE"
+        ]
+        # The first batch proves the path on 3 merges; later batches take every
+        # eligible unit within the time left to this worker (RESOLVE_REMAINING_TEAM_
+        # IDENTITY_HOLDS_V1: no artificial batch cap). A failed check still reverses.
+        limit = 3 if not progress.get("merged") else len(eligible)
+        left = self.timeout - (time.monotonic() - self.started) - 600
+        budget = min(TEAM_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             db.execute("SET lock_timeout = '30s'")
-            if operating_identity(db) != identity:
+            if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit, TEAM_BATCH_BUDGET)
+            result = team_identity.run_batch(db, eligible, limit, budget)
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         progress["merged"] = (
@@ -792,20 +789,104 @@ class Worker:
                 "at": iso(self.now()),
                 "backup": (progress.get("backup_evidence") or {}).get("snapshot_id"),
                 "applied": len(applied),
+                "refused": sum(1 for row in result["applied"] if not row["apply"].get("applied")),
                 "closed_contradictions": sum(
                     row.get("closed_contradictions", 0) for row in applied
                 ),
             }
         )
         write_private(directory / f"team-identity-batch-{len(batches)}.json", result)
-        # The next batch needs a release backup captured after this batch's decisions.
+        # The next batch needs a fresh plan and a backup captured after these decisions.
         progress.pop("backup_evidence", None)
+        progress.pop("team_cycle", None)
         if result["stopped"]:
             raise Block(
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
                 "until the recorded failure is reviewed."
             )
         progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
+        self.save(key, progress)
+        return False
+
+    def plan_team_identities(
+        self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Phase 1: competition redirects, provisional admission and the read-only plan."""
+        progress.pop("backup_evidence", None)
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '45min'")
+            # Duplicate competition IDs first (COMP-01): the team gates compare
+            # competitions by root.
+            # Identity writers share the admission fence; wait for it rather than
+            # failing on the worker's default one-second lock timeout.
+            db.execute("SET lock_timeout = '60s'")
+            redirects = competition_redirects.plan(db)
+            progress["competition_redirects"] = {
+                "recorded": competition_redirects.record(db, redirects),
+                "at": iso(self.now()),
+            }
+            # Then move redirected copies' fixtures to their root and retire the
+            # copies (COMP-01), in committed batches inside a bounded share of the
+            # worker's time, so the plan below already sees one competition.
+            # A failed move is recorded and retried next cycle; it never stalls the
+            # team plan (each committed batch stays moved).
+            left = self.timeout - (time.monotonic() - self.started) - 2400
+            try:
+                progress["competition_rehoming"] = competition_rehoming.run(
+                    db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
+                ) | {"at": iso(self.now())}
+            except psycopg.Error as error:
+                db.rollback()
+                progress["competition_rehoming"] = {
+                    "error": f"{type(error).__name__}: {error}"[:500],
+                    "at": iso(self.now()),
+                }
+            # Then provisional admission: confirm new clubs and propose crosswalks,
+            # which the plan evaluates as ordinary candidate pairs.
+            # Provider-minted placeholders recorded CONFIRMED before the ledger are
+            # returned to admission first (REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1).
+            progress["legacy_placeholders"] = team_admission.reopen_legacy_placeholders(db)
+            db.commit()
+            left = self.timeout - (time.monotonic() - self.started) - 2400
+            assessed = team_admission.assess_due(
+                db, self.now(), min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60)))
+            )
+            progress["admission"] = team_admission.record(db, assessed) | {
+                "assessed": len(assessed),
+                "at": iso(self.now()),
+            }
+            db.commit()
+        self.save(key, progress)
+        with self.connect() as db:
+            db.execute("SET statement_timeout = '45min'")
+            identity = operating_identity(db)
+            planned = team_identity.plan(db)
+        evaluations = planned.pop("evaluations")
+        write_private(
+            directory / "team-identity-plan.json",
+            planned | {"evaluations": [item.record() for item in evaluations]},
+        )
+        progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        if not planned["eligible"]:
+            progress.pop("team_cycle", None)
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"No eligible team pair; {planned['pairs']} held with their reasons "
+                "(team-identity-plan.json). Re-evaluates as evidence arrives.",
+                next_attempt_at=iso(self.now() + timedelta(hours=6)),
+            )
+            self.save(key, progress)
+            return False
+        progress["team_cycle"] = {
+            "serving_sha": running["sha"],
+            "identity": identity,
+            "planned_at": planned["planned_at"],
+            "eligible": planned["eligible"],
+        }
+        progress.update(
+            status="RUNNING",
+            reason=f"Planned {planned['eligible']} eligible units; backup and batch follow.",
+        )
         self.save(key, progress)
         return False
 

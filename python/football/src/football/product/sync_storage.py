@@ -49,6 +49,19 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 _IDENTITY_CONFLICT = "unresolved canonical fixture identity conflict at team/timestamp"
 
+# Fetch time orders listings for eligible updates. It cannot withdraw a final
+# result or replace a known score basis with an unknown one.
+_FIXTURE_RESULT_UPDATE_ALLOWED = """(
+    football.product_fixtures.status <> 'FINISHED'
+    OR (
+        EXCLUDED.status = 'FINISHED'
+        AND (
+            football.product_fixtures.result_score_basis = 'UNKNOWN'
+            OR EXCLUDED.result_score_basis <> 'UNKNOWN'
+        )
+    )
+)"""
+
 
 class ProductStorageMixin(ProductIdentityMixin):
     """Persist competitions, fixtures, history and standings."""
@@ -235,7 +248,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                     cursor, match_id, provider_fixture_id, snapshot_id, observed_at
                 )
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO football.product_fixtures (
                         fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
                         status, home_score, away_score, venue, round_name,
@@ -252,6 +265,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                         round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
                         result_score_basis = EXCLUDED.result_score_basis
                     WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
+                      AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
                     """,
                     (
                         match_id,
@@ -351,7 +365,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                     FALLBACK_PROVIDER_CODE,
                 )
                 cursor.execute(
-                    """
+                    f"""
                     INSERT INTO football.product_fixtures (
                         fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
                         status, home_score, away_score, venue, round_name,
@@ -365,6 +379,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                         round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
                         result_score_basis = EXCLUDED.result_score_basis
                     WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
+                      AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
                     """,
                     (
                         match_id,
