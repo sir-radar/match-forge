@@ -551,6 +551,9 @@ def run_pending_public_reports(
     result = _refresh_selected(
         connection, selected, lease_duration, code_commit_sha, dependency_lock_sha256
     )
+    result["read_report_retirement"] = _retire_redundant_reports(connection)
+    if "error" in result["read_report_retirement"]:
+        result["status"] = "COMPLETED_WITH_ERRORS"
     if integrity is not None:
         result["integrity"] = integrity
     result["selected"] += context["selected"]
@@ -561,6 +564,23 @@ def run_pending_public_reports(
     if context["status"] != "COMPLETED":
         result["status"] = "COMPLETED_WITH_ERRORS"
     return result
+
+
+READ_REPORT_RETIREMENT_BATCH = 5000
+
+
+def _retire_redundant_reports(connection: Connection[Any]) -> dict[str, Any]:
+    """Advance the resumable retirement of redundant report copies by one bounded batch."""
+    try:
+        with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+            row = cursor.execute(
+                "SELECT * FROM football.retire_redundant_read_reports_step(%s)",
+                (READ_REPORT_RETIREMENT_BATCH,),
+            ).fetchone()
+    except Error as error:
+        return {"error": str(error)[:500]}
+    assert row is not None
+    return dict(row)
 
 
 def _refresh_selected(
