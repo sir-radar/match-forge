@@ -64,7 +64,8 @@ func (store *PostgresProductStore) Competitions(ctx context.Context, filters Com
 		       standings_available, h2h_available, forecast_available, xg_available,
 		       team_stats_available, availability_status, source_roles
 		FROM football.product_competitions
-		WHERE NULLIF(lower(btrim(season_label)), '') <> 'unknown'`
+		WHERE NULLIF(lower(btrim(season_label)), '') <> 'unknown'
+		  AND NOT football.product_competition_retired(competition_id)`
 	args := []any{}
 	query = addFilter(query, &args, "continent", filters.Continent)
 	query = addFilter(query, &args, "COALESCE(geographic_scope, country)", filters.Country)
