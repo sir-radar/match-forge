@@ -835,7 +835,7 @@ class Worker:
                 progress["competition_rehoming"] = competition_rehoming.run(
                     db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
                 ) | {"at": iso(self.now())}
-            except psycopg.Error as error:
+            except (psycopg.Error, ValueError) as error:
                 db.rollback()
                 progress["competition_rehoming"] = {
                     "error": f"{type(error).__name__}: {error}"[:500],
