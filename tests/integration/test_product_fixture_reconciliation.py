@@ -556,6 +556,30 @@ def test_fallback_history_keeps_native_fixture_id_after_kickoff_revision(tmp_pat
             (result_snapshot,),
         ).fetchall() == [(fixture, revised)]
 
+        for offset, stale in enumerate(
+            (
+                {**scheduled, "utcDate": revised.isoformat()},
+                {**result, "score": {"duration": "UNKNOWN", "fullTime": {"home": 2, "away": 1}}},
+            ),
+            start=1,
+        ):
+            fetched_at = finished_at + timedelta(hours=offset)
+            stale_snapshot = sync._record_fallback_response(
+                "fallback-replayed",
+                FootballDataResponse(
+                    "/matches", fetched_at, json.dumps({"matches": [stale]}).encode(), (stale,)
+                ),
+            )
+            assert sync._store_fallback_fixtures([stale], stale_snapshot, fetched_at) == (
+                1,
+                [(40, 2026)],
+            )
+            assert connection.execute(
+                """SELECT status,home_score,away_score,result_score_basis
+                   FROM football.product_fixtures WHERE fixture_id=%s""",
+                (fixture,),
+            ).fetchone() == ("FINISHED", 2, 1, "REGULATION_90")
+
 
 def test_same_provider_native_ids_separate_meetings_but_hold_a_round_reissue(
     tmp_path: Path,

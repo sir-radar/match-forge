@@ -96,6 +96,31 @@ def test_dated_fixture_request_qualifies_finished_regulation_results(
         assert _history(connection, league) == [(str(league + 10), 2, 1, "api_football", 1)]
 
 
+def test_dated_fixture_listing_cannot_withdraw_a_qualified_final(
+    database: str, tmp_path: Path
+) -> None:
+    league = uuid4().int % 1_000_000_000 + 1_000_000_000
+    day = date(2026, 11, 1)
+    result_at = datetime(2026, 11, 2, tzinfo=UTC)
+    result = _row(league, 0, "FT", 2, 1)
+    stale_listing = _row(league, 0, "NS", None, None)
+    with psycopg.connect(database) as connection:
+        client = _Client((result,), result_at)
+        sync = ProductSync(connection, cast(Any, client), tmp_path, tmp_path / "unused")
+        assert sync._store_requested_fixtures(day) == (1, [(league, 2026)])
+        fixture = sync._mapped_match_id("api_football", str(league + 10))
+        assert fixture is not None
+        client.rows = (stale_listing,)
+        client.fetched_at = result_at + timedelta(hours=5)
+        assert sync._store_requested_fixtures(day) == (1, [(league, 2026)])
+        assert connection.execute(
+            """SELECT status,home_score,away_score,result_score_basis
+               FROM football.product_fixtures WHERE fixture_id=%s""",
+            (fixture,),
+        ).fetchone() == ("FINISHED", 2, 1, "REGULATION_90")
+        assert _history(connection, league) == [(str(league + 10), 2, 1, "api_football", 1)]
+
+
 def test_dated_fixture_request_matches_the_league_history_request(
     database: str, tmp_path: Path
 ) -> None:
