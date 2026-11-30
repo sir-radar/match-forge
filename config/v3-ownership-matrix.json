@@ -260,6 +260,13 @@
       "kind": "derived",
       "writer": "matchforge_worker"
     },
+    "derived_standings_pending": {
+      "direct_writes": false,
+      "domain": "core",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "derived_state_events": {
       "domain": "analytics",
       "kind": "derived",

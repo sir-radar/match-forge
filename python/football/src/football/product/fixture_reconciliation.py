@@ -10,6 +10,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.product.derived_standings import refresh_pending_standings
 from football.product.domain import sha256_json
 from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
@@ -215,6 +216,8 @@ def reconcile_product_fixtures(
             ).fetchone()
             if claimed is not None and claimed[0]:
                 same_event += resolve_same_event_fixtures(connection, fixture_ids=claimed[0])
+            # Derived standings whose history changed (merges, repairs, requalification).
+            refresh_pending_standings(connection)
         if fixture_ids is not None:
             repaired = cursor.execute(
                 "SELECT football.reconcile_unknown_season_fixtures(%s::uuid[])",
