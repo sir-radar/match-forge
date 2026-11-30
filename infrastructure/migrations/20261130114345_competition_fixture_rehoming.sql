@@ -63,56 +63,56 @@ CREATE FUNCTION football.rehome_competition_batch(redirect uuid, batch_size inte
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, football AS $$
 DECLARE
-    copy uuid;
-    root uuid;
+    copy_id uuid;
+    root_id uuid;
     fixtures uuid[];
     history uuid[];
     remaining bigint;
     retired boolean := false;
 BEGIN
     PERFORM football.acquire_transaction_lock(20, 'product-identity-admission', false, true);
-    SELECT r.competition_id, r.root_competition_id INTO copy, root
+    SELECT r.competition_id, r.root_competition_id INTO copy_id, root_id
     FROM football.competition_identity_redirects r
     WHERE r.redirect_id = redirect AND r.reversed_at IS NULL;
-    IF copy IS NULL THEN
+    IF copy_id IS NULL THEN
         RAISE EXCEPTION 'redirect % is not active', redirect;
     END IF;
     SELECT coalesce(array_agg(f.fixture_id), '{}') INTO fixtures FROM (
         SELECT f.fixture_id FROM football.product_fixtures f
-        WHERE f.competition_id = copy
+        WHERE f.competition_id = copy_id
           AND NOT EXISTS (SELECT 1 FROM football.fixture_same_event_pending p
                           WHERE p.fixture_id = f.fixture_id)
         ORDER BY f.fixture_id
         LIMIT greatest(1, least(batch_size, 1000))
         FOR UPDATE OF f SKIP LOCKED) f;
-    -- History rows of those fixtures, plus rows whose fixture is not under the copy
+    -- History rows of those fixtures, plus rows whose fixture is not under the copy_id
     -- (history-only, or already moved), within the same bound.
     SELECT coalesce(array_agg(h.fixture_id), '{}') INTO history FROM (
         SELECT h.fixture_id FROM football.product_team_match_history h
-        WHERE h.competition_id = copy
+        WHERE h.competition_id = copy_id
           AND (h.fixture_id = ANY(fixtures)
                OR NOT EXISTS (SELECT 1 FROM football.product_fixtures f
-                              WHERE f.fixture_id = h.fixture_id AND f.competition_id = copy))
+                              WHERE f.fixture_id = h.fixture_id AND f.competition_id = copy_id))
         ORDER BY h.fixture_id
         LIMIT greatest(1, least(batch_size, 1000)) + cardinality(fixtures)
         FOR UPDATE OF h SKIP LOCKED) h;
     INSERT INTO football.competition_fixture_moves (
         redirect_id, relation, fixture_id, from_competition_id, to_competition_id)
-    SELECT redirect, 'product_fixtures', id, copy, root FROM unnest(fixtures) id
+    SELECT redirect, 'product_fixtures', id, copy_id, root_id FROM unnest(fixtures) id
     UNION ALL
-    SELECT redirect, 'product_team_match_history', id, copy, root FROM unnest(history) id;
-    UPDATE football.product_fixtures SET competition_id = root, updated_at = clock_timestamp()
-    WHERE fixture_id = ANY(fixtures) AND competition_id = copy;
-    UPDATE football.product_team_match_history SET competition_id = root
-    WHERE fixture_id = ANY(history) AND competition_id = copy;
+    SELECT redirect, 'product_team_match_history', id, copy_id, root_id FROM unnest(history) id;
+    UPDATE football.product_fixtures SET competition_id = root_id, updated_at = clock_timestamp()
+    WHERE fixture_id = ANY(fixtures) AND competition_id = copy_id;
+    UPDATE football.product_team_match_history SET competition_id = root_id
+    WHERE fixture_id = ANY(history) AND competition_id = copy_id;
     INSERT INTO football.fixture_same_event_pending (fixture_id)
     SELECT unnest(fixtures) ON CONFLICT (fixture_id) DO NOTHING;
-    SELECT (SELECT count(*) FROM football.product_fixtures WHERE competition_id = copy)
-         + (SELECT count(*) FROM football.product_team_match_history WHERE competition_id = copy)
+    SELECT (SELECT count(*) FROM football.product_fixtures WHERE competition_id = copy_id)
+         + (SELECT count(*) FROM football.product_team_match_history WHERE competition_id = copy_id)
     INTO remaining;
-    IF remaining = 0 AND NOT football.product_competition_retired(copy) THEN
+    IF remaining = 0 AND NOT football.product_competition_retired(copy_id) THEN
         INSERT INTO football.competition_retirements (competition_id, redirect_id)
-        VALUES (copy, redirect);
+        VALUES (copy_id, redirect);
         retired := true;
     END IF;
     RETURN jsonb_build_object('fixtures', to_jsonb(fixtures), 'history', cardinality(history),
