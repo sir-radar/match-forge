@@ -1,0 +1,21 @@
+{
+  "decision_id": "AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1",
+  "recorded_at": "2026-11-30T03:30:00Z",
+  "date": "2026-11-30",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 30 November 2026: \"Complete architectural prevention: admit new native teams provisionally, crosswalk through the schedule corroboration contract and prevent duplicate canonical identities across all ingestion pathways.\"",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1",
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1"
+  ],
+  "approved": {
+    "contract": "TeamProvisionalAdmissionV1",
+    "admission": "Every team inserted into football.product_teams, by any writer, is recorded PROVISIONAL in football.team_identity_admissions by a database trigger. Teams that existed before the ledger are CONFIRMED; teams absorbed by a merge in force are CROSSWALKED.",
+    "crosswalk": "A provisional team whose provider schedule aligns with exactly one CONFIRMED canonical team under schedule_corroborated_crosswalk_v1 (the Soccerway admission contract: at least three of its fixtures, at least five in the competition, no more than 20% conflicting, exactly one competition, category markers agree) is proposed as a crosswalk. The standing team identity reconciliation applies it as an ordinary gated, backed-up, reversible team merge into the canonical team.",
+    "survivor": "A provisional team never survives a CONFIRMED one.",
+    "new_club": "A provisional team is CONFIRMED as a new club only when none of its observed matches meets any canonical team at the same kickoff, it has at least three observed matches and it was admitted at least seven days earlier. Conflicting, ambiguous or partial alignments keep it PROVISIONAL with the reason and a retry.",
+    "integrity": "Names only propose candidates. Two provisional copies never vouch for each other. Category, country and competition boundaries apply as in the contract. The ledger is append-only and moves only through the guarded transitions."
+  },
+  "standing": "Recorded in the R08_ID design, the score-integrity remediation policy and config/v3-programme.json authorities so later agents apply it without asking again."
+}

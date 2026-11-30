@@ -300,6 +300,27 @@ per-merge approval.
   age group, reserve status and historical continuity. Name or alias similarity
   never merges on its own, and provider-native mappings must be unambiguous.
 
+### Provisional team admission
+
+The owner authorized prevention on 30 November 2026
+([decision](../evidence/owner-decision-provisional-team-admission-2026-11-30.json),
+`AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1`, contract `TeamProvisionalAdmissionV1`).
+
+- **Every pathway.** A database trigger records each team inserted into
+  `football.product_teams` as `PROVISIONAL` in `football.team_identity_admissions`,
+  with the inserting runtime as its pathway. Teams that existed before the
+  ledger are `CONFIRMED`; teams absorbed by a merge in force are `CROSSWALKED`.
+- **Crosswalk.** A provisional team whose provider schedule aligns with exactly
+  one `CONFIRMED` team under `schedule_corroborated_crosswalk_v1` is proposed as
+  a crosswalk. The standing reconciliation applies it as an ordinary gated,
+  backed-up and reversible merge, and the merge trigger marks the admission
+  `CROSSWALKED`. A reversal restores the earlier state.
+- **Survivor.** A provisional team never survives a `CONFIRMED` one.
+- **New club.** A team is confirmed only when none of its observed matches meets
+  a canonical team at the same kickoff, it has at least three observed matches
+  and it was admitted at least seven days earlier. Any conflicting, ambiguous or
+  partial alignment keeps it provisional with the reason and a retry.
+
 ### Owner decisions
 
 - Approve the merge contract.
