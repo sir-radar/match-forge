@@ -169,6 +169,22 @@ its first population.
   independent verified evidence passes the resolver's contract. A contradiction
   that involves any other identity still blocks it. Competition, season and
   team-category boundaries are never crossed.
+- **Root cause of duplicate teams.** Each provider mints its own canonical team
+  for a native team ID it has not seen:
+  - API-Football uses `stable_id("team", "api_football", id)`;
+  - the history backfills use `stable_id("team", provider, id, country)` unless a
+    code-listed crosswalk exists;
+  - FotMob and PitchAPI create provider-scoped teams, which are later
+    crosswalked to whichever copy an exact name matched.
+
+  Nothing checks whether that club already exists. The 6-hourly reconciliation
+  detects and settles the duplicates this creates.
+
+  Prevention is the next stage. A new native team is admitted provisionally,
+  and becomes a crosswalk to the existing canonical team once the schedule
+  corroboration contract (`schedule_corroborated_crosswalk_v1`, today used for
+  Soccerway) aligns it. A new canonical team is minted only when no team aligns.
+  Category, country and competition boundaries still apply.
 - **Propagation.** Corrections go through the existing writers. These emit the
   fixture effects, work events and dependent-generation edges that R05 and R06
   already reconcile, so downstream consumers refresh without recomputing

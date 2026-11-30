@@ -1,0 +1,27 @@
+{
+  "decision_id": "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1",
+  "recorded_at": "2026-11-29T16:30:00Z",
+  "date": "2026-11-29",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner reply in the Claude Code session, 29 November 2026: \"I authorize all three proposed rules: ProductTeamGroupMergeV1, quarantine scope adjustment, and survivor tie-break, subject to the following safeguards\".",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1",
+    "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1",
+    "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1",
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1"
+  ],
+  "approved": {
+    "group_merge": {
+      "contract": "ProductTeamGroupMergeV1",
+      "rule": "A connected group of three or more canonical team IDs for one club merges into one survivor. Every member is validated independently against the survivor under ProductTeamMergeAutomationPolicyV1.1 (shared matches) or ProductTeamContinuityMergeV1 (continuity). All members carry the same category markers, never meet and never play on the same day. If any member fails, the whole group is held.",
+      "execution": "Atomic, reversible and idempotent: all member merges of a group are recorded in one transaction as individual MERGED decisions citing the group, and each can be reversed by a later REVERSED decision."
+    },
+    "quarantine_scope": "An active fixture quarantine (for example IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED) no longer blocks a pair only when independent evidence confirms the duplicate identity caused it: the quarantined fixture's only conflict is the candidate pair playing the same match twice. Every unrelated quarantine and safeguard stays.",
+    "survivor_tiebreak": "When the survivor checks all abstain, prefer, in order: a verified (not provider-scoped) identity, then more eligible history, then the longer continuous history, then more downstream dependencies (forecasts and fixtures). If every criterion is equal, the pair or group stays held.",
+    "identity_integrity": "Clubs are distinguished by country, competition, gender, age group, reserve status and historical continuity. Nothing merges solely on name or alias similarity. Provider-native identity mappings must be unambiguous.",
+    "evidence_acquisition": "Soccerway first, then official sources, then other reliable providers, within docs/source-acquisition.md.",
+    "scope": "All existing and future team identity conflicts, resolved autonomously when evidence requirements are met; uncertain cases stay held. Root causes of duplicate canonical team creation are to be addressed, not only existing duplicates."
+  },
+  "standing": "Recorded in the policy, the R08_ID design and config/v3-programme.json authorities so later agents apply it without asking again."
+}

@@ -269,6 +269,37 @@ retries. It never forces a merge where identity is uncertain or where the
 evidence shows two distinct teams. Both contracts apply to every existing and
 future team identity conflict, without per-merge approval.
 
+### Group merges, quarantine scope and survivor tie-break
+
+The owner approved three further rules on 29 November 2026
+([decision](../evidence/owner-decision-team-group-merge-rules-2026-11-29.json)).
+They apply to every existing and future team identity conflict, without
+per-merge approval.
+
+- **`ProductTeamGroupMergeV1`.** Three or more IDs of one club merge into one
+  survivor.
+  - Each member is validated against the survivor on its own, under V1.1 or the
+    continuity contract.
+  - All members carry the same category markers. No two members ever meet or
+    play on the same day.
+  - The member merges are recorded in one transaction, as separate `MERGED`
+    decisions that cite the group, so each one can be reversed.
+  - If any member fails, the whole group is held.
+- **Quarantine scope.** An active fixture quarantine stops blocking a pair only
+  when its single conflict is the candidate pair playing the same match twice.
+  Every other quarantine still blocks.
+- **Survivor tie-break.** When every survivor check abstains, the survivor is
+  chosen by the first of these that differs:
+  1. a verified, not provider-scoped, identity;
+  2. more eligible history;
+  3. the longer continuous history;
+  4. more downstream dependents (forecasts and fixtures).
+
+  If every criterion is equal, the pair stays held.
+- **Identity integrity.** Clubs stay distinct by country, competition, gender,
+  age group, reserve status and historical continuity. Name or alias similarity
+  never merges on its own, and provider-native mappings must be unambiguous.
+
 ### Owner decisions
 
 - Approve the merge contract.
