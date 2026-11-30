@@ -109,6 +109,15 @@ def test_group_merges_every_member_into_one_survivor_atomically(
     ).fetchall()
     assert {row[0] for row in decisions} == {OPERATIONAL, THIRD_COPY}
     assert all(row[1].startswith(reconciliation.GROUP_CONTRACT) for row in decisions)
+    # A rerun of the same plan (a worker stopped before saving) changes nothing and
+    # never reverses the merges it finds already applied.
+    again = reconciliation.run_batch(connection, restored, 3)
+    assert again["stopped"] is None
+    assert [row["apply"]["status"] for row in again["applied"]] == [
+        "ALREADY_APPLIED",
+        "ALREADY_APPLIED",
+    ]
+    assert not any(row.get("reversed") for row in again["applied"])
     # Re-planning the merged club finds nothing left to do.
     assert all(
         "EARLIER_MERGE_DECISION" in " ".join(member.reasons) for member in _members(connection)

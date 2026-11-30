@@ -911,13 +911,30 @@ def apply(
         return result | {"status": "APPLIED", "applied": True, "decision_id": str(row[0])}
 
 
-def _forecast_digest(connection: Connection[Any], cutoff: datetime) -> str:
-    row = connection.execute(
-        """SELECT count(*),
-                  coalesce(md5(string_agg(f.payload_sha256, ',' ORDER BY f.forecast_id)), '')
-           FROM football.product_forecasts f WHERE f.created_at <= %s""",
-        (cutoff,),
-    ).fetchone()
+def _forecast_digest(connection: Connection[Any], forecasts: Sequence[str] | None = None) -> str:
+    """Digest of the forecast rows visible now, or of exactly ``forecasts``.
+
+    A forecast transaction that began before the snapshot but commits during a batch
+    carries an earlier ``created_at``; selecting by timestamp counted that new row
+    as a change to a published forecast (a false PUBLISHED_FORECASTS_CHANGED that
+    reversed a valid merge on 30 November 2026). The rows seen at the snapshot are
+    compared by ID instead: one that is gone or whose payload changed is a change.
+    """
+    if forecasts is None:
+        row = connection.execute(
+            """SELECT count(*), coalesce(md5(string_agg(
+                          f.forecast_id::text || ':' || f.payload_sha256, ','
+                          ORDER BY f.forecast_id)), '')
+               FROM football.product_forecasts f"""
+        ).fetchone()
+    else:
+        row = connection.execute(
+            """SELECT count(*), coalesce(md5(string_agg(
+                          f.forecast_id::text || ':' || f.payload_sha256, ','
+                          ORDER BY f.forecast_id)), '')
+               FROM football.product_forecasts f WHERE f.forecast_id = ANY(%s::uuid[])""",
+            (list(forecasts),),
+        ).fetchone()
     assert row is not None
     return f"{row[0]}:{row[1]}"
 
@@ -930,13 +947,18 @@ def snapshot(connection: Connection[Any]) -> dict[str, Any]:
     """
     row = connection.execute("SELECT statement_timestamp()").fetchone()
     assert row is not None
+    forecasts = [
+        str(item[0])
+        for item in connection.execute("SELECT forecast_id FROM football.product_forecasts")
+    ]
     settlements = connection.execute(
         """SELECT prediction_id::text, accepted_revision_id::text, accepted_state
            FROM football.external_settlement_integrity WHERE accepted_revision_id IS NOT NULL"""
     ).fetchall()
     return {
         "cutoff": row[0],
-        "forecasts": _forecast_digest(connection, row[0]),
+        "forecast_ids": forecasts,
+        "forecasts": _forecast_digest(connection, forecasts),
         "settlements": {item[0]: (item[1], item[2]) for item in settlements},
     }
 
@@ -963,7 +985,7 @@ def verify(
     ).fetchone()
     if left and left[0]:
         failures.append(f"ABSORBED_HISTORY_LEFT:{left[0]}")
-    if _forecast_digest(connection, before["cutoff"]) != before["forecasts"]:
+    if _forecast_digest(connection, before["forecast_ids"]) != before["forecasts"]:
         failures.append("PUBLISHED_FORECASTS_CHANGED")
     after = snapshot(connection)["settlements"]
     if any(
@@ -1102,6 +1124,12 @@ def run_batch(
             for member, result in zip(unit, results, strict=False)
         ]
         if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
+            applied.extend(records)
+            continue
+        if all(result.get("status") == "ALREADY_APPLIED" for result in results):
+            # An earlier run (one stopped before it saved progress) applied and
+            # verified this unit; nothing changed now, so there is nothing to check
+            # and nothing to reverse.
             applied.extend(records)
             continue
         count += len(unit)
