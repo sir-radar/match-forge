@@ -229,6 +229,26 @@ def serving_state(*operations_: dict[str, Any], releases: list[dict[str, Any]]) 
     }
 
 
+def test_worker_from_previous_release_cannot_run_after_cutover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    releases = worker.agent.config.releases_root
+    calls: list[str] = []
+    monkeypatch.setattr(worker, "run_next", lambda state: calls.append("run"))
+    monkeypatch.setattr(worker, "publish_reports", lambda state: calls.append("publish"))
+
+    monkeypatch.setattr(module, "__file__", str(releases / ("b" * 40) / "scripts" / "worker.py"))
+    worker.cycle()
+    assert not calls
+
+    monkeypatch.setattr(module, "__file__", str(releases / "current" / "scripts" / "worker.py"))
+    worker.cycle()
+    assert calls == ["run", "publish"]
+
+
 def test_conflicting_cutover_reports_waiting_instead_of_a_silent_pending(
     tmp_path: Path,
 ) -> None:
