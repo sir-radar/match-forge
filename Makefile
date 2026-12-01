@@ -25,7 +25,7 @@ HEAVY = uv run --no-project --quiet python -I $(CURDIR)/scripts/host_resources.p
 
 .PHONY: bootstrap doctor up down clean migrate migration-new migration-safety-check migration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit v3-census pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
-	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol architecture-check \
+	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol codex-task effort-report architecture-check \
 	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
 	lint-migrations lint-shell test-go test-rust build-python build-rust build-go \
 	services-stop services-start services-status \
@@ -337,14 +337,25 @@ prototype-gate-a: prototype-up prototype-test prototype-run
 prototype-clean:
 	$(UV) run python -m experiments.sprint1_roundtrip.cli clean
 
+# Codex at the effort the policy selects (config/agent-effort-policy.json). TASK is
+# classified; EFFORT=<low|medium|high|xhigh|max> overrides it, never below a risk floor.
+CODEX_EFFORT = python3 scripts/agent_effort.py codex $(if $(EFFORT),--effort $(EFFORT)) --task "$(TASK)"
+
 codex-luna:
-	codex -m gpt-5.6-luna
+	$(CODEX_EFFORT) --model gpt-5.6-luna
 
 codex-terra:
-	codex -m gpt-5.6-terra
+	$(CODEX_EFFORT) --model gpt-5.6-terra
 
 codex-sol:
-	codex -m gpt-5.6-sol
+	$(CODEX_EFFORT) --model gpt-5.6-sol
+
+codex-task:
+	python3 scripts/agent_effort.py codex --exec --model $(or $(MODEL),gpt-5.6-terra) \
+		$(if $(EFFORT),--effort $(EFFORT)) --task "$(TASK)"
+
+effort-report:
+	@python3 scripts/agent_effort.py report
 
 web-install:
 	cd web && pnpm install --frozen-lockfile
