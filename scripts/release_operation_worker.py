@@ -445,11 +445,58 @@ class Worker:
         base, live = activation["serving_sha"], running["sha"]
         if base == live or not handler.conflict_paths:
             return True
-        paths = self.agent.git.run("diff", "--name-only", base, live).splitlines()
-        return not any(
-            path.startswith(("infrastructure/migrations/", *handler.conflict_paths))
-            for path in paths
+        paths = self.agent.git.run("diff", "--name-only", "--no-renames", "-z", base, live).split(
+            "\0"
         )
+        conflicts = {
+            path
+            for path in paths
+            if path.startswith(("infrastructure/migrations/", *handler.conflict_paths))
+        }
+        if not conflicts:
+            return True
+        return self.compatible_external_replay_repair(operation, base, live, conflicts)
+
+    def compatible_external_replay_repair(
+        self, operation: dict[str, Any], base: str, live: str, conflicts: set[str]
+    ) -> bool:
+        # PR #705 stopped after a committed batch and before its receipt. Allow
+        # its original checkpoint to resume only on the exact reviewed worker.
+        origin = "7ace1d1430caca879265e83653950a545faa64e4"
+        worker = "scripts/release_operation_worker.py"
+        if (
+            operation["handler"] != operations.EXTERNAL_FIXTURE_HANDLER
+            or operation["id"] != "v3-external-fixture-resolution"
+            or operation.get("source_pr") != 705
+            or operation.get("merge_sha") != origin
+            or base != origin
+            or conflicts != {worker}
+        ):
+            return False
+        evidence = "infrastructure/release/v3-external-replay-repair-worker.txt"
+        sources = self.agent.git.run(
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-patch",
+            "--no-renames",
+            "--diff-filter=A",
+            "--format=%H",
+            f"{base}..{live}",
+            "--",
+            evidence,
+        ).splitlines()
+        if len(sources) != 1:
+            return False
+        # Read the evidence from its introducing merge so a later worker and
+        # evidence edit cannot authorize one another.
+        reviewed = self.agent.git.run("show", f"{sources[0]}:{evidence}")
+        if self.agent.git.run("rev-parse", f"{live}:{worker}") != reviewed:
+            return False
+        # A failed release can leave compatible migrations applied. The
+        # activation ledger includes the recovered, applied-only 22 October row.
+        expected = set(migration_blobs(self.agent.git.mirror, base)) | {202610220100}
+        return set(self.agent.database.applied()) == expected
 
     def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
@@ -680,7 +727,7 @@ class Worker:
                     check_v4_protections(db)
                 result = external_fixtures.apply_batch(db, self.now(), preview)
                 result["confirmed_duplicate_members"] = (
-                    external_fixtures.confirmed_duplicate_members(db, receipt["preview"], cutoff)
+                    external_fixtures.confirmed_duplicate_members(db, candidate_previews, cutoff)
                 )
             receipt.update(applied=result, rechecked_evidence=preview["evidence_sha256"])
             write_private(path, receipt)
