@@ -6,6 +6,7 @@ import json
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -536,6 +537,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     prediction = UUID(int=1)
     events: list[str] = []
     calls = {"apply": 0, "inventory": 0}
+    attempts: list[dict[str, Any]] = []
 
     class Database(FakeConnection):
         def execute(self, command: str) -> None:
@@ -551,12 +553,19 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
 
     def plan(db, picks):
         events.append("dry run")
-        return {"duplicates": [], "evidence_sha256": "e" * 64}
+        preview = {"duplicates": [], "evidence_sha256": str(len(attempts)) * 64}
+        attempts.append(preview)
+        return preview
 
     def apply(db, requested_at, preview):
         events.append("apply")
         calls["apply"] += 1
         return {"duplicate_resolutions": int(calls["apply"] == 1)}
+
+    def confirmed(db, recorded, since):
+        assert recorded == attempts[: len(recorded)]
+        assert len(recorded) == len(attempts)
+        return [str(prediction)] if len(recorded) >= 2 else []
 
     monkeypatch.setattr(worker, "connect", lambda **_: Database())
     monkeypatch.setattr(worker, "backup", lambda *args: events.append("backup"))
@@ -567,9 +576,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     monkeypatch.setattr(module.external_fixtures, "inventory", inventory)
     monkeypatch.setattr(module.external_fixtures, "plan", plan)
     monkeypatch.setattr(module.external_fixtures, "apply_batch", apply)
-    monkeypatch.setattr(
-        module.external_fixtures, "confirmed_duplicate_members", lambda *args: [str(prediction)]
-    )
+    monkeypatch.setattr(module.external_fixtures, "confirmed_duplicate_members", confirmed)
     monkeypatch.setattr(
         worker,
         "verify_external_fixtures",
@@ -640,6 +647,14 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
     monkeypatch.setattr(
         module.external_fixtures, "inventory", lambda db, picks: {"cases": [row], "counts": []}
     )
+    verified_through = NOW + timedelta(minutes=10)
+    database = FakeConnection()
+    monkeypatch.setattr(
+        database,
+        "execute",
+        lambda query: SimpleNamespace(fetchone=lambda: (verified_through,)),
+        raising=False,
+    )
     pending_days = ["2026-11-18"]
     monkeypatch.setattr(module.external_fixtures, "pending_work", lambda *args: (pending_days, []))
     case = {
@@ -658,7 +673,7 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
 
     def verify() -> bool:
         return worker.verify_external_fixtures(
-            FakeConnection(), key, before, [prediction], progress, running, NOW, 25
+            database, key, before, [prediction], progress, running, NOW, 25
         )
 
     with pytest.raises(Prerequisite, match="1 external context days"):
@@ -686,6 +701,8 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
     assert progress["measurements"]["safely_resolvable"] == 0
     receipt = json.loads((audit / "after.json").read_text())
     assert receipt["open_cases"] == [case]
+    assert receipt["verified_through"] == verified_through.isoformat()
+    assert receipt["newly_opened_dispositions"] == []
     assert receipt["dispositions"] == [
         {
             "source": "test",
@@ -695,3 +712,67 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
             "count": 1,
         }
     ]
+
+
+def test_external_fixture_replay_appends_a_post_activation_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    key = "v3-external-fixture-resolution"
+    operation = ledger_operation(id=key, handler=operations.EXTERNAL_FIXTURE_HANDLER)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    audit = worker.directory / "operation-evidence" / key
+    original, arrival = UUID(int=1), UUID(int=2)
+    baseline = {"prediction_id": str(original)}
+    supplemental = {"prediction_id": str(arrival), "prediction_digest": "arrival digest"}
+    verified_through = NOW + timedelta(minutes=10)
+    arrival_collected = NOW + timedelta(minutes=1)
+    planned: list[list[UUID]] = []
+
+    class Database(FakeConnection):
+        def execute(self, command: str) -> SimpleNamespace:
+            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+                return SimpleNamespace()
+            assert command == "SELECT transaction_timestamp()"
+            return SimpleNamespace(fetchone=lambda: (verified_through,))
+
+    def open_cases(db, cutoff):
+        return [original, arrival] if cutoff >= arrival_collected else [original]
+
+    def inventory(db, picks):
+        return {
+            "cases": [{original: baseline, arrival: supplemental}[pick] for pick in picks],
+            "counts": [],
+        }
+
+    def plan(db, picks):
+        planned.append(picks)
+        return {"cases": [], "duplicates": [], "evidence_sha256": "e" * 64}
+
+    def interrupted_backup(*args):
+        raise InterruptedError
+
+    monkeypatch.setattr(worker, "connect", lambda **_: Database())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
+    monkeypatch.setattr(module.external_fixtures, "open_cases", open_cases)
+    monkeypatch.setattr(module.external_fixtures, "inventory", inventory)
+    monkeypatch.setattr(module.external_fixtures, "verify_preservation", lambda *args: None)
+    monkeypatch.setattr(module.external_fixtures, "pending_work", lambda *args: ([], []))
+    monkeypatch.setattr(module.external_fixtures, "plan", plan)
+    monkeypatch.setattr(worker, "backup", interrupted_backup)
+
+    # The first case was applied and its cursor persisted before the verifier ran.
+    progress = {"next_prediction": 1}
+    activation = {"cutoff": NOW.isoformat()}
+    running = {"sha": "a" * 40}
+    saved_progress = progress.copy()
+    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert json.loads((audit / "before.json").read_text())["cases"] == [baseline]
+    assert json.loads((audit / "discovered.json").read_text()) == [supplemental]
+
+    # Simulate losing the status write after the supplemental digests reached disk.
+    with pytest.raises(InterruptedError):
+        worker.reconcile_external_fixtures(operation, activation, saved_progress, running)
+    assert planned == [[arrival]]

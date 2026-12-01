@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "v3-external-fixture-resolution-followup",
+      "handler": "external-fixture-reconciliation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Replay the external prediction backlog after original-date alias refresh is deployed, including cases that open during replay.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261201015741", "20261201080701"],
+      "depends_on": ["v3-external-fixture-resolution"],
+      "issues": [575, 496, 409]
+    }
+  ]
+}

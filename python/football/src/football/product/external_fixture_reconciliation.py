@@ -109,8 +109,8 @@ def pending_work(
                LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
                WHERE work.generation>work.completed_generation AND ep.collected_at<=%s
                  AND (ep.prediction_id=ANY(%s::uuid[]) OR context.prediction_id IS NULL
-                      OR (context.basis='POLICY' AND context.classification='CONTEXTUAL_MATCH'
-                          AND ep.effective_match_status<>'MATCHED'))
+                      OR context.classification IN ('UNMATCHED','NEEDS_REVIEW')
+                      OR (context.basis='POLICY' AND context.classification='CONTEXTUAL_MATCH'))
                ORDER BY work.prediction_id""",
             (cutoff, list(predictions)),
         ).fetchall()
@@ -394,14 +394,16 @@ def _native_plan(
 def confirmed_duplicate_members(
     connection: Connection[Any], previews: Sequence[dict[str, Any]], since: datetime
 ) -> list[str]:
-    """Read the canonical decisions even if a worker stopped just after commit."""
-    fixtures = [
-        UUID(value)
-        for preview in previews
-        for decision in preview["duplicates"]
-        if decision["classification"] == AUTO_ELIGIBLE
-        for value in decision["fixtures"]
-    ]
+    """Read canonical decisions from all recorded attempts, including lost receipts."""
+    fixtures = sorted(
+        {
+            UUID(value)
+            for preview in previews
+            for decision in preview["duplicates"]
+            if decision["classification"] == AUTO_ELIGIBLE
+            for value in decision["fixtures"]
+        }
+    )
     if not fixtures:
         return []
     return [

@@ -981,6 +981,13 @@ a read-only eligibility check, including when earlier work has already exhausted
 the cohort. Operational evidence can show a remaining unresolved prediction count
 different from the count still eligible for processing.
 
+For the external fixture replay, confirm the `v3-external-fixture-resolution`
+operation from #705 is `COMPLETED` before merging a follow-up that changes its
+worker or schema when #705 was deployed separately. The release compatibility
+check stops an activated replay if the serving release changes those dependencies.
+The follow-up operation requires the predecessor's completion receipt and uses
+its own verified backup and case census.
+
 Prerequisites and approval are checked each cycle. Transient database failures
 retry with bounded exponential backoff. An exhausted transient retry can be
 requested from Admin using the agent's token. The worker validates the request

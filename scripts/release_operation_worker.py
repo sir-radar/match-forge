@@ -675,7 +675,7 @@ class Worker:
                     check_v4_protections(db)
                 result = external_fixtures.apply_batch(db, self.now(), preview)
                 result["confirmed_duplicate_members"] = (
-                    external_fixtures.confirmed_duplicate_members(db, receipt["preview"], cutoff)
+                    external_fixtures.confirmed_duplicate_members(db, candidate_previews, cutoff)
                 )
             receipt.update(applied=result, rechecked_evidence=preview["evidence_sha256"])
             write_private(path, receipt)
@@ -705,21 +705,32 @@ class Worker:
     ) -> bool:
         audit = self.directory / "operation-evidence" / key
         external_fixtures.verify_preservation(db, before)
-        remaining = external_fixtures.open_cases(db, cutoff)
-        discovered = sorted(set(remaining).difference(predictions))
-        after = external_fixtures.inventory(db, [*predictions, *discovered])
-        days, queued = external_fixtures.pending_work(db, cutoff, [*predictions, *discovered])
+        timestamp = db.execute("SELECT transaction_timestamp()").fetchone()
+        assert timestamp is not None
+        verified_through = timestamp[0]
+        remaining = external_fixtures.open_cases(db, verified_through)
+        known = set(predictions)
+        discovered = [pick for pick in remaining if pick not in known]
+        if discovered:
+            supplemental = before["cases"][before["original_total"] :]
+            supplemental.extend(external_fixtures.inventory(db, discovered)["cases"])
+            # The existing cursor is the start of the appended batch. If the
+            # status write is lost, the next call reads the same supplemental rows.
+            write_private(audit / "discovered.json", supplemental)
+            progress.update(
+                status="PENDING",
+                reason=f"Found {len(discovered)} newly opened external prediction cases.",
+            )
+            self.save(key, progress)
+            return True
+
+        after = external_fixtures.inventory(db, predictions)
+        days, queued = external_fixtures.pending_work(db, verified_through, predictions)
         if days or queued:
             raise Prerequisite(
                 f"Waiting for {len(days)} external context days and {len(queued)}"
                 " prediction refresh generations."
             )
-        if discovered:
-            supplemental = before["cases"][before["original_total"] :]
-            ids = {str(pick) for pick in discovered}
-            supplemental.extend(row for row in after["cases"] if row["prediction_id"] in ids)
-            write_private(audit / "discovered.json", supplemental)
-            return self.repeat_external_fixtures(key, progress, None)
 
         evidence = self.external_fixture_verification_page(
             db, audit, after, remaining, progress, limit
@@ -735,6 +746,8 @@ class Worker:
             "newly_opened": len(predictions) - before["original_total"],
             "duplicate_resolutions": progress.get("duplicate_resolutions", 0),
         }
+        original = {"cases": before["cases"][: before["original_total"]]}
+        supplemental = {"cases": before["cases"][before["original_total"] :]}
         name = "after.json"
         write_private(
             audit / name,
@@ -742,6 +755,7 @@ class Worker:
             | {
                 "database": before["database"],
                 "cutoff": cutoff.isoformat(),
+                "verified_through": verified_through.isoformat(),
                 "serving_sha": running["sha"],
                 "open_cases": cases,
                 "duplicate_clusters": duplicates,
@@ -750,7 +764,10 @@ class Worker:
                 "queued": queued,
                 "preserved": True,
                 "measurements": sizes,
-                "dispositions": external_fixtures.dispositions(before, after, remaining),
+                "dispositions": external_fixtures.dispositions(original, after, remaining),
+                "newly_opened_dispositions": external_fixtures.dispositions(
+                    supplemental, after, remaining
+                ),
             },
         )
         progress.update(checkpoint=f"{key}/{name}", measurements=sizes)
