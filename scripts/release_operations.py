@@ -35,6 +35,7 @@ LEDGER_HANDLER = "verify-migration-ledger@1"
 FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
 RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
 TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
+EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -136,6 +137,20 @@ HANDLERS = {
         "A failed check reversed that merge and reopened its contradictions; review the"
         " recorded failure, then retry the operation from Admin.",
         follows_release=True,
+    ),
+    EXTERNAL_FIXTURE_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261201015741",),
+        "football",
+        (
+            "python/football/src/football/product/external_",
+            "python/football/src/football/product/fixture_same_event.py",
+            "scripts/release_operation_worker.py",
+            "scripts/release_operations.py",
+        ),
+        25,
+        "Recheck the frozen Resolution Center cohort and verify retained picks and settlements.",
+        "Keep committed evidence. Resume the same checkpoint after identity or backup checks pass.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
