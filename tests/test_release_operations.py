@@ -6,11 +6,13 @@ import json
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
+from football.product import external_fixture_reconciliation as external_fixtures
 
 from scripts import release_operations as operations
 from scripts.release_agent import Block, write_private
@@ -526,6 +528,88 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
         assert "changed this handler" in progress["reason"]
 
 
+@pytest.mark.parametrize(
+    ("change", "compatible"),
+    [
+        ("reviewed repair", True),
+        ("different worker", False),
+        ("missing review", False),
+        ("reintroduced review", False),
+        ("new migration", False),
+        ("new applied-only migration", False),
+        ("missing activation migration", False),
+        ("changed fixture logic", False),
+        ("changed registry", False),
+        ("different operation", False),
+        ("different source PR", False),
+        ("different merge", False),
+        ("different activation", False),
+    ],
+)
+def test_external_replay_repair_only_resumes_the_original_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, compatible: bool
+) -> None:
+    from scripts import release_operation_worker as module
+
+    origin = "7ace1d1430caca879265e83653950a545faa64e4"
+    live = "b" * 40
+    repair_blob = "c" * 40
+    review_merge = "d" * 40
+    worker_path = "scripts/release_operation_worker.py"
+    operation = ledger_operation(
+        id="other" if change == "different operation" else "v3-external-fixture-resolution",
+        handler=operations.EXTERNAL_FIXTURE_HANDLER,
+        merge_sha=live if change == "different merge" else origin,
+        source_pr=709 if change == "different source PR" else 705,
+    )
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    base = "a" * 40 if change == "different activation" else origin
+    extra_paths = {
+        "new migration": [
+            "infrastructure/migrations/20261201080701_external_alias_schedule_refresh.sql"
+        ],
+        "changed fixture logic": ["python/football/src/football/product/fixture_same_event.py"],
+        "changed registry": ["scripts/release_operations.py"],
+    }.get(change, [])
+    paths = [worker_path, "tests/test_release_operations.py", *extra_paths]
+
+    def git(*args: str) -> str:
+        evidence = "infrastructure/release/v3-external-replay-repair-worker.txt"
+        if args == ("diff", "--name-only", "--no-renames", "-z", base, live):
+            return "\0".join(paths)
+        if args == (
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-patch",
+            "--no-renames",
+            "--diff-filter=A",
+            "--format=%H",
+            f"{base}..{live}",
+            "--",
+            evidence,
+        ):
+            return {"missing review": "", "reintroduced review": f"{live}\n{review_merge}"}.get(
+                change, review_merge
+            )
+        if args == ("show", f"{review_merge}:{evidence}"):
+            return repair_blob
+        assert args == ("rev-parse", f"{live}:{worker_path}")
+        return live if change == "different worker" else repair_blob
+
+    applied = {
+        "new applied-only migration": [202610220100, 20261201015741, 20261201080701],
+        "missing activation migration": [202610220100],
+    }.get(change, [202610220100, 20261201015741])
+    mirror = tmp_path / "mirror"
+    monkeypatch.setattr(worker.agent, "git", SimpleNamespace(run=git, mirror=mirror), raising=False)
+    monkeypatch.setattr(
+        worker.agent, "database", SimpleNamespace(applied=lambda: applied), raising=False
+    )
+    monkeypatch.setattr(module, "migration_blobs", lambda *args: {20261201015741: "blob"})
+    assert worker.compatible(operation, {"serving_sha": base}, {"sha": live}) == compatible
+
+
 def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> None:
     """30 November 2026: a ValueError left the team reconciliation FAILED without a
     retry token, so Admin showed no Retry and the operation could never resume."""
@@ -554,12 +638,21 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     state = serving_state(operation, releases=[])
     worker = stub_worker(tmp_path, state)
     prediction = UUID(int=1)
+    duplicate = UUID(int=2)
     events: list[str] = []
     calls = {"apply": 0, "inventory": 0}
 
     class Database(FakeConnection):
-        def execute(self, command: str) -> None:
-            assert command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        def execute(self, command: str, params: tuple[Any, ...] = ()) -> Any:
+            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+                return None
+            assert "FROM football.fixture_identity_resolutions" in command
+            assert params == ([duplicate], external_fixtures.RESOLUTION_VERSION, NOW)
+            assert calls["apply"] > 0
+            return self
+
+        def fetchall(self) -> list[tuple[str]]:
+            return [(str(duplicate),)]
 
         def transaction(self):
             return nullcontext()
@@ -571,7 +664,17 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
 
     def plan(db, picks):
         events.append("dry run")
-        return {"duplicates": [], "evidence_sha256": "e" * 64}
+        duplicates = (
+            []
+            if calls["apply"]
+            else [
+                {
+                    "classification": external_fixtures.AUTO_ELIGIBLE,
+                    "fixtures": [str(duplicate)],
+                }
+            ]
+        )
+        return {"duplicates": duplicates, "evidence_sha256": "e" * 64}
 
     def apply(db, requested_at, preview):
         events.append("apply")
@@ -583,13 +686,10 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     monkeypatch.setattr(worker, "require_reviewed_target", lambda *args: None)
     monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
     monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
-    monkeypatch.setattr(module.external_fixtures, "open_cases", lambda db, cutoff: [prediction])
-    monkeypatch.setattr(module.external_fixtures, "inventory", inventory)
-    monkeypatch.setattr(module.external_fixtures, "plan", plan)
-    monkeypatch.setattr(module.external_fixtures, "apply_batch", apply)
-    monkeypatch.setattr(
-        module.external_fixtures, "confirmed_duplicate_members", lambda *args: [str(prediction)]
-    )
+    monkeypatch.setattr(external_fixtures, "open_cases", lambda db, cutoff: [prediction])
+    monkeypatch.setattr(external_fixtures, "inventory", inventory)
+    monkeypatch.setattr(external_fixtures, "plan", plan)
+    monkeypatch.setattr(external_fixtures, "apply_batch", apply)
     monkeypatch.setattr(
         worker,
         "verify_external_fixtures",
@@ -611,6 +711,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
             worker.reconcile_external_fixtures(operation, activation, original.copy(), running)
     progress = original.copy()
     assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert progress["confirmed_duplicate_members"] == [str(duplicate)]
     assert progress["duplicate_resolutions"] == 1
     assert progress["next_prediction"] == 1
 
@@ -618,6 +719,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     progress = original.copy()
     assert worker.reconcile_external_fixtures(operation, activation, progress, running)
     assert calls == {"apply": 2, "inventory": 1}
+    assert progress["confirmed_duplicate_members"] == [str(duplicate)]
     assert progress["duplicate_resolutions"] == 1
     assert progress["next_prediction"] == 1
 
@@ -655,13 +757,13 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
     before = {"cases": [row], "original_total": 1, "database": {"database": "football"}}
     audit = worker.directory / "operation-evidence" / key
     audit.mkdir(parents=True)
-    monkeypatch.setattr(module.external_fixtures, "open_cases", lambda db, cutoff: [prediction])
-    monkeypatch.setattr(module.external_fixtures, "verify_preservation", lambda *args: None)
+    monkeypatch.setattr(external_fixtures, "open_cases", lambda db, cutoff: [prediction])
+    monkeypatch.setattr(external_fixtures, "verify_preservation", lambda *args: None)
     monkeypatch.setattr(
-        module.external_fixtures, "inventory", lambda db, picks: {"cases": [row], "counts": []}
+        external_fixtures, "inventory", lambda db, picks: {"cases": [row], "counts": []}
     )
     pending_days = ["2026-11-18"]
-    monkeypatch.setattr(module.external_fixtures, "pending_work", lambda *args: (pending_days, []))
+    monkeypatch.setattr(external_fixtures, "pending_work", lambda *args: (pending_days, []))
     case = {
         "prediction_id": str(prediction),
         "action_required": True,
