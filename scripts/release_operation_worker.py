@@ -278,7 +278,18 @@ class Worker:
                 raise Prerequisite("Waiting for successful verification of operation dependencies.")
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
-            return self.execute(operation, activation, progress, running)
+            done = self.execute(operation, activation, progress, running)
+            if "retry_attempts" in progress and progress["status"] not in {
+                "RETRY_SCHEDULED",
+                "FAILED",
+            }:
+                # Attempts count consecutive transient failures. A step that
+                # succeeds clears them; otherwise lock timeouts hours apart, each
+                # followed by progress, added up to a FAILED operation that needed
+                # the owner (V3 R08_ID, 1 December 2026).
+                progress.pop("retry_attempts")
+                self.save(key, progress)
+            return done
         except (
             Block,
             Retry,
