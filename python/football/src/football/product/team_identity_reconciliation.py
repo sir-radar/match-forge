@@ -42,6 +42,7 @@ CONTINUITY_DECISION = "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1"
 OUTCOME_RULE = "team_identity_merge_resolved_v1"
 GROUP_CONTRACT = "ProductTeamGroupMergeV1"
 GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1"
+LINEAGE_DECISION = "AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1"
 TEAM_CONTRADICTION = "verified team_provider_mappings contradicts exact-name candidate"
 
 MIN_SHARED_MATCHES = 5  # census threshold, owner-approved 17 November 2026
@@ -124,6 +125,8 @@ class PairEvaluation:
     superseded: frozenset[str] = frozenset()
     group: str | None = None
     group_teams: tuple[UUID, ...] = ()
+    # Live merges the survivor already holds (LINEAGE_DECISION), revalidated at apply.
+    lineage: tuple[str, ...] = ()
 
     @property
     def eligible(self) -> bool:
@@ -142,6 +145,7 @@ class PairEvaluation:
             "group": self.group,
             "group_teams": [str(team) for team in self.group_teams],
             "superseded_quarantines": sorted(self.superseded),
+            "merge_lineage": list(self.lineage),
         }
 
     @classmethod
@@ -163,6 +167,7 @@ class PairEvaluation:
             superseded=frozenset(record.get("superseded_quarantines", [])),
             group=record["group"],
             group_teams=tuple(UUID(team) for team in record.get("group_teams", [])),
+            lineage=tuple(record.get("merge_lineage", [])),
         )
 
 
@@ -356,23 +361,16 @@ def explained_quarantines(connection: Connection[Any], teams: Sequence[UUID]) ->
 def _exclusions(
     connection: Connection[Any],
     teams: tuple[UUID, UUID],
-    group_decisions: Iterable[UUID] = (),
     club: Sequence[UUID] = (),
 ) -> list[str]:
-    """V1.1 exclusions shared by every contract; ``club`` is the group's IDs."""
+    """V1.1 exclusions shared by every contract; ``club`` is the group's IDs.
+
+    Earlier merge decisions are checked by ``merge_lineage_holds``.
+    """
     a, b = teams
     reasons: list[str] = []
     explained = explained_quarantines(connection, club or teams)
-    own = [str(decision) for decision in group_decisions]
     for team in teams:
-        merged = connection.execute(
-            """SELECT 1 FROM football.product_team_merge_decisions
-               WHERE %s IN (survivor_team_id,absorbed_team_id)
-                 AND decision_id::text <> ALL(%s) LIMIT 1""",
-            (team, own),
-        ).fetchone()
-        if merged:
-            reasons.append(f"EARLIER_MERGE_DECISION:{team}")
         quarantined = connection.execute(
             """SELECT 1 FROM football.product_result_quarantines q
                JOIN football.product_fixtures f ON f.fixture_id=q.fixture_id
@@ -420,6 +418,92 @@ def _exclusions(
     return reasons
 
 
+# Matches the other team shares with an absorbed lineage member that the lineage root
+# does not hold: the survivor gate pairs only the root's copies, so merging would
+# leave the root with the match twice.
+_UNPAIRED_MEMBER_MATCHES = f"""
+SELECT count(*) FROM ({_COPIES.replace("%(team)s", "%(member)s")}) m
+JOIN ({_COPIES.replace("%(team)s", "%(other)s")}) o
+  ON o.competition_id=m.competition_id AND o.kickoff_at::date=m.kickoff_at::date
+WHERE NOT EXISTS (
+    SELECT 1 FROM ({_COPIES.replace("%(team)s", "%(root)s")}) r
+    WHERE r.competition_id=m.competition_id AND r.kickoff_at::date=m.kickoff_at::date)
+"""
+
+
+def merge_lineage(
+    connection: Connection[Any], team: UUID, own: Iterable[UUID] = ()
+) -> list[tuple[str, UUID]] | None:
+    """The live merges ``team`` survives, or None when its merge history blocks a merge.
+
+    AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1: a current canonical team whose every
+    decision is a MERGED it survived, each still in force, is a clean lineage root and
+    may survive a later merge. A team that was absorbed, or that has a reversed or
+    superseded decision, keeps EARLIER_MERGE_DECISION. ``own`` are the decisions of
+    the group being applied.
+    """
+    rows = connection.execute(
+        """SELECT d.decision_id::text, d.disposition, d.survivor_team_id, d.absorbed_team_id,
+                  (football.product_team_merge_current(d.absorbed_team_id, 'infinity')).decision_id
+                      = d.decision_id
+           FROM football.product_team_merge_decisions d
+           WHERE %s IN (d.survivor_team_id, d.absorbed_team_id)
+             AND d.decision_id::text <> ALL(%s)
+           ORDER BY d.decided_at, d.decision_id""",
+        (team, [str(decision) for decision in own]),
+    ).fetchall()
+    if any(row[1] != "MERGED" or row[2] != team or not row[4] for row in rows):
+        return None
+    return [(row[0], row[3]) for row in rows]
+
+
+def merge_lineage_holds(
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    survivor: UUID | None,
+    own: Iterable[UUID] = (),
+) -> tuple[list[str], tuple[str, ...]]:
+    """Holds and lineage for a pair under AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1.
+
+    A clean lineage root may only survive: merge chains are refused and existing
+    redirects are never re-pointed. The other team is checked against every member
+    the root absorbed, so a later merge cannot join clubs the earlier evidence never
+    compared. Returns the reasons and the root's live decision IDs.
+    """
+    own = list(own)
+    lineages = {team: merge_lineage(connection, team, own) for team in teams}
+    reasons = [f"EARLIER_MERGE_DECISION:{team}" for team in teams if lineages[team] is None]
+    roots = [team for team in teams if lineages[team]]
+    if reasons or not roots:
+        return reasons, ()
+    if len(roots) > 1:
+        return ["MULTIPLE_LINEAGE_ROOTS"], ()
+    (root,) = roots
+    lineage = lineages[root] or []
+    other = teams[1] if root == teams[0] else teams[0]
+    if survivor is not None and survivor != root:
+        reasons.append(f"LINEAGE_ROOT_NOT_SURVIVOR:{root}")
+    names = _names(connection, [other, *(member for _, member in lineage)])
+    for _, member in lineage:
+        meets = connection.execute(
+            """SELECT count(*) FROM football.product_fixtures
+               WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
+            {"a": member, "b": other},
+        ).fetchone()
+        if meets and meets[0]:
+            reasons.append(f"LINEAGE_MEMBERS_MEET:{member}:{other}")
+        elif _same_day(connection, (member, other)):
+            reasons.append(f"LINEAGE_MEMBERS_SAME_DAY:{member}:{other}")
+        unpaired = connection.execute(
+            _UNPAIRED_MEMBER_MATCHES, {"member": member, "other": other, "root": root}
+        ).fetchone()
+        if unpaired and unpaired[0]:
+            reasons.append(f"LINEAGE_UNPAIRED_MEMBER_MATCH:{member}:{unpaired[0]}")
+        if category(names.get(member, "")) != category(names.get(other, "")):
+            reasons.append(f"LINEAGE_CATEGORY_MARKERS_DIFFER:{member}")
+    return reasons, tuple(decision for decision, _ in lineage)
+
+
 def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
     """Verified identity, eligible history, continuous span (days), dependents."""
     history = connection.execute(
@@ -458,6 +542,7 @@ def _survivor(connection: Connection[Any], teams: Sequence[UUID]) -> tuple[UUID 
 
     A provisionally admitted team never survives a CONFIRMED one
     (AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1): the canonical team already exists.
+    A clean lineage root is a survivor check of its own (LINEAGE_DECISION).
     """
     admission = team_admission.states(connection, teams)
     confirmed = [team for team in teams if admission[team] == "CONFIRMED"]
@@ -486,6 +571,11 @@ def _survivor(connection: Connection[Any], teams: Sequence[UUID]) -> tuple[UUID 
     with_feeds = [team for team, codes in feeding.items() if codes]
     if len(with_feeds) == 1:
         votes.append(with_feeds[0])
+    # A clean lineage root keeps its earlier merges in force (LINEAGE_DECISION).
+    roots = [team for team in teams if merge_lineage(connection, team)]
+    if len(roots) > 1:
+        return None, ["MULTIPLE_LINEAGE_ROOTS"]
+    votes.extend(roots)
     if not votes:
         chosen = _tiebreak(connection, teams)
         if chosen is None:
@@ -734,8 +824,12 @@ def _finish(
 ) -> None:
     result.group_teams = club
     if result.contract:
-        result.reasons.extend(_exclusions(connection, result.teams, (), club))
+        result.reasons.extend(_exclusions(connection, result.teams, club))
+        holds, result.lineage = merge_lineage_holds(connection, result.teams, result.survivor)
+        result.reasons.extend(holds)
     if result.contract == CONTINUITY_CONTRACT and result.evidence:
+        if result.lineage:
+            result.evidence["merge_lineage"] = list(result.lineage)
         result.evidence["gate"] = {
             "passed": not result.reasons,
             "failures": sorted(set(result.reasons)),
@@ -870,6 +964,8 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
 def _approval(evaluation: PairEvaluation) -> str:
     decision = SHARED_DECISION if evaluation.contract == SHARED_POLICY else CONTINUITY_DECISION
     reference = f"{evaluation.contract}:{decision}:{evaluation.evidence_sha256}"
+    if evaluation.lineage:
+        reference = f"{LINEAGE_DECISION}:{_sha256(list(evaluation.lineage))[:16]}:{reference}"
     if evaluation.group:
         return f"{GROUP_CONTRACT}:{GROUP_DECISION}:{evaluation.group}:{reference}"
     return reference
@@ -889,25 +985,44 @@ def apply(
         raise ValueError("only an eligible evaluation can be applied")
     in_group = group_decisions is not None
     if evaluation.contract == SHARED_POLICY:
-        return team_merge.apply_merge(
-            connection,
-            evaluation.survivor,
-            evaluation.absorbed,
-            MIN_PAIRS_PER_SEASON,
-            _approval(evaluation),
-            confirm=True,
-            expected_evidence_sha256=None if in_group else evaluation.evidence_sha256,
-            superseded_quarantines=explained_quarantines(
-                connection, evaluation.group_teams or evaluation.teams
-            ),
-        )
+        with connection.transaction() as transaction:
+            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            # The lineage is revalidated under the fence the merge is recorded under.
+            holds, lineage = merge_lineage_holds(
+                connection, evaluation.teams, evaluation.survivor, group_decisions or ()
+            )
+            if holds or lineage != evaluation.lineage:
+                transaction.force_rollback = True
+                return {
+                    "survivor_team_id": str(evaluation.survivor),
+                    "absorbed_team_id": str(evaluation.absorbed),
+                    "applied": False,
+                    "status": "REFUSED_LINEAGE_CHANGED",
+                    "failures": sorted(holds),
+                }
+            return team_merge.apply_merge(
+                connection,
+                evaluation.survivor,
+                evaluation.absorbed,
+                MIN_PAIRS_PER_SEASON,
+                _approval(evaluation),
+                confirm=True,
+                expected_evidence_sha256=None if in_group else evaluation.evidence_sha256,
+                superseded_quarantines=explained_quarantines(
+                    connection, evaluation.group_teams or evaluation.teams
+                ),
+            )
     with connection.transaction() as transaction:
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
         names = _names(connection, evaluation.teams)
         rebuilt = evaluate_continuity(connection, evaluation.teams, names)
-        rebuilt.reasons.extend(
-            _exclusions(connection, evaluation.teams, group_decisions or (), evaluation.group_teams)
+        rebuilt.reasons.extend(_exclusions(connection, evaluation.teams, evaluation.group_teams))
+        holds, rebuilt.lineage = merge_lineage_holds(
+            connection, evaluation.teams, rebuilt.survivor, group_decisions or ()
         )
+        rebuilt.reasons.extend(holds)
+        if rebuilt.lineage:
+            rebuilt.evidence["merge_lineage"] = list(rebuilt.lineage)
         rebuilt.evidence["gate"] = {
             "passed": not rebuilt.reasons,
             "failures": sorted(set(rebuilt.reasons)),
