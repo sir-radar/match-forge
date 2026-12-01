@@ -262,36 +262,33 @@
           "low",
           "medium",
           "high",
-          "xhigh",
-          "max"
+          "xhigh"
         ],
         "gpt-5.6-terra": [
           "low",
           "medium",
           "high",
-          "xhigh",
-          "max"
+          "xhigh"
         ],
         "gpt-5.6-sol": [
           "low",
           "medium",
           "high",
-          "xhigh",
-          "max"
+          "xhigh"
         ],
         "gpt-6.2-sol": [
           "low",
           "medium",
           "high",
-          "xhigh",
-          "max"
+          "xhigh"
         ]
       },
       "unknown_model": [
         "low",
         "medium",
         "high"
-      ]
+      ],
+      "note": "Codex CLI 0.137 accepts none, minimal, low, medium, high and xhigh; it rejects max, so max falls back to xhigh."
     }
   },
   "agents": {

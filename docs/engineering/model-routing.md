@@ -177,7 +177,8 @@ Claude Code (project hooks in `.claude/settings.json`):
 Codex: `.codex/config.toml` sets `model_reasoning_effort = "medium"` for this repository.
 `make codex-task TASK="…"` (non-interactive) and `make codex-luna|codex-terra|codex-sol
 TASK="…"` classify the task and launch Codex with `-c model_reasoning_effort=<level>`;
-`EFFORT=<level>` overrides the classification but not a floor.
+`EFFORT=<level>` overrides the classification but not a floor. Codex CLI 0.137 accepts
+levels up to `xhigh`, so `max` runs as `xhigh` there.
 
 The launchd release agent, PR delivery and operations services make no model calls and are
 outside this policy.

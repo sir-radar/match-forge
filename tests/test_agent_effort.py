@@ -223,7 +223,7 @@ def test_new_prompt_is_a_task_boundary() -> None:
         ("claude-code", "claude-haiku-5-5", "xhigh", "xhigh"),
         ("claude-code", "inherit", "xhigh", "xhigh"),
         ("claude-code", None, "low", "low"),
-        ("codex", "gpt-5.6-terra", "max", "max"),
+        ("codex", "gpt-5.6-terra", "max", "xhigh"),
         ("codex", "gpt-unknown", "max", "high"),
     ],
 )
