@@ -14,7 +14,7 @@ import pytest
 
 from scripts import release_operations as operations
 from scripts.release_agent import Block, write_private
-from scripts.release_operation_worker import Worker, declaration_digest, retryable
+from scripts.release_operation_worker import Prerequisite, Worker, declaration_digest, retryable
 
 VERSION = "20261118231118"
 NOW = datetime(2026, 11, 19, 1, 4, 40, tzinfo=UTC)
@@ -568,32 +568,130 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     monkeypatch.setattr(module.external_fixtures, "plan", plan)
     monkeypatch.setattr(module.external_fixtures, "apply_batch", apply)
     monkeypatch.setattr(
+        module.external_fixtures, "confirmed_duplicate_members", lambda *args: [str(prediction)]
+    )
+    monkeypatch.setattr(
         worker,
         "verify_external_fixtures",
         lambda *args: events.append("verify") or True,
     )
     activation = {"cutoff": NOW.isoformat()}
     running = state["running"]
-    original = {"status": "PENDING"}
+    original: dict[str, Any] = {"status": "PENDING"}
+
+    def interrupt_receipt(path: Path, value: dict[str, Any]) -> None:
+        if "applied" in value:
+            raise OSError("interrupted before applied receipt")
+        write_private(path, value)
+
+    # The database commit can outlive the process even before the applied receipt.
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(module, "write_private", interrupt_receipt)
+        with pytest.raises(OSError, match="before applied receipt"):
+            worker.reconcile_external_fixtures(operation, activation, original.copy(), running)
     progress = original.copy()
     assert worker.reconcile_external_fixtures(operation, activation, progress, running)
-    assert progress["pass"] == 2 and progress["next_prediction"] == 0
+    assert progress["duplicate_resolutions"] == 1
+    assert progress["next_prediction"] == 1
 
     # Lose the cursor update after the applied receipt reached disk.
     progress = original.copy()
     assert worker.reconcile_external_fixtures(operation, activation, progress, running)
-    assert calls == {"apply": 1, "inventory": 1}
-    assert progress["duplicate_resolutions"] == 1 and progress["pass"] == 2
+    assert calls == {"apply": 2, "inventory": 1}
+    assert progress["duplicate_resolutions"] == 1
+    assert progress["next_prediction"] == 1
 
-    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
     assert worker.reconcile_external_fixtures(operation, activation, progress, running)
     assert events == [
         "dry run",
         "backup",
         "apply",
         "dry run",
-        "dry run",
         "backup",
         "apply",
+        "dry run",
         "verify",
+    ]
+
+
+def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    key = "v3-external-fixture-resolution"
+    operation = ledger_operation(id=key)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    prediction = UUID(int=1)
+    row = {
+        "prediction_id": str(prediction),
+        "source_code": "test",
+        "competition_text": "Test League",
+        "effective_match_status": "UNMATCHED",
+        "classification": "NEEDS_REVIEW",
+        "reason": "MULTIPLE_CANDIDATES",
+        "queued": False,
+    }
+    before = {"cases": [row], "original_total": 1, "database": {"database": "football"}}
+    audit = worker.directory / "operation-evidence" / key
+    audit.mkdir(parents=True)
+    monkeypatch.setattr(module.external_fixtures, "open_cases", lambda db, cutoff: [prediction])
+    monkeypatch.setattr(module.external_fixtures, "verify_preservation", lambda *args: None)
+    monkeypatch.setattr(
+        module.external_fixtures, "inventory", lambda db, picks: {"cases": [row], "counts": []}
+    )
+    pending_days = ["2026-11-18"]
+    monkeypatch.setattr(module.external_fixtures, "pending_work", lambda *args: (pending_days, []))
+    case = {
+        "prediction_id": str(prediction),
+        "action_required": True,
+        "reason": "UNIQUE_SAME_DAY",
+        "target": str(UUID(int=2)),
+    }
+    monkeypatch.setattr(
+        module.external_fixtures,
+        "plan",
+        lambda db, picks: {"cases": [case], "duplicates": [], "evidence_sha256": "a" * 64},
+    )
+    progress: dict[str, Any] = {"status": "PENDING", "next_prediction": 1}
+    running = {"sha": "a" * 40}
+
+    def verify() -> bool:
+        return worker.verify_external_fixtures(
+            FakeConnection(), key, before, [prediction], progress, running, NOW, 25
+        )
+
+    with pytest.raises(Prerequisite, match="1 external context days"):
+        verify()
+    pending_days.clear()
+    assert verify()
+    assert progress["verify_at"] == 25
+    assert not (audit / "after.json").exists()
+
+    assert verify()
+    assert progress["status"] == "PENDING"
+    assert progress["next_prediction"] == 0
+    assert progress["measurements"]["safely_resolvable"] == 1
+
+    progress["next_prediction"] = 1
+    assert verify()
+    with pytest.raises(Block, match="remain after reprocessing"):
+        verify()
+
+    row["reason"] = "CANONICAL_IDENTITY_UNRESOLVED"
+    case.update(action_required=False, reason="CANONICAL_IDENTITY_UNRESOLVED", target=None)
+    assert verify()
+    assert verify()
+    assert progress["status"] == "COMPLETED"
+    assert progress["measurements"]["safely_resolvable"] == 0
+    receipt = json.loads((audit / "after.json").read_text())
+    assert receipt["open_cases"] == [case]
+    assert receipt["dispositions"] == [
+        {
+            "source": "test",
+            "competition": "Test League",
+            "reason": "CANONICAL_IDENTITY_UNRESOLVED",
+            "disposition": "REMAINING",
+            "count": 1,
+        }
     ]

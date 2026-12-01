@@ -77,6 +77,28 @@ class SourcePrediction:
 
 
 @dataclass(frozen=True, slots=True)
+class ScheduleChange:
+    """Validated old and new observations of one accepted native fixture."""
+
+    previous_kickoff: datetime
+    provider: str
+    native_id: str
+    previous_snapshot: UUID
+    current_snapshot: UUID
+    identity_decision: UUID
+
+    def evidence(self) -> dict[str, str]:
+        return {
+            "previous_kickoff_at": self.previous_kickoff.isoformat(),
+            "provider": self.provider,
+            "native_id": self.native_id,
+            "previous_snapshot_id": str(self.previous_snapshot),
+            "current_snapshot_id": str(self.current_snapshot),
+            "identity_decision_id": str(self.identity_decision),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateFixture:
     """A catalogue fixture near the prediction date; no status or score fields."""
 
@@ -98,6 +120,7 @@ class CandidateFixture:
     season_end: date | None = None
     home_team_id: UUID | None = None
     away_team_id: UUID | None = None
+    schedule_changes: tuple[ScheduleChange, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +134,7 @@ class Assessment:
     category_unconfirmed: bool = False
     season_relation: Literal["MATCH", "UNKNOWN", "CONFLICT"] | None = None
     competition_markers: frozenset[str] = frozenset()
+    schedule_change: ScheduleChange | None = None
 
     @property
     def paired(self) -> bool:
@@ -126,6 +150,12 @@ class Assessment:
             and not self.category_unconfirmed
             and (
                 self.date in ACCEPTED_DATES
+                or (
+                    self.schedule_change is not None
+                    and self.home == self.away == "EXACT"
+                    and self.fixture.identity_status == "VERIFIED"
+                    and not self.unresolved
+                )
                 # Some source pages print a pick under the day after kickoff. A named
                 # competition that matches keeps a neighbouring-day game unambiguous.
                 or (self.date == "ADJACENT_DAY" and self.competition == "MATCH")
@@ -163,6 +193,9 @@ class Assessment:
             "orientation": "REVERSED" if self.reversed else "HOME_AWAY",
             "competition_relation": self.competition,
             "date_relation": self.date,
+            **(
+                {"schedule_change": self.schedule_change.evidence()} if self.schedule_change else {}
+            ),
         }
 
 
@@ -463,16 +496,33 @@ def _assess(
         and None in rules
         and (_same_base(home, home_names) and _same_base(away, away_names))
     )
+    date = date_relation(source, fixture)
     return Assessment(
         fixture=fixture,
         home=rules[0],
         away=rules[1],
         reversed=reversed_only,
         competition=relation,
-        date=date_relation(source, fixture),
+        date=date,
         category_unconfirmed=category_unconfirmed,
         season_relation=_season_relation(context, fixture),
         competition_markers=source_markers if scoped_u21 else markers,
+        schedule_change=_schedule_change(source, fixture) if date == "RESCHEDULED" else None,
+    )
+
+
+def _schedule_change(source: SourcePrediction, fixture: CandidateFixture) -> ScheduleChange | None:
+    return next(
+        (
+            proof
+            for proof in fixture.schedule_changes
+            if (
+                proof.previous_kickoff == source.source_kickoff_at
+                if source.source_kickoff_at is not None
+                else _day_offset(source, proof.previous_kickoff) == 0
+            )
+        ),
+        None,
     )
 
 

@@ -155,7 +155,67 @@ CREATE TRIGGER enqueue_external_context_native_outcome AFTER INSERT
     ON football.identity_reconciliation_outcomes
     FOR EACH ROW EXECUTE FUNCTION football.enqueue_external_fixture_evidence_observation();
 
+-- +goose StatementBegin
+CREATE FUNCTION football.enqueue_external_schedule_proof() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, football AS $$
+DECLARE fixture_ids uuid[];
+BEGIN
+    IF TG_TABLE_NAME='native_identity_states' THEN
+        IF TG_OP='UPDATE' THEN
+            IF (OLD.state,OLD.candidate_fixture_id)
+                IS NOT DISTINCT FROM (NEW.state,NEW.candidate_fixture_id)
+                OR (OLD.state<>'ACCEPTED' AND NEW.state<>'ACCEPTED') THEN
+                RETURN NEW;
+            END IF;
+            fixture_ids := ARRAY[OLD.candidate_fixture_id,NEW.candidate_fixture_id];
+        ELSIF NEW.state='ACCEPTED' THEN
+            fixture_ids := ARRAY[NEW.candidate_fixture_id];
+        END IF;
+    ELSE
+        SELECT ARRAY[native.candidate_fixture_id] INTO fixture_ids
+        FROM football.native_identity_states native
+        WHERE native.provider_code=NEW.provider_code
+          AND native.provider_match_id=NEW.provider_match_id AND native.state='ACCEPTED'
+          AND native.candidate_fixture_id=NEW.canonical_fixture_id;
+    END IF;
+
+    IF fixture_ids IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    INSERT INTO football.external_context_pending_days (kickoff_day)
+    SELECT DISTINCT (prior.kickoff_at AT TIME ZONE 'UTC')::date
+    FROM football.product_fixtures fixture
+    JOIN football.product_provider_fixture_observations prior
+        ON prior.canonical_fixture_id=fixture.fixture_id
+        AND prior.provider_code=NEW.provider_code AND prior.provider_match_id=NEW.provider_match_id
+        AND prior.kickoff_at<>fixture.kickoff_at
+    WHERE fixture.fixture_id=ANY(fixture_ids) AND fixture.identity_status='VERIFIED'
+      AND EXISTS (
+          SELECT 1 FROM football.external_predictions ep
+          WHERE ep.prediction_date BETWEEN
+              (prior.kickoff_at AT TIME ZONE 'UTC')::date-2
+              AND (prior.kickoff_at AT TIME ZONE 'UTC')::date+2
+      )
+    ORDER BY 1 ON CONFLICT (kickoff_day) DO NOTHING;
+    RETURN NEW;
+END;
+$$;
+-- +goose StatementEnd
+
+REVOKE ALL ON FUNCTION football.enqueue_external_schedule_proof() FROM PUBLIC;
+CREATE TRIGGER enqueue_external_schedule_native_identity
+    AFTER INSERT OR UPDATE OF state,candidate_fixture_id ON football.native_identity_states
+    FOR EACH ROW EXECUTE FUNCTION football.enqueue_external_schedule_proof();
+CREATE TRIGGER enqueue_external_schedule_observation
+    AFTER INSERT ON football.product_provider_fixture_observations
+    FOR EACH ROW WHEN (NEW.canonical_fixture_id IS NOT NULL)
+    EXECUTE FUNCTION football.enqueue_external_schedule_proof();
+
 -- +goose Down
+DROP TRIGGER enqueue_external_schedule_observation ON football.product_provider_fixture_observations;
+DROP TRIGGER enqueue_external_schedule_native_identity ON football.native_identity_states;
+DROP FUNCTION football.enqueue_external_schedule_proof();
 DROP TRIGGER enqueue_external_context_native_outcome ON football.identity_reconciliation_outcomes;
 DROP TRIGGER enqueue_external_context_competition_redirect ON football.competition_identity_redirects;
 DROP TRIGGER enqueue_external_context_team_admission ON football.product_identity_admissions;

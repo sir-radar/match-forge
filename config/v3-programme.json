@@ -551,7 +551,7 @@
         "R08"
       ],
       "deliverable": "Autonomous identity reconciliation: effective identity state, decision precedence, evidence acquisition and policy-bound correction. Reuse R03 and R07 for prediction-aware fixture representatives and R11 for accepted settlement preservation.",
-      "exit_evidence": "Masked contradictions and open external prediction associations are resolved by evidence or held with an explicit reason and reassessment. Publish before/after counts by reason, prediction source and competition, with unchanged prediction ownership and accepted settlement revisions. No lower-precedence review hides a contradiction.",
+      "exit_evidence": "Masked contradictions and open external prediction associations are resolved by evidence or held with an explicit reason and reassessment. Publish before/after counts by reason, prediction source and competition, including verified kickoff moves and the remaining exceptions. Prove original picks and prior accepted settlement revisions are preserved and scoped refresh dependencies have drained. R15 consumes the operating receipt after the applicable R14 handoff. No lower-precedence review hides a contradiction.",
       "status": "IN_PROGRESS"
     },
     {
