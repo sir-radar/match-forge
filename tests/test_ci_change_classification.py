@@ -587,7 +587,7 @@ def test_main_push_still_runs_full_ci(repository: Path, paths: tuple[str, ...]) 
     changes = {path: "fixture\n" for path in paths if path != "Makefile"}
     if "Makefile" in paths:
         changes["Makefile"] = MAKEFILE.replace(
-            "codex -m gpt-5.6-sol", "codex -m gpt-5.6-sol --quiet"
+            "--model gpt-5.6-sol", "--model gpt-5.6-sol --dry-run"
         )
     commit(repository, changes)
     result = classify(repository, base, "main")
