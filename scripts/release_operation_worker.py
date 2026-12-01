@@ -802,6 +802,7 @@ class Worker:
                 "closed_contradictions": sum(
                     row.get("closed_contradictions", 0) for row in applied
                 ),
+                "lock_waits": result.get("lock_waits", 0),
             }
         )
         write_private(directory / f"team-identity-batch-{len(batches)}.json", result)

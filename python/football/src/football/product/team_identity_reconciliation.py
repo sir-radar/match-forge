@@ -27,6 +27,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 
 from football.product import competition_redirects, team_admission, team_merge
@@ -1125,6 +1126,7 @@ def run_batch(
     every merge of that unit and stops."""
     applied: list[dict[str, Any]] = []
     count = 0
+    lock_waits = [0]
     started = datetime.now(UTC)
     for unit in _units(evaluations):
         if count and count + len(unit) > limit:
@@ -1133,16 +1135,10 @@ def run_batch(
         # the next batch takes a fresh backup and continues.
         if count and budget is not None and datetime.now(UTC) - started > budget:
             break
-        before = snapshot(connection)
-        existing = {
-            member.absorbed: frozenset(
-                duplicate_dates(connection, member.survivor)
-                | duplicate_dates(connection, member.absorbed)
-            )
-            for member in unit
-            if member.survivor is not None and member.absorbed is not None
-        }
-        results = _apply_unit(connection, unit)
+        prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
+        if prepared is None:
+            break
+        before, existing, results = prepared
         # A rolled-back group returns results only up to the refused member.
         records = [
             member.record() | {"apply": result}
@@ -1179,11 +1175,45 @@ def run_batch(
                 reopen(connection, UUID(result["decision_id"]), reason)
             connection.commit()
             applied.extend(record | {"failures": failures, "reversed": True} for record in records)
-            return {"applied": applied, "stopped": reason}
+            return {"applied": applied, "stopped": reason, "lock_waits": lock_waits[0]}
         for record, result in zip(records, results, strict=True):
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
         connection.commit()
         applied.extend(records)
-    return {"applied": applied, "stopped": None}
+    return {"applied": applied, "stopped": None, "lock_waits": lock_waits[0]}
+
+
+def _prepare_and_apply(
+    connection: Connection[Any],
+    unit: list[PairEvaluation],
+    started: datetime,
+    budget: timedelta | None,
+    lock_waits: list[int],
+) -> tuple[dict[str, Any], dict[UUID, frozenset[tuple[Any, Any]]], list[dict[str, Any]]] | None:
+    """Snapshot, baseline and apply one unit; None when the budget ends first.
+
+    Ingestion holds the identity admission lock in bursts that can outlast the
+    batch's lock timeout (61 s seen on 1 December 2026). A timeout here leaves
+    nothing of this unit committed, so it is rolled back and retried rather than
+    ending the batch and discarding the record of every unit already merged.
+    A timeout after the merge (verify, reversal) still ends the batch as before.
+    """
+    while True:
+        try:
+            before = snapshot(connection)
+            existing = {
+                member.absorbed: frozenset(
+                    duplicate_dates(connection, member.survivor)
+                    | duplicate_dates(connection, member.absorbed)
+                )
+                for member in unit
+                if member.survivor is not None and member.absorbed is not None
+            }
+            return before, existing, _apply_unit(connection, unit)
+        except LockNotAvailable:
+            connection.rollback()
+            lock_waits[0] += 1
+            if budget is not None and datetime.now(UTC) - started > budget:
+                return None
