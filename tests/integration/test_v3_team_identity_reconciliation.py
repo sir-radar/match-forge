@@ -268,7 +268,11 @@ def test_one_provider_alone_never_merges(database: str) -> None:
         evaluation = _evaluation(c)
         assert "CONTINUITY_NO_INDEPENDENT_CORROBORATION" in evaluation.reasons
         assert not evaluation.eligible
-        assert reconciliation.run_batch(c, [evaluation], 3) == {"applied": [], "stopped": None}
+        assert reconciliation.run_batch(c, [evaluation], 3) == {
+            "applied": [],
+            "stopped": None,
+            "lock_waits": 0,
+        }
         assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
 
 
