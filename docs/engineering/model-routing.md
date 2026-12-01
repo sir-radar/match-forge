@@ -127,3 +127,69 @@ A Wayfinder ticket's type does not by itself determine the model level:
 - any ticket that can change an authoritative evaluation rule is L3.
 
 Model choice never changes the ticket's authorization boundary.
+
+## Reasoning effort
+
+Model routing picks the model; the effort policy picks how hard that model reasons on each
+invocation. Both follow risk, and neither lowers a quality gate, test, merge safeguard or
+approval requirement. The single policy is
+[`config/agent-effort-policy.json`](../../config/agent-effort-policy.json); the engine is
+[`scripts/agent_effort.py`](../../scripts/agent_effort.py), tested by
+[`tests/test_agent_effort.py`](../../tests/test_agent_effort.py).
+
+| Effort | Work |
+| --- | --- |
+| `low` | Reading files, PR, CI and deployment status, log retrieval, status-file updates, deterministic operations. |
+| `medium` | Default. Standard implementation, tests, documentation, straightforward fixes. |
+| `high` | Complex debugging, code review, failed-validation investigation, multi-component changes. |
+| `xhigh` | Architecture, ambiguous team or competition identity, conflicting provider data, complex merge logic, critical data integrity. |
+| `max` | Systemic failures, possible data loss or corruption, or problems lower levels did not solve. |
+
+### How it is enforced
+
+Claude Code (project hooks in `.claude/settings.json`):
+
+- Before every delegated subagent, the `PreToolUse` hook sets the Agent tool's `effort`.
+  It starts from the caller's request, else the subagent's role, else a classification of the
+  task. Critical and systemic work, and paths in the policy's `risk_floors` (identity,
+  migrations, governance), are floors that even an explicit lower request cannot go below. A
+  subagent without a registered role, including any future one, gets the classified level.
+- Role subagents in `.claude/agents/` carry their level in frontmatter: `mf-ops-monitor`
+  (`low`), `mf-implementer` (`medium`), `mf-reviewer` and `mf-debugger` (`high`),
+  `mf-architect` and `mf-identity-reconciler` (`xhigh`). Every agent file must be registered
+  in the policy; the tests fail otherwise.
+- The main session switches its own effort for the rest of a turn with the `effort-low` …
+  `effort-max` skills, and returns to the session level at the next turn.
+- Escalation: the `PostToolUseFailure` hook counts substantive command failures. The same
+  failure twice, or four failures, raises every later delegation by one level and tells the
+  agent to stop repeating the approach.
+- Infrastructure failures (network, GitHub, rate limits, pending checks, Docker daemon) never
+  escalate. The hook points to `python3 scripts/agent_effort.py retry -- <command>`, which
+  retries with backoff only while the failure stays infrastructural. Wait for harness or CI
+  notifications rather than polling.
+- De-escalation: a finished subagent (`SubagentStop`) or a new owner prompt
+  (`UserPromptSubmit`) is a task boundary and resets the escalation. Harness notifications
+  are not boundaries.
+- Unsupported levels fall back to the highest level the model supports at or below the
+  request; a model that takes no effort parameter gets none. Never set
+  `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every per-invocation level.
+
+Codex: `.codex/config.toml` sets `model_reasoning_effort = "medium"` for this repository.
+`make codex-task TASK="…"` (non-interactive) and `make codex-luna|codex-terra|codex-sol
+TASK="…"` classify the task and launch Codex with `-c model_reasoning_effort=<level>`;
+`EFFORT=<level>` overrides the classification but not a floor.
+
+The launchd release agent, PR delivery and operations services make no model calls and are
+outside this policy.
+
+### Evidence and measurement
+
+Events go to `.local/logs/agent-effort/events.jsonl` in the primary checkout: requested,
+applied and runtime effort per delegation, the reason for each change, escalations,
+de-escalations, infrastructure failures, and each finished subagent's output tokens and wall
+time. `make effort-report` summarises them; compare its token and duration means per level
+against earlier periods as the baseline. Requested effort (the caller's), applied effort
+(the hook's), and runtime effort (the subagent's `.meta.json` and the transcript's
+`api-request-blob` records, read by `python3 scripts/agent_effort.py verify <session
+dir>/subagents`) are recorded separately. Prompt guidance alone is never counted as an
+effort change.
