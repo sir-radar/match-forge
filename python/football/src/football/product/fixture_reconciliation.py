@@ -12,6 +12,7 @@ from psycopg import Connection
 
 from football.product.derived_standings import refresh_pending_standings
 from football.product.domain import sha256_json
+from football.product.fixture_requalification import requalify_provisional_fixtures
 from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -224,12 +225,15 @@ def reconcile_product_fixtures(
                 (list(fixture_ids),),
             ).fetchone()
             assert repaired is not None
-            return len(pairs) + same_event + int(repaired[0])
+            requalified = requalify_provisional_fixtures(connection, fixture_ids=fixture_ids)
+            return len(pairs) + same_event + int(repaired[0]) + requalified
         cursor.execute("SELECT football.reconcile_unknown_season_fixtures()")
         repaired_unknown_season_result = cursor.fetchone()
         assert repaired_unknown_season_result is not None
         repaired_unknown_season_fixtures = int(repaired_unknown_season_result[0])
-    return len(pairs) + same_event + repaired_unknown_season_fixtures
+        # After duplicates and seasons settle, so a fixture they resolve is not promoted.
+        requalified = requalify_provisional_fixtures(connection)
+    return len(pairs) + same_event + repaired_unknown_season_fixtures + requalified
 
 
 def fixture_neighborhood(
