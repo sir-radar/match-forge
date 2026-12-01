@@ -22,3 +22,10 @@ The matrix keeps the existing PostgreSQL schema, writers and Go/Python/Rust boun
 - R02: create the roles, transfer ownership and rehearse API, worker, CLI and release entry points with scoped credentials on a restored copy. Prove that denied writes fail and that rollback works.
 - R05/R06: remove the `legacy_writers` entries. The invariant test then rejects any reintroduction.
 - The writer scan reads literal SQL only. R02's role rehearsal is the authoritative check for composed SQL and routine calls.
+
+External prediction fixture reconciliation uses the existing fixture identity
+and settlement writers. The release worker plans with a read-only transaction,
+rechecks identity under the established locks and appends through the same
+worker publication fence as scheduled settlement. Current fixture projection
+changes leave retained prediction, binding and settlement rows under their
+existing ownership and immutability rules.

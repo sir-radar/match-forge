@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -518,3 +519,81 @@ def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> N
     legacy: dict[str, Any] = {"status": "FAILED", "reason": "ValueError"}
     worker.accept_retry("any-failure", legacy)
     assert legacy["status"] == "FAILED" and legacy["retry_token"]
+
+
+def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(
+        id="v3-external-fixture-resolution",
+        handler=operations.EXTERNAL_FIXTURE_HANDLER,
+        migrations=["20261201015741"],
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    prediction = UUID(int=1)
+    events: list[str] = []
+    calls = {"apply": 0, "inventory": 0}
+
+    class Database(FakeConnection):
+        def execute(self, command: str) -> None:
+            assert command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+
+        def transaction(self):
+            return nullcontext()
+
+    def inventory(db, picks):
+        calls["inventory"] += 1
+        assert picks == [prediction]
+        return {"cases": [{"prediction_id": str(prediction)}], "counts": []}
+
+    def plan(db, picks):
+        events.append("dry run")
+        return {"duplicates": [], "evidence_sha256": "e" * 64}
+
+    def apply(db, requested_at, preview):
+        events.append("apply")
+        calls["apply"] += 1
+        return {"duplicate_resolutions": int(calls["apply"] == 1)}
+
+    monkeypatch.setattr(worker, "connect", lambda **_: Database())
+    monkeypatch.setattr(worker, "backup", lambda *args: events.append("backup"))
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda *args: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
+    monkeypatch.setattr(module.external_fixtures, "open_cases", lambda db, cutoff: [prediction])
+    monkeypatch.setattr(module.external_fixtures, "inventory", inventory)
+    monkeypatch.setattr(module.external_fixtures, "plan", plan)
+    monkeypatch.setattr(module.external_fixtures, "apply_batch", apply)
+    monkeypatch.setattr(
+        worker,
+        "verify_external_fixtures",
+        lambda *args: events.append("verify") or True,
+    )
+    activation = {"cutoff": NOW.isoformat()}
+    running = state["running"]
+    original = {"status": "PENDING"}
+    progress = original.copy()
+    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert progress["pass"] == 2 and progress["next_prediction"] == 0
+
+    # Lose the cursor update after the applied receipt reached disk.
+    progress = original.copy()
+    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert calls == {"apply": 1, "inventory": 1}
+    assert progress["duplicate_resolutions"] == 1 and progress["pass"] == 2
+
+    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert worker.reconcile_external_fixtures(operation, activation, progress, running)
+    assert events == [
+        "dry run",
+        "backup",
+        "apply",
+        "dry run",
+        "dry run",
+        "backup",
+        "apply",
+        "verify",
+    ]

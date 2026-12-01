@@ -36,7 +36,8 @@ WITH cases AS (
     FROM football.external_prediction_context_current c
     JOIN football.external_prediction_effective ep USING (prediction_id)
     WHERE c.decided_at<=transaction_timestamp()
-      AND NOT (ep.effective_match_status='MATCHED' AND ep.effective_fixture_id IS NOT NULL)
+      AND (c.reason='SOURCE_EVIDENCE_CONFLICT'
+           OR NOT (ep.effective_match_status='MATCHED' AND ep.effective_fixture_id IS NOT NULL))
 ), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
@@ -81,6 +82,21 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             FROM football.external_prediction_current_results WHERE prediction_id=%s""",
             (prediction,),
         ).fetchone()
+        candidate_keys = candidate_ids(current["evidence"] if current else None)
+        owned = (
+            {
+                str(row["effective_fixture_id"]): row["predictions"]
+                for row in cursor.execute(
+                    """SELECT effective_fixture_id,count(*) AS predictions
+                   FROM football.external_prediction_effective
+                   WHERE effective_fixture_id=ANY(%s::uuid[])
+                   GROUP BY effective_fixture_id""",
+                    (candidate_keys,),
+                ).fetchall()
+            }
+            if candidate_keys
+            else {}
+        )
     evidence = current["evidence"] if current else None
     disputed = sorted(disputed_fixtures(connection, candidate_ids(evidence)))
     # Evidence versions hash this detail, so keep it JSON-native like the other cases.
@@ -90,7 +106,13 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             "status": history[-1]["classification"] if history else "NOT_EVALUATED",
             "source": source,
             "decision": evidence,
-            "candidates": evidence["candidates"] if evidence else [],
+            "candidates": [
+                candidate
+                | {"external_prediction_count": owned.get(candidate["effective_fixture_id"], 0)}
+                for candidate in evidence["candidates"]
+            ]
+            if evidence
+            else [],
             "decision_history": history,
             "last_evaluated_at": history[-1]["decided_at"].isoformat() if history else None,
             "settlement": settlement,

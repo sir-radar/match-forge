@@ -550,8 +550,8 @@
         "R06",
         "R08"
       ],
-      "deliverable": "Autonomous identity reconciliation: effective identity state separate from immutable decisions, decision precedence, durable queued reconciliation with evidence acquisition, and policy-bound automatic correction",
-      "exit_evidence": "Masked-contradiction census resolved by rule or held with an explicit reason and retry; no lower-precedence review hides an open contradiction; automatic corrections reversible and propagated without recalculating finalized settlements",
+      "deliverable": "Autonomous identity reconciliation: effective identity state, decision precedence, evidence acquisition and policy-bound correction. Reuse R03 and R07 for prediction-aware fixture representatives and R11 for accepted settlement preservation.",
+      "exit_evidence": "Masked contradictions and open external prediction associations are resolved by evidence or held with an explicit reason and reassessment. Publish before/after counts by reason, prediction source and competition, with unchanged prediction ownership and accepted settlement revisions. No lower-precedence review hides a contradiction.",
       "status": "IN_PROGRESS"
     },
     {

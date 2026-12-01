@@ -23,6 +23,7 @@ from football.product import (
     result_review,
     team_admission,
 )
+from football.product import external_fixture_reconciliation as external_fixtures
 from football.product import team_identity_reconciliation as team_identity
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
@@ -603,7 +604,120 @@ class Worker:
                 return self.verify_migration_ledger(
                     operation, activation, operating_identity(db), progress, running
                 )
+        if handler == operations.EXTERNAL_FIXTURE_HANDLER:
+            return self.reconcile_external_fixtures(operation, activation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def reconcile_external_fixtures(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        key = operation["id"]
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        before_path = audit / "before.json"
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            identity = operating_identity(db)
+            check_v4_protections(db)
+            if before_path.exists():
+                before = json.loads(before_path.read_text())
+            else:
+                before = external_fixtures.inventory(
+                    db, external_fixtures.open_cases(db, parse_time(activation["cutoff"]))
+                )
+                write_private(before_path, before)
+            predictions = [UUID(row["prediction_id"]) for row in before["cases"]]
+            offset = progress.get("next_prediction", 0)
+            limit = operations.HANDLERS[operation["handler"]].batch_limit
+            selected = predictions[offset : offset + limit]
+            preview = external_fixtures.plan(db, selected) if selected else None
+        if preview is None:
+            return self.verify_external_fixtures(key, before, predictions, progress, running)
+        pass_number = progress.get("pass", 1)
+        path = audit / f"pass-{pass_number}-{offset}.json"
+        receipt = json.loads(path.read_text()) if path.exists() else {"preview": preview}
+        if "applied" not in receipt:
+            write_private(path, receipt)
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                with db.transaction():
+                    if operating_identity(db) != identity:
+                        raise Block("Operating database changed after external fixture preview.")
+                    check_v4_protections(db)
+                result = external_fixtures.apply_batch(db, self.now(), preview)
+            receipt.update(applied=result, rechecked_evidence=preview["evidence_sha256"])
+            write_private(path, receipt)
+        written = receipt["applied"]["duplicate_resolutions"]
+        progress["duplicate_resolutions"] = progress.get("duplicate_resolutions", 0) + written
+        # A restarted batch can see the earlier commit and report no new writes.
+        # The initial preview still identifies the cases a later pass may unblock.
+        progress["pass_changed"] = (
+            progress.get("pass_changed", False)
+            or written > 0
+            or any(
+                cluster["classification"] == external_fixtures.AUTO_ELIGIBLE
+                for cluster in receipt["preview"]["duplicates"]
+            )
+        )
+        next_prediction = offset + len(selected)
+        if next_prediction == len(predictions) and progress["pass_changed"]:
+            progress.update(next_prediction=0, pass_changed=False, **{"pass": pass_number + 1})
+        else:
+            progress["next_prediction"] = next_prediction
+        progress.update(
+            status="PENDING",
+            retry_attempts=0,
+            reason=f"Reviewed predictions {offset + 1}–{next_prediction} of {len(predictions)}.",
+        )
+        self.save(key, progress)
+        return True
+
+    def verify_external_fixtures(
+        self,
+        key: str,
+        before: dict[str, Any],
+        predictions: list[UUID],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            check_v4_protections(db)
+            external_fixtures.verify_preservation(db, before)
+            after = external_fixtures.inventory(db, predictions)
+        unresolved = sum(
+            row["classification"] in {"NEEDS_REVIEW", "UNMATCHED"}
+            and (
+                row["effective_match_status"] not in {"MATCHED", "CONTEXTUAL"}
+                or row["reason"] == "SOURCE_EVIDENCE_CONFLICT"
+            )
+            for row in after["cases"]
+        )
+        name = "after.json"
+        audit = self.directory / "operation-evidence" / key
+        write_private(audit / name, after | {"unresolved": unresolved, "preserved": True})
+        progress["checkpoint"] = f"{key}/{name}"
+        progress["measurements"] = {
+            "before": len(predictions),
+            "remaining": unresolved,
+            "remaining_with_queued_refresh": sum(
+                row["queued"] and row["effective_match_status"] not in {"MATCHED", "CONTEXTUAL"}
+                for row in after["cases"]
+            ),
+            "duplicate_resolutions": progress.get("duplicate_resolutions", 0),
+        }
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Reviewed {len(predictions)} predictions. {unresolved} remain open."
+            " Verified original picks and accepted settlement revisions by digest.",
+        )
 
     def execute_v4(
         self,

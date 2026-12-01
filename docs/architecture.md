@@ -1536,6 +1536,25 @@ replacement mapping recorded after kickoff can settle a capture when an active
 duplicate resolution and retained provider decision corroborate the same native
 fixture. These reviewed bindings receive no retroactive prospective credit.
 
+The matcher reads effective teams, competition roots and accepted fixture
+representatives. A verified native mapping can follow a duplicate member's
+accepted representative without changing the original binding. A verified
+context candidate with exact participants can rule out alternatives contradicted
+by the source's competition, season or explicit kickoff. Open native identity
+contradictions remain reviewable until the R08_ID decision changes. A retained
+settlement may regain a contextual association only when the candidate is its
+accepted occurrence.
+
+Identity corrections, reversals and later fixture evidence wake affected
+predictions through the existing refresh work. The post-deployment operation
+`v3-external-fixture-resolution` freezes the open cohort and takes a verified
+backup before writes. It processes 25 predictions per batch and rechecks
+duplicate decisions under the shared identity locks. The release evidence
+retains the dry run, case counts by source and competition, and digests of
+the original predictions and accepted settlement revisions. A retry resumes
+from its checkpoint. Reverse a wrong same-event decision through the existing
+fixture-resolution reversal and refresh the affected predictions.
+
 #### Collector and registry
 
 The Python collector reads active source settings before requesting a page.

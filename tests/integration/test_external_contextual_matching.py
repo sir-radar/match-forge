@@ -8,7 +8,15 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from football.product.external_fixture_reconciliation import (
+    apply_batch,
+    inventory,
+    open_cases,
+    plan,
+    verify_preservation,
+)
 from football.product.external_prediction_association import (
+    accepted_fixture_agrees,
     refresh_contextual_association,
     review_contextual_association,
 )
@@ -684,3 +692,114 @@ def test_new_fixture_arrival_rechecks_a_completed_unmatched_pick(database):
     add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(days=10))
     settle(database)
     assert decisions(database, prediction)[-1]["fixture_id"] == TWIN
+
+
+def test_source_kickoff_selects_the_verified_fixture_over_wrong_time_candidate(database):
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
+    prediction = imported(database, pick(kickoff_at=KICKOFF), datetime.now(UTC))
+    settle(database)
+    [decision] = decisions(database, prediction)
+    assert decision["fixture_id"] == FIXTURE
+    assert decision["reason"] == "UNIQUE_EXACT_KICKOFF"
+    assert set(decision["candidate_fixture_ids"]) == {FIXTURE, TWIN}
+
+
+def test_pending_replay_applies_duplicate_once_and_preserves_the_original_pick(database):
+    add_twin(database, identity="VERIFIED")
+    prediction = imported(database, pick(), datetime.now(UTC))
+    settle(database)
+    [before_decision] = decisions(database, prediction)
+    assert before_decision["classification"] == "NEEDS_REVIEW"
+    with psycopg.connect(database) as db, db.transaction():
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        cohort = open_cases(db, datetime.now(UTC))
+        assert cohort == [prediction]
+        before = inventory(db, cohort)
+        preview = plan(db, cohort)
+        assert len(preview["duplicates"]) == 1
+        assert preview["duplicates"][0]["classification"] == "AUTO_ELIGIBLE"
+
+    def replay(_: int) -> int:
+        with psycopg.connect(database) as db:
+            return int(apply_batch(db, datetime.now(UTC), preview)["duplicate_resolutions"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(replay, range(2))) == [0, 1]
+
+    with psycopg.connect(database) as db:
+        assert open_cases(db, datetime.now(UTC)) == []
+        verify_preservation(db, before)
+    first, last = decisions(database, prediction)
+    assert last["previous_context_match_id"] == first["context_match_id"]
+    assert last["fixture_id"] == FIXTURE
+
+
+def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database):
+    prediction = imported(database, pick(), datetime.now(UTC))
+    finish(database, 2, 1)
+    assert settle(database) == 1
+    original = results(database, prediction)
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
+    with psycopg.connect(database) as db:
+        db.execute("SELECT football.authorize_worker_publication()")
+        db.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'Legacy stale schedule','{}',%s,
+                       'RealFixtureIdentityV1',clock_timestamp())""",
+            (TWIN, FIXTURE, TWIN, COMPETITION, "a" * 64),
+        )
+        assert db.execute(
+            "SELECT football.external_fixture_representative(%s)", (FIXTURE,)
+        ).fetchone() == (None,)
+        with db.cursor(row_factory=dict_row) as cursor:
+            assert accepted_fixture_agrees(cursor, prediction, FIXTURE)
+            assert not accepted_fixture_agrees(cursor, prediction, TWIN)
+        assert db.execute(
+            "SELECT effective_fixture_id FROM football.external_prediction_effective "
+            "WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone() == (FIXTURE,)
+    assert settle(database) == 0
+    assert results(database, prediction) == original
+
+
+def test_competition_identity_correction_wakes_the_completed_external_case(database):
+    copy = UUID(int=8200)
+    with psycopg.connect(database) as db:
+        db.execute(
+            "UPDATE football.product_competitions SET metadata_status='VERIFIED',country='England' "
+            "WHERE competition_id=%s",
+            (COMPETITION,),
+        )
+        db.execute("INSERT INTO football.competitions (id) VALUES(%s)", (copy,))
+        db.execute(
+            """INSERT INTO football.product_competitions (
+                   competition_id,name,country,continent,competition_type,season_label,
+                   availability_status,source_roles,updated_at)
+               VALUES (%s,'Earlier Competition','Portugal','Europe','CUP','2030',
+                       'NOT_ENOUGH_HISTORY','{}',clock_timestamp())""",
+            (copy,),
+        )
+        db.execute(
+            "UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+            (copy, FIXTURE),
+        )
+    prediction = imported(database, pick(competition="England Test League"), datetime.now(UTC))
+    settle(database)
+    [held] = decisions(database, prediction)
+    assert held["classification"] == "NEEDS_REVIEW"
+    with psycopg.connect(database) as db:
+        db.execute("SELECT football.authorize_worker_publication()")
+        db.execute(
+            """SELECT football.record_competition_redirect(%s,%s,
+                      'crosswalk_successor_v1','{}',repeat('a',64))""",
+            (copy, COMPETITION),
+        )
+    settle(database)
+    old, new = decisions(database, prediction)
+    assert new["previous_context_match_id"] == old["context_match_id"]
+    assert new["classification"] == "CONTEXTUAL_MATCH"
+    assert new["fixture_id"] == FIXTURE

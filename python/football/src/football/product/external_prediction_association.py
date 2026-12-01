@@ -30,11 +30,21 @@ WITH selected AS (
     WHERE kickoff_at>=%(start)s AND kickoff_at<%(end)s
     UNION SELECT canonical_fixture_id FROM football.product_provider_fixture_observations
     WHERE canonical_fixture_id IS NOT NULL AND kickoff_at>=%(start)s AND kickoff_at<%(end)s
+), candidates AS (
+    SELECT fixture_id FROM selected
+    UNION
+    SELECT representative.fixture_id FROM selected
+    CROSS JOIN LATERAL (
+        SELECT football.external_fixture_representative(selected.fixture_id) AS fixture_id
+    ) representative
+    WHERE representative.fixture_id IS NOT NULL
 ), fixtures AS MATERIALIZED (
-    SELECT f.* FROM selected JOIN football.product_fixtures f USING (fixture_id)
+    SELECT f.*,football.product_competition_root(f.competition_id) AS competition_root,
+           football.external_fixture_representative(f.fixture_id) AS representative_id
+    FROM candidates JOIN football.product_effective_fixtures f USING (fixture_id)
 ), aliases AS (
     SELECT team_id,array_agg(DISTINCT normalized_name ORDER BY normalized_name) AS names
-    FROM football.product_team_aliases
+    FROM football.product_effective_team_aliases
     WHERE team_id IN (SELECT home_team_id FROM fixtures UNION SELECT away_team_id FROM fixtures)
     GROUP BY team_id
 ), earlier AS (
@@ -44,19 +54,21 @@ WITH selected AS (
     JOIN fixtures f ON f.fixture_id=o.canonical_fixture_id
     WHERE o.kickoff_at<>f.kickoff_at GROUP BY o.canonical_fixture_id
 )
-SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_id,m.season_id,
+SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competition_id,m.season_id,
+    f.home_team_id,f.away_team_id,
     s.start_date AS season_start,s.end_date AS season_end,
     ARRAY[home.name]||coalesce(home_alias.names,'{}') AS home_names,
     ARRAY[away.name]||coalesce(away_alias.names,'{}') AS away_names,
     c.name AS competition_name,c.country,c.competition_type,c.division,
-    r.resolution_status,
-    CASE WHEN r.resolution_status='DUPLICATE_RESOLVED' THEN r.representative_fixture_id
-         ELSE f.fixture_id END AS effective_fixture_id,
+    CASE WHEN r.resolution_status='DUPLICATE_RESOLVED'
+              AND r.representative_fixture_id<>f.fixture_id AND f.representative_id IS NULL
+         THEN 'AMBIGUOUS_QUARANTINED' ELSE r.resolution_status END AS resolution_status,
+    coalesce(f.representative_id,f.fixture_id) AS effective_fixture_id,
     coalesce(earlier.kickoffs,'{}') AS earlier_kickoffs
 FROM fixtures f
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
-JOIN football.product_competitions c ON c.competition_id=f.competition_id
+JOIN football.product_competitions c ON c.competition_id=f.competition_root
 JOIN football.matches m ON m.id=f.fixture_id
 JOIN football.seasons s ON s.id=m.season_id
 LEFT JOIN aliases home_alias ON home_alias.team_id=f.home_team_id
@@ -69,9 +81,12 @@ ORDER BY f.kickoff_at,f.fixture_id
 SOURCE_FACTS = """
 SELECT ep.prediction_id,ep.source_code,ep.prediction_date,ep.competition_text,
     ep.home_team_text,ep.away_team_text,identity.kickoff_at AS source_kickoff_at,
-    identity.conflicting OR ep.match_status='AMBIGUOUS' AS conflicting_evidence
+    identity.conflicting AS conflicting_evidence,
+    coalesce(native.state='CONTRADICTED',false) AS native_contradicted
 FROM football.external_predictions ep
 JOIN football.external_prediction_fixture_identity identity USING (prediction_id)
+LEFT JOIN football.native_identity_states native ON native.provider_code=identity.provider_code
+    AND native.provider_match_id=identity.provider_fixture_id
 """
 
 
@@ -107,6 +122,7 @@ def source_prediction(row: dict[str, Any]) -> SourcePrediction:
         away_team=row["away_team_text"],
         source_kickoff_at=row["source_kickoff_at"],
         conflicting_evidence=bool(row["conflicting_evidence"]),
+        native_contradicted=bool(row["native_contradicted"]),
     )
 
 
@@ -124,6 +140,8 @@ def _candidate(row: dict[str, Any]) -> CandidateFixture:
         fixture_id=row["fixture_id"],
         kickoff_at=row["kickoff_at"],
         home_names=tuple(row["home_names"]),
+        home_team_id=row["home_team_id"],
+        away_team_id=row["away_team_id"],
         away_names=tuple(row["away_names"]),
         competition_name=row["competition_name"],
         competition_country=row["country"],
@@ -159,13 +177,17 @@ def refresh_contextual_association(
     holds until the owner asks for a retry.
     """
     effective = cursor.execute(
-        """SELECT ep.effective_match_status, result.settlement_state IN ('WON','LOST','VOID')
-            AS finalized FROM football.external_prediction_effective ep
+        """SELECT ep.effective_match_status,identity.conflicting,
+            result.settlement_state IN ('WON','LOST','VOID') AS finalized
+            FROM football.external_prediction_effective ep
+            JOIN football.external_prediction_fixture_identity identity USING (prediction_id)
             LEFT JOIN football.external_prediction_current_results result USING (prediction_id)
             WHERE ep.prediction_id=%s""",
         (prediction_id,),
     ).fetchone()
-    if effective is None or effective["effective_match_status"] == "MATCHED":
+    if effective is None or (
+        effective["effective_match_status"] == "MATCHED" and not effective["conflicting"]
+    ):
         return False
     current = cursor.execute(CURRENT_CONTEXT, (prediction_id,)).fetchone()
     if current is not None and current["basis"] == "REVIEW" and not retry:
@@ -174,6 +196,10 @@ def refresh_contextual_association(
         effective["finalized"]
         and current
         and current["policy_version"] != POLICY_VERSION
+        and (
+            current["classification"] == "CONTEXTUAL_MATCH"
+            or current["policy_version"] != "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
+        )
         and not retry
     ):
         return False
@@ -182,9 +208,46 @@ def refresh_contextual_association(
     ):
         return False
     source, decision = contextual_decision(cursor, prediction_id)
+    if (
+        effective["finalized"]
+        and not retry
+        and decision.fixture_id
+        and not accepted_fixture_agrees(cursor, prediction_id, decision.fixture_id)
+    ):
+        decision = Decision(
+            "NEEDS_REVIEW", "SETTLEMENT_ASSOCIATION_REVIEW", candidates=decision.candidates
+        )
     evidence = decision.evidence(source)
     _retain_recovery_classification(evidence, decision, current, historical_backfill)
     return _append(cursor, prediction_id, current, "POLICY", decision.classification, evidence)
+
+
+def accepted_fixture_agrees(
+    cursor: Cursor[dict[str, Any]], prediction_id: UUID, target: UUID
+) -> bool:
+    """A finalized pick can regain its association only for its accepted occurrence."""
+    row = cursor.execute(
+        """SELECT coalesce(accepted.evidence->>'result_fixture_id', context.fixture_id::text,
+                           binding.fixture_id::text) AS fixture
+           FROM football.external_prediction_accepted_results accepted
+           LEFT JOIN football.external_prediction_context_matches context ON
+               context.prediction_id=accepted.prediction_id
+               AND context.context_match_id::text=accepted.evidence->>'context_match_id'
+           LEFT JOIN football.external_prediction_bindings binding ON
+               binding.prediction_id=accepted.prediction_id
+               AND binding.binding_id::text=accepted.evidence->>'binding_id'
+           WHERE accepted.prediction_id=%s""",
+        (prediction_id,),
+    ).fetchone()
+    if not row or not row["fixture"]:
+        return False
+    fixture = UUID(row["fixture"])
+    if fixture == target:
+        return True
+    agreement = cursor.execute(
+        "SELECT football.external_fixture_representative(%s)=%s AS agrees", (fixture, target)
+    ).fetchone()
+    return bool(agreement and agreement["agrees"])
 
 
 def _retain_recovery_classification(
