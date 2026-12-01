@@ -363,3 +363,19 @@ def test_a_duplicate_slot_the_survivor_already_held_does_not_reverse_the_merge(
         assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == [
             "SURVIVOR_MATCH_TWICE:1"
         ]
+
+
+def test_merged_pairs_are_restated_between_merge_roots(database: str) -> None:
+    with _seeded(database) as c:
+        reconciliation.run_batch(c, [_evaluation(c)], 3)
+        third = UUID("00000000-0000-4000-8000-0000000000f3")
+        _team(c, third, "Southampton Town")
+        pair = tuple(sorted((EARLY, LATE)))
+        census = {"candidates": [{"teams": [str(t) for t in pair]}]}
+        # The census still finds the stored pair; it is already merged, so it is settled.
+        assert reconciliation.discover(c, census) == {}
+        # A candidate naming the absorbed team is evaluated against its survivor.
+        absorbed = tuple(sorted((EARLY, third)))
+        assert reconciliation.discover(c, {"candidates": []}, [absorbed]) == {
+            tuple(sorted((LATE, third))): 0
+        }
