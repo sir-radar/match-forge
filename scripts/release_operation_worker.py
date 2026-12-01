@@ -141,10 +141,15 @@ class Worker:
 
     def cycle(self) -> None:
         with resource_lock(self.directory, "operating-operation") as acquired:
-            if acquired:
-                state = self.agent.load()
-                self.run_next(state)
-                self.publish_reports(state)
+            if not acquired:
+                return
+            # A child forked before cutover can acquire this lock after it.
+            active = (self.agent.config.releases_root / "current").resolve()
+            if Path(__file__).resolve().parents[1] != active:
+                return
+            state = self.agent.load()
+            self.run_next(state)
+            self.publish_reports(state)
 
     def publish_reports(self, state: dict[str, Any]) -> None:
         """Post each linked issue's evidence once; a failed post retries next run."""
