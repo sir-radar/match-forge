@@ -17,15 +17,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import Any, TypeVar
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.errors import LockNotAvailable
 
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 
 BATCH_SIZE = 200
 RECONCILE_CHUNK = 32
+
+T = TypeVar("T")
 
 _PENDING = """
 SELECT r.redirect_id, r.competition_id
@@ -58,26 +62,37 @@ def run(
         "resolved": 0,
         "deferred": 0,
         "retired": 0,
+        "lock_waits": 0,
         "remaining_copies": 0,
     }
+
+    def locked(step: Callable[[], T]) -> T | None:
+        # Ingestion holds the admission lock in short bursts; a lock timeout costs
+        # only this batch's transaction, so wait and try again until the budget ends.
+        while clock() < deadline:
+            try:
+                return step()
+            except LockNotAvailable:
+                connection.rollback()
+                totals["lock_waits"] += 1
+        return None
+
     pending = connection.execute(_PENDING).fetchall()
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
         while True:
-            if clock() >= deadline:
+            moved = locked(partial(_move, connection, redirect, batch_size))
+            if moved is None:
                 totals["remaining_copies"] = len(pending) - position
                 return totals
-            row = connection.execute(
-                "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
-            ).fetchone()
-            assert row is not None
-            moved: dict[str, Any] = row[0]
             fixtures = tuple(UUID(value) for value in moved["fixtures"])
-            connection.commit()
             # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
+            # Moved fixtures are already queued for the same-event resolver, so a
+            # chunk the budget cuts off is still reassessed later.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                resolved, deferred = _reconcile(connection, chunk)
+                outcome = locked(partial(_reconcile, connection, chunk))
+                resolved, deferred = outcome or (0, 0)
                 totals["resolved"] += resolved
                 totals["deferred"] += deferred
             totals["fixtures"] += len(fixtures)
@@ -87,6 +102,16 @@ def run(
                 # Retired, or only rows the same-event queue still holds are left.
                 break
     return totals
+
+
+def _move(connection: Connection[Any], redirect: Any, batch_size: int) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
+    ).fetchone()
+    assert row is not None
+    connection.commit()
+    moved: dict[str, Any] = row[0]
+    return moved
 
 
 def _reconcile(connection: Connection[Any], chunk: tuple[UUID, ...]) -> tuple[int, int]:
