@@ -223,7 +223,37 @@ def discover(
         # Category markers still separate women's, youth and reserve sides.
         if names is not None and category(names.get(left, "")) == category(names.get(right, "")):
             pairs.setdefault(team_merge._team_pair(left, right), 0)
-    return pairs
+    return merge_roots(connection, pairs)
+
+
+def merge_roots(
+    connection: Connection[Any], pairs: dict[tuple[UUID, UUID], int]
+) -> dict[tuple[UUID, UUID], int]:
+    """Candidate pairs restated between current merge roots.
+
+    Census, admission and resolution candidates are found on stored team IDs, so a pair
+    already merged by a live MERGED decision would otherwise come back as a hold
+    (EARLIER_MERGE_DECISION) and hold its whole group. Such pairs are settled and are
+    dropped; a pair naming an absorbed team is evaluated against that team's survivor.
+    """
+    teams = sorted({team for pair in pairs for team in pair})
+    if not teams:
+        return pairs
+    root = dict(
+        connection.execute(
+            """SELECT t, football.product_team_merge_at(t, statement_timestamp())
+               FROM unnest(%s::uuid[]) t""",
+            (teams,),
+        ).fetchall()
+    )
+    restated: dict[tuple[UUID, UUID], int] = {}
+    for (left, right), count in pairs.items():
+        left, right = root.get(left, left), root.get(right, right)
+        if left == right:
+            continue
+        pair = team_merge._team_pair(left, right)
+        restated[pair] = restated.get(pair, 0) + count
+    return restated
 
 
 def _names(connection: Connection[Any], teams: Iterable[UUID]) -> dict[UUID, str]:
