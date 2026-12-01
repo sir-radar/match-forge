@@ -162,6 +162,22 @@ its first population.
 
   A case no rule settles stays an explicit exception, with its evidence and its
   next retry.
+- **External prediction ownership.** The same-event resolver first proves a
+  common competition, season, oriented participants and kickoff under its
+  existing evidence rules. If one verified member owns external picks, it is
+  preferred among candidates that preserve the final result and eligible
+  history. Established representatives retain precedence. Prediction counts
+  confer no additional authority. The decision records the prediction IDs
+  it considered. Native bindings and picks keep their original fixture IDs.
+  The current read uses the accepted representative and R11 retains the
+  as-accepted settlement reference. The R08_ID replay works through the
+  existing writers for the open Resolution Center cohort. It can attach a
+  pick to a verified rescheduled occurrence when an accepted native identity
+  links the old and new observations. It preserves the original pick and
+  records both snapshots in the contextual decision. The replay checks
+  coalesced dependency days and prediction refresh generations before
+  recording before and after dispositions. R14 retains its separate handoff
+  proof and R15 consumes the scoped operating receipt.
 - **Contradictions caused by the candidate.** This is a standing rule
   ([decision](../../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)).
   A contradiction caused only by the identity pair under reconciliation is

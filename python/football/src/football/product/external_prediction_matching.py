@@ -28,7 +28,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -73,6 +73,29 @@ class SourcePrediction:
     away_team: str
     source_kickoff_at: datetime | None = None
     conflicting_evidence: bool = False
+    native_contradicted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleChange:
+    """Validated old and new observations of one accepted native fixture."""
+
+    previous_kickoff: datetime
+    provider: str
+    native_id: str
+    previous_snapshot: UUID
+    current_snapshot: UUID
+    identity_decision: UUID
+
+    def evidence(self) -> dict[str, str]:
+        return {
+            "previous_kickoff_at": self.previous_kickoff.isoformat(),
+            "provider": self.provider,
+            "native_id": self.native_id,
+            "previous_snapshot_id": str(self.previous_snapshot),
+            "current_snapshot_id": str(self.current_snapshot),
+            "identity_decision_id": str(self.identity_decision),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +118,9 @@ class CandidateFixture:
     season_id: UUID | None = None
     season_start: date | None = None
     season_end: date | None = None
+    home_team_id: UUID | None = None
+    away_team_id: UUID | None = None
+    schedule_changes: tuple[ScheduleChange, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +134,7 @@ class Assessment:
     category_unconfirmed: bool = False
     season_relation: Literal["MATCH", "UNKNOWN", "CONFLICT"] | None = None
     competition_markers: frozenset[str] = frozenset()
+    schedule_change: ScheduleChange | None = None
 
     @property
     def paired(self) -> bool:
@@ -123,6 +150,12 @@ class Assessment:
             and not self.category_unconfirmed
             and (
                 self.date in ACCEPTED_DATES
+                or (
+                    self.schedule_change is not None
+                    and self.home == self.away == "EXACT"
+                    and self.fixture.identity_status == "VERIFIED"
+                    and not self.unresolved
+                )
                 # Some source pages print a pick under the day after kickoff. A named
                 # competition that matches keeps a neighbouring-day game unambiguous.
                 or (self.date == "ADJACENT_DAY" and self.competition == "MATCH")
@@ -149,6 +182,9 @@ class Assessment:
             "competition_markers": sorted(self.competition_markers),
             "category_unconfirmed": self.category_unconfirmed,
             "season_id": str(fixture.season_id) if fixture.season_id else None,
+            "competition_id": str(fixture.competition_id) if fixture.competition_id else None,
+            "home_team_id": str(fixture.home_team_id) if fixture.home_team_id else None,
+            "away_team_id": str(fixture.away_team_id) if fixture.away_team_id else None,
             "season_relation": self.season_relation,
             "identity_status": fixture.identity_status,
             "resolution_status": fixture.resolution_status,
@@ -157,6 +193,9 @@ class Assessment:
             "orientation": "REVERSED" if self.reversed else "HOME_AWAY",
             "competition_relation": self.competition,
             "date_relation": self.date,
+            **(
+                {"schedule_change": self.schedule_change.evidence()} if self.schedule_change else {}
+            ),
         }
 
 
@@ -225,6 +264,13 @@ def decide(
         if _mentions(home, fixture, scoped) or _mentions(away, fixture, scoped):
             assessments.append(_assess(source, home, away, context, fixture, scoped))
     paired = _ranked(item for item in assessments if item.paired)
+    if source.native_contradicted or source.conflicting_evidence:
+        reason = (
+            "NATIVE_IDENTITY_CONTRADICTED"
+            if source.native_contradicted
+            else "SOURCE_EVIDENCE_CONFLICT"
+        )
+        return Decision("NEEDS_REVIEW", reason, candidates=paired)
     if paired:
         # A known scope or a named competition elsewhere in the window makes
         # a dissimilar candidate label a reason to review.
@@ -234,7 +280,7 @@ def decide(
                 _competition_key(fixture.competition_name) == source_key for fixture in fixtures
             )
         )
-        return _classify_paired(source, context, paired, named=named)
+        return _classify_paired(context, paired, named=named)
     if not fixtures:
         return Decision("UNMATCHED", "NO_FIXTURES_FOR_DATE")
     # One-sided fixtures on nearby days are kept so a reviewer can see what was close.
@@ -260,19 +306,46 @@ def _plausible_opponent_miss(item: Assessment) -> bool:
 
 
 def _classify_paired(
-    source: SourcePrediction,
     context: CompetitionContext,
     paired: tuple[Assessment, ...],
     *,
     named: bool,
 ) -> Decision:
-    chosen, reason = _single_fixture(paired)
+    chosen, reason = _single_fixture(_plausible_candidates(paired))
     if chosen is None:
         return Decision("NEEDS_REVIEW", reason, candidates=paired)
-    review = _review_reason(source, context, chosen, named=named)
+    review = _review_reason(context, chosen, named=named)
     if review:
         return Decision("NEEDS_REVIEW", review, candidates=paired)
     return Decision("CONTEXTUAL_MATCH", reason, chosen.fixture.effective_fixture_id, paired)
+
+
+def _plausible_candidates(paired: tuple[Assessment, ...]) -> tuple[Assessment, ...]:
+    """An exact, verified candidate can rule out alternatives contradicted by source facts."""
+    qualified = next(
+        (
+            item
+            for item in paired
+            if item.strong
+            and not item.unresolved
+            and item.fixture.identity_status == "VERIFIED"
+            and item.home == item.away == "EXACT"
+            and (item.competition == "MATCH" or item.date == "EXACT_KICKOFF")
+        ),
+        None,
+    )
+    if qualified is None:
+        return paired
+    return tuple(
+        item
+        for item in paired
+        if item.fixture.effective_fixture_id == qualified.fixture.effective_fixture_id
+        or not (
+            item.season_relation == "CONFLICT"
+            or (qualified.competition == "MATCH" and item.competition == "CONFLICT")
+            or (qualified.date == "EXACT_KICKOFF" and item.date == "KICKOFF_MISMATCH")
+        )
+    )
 
 
 def _single_fixture(paired: tuple[Assessment, ...]) -> tuple[Assessment | None, str]:
@@ -297,7 +370,11 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     """
     if any(not item.strong for item in paired) or len({i.fixture.kickoff_at for i in paired}) > 1:
         return None
-    if _different_seasons(paired):
+    keys = {
+        (fixture.competition_id, fixture.season_id, fixture.home_team_id, fixture.away_team_id)
+        for fixture in (item.fixture for item in paired)
+    }
+    if len(keys) != 1 or None in next(iter(keys)):
         return None
     verified = [
         item
@@ -311,24 +388,12 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     return verified[0]
 
 
-def _different_seasons(paired: tuple[Assessment, ...]) -> bool:
-    seasons: dict[UUID, set[UUID]] = {}
-    for item in paired:
-        fixture = item.fixture
-        if fixture.competition_id and fixture.season_id:
-            seasons.setdefault(fixture.competition_id, set()).add(fixture.season_id)
-    return any(len(ids) > 1 for ids in seasons.values())
-
-
 def _review_reason(
-    source: SourcePrediction,
     context: CompetitionContext,
     chosen: Assessment,
     *,
     named: bool,
 ) -> str | None:
-    if source.conflicting_evidence:
-        return "SOURCE_EVIDENCE_CONFLICT"
     weak_name = "VARIANT" in (chosen.home, chosen.away)
     if named and chosen.competition != "MATCH":
         return "COMPETITION_UNCONFIRMED"
@@ -431,16 +496,33 @@ def _assess(
         and None in rules
         and (_same_base(home, home_names) and _same_base(away, away_names))
     )
+    date = date_relation(source, fixture)
     return Assessment(
         fixture=fixture,
         home=rules[0],
         away=rules[1],
         reversed=reversed_only,
         competition=relation,
-        date=date_relation(source, fixture),
+        date=date,
         category_unconfirmed=category_unconfirmed,
         season_relation=_season_relation(context, fixture),
         competition_markers=source_markers if scoped_u21 else markers,
+        schedule_change=_schedule_change(source, fixture) if date == "RESCHEDULED" else None,
+    )
+
+
+def _schedule_change(source: SourcePrediction, fixture: CandidateFixture) -> ScheduleChange | None:
+    return next(
+        (
+            proof
+            for proof in fixture.schedule_changes
+            if (
+                proof.previous_kickoff == source.source_kickoff_at
+                if source.source_kickoff_at is not None
+                else _day_offset(source, proof.previous_kickoff) == 0
+            )
+        ),
+        None,
     )
 
 

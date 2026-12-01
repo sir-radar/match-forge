@@ -8,7 +8,16 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from football.product.external_fixture_reconciliation import (
+    apply_batch,
+    dispositions,
+    inventory,
+    open_cases,
+    plan,
+    verify_preservation,
+)
 from football.product.external_prediction_association import (
+    accepted_fixture_agrees,
     refresh_contextual_association,
     review_contextual_association,
 )
@@ -18,6 +27,7 @@ from football.product.external_prediction_recovery import (
     settle_pending_predictions,
 )
 from football.product.external_predictions import ImportedPrediction, import_predictions
+from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.resolution_cases import case_page
 from psycopg.errors import RaiseException
 from psycopg.rows import dict_row
@@ -28,7 +38,9 @@ from tests.integration.test_live_context import (
     FIXTURE,
     HOME,
     KICKOFF,
+    PROVIDER,
     SEASON,
+    SNAPSHOT,
     _seed_fixture,
 )
 from tests.integration.test_team_identity_correction import isolated_database
@@ -140,6 +152,95 @@ def add_twin(url: str, *, identity: str, kickoff: datetime = KICKOFF) -> None:
             VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),%s)""",
             (TWIN, COMPETITION, HOME, AWAY, kickoff, identity),
         )
+
+
+def test_reschedule_replays_the_original_pick_with_snapshot_provenance(database):
+    observed = datetime.now(UTC) - timedelta(days=30)
+    previous, kickoff = observed + timedelta(days=1), observed + timedelta(days=21)
+    current_snapshot = UUID(int=8192)
+    candidate = pick(
+        prediction_date=previous.date(), original_date_text=previous.strftime("%d %b %Y")
+    )
+    prediction = imported(database, candidate, observed)
+    settle(database)
+    assert decisions(database, prediction)[-1]["classification"] == "UNMATCHED"
+
+    with psycopg.connect(database) as c:
+        before = inventory(c, [prediction])
+        c.execute(
+            "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+            (kickoff, FIXTURE),
+        )
+        c.execute(
+            "UPDATE football.source_snapshots SET acquired_at=%s WHERE id=%s", (observed, SNAPSHOT)
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots
+               (id,provider_id,source_identity,source_revision,acquired_at,manifest_path,
+                manifest_sha256,status)
+               VALUES (%s,%s,'external-reschedule','v2',%s,'tests/reschedule.json',%s,
+                       'validated')""",
+            (current_snapshot, PROVIDER, kickoff, "a" * 64),
+        )
+        for snapshot, date, time, checksum in (
+            (SNAPSHOT, previous, observed, "a" * 64),
+            (current_snapshot, kickoff, kickoff, "b" * 64),
+        ):
+            c.execute(
+                """INSERT INTO football.product_provider_fixture_observations
+                   (semantic_sha256,provider_code,provider_match_id,provider_competition_id,
+                    canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,
+                    provider_home_team_id,provider_away_team_id,observed_at,stale_after,last_fetched_at)
+                   VALUES (%s,'live_context_test','moved','league',%s,%s,%s,
+                           'SCHEDULED','home','away',%s,%s,%s)""",
+                (checksum, FIXTURE, snapshot, date, time, time, time),
+            )
+        assert plan(c, [prediction])["cases"][0]["reason"] == "RESCHEDULED_KICKOFF"
+        record_fixture_mapping_decision(
+            c,
+            "live_context_test",
+            "moved",
+            kickoff,
+            current_snapshot,
+            FIXTURE,
+            "AUTO_ACCEPTED",
+            "VERIFIED_TEST_FIXTURE",
+            {},
+        )
+        assert plan(c, [prediction])["cases"][0]["reason"] == "UNIQUE_RESCHEDULED"
+        c.execute(
+            "UPDATE football.product_provider_fixture_observations "
+            "SET provider_away_team_id='other' WHERE source_snapshot_id=%s",
+            (current_snapshot,),
+        )
+        assert plan(c, [prediction])["cases"][0]["reason"] == "RESCHEDULED_KICKOFF"
+        c.execute(
+            "UPDATE football.product_provider_fixture_observations "
+            "SET provider_away_team_id='away' WHERE source_snapshot_id=%s",
+            (current_snapshot,),
+        )
+    with psycopg.connect(database) as c:
+        assert c.execute(
+            "SELECT 1 FROM football.external_context_pending_days WHERE kickoff_day=%s",
+            (previous.date(),),
+        ).fetchone() == (1,)
+    finish(database, 2, 1)
+    with psycopg.connect(database) as c:
+        apply_batch(c, datetime.now(UTC), plan(c, [prediction]))
+        verify_preservation(c, before)
+        after = inventory(c, [prediction])
+        assert dispositions(before, after, open_cases(c, datetime.now(UTC)))[0]["disposition"] == (
+            "MOVED"
+        )
+
+    decision = decisions(database, prediction)[-1]
+    proof = decision["evidence"]["candidates"][0]["schedule_change"]
+    assert decision["evidence"]["source"]["prediction_date"] == previous.date().isoformat()
+    assert (proof["previous_snapshot_id"], proof["current_snapshot_id"]) == (
+        str(SNAPSHOT),
+        str(current_snapshot),
+    )
+    assert results(database, prediction)[-1]["evidence"]["evaluation"] == "RETROSPECTIVE"
 
 
 def test_contextual_match_settles_without_native_id_or_internal_forecast(database):
@@ -684,3 +785,114 @@ def test_new_fixture_arrival_rechecks_a_completed_unmatched_pick(database):
     add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(days=10))
     settle(database)
     assert decisions(database, prediction)[-1]["fixture_id"] == TWIN
+
+
+def test_source_kickoff_selects_the_verified_fixture_over_wrong_time_candidate(database):
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
+    prediction = imported(database, pick(kickoff_at=KICKOFF), datetime.now(UTC))
+    settle(database)
+    [decision] = decisions(database, prediction)
+    assert decision["fixture_id"] == FIXTURE
+    assert decision["reason"] == "UNIQUE_EXACT_KICKOFF"
+    assert set(decision["candidate_fixture_ids"]) == {FIXTURE, TWIN}
+
+
+def test_pending_replay_applies_duplicate_once_and_preserves_the_original_pick(database):
+    add_twin(database, identity="VERIFIED")
+    prediction = imported(database, pick(), datetime.now(UTC))
+    settle(database)
+    [before_decision] = decisions(database, prediction)
+    assert before_decision["classification"] == "NEEDS_REVIEW"
+    with psycopg.connect(database) as db, db.transaction():
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        cohort = open_cases(db, datetime.now(UTC))
+        assert cohort == [prediction]
+        before = inventory(db, cohort)
+        preview = plan(db, cohort)
+        assert len(preview["duplicates"]) == 1
+        assert preview["duplicates"][0]["classification"] == "AUTO_ELIGIBLE"
+
+    def replay(_: int) -> int:
+        with psycopg.connect(database) as db:
+            return int(apply_batch(db, datetime.now(UTC), preview)["duplicate_resolutions"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(replay, range(2))) == [0, 1]
+
+    with psycopg.connect(database) as db:
+        assert open_cases(db, datetime.now(UTC)) == []
+        verify_preservation(db, before)
+    first, last = decisions(database, prediction)
+    assert last["previous_context_match_id"] == first["context_match_id"]
+    assert last["fixture_id"] == FIXTURE
+
+
+def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database):
+    prediction = imported(database, pick(), datetime.now(UTC))
+    finish(database, 2, 1)
+    assert settle(database) == 1
+    original = results(database, prediction)
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
+    with psycopg.connect(database) as db:
+        db.execute("SELECT football.authorize_worker_publication()")
+        db.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'Legacy stale schedule','{}',%s,
+                       'RealFixtureIdentityV1',clock_timestamp())""",
+            (TWIN, FIXTURE, TWIN, COMPETITION, "a" * 64),
+        )
+        assert db.execute(
+            "SELECT football.external_fixture_representative(%s)", (FIXTURE,)
+        ).fetchone() == (None,)
+        with db.cursor(row_factory=dict_row) as cursor:
+            assert accepted_fixture_agrees(cursor, prediction, FIXTURE)
+            assert not accepted_fixture_agrees(cursor, prediction, TWIN)
+        assert db.execute(
+            "SELECT effective_fixture_id FROM football.external_prediction_effective "
+            "WHERE prediction_id=%s",
+            (prediction,),
+        ).fetchone() == (FIXTURE,)
+    assert settle(database) == 0
+    assert results(database, prediction) == original
+
+
+def test_competition_identity_correction_wakes_the_completed_external_case(database):
+    copy = UUID(int=8200)
+    with psycopg.connect(database) as db:
+        db.execute(
+            "UPDATE football.product_competitions SET metadata_status='VERIFIED',country='England' "
+            "WHERE competition_id=%s",
+            (COMPETITION,),
+        )
+        db.execute("INSERT INTO football.competitions (id) VALUES(%s)", (copy,))
+        db.execute(
+            """INSERT INTO football.product_competitions (
+                   competition_id,name,country,continent,competition_type,season_label,
+                   availability_status,source_roles,updated_at)
+               VALUES (%s,'Earlier Competition','Portugal','Europe','CUP','2030',
+                       'NOT_ENOUGH_HISTORY','{}',clock_timestamp())""",
+            (copy,),
+        )
+        db.execute(
+            "UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+            (copy, FIXTURE),
+        )
+    prediction = imported(database, pick(competition="England Test League"), datetime.now(UTC))
+    settle(database)
+    [held] = decisions(database, prediction)
+    assert held["classification"] == "NEEDS_REVIEW"
+    with psycopg.connect(database) as db:
+        db.execute("SELECT football.authorize_worker_publication()")
+        db.execute(
+            """SELECT football.record_competition_redirect(%s,%s,
+                      'crosswalk_successor_v1','{}',repeat('a',64))""",
+            (copy, COMPETITION),
+        )
+    settle(database)
+    old, new = decisions(database, prediction)
+    assert new["previous_context_match_id"] == old["context_match_id"]
+    assert new["classification"] == "CONTEXTUAL_MATCH"
+    assert new["fixture_id"] == FIXTURE

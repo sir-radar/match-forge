@@ -1536,6 +1536,25 @@ replacement mapping recorded after kickoff can settle a capture when an active
 duplicate resolution and retained provider decision corroborate the same native
 fixture. These reviewed bindings receive no retroactive prospective credit.
 
+The matcher reads effective teams, competition roots and accepted fixture
+representatives. A verified native mapping can follow a duplicate member's
+accepted representative without changing the original binding. A verified
+context candidate with exact participants can rule out alternatives contradicted
+by the source's competition, season or explicit kickoff. Open native identity
+contradictions remain reviewable until the R08_ID decision changes. A retained
+settlement may regain a contextual association only when the candidate is its
+accepted occurrence.
+
+Identity corrections, reversals and later fixture evidence wake affected
+predictions through the existing refresh work. The post-deployment operation
+`v3-external-fixture-resolution` freezes the open cohort and takes a verified
+backup before writes. It processes 25 predictions per batch and rechecks
+duplicate decisions under the shared identity locks. The release evidence
+retains the dry run, case counts by source and competition, and digests of
+the original predictions and accepted settlement revisions. A retry resumes
+from its checkpoint. Reverse a wrong same-event decision through the existing
+fixture-resolution reversal and refresh the affected predictions.
+
 #### Collector and registry
 
 The Python collector reads active source settings before requesting a page.
@@ -1698,7 +1717,7 @@ selections alone cannot supply a calibrated probability or a return estimate.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
@@ -1730,11 +1749,17 @@ teams, competition, kickoff and identity resolutions, never status or scores:
   of that day's midnight. A kickoff on the neighbouring day also qualifies
   when the source names the fixture's competition (`UNIQUE_ADJACENT_DAY`),
   because some pages list a pick under the day after kickoff.
+- A rescheduled fixture may qualify when an accepted provider-native identity
+  ties validated observations of the old and current kickoffs to the same
+  verified fixture. The old kickoff must agree with the source date or supplied
+  kickoff. Both teams must match exactly in their original order and any
+  supplied competition or edition must be compatible. A competing occurrence
+  still requires review. The decision cites both snapshots, retains the
+  published date and marks the recovered settlement retrospective.
 - Exactly one fixture must survive after confirmed duplicate resolutions. A
   single VERIFIED record whose rivals are PROVISIONAL copies at the identical
-  kickoff qualifies; any other twin, a reversal, a date offset, a reschedule,
-  conflicting source evidence or a missing competition with abbreviated names
-  goes to review.
+  kickoff qualifies. A reversal, an unproven date change, conflicting source
+  evidence or a missing competition with abbreviated names goes to review.
 - V2 replaced V1 on 2026-11-14 with the name and neighbouring-day rules above.
   Decisions keep the version they were made under; owner reviews are unchanged.
 
@@ -1752,8 +1777,11 @@ Decisions are appended to `football.external_prediction_context_matches`
 with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)
 and the [evidence contract](../schemas/contracts/external-prediction-contextual-match-v1.schema.json).
 Fixture, alias, competition and resolution changes reopen affected open picks
-through the existing settlement queue. An owner review in the Resolution
-Center holds until a REVALIDATE. A revoked or superseded association keeps
+through the existing settlement queue. The release replay records the frozen
+open cohort, separately records newly opened cases, and checks the queue and
+all residual cases before recording an after count. An owner review in the
+Resolution Center holds until a REVALIDATE. A reviewed rejection rejects the
+association and keeps the pick available for later evidence. A revoked or superseded association keeps
 open picks pending and preserves any terminal result in settlement history.
 The External Predictions page displays the accepted settlement for each retained
 selection, including during refresh and evidence review. Prospective performance

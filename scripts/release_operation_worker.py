@@ -23,7 +23,9 @@ from football.product import (
     result_review,
     team_admission,
 )
+from football.product import external_fixture_reconciliation as external_fixtures
 from football.product import team_identity_reconciliation as team_identity
+from football.product.domain import sha256_json
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
     contextual_backfill_plan,
@@ -443,14 +445,10 @@ class Worker:
         base, live = activation["serving_sha"], running["sha"]
         if base == live or not handler.conflict_paths:
             return True
-        return not self.agent.git.run(
-            "diff",
-            "--name-only",
-            base,
-            live,
-            "--",
-            "infrastructure/migrations",
-            *handler.conflict_paths,
+        paths = self.agent.git.run("diff", "--name-only", base, live).splitlines()
+        return not any(
+            path.startswith(("infrastructure/migrations/", *handler.conflict_paths))
+            for path in paths
         )
 
     def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
@@ -619,7 +617,206 @@ class Worker:
                 return self.verify_migration_ledger(
                     operation, activation, operating_identity(db), progress, running
                 )
+        if handler == operations.EXTERNAL_FIXTURE_HANDLER:
+            return self.reconcile_external_fixtures(operation, activation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def reconcile_external_fixtures(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        key = operation["id"]
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        before_path = audit / "before.json"
+        discovered_path = audit / "discovered.json"
+        cutoff = parse_time(activation["cutoff"])
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            identity = operating_identity(db)
+            check_v4_protections(db)
+            if before_path.exists():
+                before = json.loads(before_path.read_text())
+            else:
+                before = external_fixtures.inventory(db, external_fixtures.open_cases(db, cutoff))
+                before.update(
+                    database=identity, cutoff=cutoff.isoformat(), serving_sha=running["sha"]
+                )
+                write_private(before_path, before)
+            if before["database"] != identity:
+                raise Block("Operating database differs from the external fixture baseline.")
+            original = before["cases"]
+            discovered = json.loads(discovered_path.read_text()) if discovered_path.exists() else []
+            before["cases"] = [*original, *discovered]
+            before["original_total"] = len(original)
+            predictions = [UUID(row["prediction_id"]) for row in before["cases"]]
+            offset = progress.get("next_prediction", 0)
+            limit = operations.HANDLERS[operation["handler"]].batch_limit
+            selected = predictions[offset : offset + limit]
+            if not selected:
+                return self.verify_external_fixtures(
+                    db, key, before, predictions, progress, running, cutoff, limit
+                )
+            preview = external_fixtures.plan(db, selected)
+        pass_number = progress.get("pass", 1)
+        path = audit / f"pass-{pass_number}-{offset}.json"
+        receipt: dict[str, Any] = (
+            json.loads(path.read_text()) if path.exists() else {"preview": preview}
+        )
+        if "applied" not in receipt:
+            candidate_previews: list[dict[str, Any]] = receipt.setdefault("attempted_previews", [])
+            if not candidate_previews or candidate_previews[-1] != preview:
+                candidate_previews.append(preview)
+            write_private(path, receipt)
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                with db.transaction():
+                    if operating_identity(db) != identity:
+                        raise Block("Operating database changed after external fixture preview.")
+                    check_v4_protections(db)
+                result = external_fixtures.apply_batch(db, self.now(), preview)
+                result["confirmed_duplicate_members"] = (
+                    external_fixtures.confirmed_duplicate_members(db, receipt["preview"], cutoff)
+                )
+            receipt.update(applied=result, rechecked_evidence=preview["evidence_sha256"])
+            write_private(path, receipt)
+        members = set(progress.get("confirmed_duplicate_members", []))
+        members.update(receipt["applied"]["confirmed_duplicate_members"])
+        progress["confirmed_duplicate_members"] = sorted(members)
+        progress["duplicate_resolutions"] = len(members)
+        next_prediction = offset + len(selected)
+        progress["next_prediction"] = next_prediction
+        progress.update(
+            status="PENDING",
+            reason=f"Reviewed predictions {offset + 1}–{next_prediction} of {len(predictions)}.",
+        )
+        self.save(key, progress)
+        return True
+
+    def verify_external_fixtures(
+        self,
+        db: psycopg.Connection[Any],
+        key: str,
+        before: dict[str, Any],
+        predictions: list[UUID],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+        cutoff: datetime,
+        limit: int,
+    ) -> bool:
+        audit = self.directory / "operation-evidence" / key
+        external_fixtures.verify_preservation(db, before)
+        remaining = external_fixtures.open_cases(db, cutoff)
+        discovered = sorted(set(remaining).difference(predictions))
+        after = external_fixtures.inventory(db, [*predictions, *discovered])
+        days, queued = external_fixtures.pending_work(db, cutoff, [*predictions, *discovered])
+        if days or queued:
+            raise Prerequisite(
+                f"Waiting for {len(days)} external context days and {len(queued)}"
+                " prediction refresh generations."
+            )
+        if discovered:
+            supplemental = before["cases"][before["original_total"] :]
+            ids = {str(pick) for pick in discovered}
+            supplemental.extend(row for row in after["cases"] if row["prediction_id"] in ids)
+            write_private(audit / "discovered.json", supplemental)
+            return self.repeat_external_fixtures(key, progress, None)
+
+        evidence = self.external_fixture_verification_page(
+            db, audit, after, remaining, progress, limit
+        )
+        if evidence is None:
+            self.save(key, progress)
+            return True
+        cases, duplicates, actionable = external_fixtures.reconciliation_findings(evidence)
+        sizes = {
+            "before": before["original_total"],
+            "remaining": len(remaining),
+            "safely_resolvable": len(actionable),
+            "newly_opened": len(predictions) - before["original_total"],
+            "duplicate_resolutions": progress.get("duplicate_resolutions", 0),
+        }
+        name = "after.json"
+        write_private(
+            audit / name,
+            after
+            | {
+                "database": before["database"],
+                "cutoff": cutoff.isoformat(),
+                "serving_sha": running["sha"],
+                "open_cases": cases,
+                "duplicate_clusters": duplicates,
+                "actionable": actionable,
+                "pending_days": days,
+                "queued": queued,
+                "preserved": True,
+                "measurements": sizes,
+                "dispositions": external_fixtures.dispositions(before, after, remaining),
+            },
+        )
+        progress.update(checkpoint=f"{key}/{name}", measurements=sizes)
+        if actionable:
+            actionable_digest = sha256_json(actionable)
+            return self.repeat_external_fixtures(key, progress, actionable_digest)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Reviewed {len(predictions)} predictions. No safely resolvable cases or queued"
+            f" refreshes remain. Evidence retained for all {len(remaining)} open cases."
+            " Verified original picks and accepted settlement revisions by digest.",
+        )
+
+    @staticmethod
+    def external_fixture_verification_page(
+        db: psycopg.Connection[Any],
+        audit: Path,
+        after: dict[str, Any],
+        remaining: list[UUID],
+        progress: dict[str, Any],
+        limit: int,
+    ) -> list[dict[str, Any]] | None:
+        snapshot = sha256_json([after, [str(pick) for pick in remaining]])
+        cursor = progress.get("verify_at", 0) if progress.get("verify_snapshot") == snapshot else 0
+        if cursor < len(remaining):
+            preview = external_fixtures.plan(db, remaining[cursor : cursor + limit])
+            write_private(
+                audit / f"verify-{cursor}.json", {"snapshot": snapshot, "preview": preview}
+            )
+            progress.update(
+                status="PENDING",
+                reason=f"Verified {min(cursor + limit, len(remaining))} remaining predictions.",
+                verify_snapshot=snapshot,
+                verify_at=cursor + limit,
+            )
+            return None
+        pages = [
+            json.loads((audit / f"verify-{offset}.json").read_text())
+            for offset in range(0, len(remaining), limit)
+        ]
+        if any(page["snapshot"] != snapshot for page in pages):
+            raise Block("External fixture verification checkpoint differs from the current census.")
+        return [page["preview"] for page in pages]
+
+    def repeat_external_fixtures(
+        self, key: str, progress: dict[str, Any], actionable_digest: str | None
+    ) -> bool:
+        if actionable_digest is not None and progress.get("recheck_sha256") == actionable_digest:
+            raise Block("External fixture opportunities remain after reprocessing. See after.json.")
+        progress.update(
+            status="PENDING",
+            reason="Rechecking external prediction dependencies from the start of the cohort.",
+            next_prediction=0,
+            recheck_sha256=actionable_digest,
+            verify_at=0,
+            **{"pass": progress.get("pass", 1) + 1},
+        )
+        self.save(key, progress)
+        return True
 
     def execute_v4(
         self,

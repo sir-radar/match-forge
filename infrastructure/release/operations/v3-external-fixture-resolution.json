@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "v3-external-fixture-resolution",
+      "handler": "external-fixture-reconciliation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Reconsider retained external picks in Resolution Center, reconcile proven duplicate fixtures, and verify prediction and settlement preservation.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261201015741"],
+      "depends_on": [],
+      "issues": [575, 496, 409]
+    }
+  ]
+}
