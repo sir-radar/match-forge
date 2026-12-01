@@ -963,21 +963,38 @@ def snapshot(connection: Connection[Any]) -> dict[str, Any]:
     }
 
 
-def verify(
-    connection: Connection[Any], survivor: UUID, absorbed: UUID, before: dict[str, Any]
-) -> list[str]:
-    """The policy's after-merge checks; any failure reverses the merge."""
-    failures: list[str] = []
-    twice = connection.execute(
-        """SELECT count(*) FROM (
-               SELECT competition_id, kickoff_at::date FROM
+def duplicate_dates(connection: Connection[Any], team: UUID) -> set[tuple[Any, Any]]:
+    """(competition, date) slots where ``team`` holds more than one eligible match."""
+    return {
+        (row[0], row[1])
+        for row in connection.execute(
+            """SELECT competition_id, kickoff_at::date FROM
                    football.product_eligible_history_at(statement_timestamp())
                WHERE %s IN (home_team_id,away_team_id)
-               GROUP BY 1,2 HAVING count(*) > 1) duplicated""",
-        (survivor,),
-    ).fetchone()
-    if twice and twice[0]:
-        failures.append(f"SURVIVOR_MATCH_TWICE:{twice[0]}")
+               GROUP BY 1,2 HAVING count(*) > 1""",
+            (team,),
+        )
+    }
+
+
+def verify(
+    connection: Connection[Any],
+    survivor: UUID,
+    absorbed: UUID,
+    before: dict[str, Any],
+    existing_duplicates: frozenset[tuple[Any, Any]] = frozenset(),
+) -> list[str]:
+    """The policy's after-merge checks; any failure reverses the merge.
+
+    ``existing_duplicates`` are the slots either team already held twice before the
+    merge (for example a placeholder-kickoff copy of one of its own matches). The
+    merge did not create them, so only new duplicate slots fail the check; the old
+    ones stay with the fixture-level duplicate review.
+    """
+    failures: list[str] = []
+    twice = duplicate_dates(connection, survivor) - existing_duplicates
+    if twice:
+        failures.append(f"SURVIVOR_MATCH_TWICE:{len(twice)}")
     left = connection.execute(
         """SELECT count(*) FROM football.product_eligible_history_at(statement_timestamp())
            WHERE %s IN (home_team_id,away_team_id)""",
@@ -1117,6 +1134,14 @@ def run_batch(
         if count and budget is not None and datetime.now(UTC) - started > budget:
             break
         before = snapshot(connection)
+        existing = {
+            member.absorbed: frozenset(
+                duplicate_dates(connection, member.survivor)
+                | duplicate_dates(connection, member.absorbed)
+            )
+            for member in unit
+            if member.survivor is not None and member.absorbed is not None
+        }
         results = _apply_unit(connection, unit)
         # A rolled-back group returns results only up to the refused member.
         records = [
@@ -1137,7 +1162,13 @@ def run_batch(
             failure
             for member in unit
             if member.survivor is not None and member.absorbed is not None
-            for failure in verify(connection, member.survivor, member.absorbed, before)
+            for failure in verify(
+                connection,
+                member.survivor,
+                member.absorbed,
+                before,
+                existing[member.absorbed],
+            )
         ]
         if failures:
             contract = GROUP_CONTRACT if unit[0].group else unit[0].contract

@@ -324,3 +324,38 @@ def test_a_contradiction_involving_a_third_team_is_not_explained(database: str) 
             "SELECT football.native_contradiction_explained_by('cont_a','a-late-1',%s,%s)",
             (EARLY, LATE),
         ).fetchone() == (True,)
+
+
+def test_a_duplicate_slot_the_survivor_already_held_does_not_reverse_the_merge(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Production 2026-11-30: General Caballero already held two matches on one date
+    # in one competition (a 00:00 placeholder kickoff); the merge did not create it.
+    held = {(COMPETITION, (LATE_KICKOFF + timedelta(days=60)).date())}
+    new = {(COMPETITION, LATE_KICKOFF.date())}
+    merged = {"done": False}
+    real_apply = reconciliation._apply_unit
+
+    def apply(connection: Any, unit: Any) -> Any:
+        merged["done"] = True
+        return real_apply(connection, unit)
+
+    def slots(_connection: Any, team: UUID) -> set[Any]:
+        return set(held) if team == LATE else set()
+
+    monkeypatch.setattr(reconciliation, "_apply_unit", apply)
+    monkeypatch.setattr(reconciliation, "duplicate_dates", slots)
+    with _seeded(database) as c:
+        evaluation = _evaluation(c)
+        result = reconciliation.run_batch(c, [evaluation], 3)
+        assert merged["done"]
+        assert result["stopped"] is None
+        assert result["applied"][0]["apply"]["status"] == "APPLIED"
+        # Without the pre-merge slots the same state fails; a new slot always fails.
+        before = reconciliation.snapshot(c)
+        assert reconciliation.verify(c, LATE, EARLY, before) == ["SURVIVOR_MATCH_TWICE:1"]
+        assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == []
+        monkeypatch.setattr(reconciliation, "duplicate_dates", lambda _c, _t: held | new)
+        assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == [
+            "SURVIVOR_MATCH_TWICE:1"
+        ]
