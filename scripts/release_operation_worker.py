@@ -20,6 +20,7 @@ import psycopg
 from football.product import (
     competition_redirects,
     competition_rehoming,
+    provider_integrity_holds,
     result_review,
     team_admission,
 )
@@ -939,6 +940,8 @@ class Worker:
                 )
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
+        if handler == operations.PROVIDER_HOLD_HANDLER:
+            return self.apply_provider_holds(operation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
 
     def reconcile_external_fixtures(
@@ -1500,6 +1503,38 @@ class Worker:
         write_private(directory / "result-review-seeds.json", preview)
         return self.complete(
             key, progress, running, f"Verified {len(preview)} registered result review documents."
+        )
+
+    def apply_provider_holds(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        key = operation["id"]
+        manifest = provider_integrity_holds.load_manifest(
+            self.reviewed_input(operation, running, provider_integrity_holds.MANIFEST)
+        )
+        with self.connect() as db:
+            identity = operating_identity(db)
+            before = provider_integrity_holds.preview(db, manifest)
+        if before["held"] < before["with_history"]:
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed after the hold preview.")
+                provider_integrity_holds.apply(db, manifest, "agent:release-operation")
+        with self.connect() as db:
+            operating_identity(db)
+            after = provider_integrity_holds.preview(db, manifest)
+        if after["held"] < after["with_history"] or after["eligible"]:
+            raise Block(f"Provider holds incomplete after apply: {after}.")
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(directory / "provider-holds.json", {"before": before, "after": after})
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Held {after['held']} fixtures out of model input; none remain eligible.",
         )
 
     # -- detached command jobs ------------------------------------------------

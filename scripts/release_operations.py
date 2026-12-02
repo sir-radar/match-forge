@@ -42,6 +42,7 @@ FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
 RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
 TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
+PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -159,6 +160,23 @@ HANDLERS = {
         25,
         "Recheck the frozen Resolution Center cohort and verify retained picks and settlements.",
         "Keep committed evidence. Resume the same checkpoint after identity or backup checks pass.",
+    ),
+    # Opens OPERATOR_HOLD result quarantines for a reviewed provider-integrity
+    # manifest, after a verified backup; the quarantine trigger appends the
+    # ineligible history decisions. Rerunning opens only missing holds.
+    PROVIDER_HOLD_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261202122241",),
+        "football",
+        (
+            "config/provider-integrity/",
+            "python/football/src/football/product/provider_integrity_holds.py",
+        ),
+        1,
+        "Every manifest fixture with history has an open OPERATOR_HOLD and is absent"
+        " from product_eligible_match_history.",
+        "Holds already opened stay open. Investigate the reported fixtures, then retry;"
+        " a retry opens only the missing holds.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
