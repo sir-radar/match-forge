@@ -13,6 +13,7 @@ from football.product.external_fixture_reconciliation import (
     dispositions,
     inventory,
     open_cases,
+    pending_work,
     plan,
     verify_preservation,
 )
@@ -825,6 +826,16 @@ def test_pending_replay_applies_duplicate_once_and_preserves_the_original_pick(d
     first, last = decisions(database, prediction)
     assert last["previous_context_match_id"] == first["context_match_id"]
     assert last["fixture_id"] == FIXTURE
+
+
+def test_pending_work_reads_unsettled_generations_through_the_effective_view(database):
+    prediction = imported(database, pick(), datetime.now(UTC))
+    with psycopg.connect(database) as db:
+        _, queued = pending_work(db, datetime.now(UTC), [prediction])
+        assert [row["prediction_id"] for row in queued] == [str(prediction)]
+    settle(database)
+    with psycopg.connect(database) as db:
+        assert pending_work(db, datetime.now(UTC), [prediction])[1] == []
 
 
 def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database):
