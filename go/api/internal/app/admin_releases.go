@@ -320,13 +320,14 @@ type ReleaseQueue struct {
 }
 
 type ReleaseAgentStatus struct {
-	Activity     string `json:"activity,omitempty"`
-	TargetSHA    string `json:"target_sha,omitempty"`
-	BlockedOnSHA string `json:"blocked_on_sha,omitempty"`
-	LastCycleAt  string `json:"last_cycle_at"`
-	Remote       string `json:"remote"`
-	Message      string `json:"message"`
-	Health       string `json:"health"`
+	DeploymentPauseSupported bool   `json:"deployment_pause_supported,omitempty"`
+	Activity                 string `json:"activity,omitempty"`
+	TargetSHA                string `json:"target_sha,omitempty"`
+	BlockedOnSHA             string `json:"blocked_on_sha,omitempty"`
+	LastCycleAt              string `json:"last_cycle_at"`
+	Remote                   string `json:"remote"`
+	Message                  string `json:"message"`
+	Health                   string `json:"health"`
 }
 
 type releaseState struct {
@@ -346,6 +347,7 @@ type releaseState struct {
 
 // ReleaseView is the Admin projection of release state plus the serving build.
 type ReleaseView struct {
+	DeploymentPause  *deploymentPause        `json:"deployment_pause,omitempty"`
 	ActiveOperations []ReleaseOperation      `json:"active_operations,omitempty"`
 	OperationWorker  *ReleaseOperationWorker `json:"operation_worker,omitempty"`
 	// activated holds operations whose release has deployed; they await the worker.
@@ -558,6 +560,7 @@ func (application *App) releaseView(page int) ReleaseView {
 	}
 	now := time.Now()
 	view := projectReleases(body, serving, now)
+	view.overlayDeploymentPause(application.config.RepoRoot)
 	if view.Installed && view.Agent.Health == "STALE" && recentReleaseAgentHeartbeat(application.config.RepoRoot, now) {
 		view.Agent.Health = "CURRENT"
 	}
@@ -635,6 +638,14 @@ type releaseStream struct {
 	changed     time.Time
 	quiet       time.Duration
 	stale       bool
+	pause       *deploymentPause
+}
+
+func equalDeploymentPause(first, second *deploymentPause) bool {
+	if first == nil || second == nil {
+		return first == second
+	}
+	return *first == *second
 }
 
 // tick sends the view when the state file changed, or a keep-alive when quiet.
@@ -646,7 +657,9 @@ func (stream *releaseStream) tick() bool {
 	now := time.Now()
 	stale := !changed.IsZero() && now.Sub(changed) > releaseAgentStaleAfter &&
 		!recentReleaseAgentHeartbeat(stream.application.config.RepoRoot, now)
-	if size != stream.size || !changed.Equal(stream.changed) || stale != stream.stale {
+	pause := readDeploymentPause(stream.application.config.RepoRoot)
+	if size != stream.size || !changed.Equal(stream.changed) || stale != stream.stale || !equalDeploymentPause(pause, stream.pause) {
+		stream.pause = pause
 		stream.size, stream.changed, stream.quiet, stream.stale = size, changed, 0, stale
 		data, _ := json.Marshal(stream.application.releaseView(stream.page))
 		return stream.write("event: release\ndata: " + string(data) + "\n\n")

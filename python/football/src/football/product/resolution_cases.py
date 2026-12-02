@@ -14,6 +14,12 @@ from football.product.domain import sha256_json
 from football.product.fixture_same_event import same_event_case
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.resolution_data import data_detail
+from football.product.resolution_dispositions import (
+    DISPOSITION_HISTORY,
+    dispositions_ready,
+    not_terminal,
+    with_dispositions,
+)
 from football.product.resolution_errors import case_not_found, invalid_request
 from football.product.resolution_external import EXTERNAL_CASES, external_detail
 from football.product.resolution_external_bulk import attach_proposals
@@ -30,13 +36,14 @@ OPEN_STATUSES = {
 }
 
 
-def requires_attention(view: str) -> str:
+def requires_attention(view: str, cases: str = "cases") -> str:
     """SQL predicate over ``status``: open cases unless a status filter is given.
 
     ``closed`` keeps every status; only the overview sets it, to count verified records.
+    Terminal cases are excluded either way.
     """
     statuses = ",".join(f"'{status}'" for status in OPEN_STATUSES[view])
-    return f"(%(status)s<>'' OR %(closed)s OR status IN ({statuses}))"
+    return f"({not_terminal(cases)} AND (%(status)s<>'' OR %(closed)s OR status IN ({statuses})))"
 
 
 MAPPING_CASES = (
@@ -76,7 +83,7 @@ WITH mappings AS (
           coalesce(name,'')||' '||provider_entity_id||' '||coalesce(canonical_id::text,'')||' '||
           coalesce(country,'')||' '||reason))>0)
       AND """
-    + requires_attention("identity")
+    + requires_attention("identity", "current_cases")
     + """
 )
 """
@@ -347,7 +354,7 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "external": lambda _: EXTERNAL_CASES,
         "history": lambda _: HISTORY_CASES,
     }
-    cte = queries[view](connection)
+    cte = with_dispositions(connection, queries[view](connection))
     if view == "history" and review_ready(connection):
         review_sql = """ UNION ALL SELECT case_key,event_id::text,'',split_part(case_key,':',1),
             action,action,reason,recorded_at,'resolution_review_events'
@@ -356,6 +363,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         cte = cte.replace("), filtered AS", review_sql + "), filtered AS", 1)
     if view == "history" and result_review_ready(connection):
         cte = cte.replace("), filtered AS", RESULT_REVIEW_HISTORY + "), filtered AS", 1)
+    if view == "history" and dispositions_ready(connection):
+        cte = cte.replace("), filtered AS", DISPOSITION_HISTORY + "), filtered AS", 1)
     params: dict[str, Any] = {
         key: query.get(key, "") for key in ("provider", "status", "kind", "q", "case_key")
     }
@@ -455,6 +464,10 @@ def history_detail(connection: Connection[Any]) -> str:
         review += """
     WHEN 'product_result_review_revisions' THEN (SELECT to_jsonb(r)
         FROM football.product_result_review_revisions r WHERE r.revision_id=p.event_id::uuid)"""
+    if dispositions_ready(connection):
+        review += """
+    WHEN 'resolution_case_dispositions' THEN (SELECT to_jsonb(d)
+        FROM football.resolution_case_dispositions d WHERE d.disposition_id=p.event_id::uuid)"""
     return HISTORY_DETAIL.replace("{review_detail}", review)
 
 

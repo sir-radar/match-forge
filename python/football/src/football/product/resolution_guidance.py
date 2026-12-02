@@ -53,6 +53,13 @@ EFFECTS = {
 
 # Specific reasons first; anything else is humanized from the stable code.
 PROBLEMS = {
+    "NATIVE_IDENTITY_CONTRADICTED": "Verified fixture records disagree about this provider link.",
+    "SETTLEMENT_ASSOCIATION_REVIEW": "The suggested fixture differs from the occurrence "
+    "that supports the accepted settlement.",
+    "SOURCE_EVIDENCE_CONFLICT": "The prediction source gives conflicting fixture references.",
+    "CANONICAL_IDENTITY_UNRESOLVED": "The fixture identity must be verified before this pick "
+    "can be linked.",
+    "MULTIPLE_CANDIDATES": "More than one fixture fits the retained prediction evidence.",
     "CANONICAL_HISTORY_COLLISION": "A retained history row uses a team at this kickoff.",
     "MAPPED": "Soccerway found one verified fixture.",
     "AMBIGUOUS_NATIVE_IDS": "Multiple Soccerway IDs identify this fixture.",
@@ -157,6 +164,18 @@ def humanize(code: Any) -> str:
     return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
 
 
+def _external_step(status: Any, reason: Any) -> str:
+    if reason in {"NATIVE_IDENTITY_CONTRADICTED", "CANONICAL_IDENTITY_UNRESOLVED"}:
+        return "Review fixture identity evidence"
+    if reason == "SETTLEMENT_ASSOCIATION_REVIEW":
+        return "Verify the original occurrence"
+    return {
+        "NEEDS_REVIEW": "Review prediction fixture",
+        "UNMATCHED": "Re-run fixture matching",
+        "CONTEXTUAL_MATCH": "Confirm suggested fixture",
+    }.get(str(status), "Check association")
+
+
 def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
     """A one-line problem and the next step for a list row."""
     kind, status = item.get("kind") or view, item.get("status")
@@ -171,6 +190,7 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "product_provider_mapping_decisions": "Provider fixture decision",
             "resolution_review_events": "Owner decision",
             "product_result_review_revisions": "Result evidence",
+            "resolution_case_dispositions": "Terminal disposition",
         }.get(str(item.get("source")), "Fixture resolution")
         provider = f" · {item['provider']}" if item.get("provider") else ""
         return {
@@ -201,12 +221,7 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
     if kind in read_only_steps:
         return {"problem": humanize(reason), "next_step": read_only_steps[kind]}
     if kind == "external_prediction":
-        step = {
-            "NEEDS_REVIEW": "Review prediction fixture",
-            "UNMATCHED": "Re-run fixture matching",
-            "CONTEXTUAL_MATCH": "Confirm suggested fixture",
-        }.get(str(status), "Check association")
-        return {"problem": humanize(reason), "next_step": step}
+        return {"problem": humanize(reason), "next_step": _external_step(status, reason)}
     if kind == "provider_competition":
         step = (
             "Review conflicting schedules"
@@ -552,13 +567,34 @@ def _detected_kind(detail: dict[str, Any]) -> str:
     return str(conflicts[0]["kind"]) if conflicts else "PROVIDER_CONFLICTS_CLEARED"
 
 
+def _external_candidate_basis(item: dict[str, Any]) -> str:
+    count = item.get("external_prediction_count", 0)
+    return f"{humanize(item.get('identity_status'))} {count} retained predictions use this fixture."
+
+
+def _external_evidence_needed(reason: str, considered: bool) -> list[str]:
+    descriptions = {
+        "NATIVE_IDENTITY_CONTRADICTED": "Resolve the provider's fixture identity against retained "
+        "competition, participants and kickoff evidence.",
+        "SETTLEMENT_ASSOCIATION_REVIEW": "Identify the fixture used for the accepted settlement.",
+        "SOURCE_EVIDENCE_CONFLICT": "Confirm which fixture reference the source intended.",
+        "CANONICAL_IDENTITY_UNRESOLVED": "Verify the fixture or record a proven duplicate.",
+        "MULTIPLE_CANDIDATES": "Find retained evidence that distinguishes the candidate fixtures.",
+    }
+    if reason in descriptions:
+        return [descriptions[reason]]
+    return [] if considered else ["A retained candidate fixture"]
+
+
 def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
     verified = bool(detail.get("verified_association"))
     candidates: dict[str, dict[str, Any]] = {}
     for item in detail.get("candidates") or []:
         if item.get("effective_fixture_id"):
             candidates.setdefault(str(item["effective_fixture_id"]), item)
-    decided = detail.get("decision") is not None
+    decision = detail.get("decision")
+    reason = (decision or {}).get("reason") or "NOT_EVALUATED"
+    decided = decision is not None
     actions = [
         action(
             "APPROVE",
@@ -571,7 +607,7 @@ def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
                     "value": {"fixture_id": fixture},
                     "label": f"{item.get('home_team')} vs {item.get('away_team')} · "
                     f"{item.get('competition')} · {item.get('kickoff_at')}",
-                    "basis": humanize(item.get("identity_status")),
+                    "basis": _external_candidate_basis(item),
                 }
                 for fixture, item in candidates.items()
             ],
@@ -602,12 +638,12 @@ def external_guidance(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
     }
     return {
         "problem": "The external prediction is associated with a fixture."
-        if verified
-        else humanize((detail.get("decision") or {}).get("reason") or "NOT_EVALUATED"),
+        if verified and reason != "SOURCE_EVIDENCE_CONFLICT"
+        else humanize(reason),
         "owner": "External prediction association and settlement",
-        "missing_evidence": []
-        if candidates or verified or matched
-        else ["A retained candidate fixture"],
+        "missing_evidence": _external_evidence_needed(
+            reason, bool(candidates or verified or matched)
+        ),
         "auto_recoverable": not verified and not decided,
         "expected_impact": "External-only: canonical fixtures, teams and mappings are unchanged. "
         "Internal forecasts are not required.",

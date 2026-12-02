@@ -64,6 +64,7 @@ func (view *ReleaseView) overlayOperationWorker(root string, now time.Time) {
 		if operation.Status == "COMPLETED" || !releaseOperationID.MatchString(operation.ID) {
 			return
 		}
+		defer projectOperationPause(root, operation)
 		var live ReleaseOperationProgress
 		path := filepath.Join(root, operationStatusDir, operation.ID+".json")
 		if readOperationFile(path, &live) && live.Status != "" {

@@ -790,6 +790,13 @@ Route work to `L3 / Sol` when it affects:
 
 Model escalation does not authorize scope expansion.
 
+Reasoning effort is selected per invocation by the policy in `config/agent-effort-policy.json`
+([guide](docs/engineering/model-routing.md#reasoning-effort)): `low` for status, monitoring and
+deterministic work, `medium` by default, `high` for debugging and review, `xhigh` for
+architecture and identity, `max` for systemic failures. Escalate on repeated substantive
+failures, never on infrastructure failures, and return to a lower level once the hard part is
+resolved. Lower effort never lowers a quality gate.
+
 ---
 
 ## Core Principles
