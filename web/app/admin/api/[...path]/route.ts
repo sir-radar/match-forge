@@ -15,6 +15,7 @@ const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
   ["releases/operations/retry", "/v1/admin/releases/operations/retry"],
+  ["releases/operations/pause", "/v1/admin/releases/operations/pause"],
   ["resolution/preview", "/v1/admin/resolution/preview"],
   ["resolution/batch-preview", "/v1/admin/resolution/batch-preview"],
   ["resolution/apply", "/v1/admin/resolution/apply"],

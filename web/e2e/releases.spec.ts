@@ -123,7 +123,7 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
     id: "contextual-v4", handler: "external-contextual-backfill@1", classification: "APPROVAL_REQUIRED",
     purpose: "Historical V4 backfill", environment: "operating", database: "football",
     source_pr: 369, merge_sha: initial.latest_merged.sha, depends_on: [], status: "WAITING_FOR_APPROVAL",
-    processed: 25, remaining: 133,
+    processed: 25, remaining: 133, pause_action: "PAUSE",
   };
   const record = {
     ...initial.latest_merged, service_deployed_at: initial.updated_at, rollout_state: "SERVICE_DEPLOYED",
@@ -149,6 +149,12 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
   await expect(queue.getByText("Required before mutation")).toBeVisible();
   await expect(queue.getByText("133", { exact: true })).toBeVisible();
   await expect(queue.getByRole("button", { name: /Retry operation/ })).toHaveCount(0);
+  await expect(queue.getByText("25 processed · 133 remaining (15%)")).toBeVisible();
+  const pause = queue.getByRole("button", { name: "Pause operation contextual-v4" });
+  await pause.focus();
+  await pause.press("Enter");
+  await expect(queue.getByText("The worker pauses it after its current step.")).toBeVisible();
+  await expect(queue.getByRole("button", { name: "Pause requested operation contextual-v4" })).toBeDisabled();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 

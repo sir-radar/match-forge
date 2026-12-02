@@ -879,6 +879,45 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Retry eligibility changed }
+  /v1/admin/releases/operations/pause:
+    post:
+      operationId: pausePostDeploymentOperation
+      summary: Pause or resume a post-deployment operation
+      description: >-
+        Records the owner's choice; the operation worker applies it on its next cycle. A paused
+        operation keeps its checkpoint and is skipped, so other operations run first. Any open
+        status can be paused, including PENDING; a running command job is stopped and its run
+        ledger resumes at the first unfinished stage. Resuming restores the status the operation
+        had when it was paused. Both choices are idempotent and the last one wins.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, paused]
+              properties:
+                operation_id: { type: string, pattern: '^[a-z][a-z0-9-]{0,79}$' }
+                paused: { type: boolean }
+      responses:
+        '200':
+          description: Choice recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation_id, paused, status]
+                properties:
+                  operation_id: { type: string }
+                  paused: { type: boolean, description: Whether a pause request is now recorded. }
+                  status: { type: string, description: The operation's current status. }
+                  pause_request: { enum: [PAUSE_REQUESTED, RESUME_REQUESTED] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: The operation is not registered }
+        '409': { description: The operation has finished or its checkpoint needs owner review }
   /v1/admin/releases/build-cache/prune:
     post:
       operationId: pruneReleaseBuildCaches
@@ -1668,7 +1707,7 @@ components:
         source_pr: { type: integer, minimum: 1 }
         merge_sha: { type: string }
         depends_on: { type: array, items: { type: string } }
-        status: { enum: [NOT_REQUIRED, PENDING, WAITING_FOR_PREREQUISITES, WAITING_FOR_APPROVAL, RUNNING, RETRY_SCHEDULED, COMPLETED, FAILED, BLOCKED, CANCELLED, SUPERSEDED] }
+        status: { enum: [NOT_REQUIRED, PENDING, AWAITING_WORKER, WAITING_FOR_CUTOVER, WAITING_FOR_PREREQUISITES, WAITING_FOR_RESOURCES, WAITING_FOR_EXECUTOR, WAITING_FOR_APPROVAL, RUNNING, PAUSED, RETRY_SCHEDULED, COMPLETED, FAILED, BLOCKED, CANCELLED, SUPERSEDED] }
         started_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time }
         changed: { type: integer, minimum: 0 }
@@ -1677,6 +1716,43 @@ components:
         checkpoint: { type: string }
         retry_attempts: { type: integer, minimum: 0 }
         retry_token: { type: string }
+        max_attempts: { type: integer, minimum: 1, description: Automatic attempts allowed before the operation is FAILED and waits for an Admin retry. }
+        updated_at: { type: string, format: date-time, description: When the worker last saved this checkpoint. }
+        paused_at: { type: string, format: date-time }
+        paused_status: { type: string, description: The status a PAUSED operation returns to when resumed. }
+        resumed_at: { type: string, format: date-time }
+        job_stopping: { type: boolean, description: A command job stopped for a pause has not exited yet. }
+        invalid_checkpoint: { type: boolean, description: The checkpoint is unreadable and needs owner review; no pause control is offered. }
+        job:
+          type: object
+          description: The command job the worker is following.
+          properties:
+            job_id: { type: string }
+            pid: { type: integer }
+            started_at: { type: string, format: date-time }
+            release_sha: { type: string }
+        last_job:
+          type: object
+          description: The command job that ended last.
+          properties:
+            job_id: { type: string }
+            pid: { type: integer }
+            started_at: { type: string, format: date-time }
+            release_sha: { type: string }
+            exit_code: { type: [integer, "null"] }
+            finished_at: { type: string, format: date-time }
+            stopped_for_pause: { type: boolean, description: The worker stopped this job for an Admin pause; its exit is not a failure. }
+        pause_action: { enum: [PAUSE, RESUME], description: The pause control Admin offers now. Absent for finished operations and unreadable checkpoints. }
+        pause_request: { enum: [PAUSE_REQUESTED, RESUME_REQUESTED], description: A pause choice the operation worker has not applied yet. }
+        failure:
+          type: object
+          description: The last recorded problem. Cleared when a later step succeeds. Database errors carry only their class and SQLSTATE.
+          required: [at, summary]
+          properties:
+            at: { type: string, format: date-time }
+            summary: { type: string, description: One plain sentence. }
+            error: { type: string, description: The recorded reason. }
+            stage: { type: string, description: The run-ledger stage that failed, for command operations. }
         next_attempt_at: { type: string, format: date-time }
         reason: { type: string }
         verification: { type: string }

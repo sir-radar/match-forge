@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -77,7 +77,7 @@ function ActiveOperations({ operations, worker }: { operations?: ReleaseOperatio
         (worker.next_start_at && worker.worker !== "RUNNING" ? ` Next run ${date(worker.next_start_at)}.` : "")
       : "Operation worker: no report yet."}</p>
     <ul className="space-y-3">{operations.map((operation) =>
-      <li key={operation.id}><OperationDetails operation={operation} allowRetry /></li>)}</ul>
+      <li key={operation.id}><OperationDetails operation={operation} controls /></li>)}</ul>
   </section>;
 }
 
@@ -88,10 +88,13 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
     {operation.ledger_kind && <><dt>Run ledger</dt><dd><code>{operation.ledger_kind}</code>{operation.launches !== undefined && ` · ${operation.launches} launch(es)`}</dd></>}
     {job && <><dt>Job</dt><dd>PID {job.pid} since {date(job.started_at)} on <code>{shortSha(job.release_sha)}</code></dd></>}
     {job && operation.observation_error && <><dt>Last progress read</dt><dd>Failed ({operation.observation_error}); the job keeps running</dd></>}
-    {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} with {last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}</dd></>}
+    {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} {last.stopped_for_pause ? "after it was stopped for a pause"
+      : `with ${last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}`}</dd></>}
     {executor && <><dt>Other executor</dt><dd>Database backend {executor.backend_pid} since {date(executor.since)}</dd></>}
-    {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd>{Object.entries(stages).map(([name, stage]) =>
-      `${name} ${stage.status}`).join(" · ")}</dd></>}
+    {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd><ol>{Object.entries(stages).map(([name, stage]) =>
+      <li key={name}><code>{name}</code> · {STAGE_LABELS[stage.status] ?? stage.status}
+        {stage.finished_at ? ` ${date(stage.finished_at)}` : stage.started_at ? ` since ${date(stage.started_at)}` : ""}
+        {stage.error && <> · <span className="text-[var(--error)]">{stage.error}</span></>}</li>)}</ol></dd></>}
     {measurements && <><dt>Before → after</dt><dd><ul>{Object.entries(measurements).map(([name, value]) =>
       <li key={name}><code>{name}</code>: {value.before ?? "–"} → {value.after ?? "–"}</li>)}</ul></dd></>}
     {operation.issues && <><dt>Evidence</dt><dd>{operation.issues.map((issue) => {
@@ -101,17 +104,43 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
   </>;
 }
 
-function OperationDetails({ operation, allowRetry = false }: { operation: ReleaseOperation; allowRetry?: boolean }) {
+const STAGE_LABELS: Record<string, string> = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", PENDING: "not started" };
+const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
+const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
+const REQUEST_LABELS = { PAUSE_REQUESTED: "pausing", RESUME_REQUESTED: "resuming" } as const;
+
+// What an owner reads first, without opening the details: progress, the last problem and what happens next.
+function OperationOverview({ operation }: { operation: ReleaseOperation }) {
+  const progress = operationProgress(operation, date);
+  const next = operationNextStep(operation, date);
+  const failure = operation.failure;
+  return <div className="mt-1 space-y-1 text-sm">
+    {progress && <p>{progress}</p>}
+    {failure && <div className="border-l-2 border-[var(--error)] pl-2">
+      <p><strong>{ATTENTION_OPERATIONS.has(operation.status) ? "Problem" : "Last problem"}</strong> · {date(failure.at)}{failure.stage && ` · stage ${failure.stage}`}</p>
+      <p>{failure.summary}</p>
+      {failure.error && failure.error !== failure.summary && <p className="break-words"><code>{failure.error}</code></p>}
+    </div>}
+    {next && <p><strong>Next</strong> · {next}</p>}
+    {operation.updated_at && <p className="text-[var(--muted)]">Last worker update {date(operation.updated_at)}</p>}
+  </div>;
+}
+
+function OperationDetails({ operation, controls = false }: { operation: ReleaseOperation; controls?: boolean }) {
   const { backup_evidence: backup, retry_token: token } = operation;
-  return <details>
-    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}</summary>
+  const reasonLabel = SETTLED_OPERATIONS.has(operation.status) ? "Decision"
+    : ATTENTION_OPERATIONS.has(operation.status) || operation.status.startsWith("WAITING") ? "Blocker" : "Detail";
+  return <div>
+    <details>
+    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}
+      {operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</summary>
     <dl className="mt-2 break-words">
       <dt>Operation</dt><dd><code>{operation.id}</code> ({operation.handler})</dd>
       <dt>Origin</dt><dd>PR #{operation.source_pr} · <code>{shortSha(operation.merge_sha)}</code></dd>
       <dt>Target</dt><dd>{operation.environment} · {operation.database}</dd>
       <dt>Started</dt><dd>{date(operation.started_at)}</dd>
       {operation.completed_at && <><dt>Completed</dt><dd>{date(operation.completed_at)}</dd></>}
-      {operation.reason && <><dt>{operation.status === "SUPERSEDED" || operation.status === "CANCELLED" ? "Decision" : "Blocker"}</dt><dd>{operation.reason}</dd></>}
+      {operation.reason && <><dt>{reasonLabel}</dt><dd>{operation.reason}</dd></>}
       {operation.superseded_by && <><dt>Successor</dt><dd>{operation.superseded_by}</dd></>}
       {operation.recovery_instructions && operation.reason && <><dt>Recovery</dt><dd>{operation.recovery_instructions}</dd></>}
       {operation.depends_on.length > 0 && <><dt>Dependencies</dt><dd>{operation.depends_on.join(", ")}</dd></>}
@@ -122,7 +151,8 @@ function OperationDetails({ operation, allowRetry = false }: { operation: Releas
       {operation.changed !== undefined && <><dt>Decisions appended</dt><dd>{operation.changed}</dd></>}
       {operation.remaining !== undefined && <><dt>Remaining eligible</dt><dd>{operation.remaining}</dd></>}
       {operation.checkpoint && <><dt>Audit checkpoint</dt><dd><code>{operation.checkpoint}</code></dd></>}
-      {operation.retry_attempts !== undefined && <><dt>Retry attempts</dt><dd>{operation.retry_attempts}</dd></>}
+      {operation.retry_attempts !== undefined && <><dt>Retry attempts</dt><dd>{operation.retry_attempts}{operation.max_attempts !== undefined && ` of ${operation.max_attempts}`}</dd></>}
+      {operation.resumed_at && <><dt>Last resumed</dt><dd>{date(operation.resumed_at)}</dd></>}
       {operation.next_attempt_at && <><dt>Next retry</dt><dd>{date(operation.next_attempt_at)}</dd></>}
       {backup && <><dt>Recovery point</dt><dd><code>{shortSha(backup.snapshot_id)}</code> · isolated restore {backup.restore} · {date(backup.verified_at)}</dd></>}
       {operation.verified_decisions !== undefined && <><dt>Current decisions verified</dt><dd>{operation.verified_decisions}</dd></>}
@@ -130,9 +160,41 @@ function OperationDetails({ operation, allowRetry = false }: { operation: Releas
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
       <CommandEvidence operation={operation} />
     </dl>
-    {allowRetry && token && <RetryAction key={token} target={`operation ${operation.id}`}
-      request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
-  </details>;
+    </details>
+    <OperationOverview operation={operation} />
+    {controls && <div className="mt-2 flex flex-wrap items-start gap-2">
+      {operation.pause_action && <OperationPauseControl key={`${operation.pause_action}-${operation.pause_request ?? ""}`} operation={operation} action={operation.pause_action} />}
+      {token && operation.status === "FAILED" && <RetryAction key={token} target={`operation ${operation.id}`}
+        request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
+    </div>}
+  </div>;
+}
+
+// Pause lets another operation run first; it is offered in every open status, PENDING included.
+function OperationPauseControl({ operation, action }: { operation: ReleaseOperation; action: "PAUSE" | "RESUME" }) {
+  const pending = useRef<AbortController | null>(null);
+  const [state, setState] = useState<{ sending: boolean; error: string | null; sent: boolean }>({ sending: false, error: null, sent: false });
+  useEffect(() => () => pending.current?.abort(), []);
+  const pause = action === "PAUSE";
+  async function submit() {
+    if (pending.current !== null) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ sending: true, error: null, sent: false });
+    const outcome = await setOperationPause(operation.id, pause, controller.signal);
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    setState("error" in outcome ? { sending: false, error: outcome.error, sent: false } : { sending: false, error: null, sent: true });
+  }
+  const verb = pause ? "Pause" : "Resume";
+  const label = state.sending ? `${pause ? "Pausing" : "Resuming"}…` : state.sent ? `${verb} requested` : verb;
+  return <div>
+    <button type="button" className="mf-button" aria-label={`${label} operation ${operation.id}`} disabled={state.sending || state.sent} onClick={() => void submit()}>
+      {label}
+    </button>
+    {state.error ? <p role="alert">{state.error}</p>
+      : state.sent && <p role="status">{pause ? "The worker pauses it after its current step." : "The worker continues it on its next cycle."}</p>}
+  </div>;
 }
 
 function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord; details?: boolean }) {
@@ -140,12 +202,13 @@ function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord;
   const operations = record.operations ?? [];
   const complete = operations.filter((operation) => operation.status === "COMPLETED").length;
   const running = operations.filter((operation) => operation.status === "RUNNING").length;
+  const paused = operations.filter((operation) => operation.status === "PAUSED").length;
   const attention = operations.filter((operation) => ["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "CANCELLED", "SUPERSEDED"].includes(operation.status)).length;
   return <div>
     <p><strong>Service deployment</strong> · Healthy at {date(record.service_deployed_at)}{record.deployment_duration_seconds !== undefined && ` · ${seconds(record.deployment_duration_seconds)}`}</p>
     <p><strong>Operational completion</strong> · {record.operations_completed_at
       ? operations.length ? `Completed at ${date(record.operations_completed_at)}` : "No operations required"
-      : `${complete} of ${operations.length} completed · ${running} running · ${attention} need attention · ${operations.length - complete - running - attention} pending`}</p>
+      : `${complete} of ${operations.length} completed · ${running} running · ${paused} paused · ${attention} need attention · ${operations.length - complete - running - paused - attention} pending`}</p>
     <p>{record.rollout_state === "ROLLOUT_COMPLETE" ? "Rollout complete" : "Rollout in progress"}</p>
     {details && operations.length > 0 && <ul className="space-y-2">{operations.map((operation) =>
       <li key={operation.id}><OperationDetails operation={operation} /></li>)}</ul>}

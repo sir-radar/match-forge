@@ -84,6 +84,59 @@ class Prerequisite(Block):
     """A recoverable gate outside the operation's control."""
 
 
+# Statuses a step can return without an exception that are not yet progress.
+WAITING_AGAIN = {"WAITING_FOR_EXECUTOR", "WAITING_FOR_RESOURCES"}
+PAUSED_REASON = (
+    "Paused from Admin. Other operations run first; resume to continue from the saved checkpoint."
+)
+# Plain explanations of recorded failures. Only the error class and SQLSTATE are
+# kept: database messages can quote row data or connection details.
+SQLSTATE_SUMMARIES = {
+    "57014": "A database statement ran past its time limit, usually because the host was busy.",
+    "55P03": "A database lock was held by other work.",
+    "40P01": "Two database transactions deadlocked.",
+    "40001": "A concurrent change conflicted with this transaction.",
+    "57P01": "The database was shut down or restarted.",
+    "57P03": "The database was starting up and not accepting connections yet.",
+    "53100": "The database ran out of disk space.",
+    "53200": "The database ran out of memory.",
+    "53300": "The database had too many open connections.",
+    "23505": "A write would have duplicated an existing record.",
+    "23503": "A write referenced a record that does not exist.",
+    "23514": "A write broke a database check constraint.",
+}
+SQLSTATE_CLASS_SUMMARIES = {
+    "08": "The database connection failed or dropped.",
+    "53": "The database ran out of resources.",
+    "23": "A write broke a database integrity rule.",
+    "42": "A database statement was invalid for the current schema.",
+}
+
+
+def failure_summary(error: Exception, reason: str) -> str:
+    """One plain sentence for Admin; Block and Retry messages are already plain."""
+    if isinstance(error, (Block, Retry)):
+        return reason
+    if isinstance(error, psycopg.Error):
+        code = error.sqlstate or ""
+        if code in SQLSTATE_SUMMARIES:
+            return SQLSTATE_SUMMARIES[code]
+        if code[:2] in SQLSTATE_CLASS_SUMMARIES:
+            return SQLSTATE_CLASS_SUMMARIES[code[:2]]
+        if isinstance(error, psycopg.OperationalError):
+            return "The database could not be reached."
+        return "The database rejected a statement."
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "A command took too long and was stopped."
+    if isinstance(error, subprocess.SubprocessError):
+        return "A helper command failed."
+    if isinstance(error, OSError):
+        return "A local file, directory or process could not be used."
+    if isinstance(error, ValueError):
+        return "Recorded data was not in the expected form."
+    return "The operation stopped with an unexpected error."
+
+
 def operating_identity(connection: psycopg.Connection[Any]) -> dict[str, Any]:
     if connection.execute("SELECT current_database(),pg_is_in_recovery()").fetchone() != (
         "football",
@@ -184,6 +237,8 @@ class Worker:
         self.agent.state = state
         definitions = state.get("operations", {})
         previous = state.get("operation_progress", {})
+        # Pauses apply every cycle, even while a cutover defers the work itself.
+        self.apply_pause_requests(state)
         if self.defer_to_cutover(state):
             # Say why activated work has not started instead of a silent PENDING.
             # Started operations keep their own checkpoint status.
@@ -213,6 +268,117 @@ class Worker:
                 return
         if self.agent.config.runtime_env.is_file():
             self.audit_fixture_dates()
+
+    def pause_requests(self, definitions: dict[str, Any]) -> set[str]:
+        """Operation IDs with a valid Admin pause request; stale requests are removed."""
+        directory = self.directory / operations.PAUSE_DIRECTORY
+        requested: set[str] = set()
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            return requested
+        for path in paths:
+            key = path.stem
+            if key not in definitions or not operations.IDENTIFIER.fullmatch(key):
+                path.unlink(missing_ok=True)
+                continue
+            try:
+                form = json.loads(owner_only(path).read_text())
+            except (OSError, ValueError):
+                # Admin shows such a file as no request too; leave it for review.
+                continue
+            if isinstance(form, dict) and form.get("operation_id") == key:
+                requested.add(key)
+        return requested
+
+    def apply_pause_requests(self, state: dict[str, Any]) -> None:
+        """Pause or resume each open operation to match the owner's Admin choice.
+
+        Pausing keeps every checkpoint and only stops scheduling, so the worker
+        gives its cycles to the other operations. A detached command job is
+        stopped; its run ledger resumes at the first unfinished stage later.
+        """
+        definitions = state.get("operations", {})
+        previous = state.get("operation_progress", {})
+        requested = self.pause_requests(definitions)
+        for key, operation in definitions.items():
+            progress = operations.read_status(self.directory, key)
+            settled = (
+                previous.get(key, {}).get("status") == "COMPLETED"
+                or progress["status"] in operations.SETTLED
+            )
+            if settled:
+                if key in requested:
+                    (self.directory / operations.PAUSE_DIRECTORY / f"{key}.json").unlink(
+                        missing_ok=True
+                    )
+                continue
+            if progress.get("invalid_checkpoint"):
+                continue
+            if key in requested:
+                self.pause(operation, progress)
+            elif progress["status"] == operations.PAUSED:
+                self.resume(key, progress)
+
+    def pause(self, operation: dict[str, Any], progress: dict[str, Any]) -> None:
+        key = operation["id"]
+        handler = operations.HANDLERS.get(operation["handler"])
+        try:
+            job = self.current_job(key) if handler is not None and handler.command else None
+            alive = job is not None and self.job_alive(job)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            # The job could not be checked: pause scheduling now, report the job
+            # as still stopping and check again next cycle.
+            job, alive = None, True
+        unchecked = alive and job is None
+        if alive and job is not None:
+            # Repeated while it is alive: SIGTERM is idempotent and the job may
+            # have been between stages when the first one arrived.
+            self.stop_job(job)
+        if alive and job is not None and "stopped_job_id" not in progress:
+            progress["stopped_job_id"] = job["job_id"]
+        if alive and job is not None and progress.get("job"):
+            # The stopped job is no longer the operation's current job.
+            progress["last_job"] = progress.pop("job") | {"stopped_for_pause": True}
+        reason = PAUSED_REASON
+        if progress.get("paused_status", progress["status"]) == "WAITING_FOR_EXECUTOR":
+            reason += " Another executor holds the run ledger and keeps running."
+        if unchecked:
+            reason += (
+                " The job record could not be read, so a running job may not have been"
+                " stopped; check the operation's job directory."
+            )
+        if progress["status"] == operations.PAUSED:
+            if progress.get("job_stopping", False) != alive or progress.get("reason") != reason:
+                progress.update(job_stopping=alive, reason=reason)
+                self.save(key, progress)
+            return
+        paused = {"paused_status": progress["status"], "paused_at": iso(self.now())}
+        if progress.get("reason"):
+            paused["paused_reason"] = progress["reason"]
+        progress.update(paused, status=operations.PAUSED, reason=reason, job_stopping=alive)
+        progress.pop("resumed_at", None)
+        self.save(key, progress)
+
+    def resume(self, key: str, progress: dict[str, Any]) -> None:
+        """Restore the paused status exactly; a due retry or batch runs at once."""
+        status = progress.pop("paused_status", None)
+        reason = progress.pop("paused_reason", None)
+        if not isinstance(status, str) or status in {operations.PAUSED, *operations.SETTLED}:
+            status = "PENDING"
+        if status == "FAILED" and "stopped_job_id" in progress:
+            # A failed command whose job was still alive would have been adopted
+            # again; the pause stopped it, so continue instead of needing a retry.
+            status, reason = "RUNNING", None
+            progress.pop("retry_token", None)
+        paused_at = progress.pop("paused_at", None)
+        if isinstance(paused_at, str) and isinstance(progress.get("waiting_since"), str):
+            # Time spent paused does not count against an idle-host wait limit.
+            paused_for = self.now() - parse_time(paused_at)
+            progress["waiting_since"] = iso(parse_time(progress["waiting_since"]) + paused_for)
+        progress.update(status=status, reason=reason, resumed_at=iso(self.now()))
+        progress.pop("job_stopping", None)
+        self.save(key, progress)
 
     def audit_fixture_dates(self) -> None:
         """Keep the latest daily census using the operating worker's idle cycles."""
@@ -259,6 +425,12 @@ class Worker:
         key = operation["id"]
         if progress.get("invalid_checkpoint"):
             return False
+        if progress["status"] == operations.PAUSED:
+            # An owner disposition still settles a paused operation; anything
+            # wrong with it is reported once the operation resumes.
+            with contextlib.suppress(Block, OSError, ValueError):
+                self.reconcile_disposition(operation, activation, progress)
+            return False
         try:
             if operation["handler"] not in operations.HANDLERS:
                 # The agent refuses such a release; this covers a manual rollback.
@@ -278,24 +450,11 @@ class Worker:
                 and parse_time(progress["next_attempt_at"]) > self.now()
             ):
                 return False
-            if any(
-                operations.read_status(self.directory, dep)["status"] != "COMPLETED"
-                for dep in operation["depends_on"]
-            ):
-                raise Prerequisite("Waiting for successful verification of operation dependencies.")
+            self.require_dependencies(operation)
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
             done = self.execute(operation, activation, progress, running)
-            if "retry_attempts" in progress and progress["status"] not in {
-                "RETRY_SCHEDULED",
-                "FAILED",
-            }:
-                # Attempts count consecutive transient failures. A step that
-                # succeeds clears them; otherwise lock timeouts hours apart, each
-                # followed by progress, added up to a FAILED operation that needed
-                # the owner (V3 R08_ID, 1 December 2026).
-                progress.pop("retry_attempts")
-                self.save(key, progress)
+            self.clear_recovered(key, progress)
             return done
         except (
             Block,
@@ -307,6 +466,39 @@ class Worker:
         ) as error:
             self.record_failure(key, progress, error)
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
+
+    def require_dependencies(self, operation: dict[str, Any]) -> None:
+        """Name each unfinished dependency and its status, a paused one included."""
+        waiting = {
+            dep: status
+            for dep in operation["depends_on"]
+            if (status := operations.read_status(self.directory, dep)["status"]) != "COMPLETED"
+        }
+        if waiting:
+            named = ", ".join(
+                f"{dep} ({status.lower().replace('_', ' ')})"
+                for dep, status in sorted(waiting.items())
+            )
+            raise Prerequisite(f"Waiting for dependency {named} to complete and verify.")
+
+    def clear_recovered(self, key: str, progress: dict[str, Any]) -> None:
+        """A step that ran without an error clears the last problem and attempt count."""
+        changed = False
+        if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
+            changed = progress.pop("failure", None) is not None
+        if "retry_attempts" in progress and progress["status"] not in {
+            "RETRY_SCHEDULED",
+            "FAILED",
+        }:
+            # Attempts count consecutive transient failures. A step that
+            # succeeds clears them; otherwise lock timeouts hours apart, each
+            # followed by progress, added up to a FAILED operation that needed
+            # the owner (V3 R08_ID, 1 December 2026).
+            progress.pop("retry_attempts")
+            progress.pop("max_attempts", None)
+            changed = True
+        if changed:
+            self.save(key, progress)
 
     def check_release(
         self,
@@ -382,7 +574,8 @@ class Worker:
                 raise Block("The operation disposition needs a registered successor.")
             progress["superseded_by"] = newer
         progress.update(status=status, reason=reference, disposed_at=iso(self.now()))
-        progress.pop("retry_token", None)
+        for field in ("retry_token", "paused_status", "paused_reason", "paused_at", "job_stopping"):
+            progress.pop(field, None)
         self.save(operation["id"], progress)
         return True
 
@@ -524,11 +717,33 @@ class Worker:
             # shows Retry only for a token); without one the operation stayed FAILED
             # for good (V3 R08_ID, 30 November 2026).
             progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
+        if not isinstance(error, Prerequisite):
+            progress["failure"] = self.failure_record(error, reason, progress)
         self.save(key, progress)
+
+    def failure_record(
+        self, error: Exception, reason: str, progress: dict[str, Any]
+    ) -> dict[str, Any]:
+        """What Admin shows first: when, a plain summary, the raw reason and the stage."""
+        record: dict[str, Any] = {
+            "at": iso(self.now()),
+            "summary": failure_summary(error, reason),
+            "error": reason,
+        }
+        failed = [
+            name
+            for name, stage in (progress.get("stages") or {}).items()
+            if isinstance(stage, dict) and stage.get("status") == "FAILED"
+        ]
+        if failed:
+            record["stage"] = failed[-1]
+        return record
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
         attempts = progress.get("retry_attempts", 0) + 1
-        progress.update(retry_attempts=attempts, reason=reason)
+        progress.update(
+            retry_attempts=attempts, max_attempts=self.agent.config.max_attempts, reason=reason
+        )
         if attempts >= self.agent.config.max_attempts:
             progress.update(
                 status="FAILED", next_attempt_at=None, retry_token=secrets.token_hex(16)
@@ -1410,8 +1625,13 @@ class Worker:
             self.follow_job(key, handler, kind, job, progress)
             return False
         ended = None
+        paused_stop = False
         if job is not None:
             ended = job | self.job_outcome(job)
+            # A job stopped for an Admin pause ended on request, not by failing.
+            paused_stop = ended["job_id"] == progress.pop("stopped_job_id", None)
+            if paused_stop:
+                ended["stopped_for_pause"] = True
             progress["last_job"] = ended
             progress.pop("job", None)
             (self.job_directory(key) / "job.json").unlink(missing_ok=True)
@@ -1433,7 +1653,7 @@ class Worker:
             self.save(key, progress)
             return False
         progress.pop("executor", None)
-        if ended is not None and ended["exit_code"] != 0:
+        if ended is not None and ended["exit_code"] != 0 and not paused_stop:
             error = (run or {}).get("error") or "no ledger error recorded"
             code = "no exit record" if ended["exit_code"] is None else f"exit {ended['exit_code']}"
             raise Retry(f"The job ended ({code}): {error}"[:500])

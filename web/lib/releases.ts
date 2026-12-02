@@ -35,7 +35,7 @@ const OPERATION_LABELS = {
   NOT_REQUIRED: "Not required", PENDING: "Pending", WAITING_FOR_PREREQUISITES: "Waiting for prerequisites",
   AWAITING_WORKER: "Awaiting the operation worker", WAITING_FOR_CUTOVER: "Waiting for release cutover",
   WAITING_FOR_RESOURCES: "Waiting for an idle host", WAITING_FOR_EXECUTOR: "Following another executor",
-  WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", RETRY_SCHEDULED: "Retry scheduled",
+  WAITING_FOR_APPROVAL: "Waiting for owner approval", RUNNING: "Running", PAUSED: "Paused", RETRY_SCHEDULED: "Retry scheduled",
   COMPLETED: "Completed", FAILED: "Failed", BLOCKED: "Blocked", CANCELLED: "Cancelled", SUPERSEDED: "Superseded",
 } as const;
 export type ReleaseOperation = {
@@ -45,7 +45,10 @@ export type ReleaseOperation = {
   verified_decisions?: number; depends_on: string[]; status: keyof typeof OPERATION_LABELS;
   started_at?: string; completed_at?: string; executing_sha?: string; verified_sha?: string;
   cutoff?: string; checkpoint?: string; processed?: number; changed?: number; remaining?: number;
-  reason?: string; retry_attempts?: number; retry_token?: string; next_attempt_at?: string;
+  reason?: string; retry_attempts?: number; max_attempts?: number; retry_token?: string; next_attempt_at?: string;
+  updated_at?: string; paused_at?: string; paused_status?: string; resumed_at?: string; job_stopping?: boolean;
+  invalid_checkpoint?: boolean; failure?: OperationFailure;
+  pause_action?: "PAUSE" | "RESUME"; pause_request?: "PAUSE_REQUESTED" | "RESUME_REQUESTED";
   approval_reference?: string; declaration_sha256?: string; verification?: string;
   backup_evidence?: { snapshot_id: string; sha256: string; verified_at: string; restore: string };
   issues?: number[]; ledger_kind?: string; launches?: number; issue_report_error?: string; observation_error?: string;
@@ -57,9 +60,59 @@ export type ReleaseOperation = {
 };
 type OperationJob = {
   job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
-  exit_code?: number | null; finished_at?: string;
+  exit_code?: number | null; finished_at?: string; stopped_for_pause?: boolean;
 };
+/** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
+export type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
 export const operationLabel = (status: ReleaseOperation["status"]) => OPERATION_LABELS[status];
+const statusText = (status: string | undefined) =>
+  status !== undefined && Object.hasOwn(OPERATION_LABELS, status) ? OPERATION_LABELS[status as ReleaseOperation["status"]] : "Pending";
+const count = (value: number) => value.toLocaleString("en-GB");
+const stageName = (name: string) => name.toLowerCase().replaceAll("_", " ");
+
+/** One short line of progress an owner can read at a glance, or null when nothing is measured yet. */
+export function operationProgress(operation: ReleaseOperation, date: (value: string | undefined) => string): string | null {
+  const parts: string[] = [];
+  if (operation.status === "PAUSED") {
+    parts.push(`Paused ${date(operation.paused_at)}; resumes as ${statusText(operation.paused_status).toLowerCase()}`);
+    if (operation.job_stopping) parts.push("the stopped job is still exiting");
+  }
+  const stages = Object.entries(operation.stages ?? {});
+  if (stages.length > 0) {
+    const done = stages.filter(([, stage]) => stage.status === "COMPLETED").length;
+    const current = stages.find(([, stage]) => stage.status === "FAILED") ?? stages.find(([, stage]) => stage.status === "RUNNING");
+    parts.push(`${done} of ${stages.length} stages done` + (current ? ` · ${stageName(current[0])} ${current[1].status === "FAILED" ? "failed" : "running"}` : ""));
+  }
+  const { processed, remaining } = operation;
+  if (processed !== undefined && remaining !== undefined && processed + remaining > 0) {
+    parts.push(`${count(processed)} processed · ${count(remaining)} remaining (${Math.floor(processed * 100 / (processed + remaining))}%)`);
+  } else if (processed !== undefined) {
+    parts.push(`${count(processed)} processed`);
+  } else if (remaining !== undefined) {
+    parts.push(`${count(remaining)} remaining`);
+  }
+  if (operation.retry_attempts !== undefined && operation.retry_attempts > 0) {
+    parts.push(`attempt ${operation.retry_attempts}${operation.max_attempts ? ` of ${operation.max_attempts}` : ""} failed`);
+  }
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** What happens next, or what the owner should do, in one sentence. */
+export function operationNextStep(operation: ReleaseOperation, date: (value: string | undefined) => string): string | null {
+  if (operation.pause_request === "PAUSE_REQUESTED") return "Pause requested; the operation worker applies it after its current step.";
+  if (operation.pause_request === "RESUME_REQUESTED") return "Resume requested; the operation worker continues it on its next cycle.";
+  switch (operation.status) {
+    case "PAUSED": return "Other operations run first. Resume it to continue from the saved checkpoint.";
+    case "FAILED": return operation.retry_token ? "Review the problem, then select Retry." : "Review the problem; a retry becomes available on the next worker cycle.";
+    case "RETRY_SCHEDULED": return `Retries automatically ${date(operation.next_attempt_at)}.`;
+    case "BLOCKED": return operation.recovery_instructions ?? "Resolve the blocker; the worker checks again every cycle.";
+    case "WAITING_FOR_APPROVAL": return "Record the exact owner approval to continue.";
+    case "WAITING_FOR_EXECUTOR": return `Another executor holds the run ledger; checking again ${date(operation.next_attempt_at)}.`;
+    case "WAITING_FOR_RESOURCES": return `Waiting for an idle host; checking again ${date(operation.next_attempt_at)}.`;
+    case "AWAITING_WORKER": return "Check that the operation worker service is running.";
+    default: return null;
+  }
+}
 
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
@@ -226,14 +279,19 @@ function isReleaseOperation(value: unknown): boolean {
   const definition = ["id", "handler", "purpose", "environment", "database", "merge_sha"];
   const progress = ["started_at", "completed_at", "executing_sha", "verified_sha", "cutoff", "checkpoint",
     "reason", "retry_token", "next_attempt_at", "approval_reference", "declaration_sha256", "verification",
-    "verification_requirement", "recovery_instructions", "superseded_by"];
+    "verification_requirement", "recovery_instructions", "superseded_by", "updated_at", "paused_at", "paused_status", "resumed_at"];
   return definition.every((field) => typeof value[field] === "string" && value[field] !== "") &&
     progress.every((field) => isOptionalString(value[field])) &&
     ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"].some((item) => item === value.classification) &&
     typeof value.status === "string" && Object.hasOwn(OPERATION_LABELS, value.status) &&
     positiveNumber(value.source_pr) && Array.isArray(value.depends_on) &&
     value.depends_on.every((dependency) => typeof dependency === "string") &&
-    ["processed", "changed", "remaining", "retry_attempts", "verified_decisions"].every((field) =>
+    ["job_stopping", "invalid_checkpoint"].every((field) => value[field] === undefined || typeof value[field] === "boolean") &&
+    (value.pause_action === undefined || value.pause_action === "PAUSE" || value.pause_action === "RESUME") &&
+    (value.pause_request === undefined || value.pause_request === "PAUSE_REQUESTED" || value.pause_request === "RESUME_REQUESTED") &&
+    (value.failure === undefined || isObject(value.failure) && typeof value.failure.at === "string" &&
+      typeof value.failure.summary === "string" && isOptionalString(value.failure.error) && isOptionalString(value.failure.stage)) &&
+    ["processed", "changed", "remaining", "retry_attempts", "max_attempts", "verified_decisions"].every((field) =>
       value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
     (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
     validCommandEvidence(value);
@@ -244,7 +302,8 @@ const nullableCount = (value: unknown) => value === null || typeof value === "nu
 function validJob(job: unknown): boolean {
   return job === undefined || isObject(job) && ["job_id", "started_at", "release_sha"].every((field) =>
     typeof job[field] === "string") && typeof job.pid === "number" && isOptionalString(job.log) &&
-    isOptionalString(job.finished_at) && (job.exit_code === undefined || nullableCount(job.exit_code));
+    isOptionalString(job.finished_at) && (job.exit_code === undefined || nullableCount(job.exit_code)) &&
+    (job.stopped_for_pause === undefined || typeof job.stopped_for_pause === "boolean");
 }
 
 function validRecord(value: unknown, entry: (item: Record<string, unknown>) => boolean): boolean {
@@ -450,6 +509,29 @@ export async function requestReleaseRetry(record: Pick<ReleaseRecord, "release_i
 
 export async function requestOperationRetry(operation: string, token: string, signal: AbortSignal): Promise<string | null> {
   return sendRetry("operations/retry", { operation_id: operation, request_id: token }, signal);
+}
+
+export type OperationPauseResult = { operation_id: string; paused: boolean; status: string; pause_request?: "PAUSE_REQUESTED" | "RESUME_REQUESTED" };
+
+/** Records the owner's pause or resume choice; the operation worker applies it on its next cycle. */
+export async function setOperationPause(operation: string, paused: boolean, signal?: AbortSignal): Promise<{ result: OperationPauseResult } | { error: string }> {
+  try {
+    const deadline = AbortSignal.timeout(10_000);
+    const response = await fetch("/admin/api/releases/operations/pause", {
+      method: "POST", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ operation_id: operation, paused }),
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (response.ok && isObject(body) && body.operation_id === operation && typeof body.paused === "boolean" && typeof body.status === "string") {
+      return { result: body as OperationPauseResult };
+    }
+    if (isObject(body) && typeof body.error === "string") return { error: body.error };
+    return { error: `The request was refused (HTTP ${response.status}).` };
+  } catch {
+    // The choice can have reached the API even when the response was lost; it is idempotent.
+    return { error: "The change could not be confirmed. You can submit the same choice again." };
+  }
 }
 
 async function sendRetry(path: string, payload: Record<string, string>, signal?: AbortSignal): Promise<string | null> {
