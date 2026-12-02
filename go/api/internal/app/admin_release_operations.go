@@ -65,6 +65,32 @@ type ReleaseOperationMeasurement struct {
 	After  *int `json:"after"`
 }
 
+type releaseOperationMeasurements map[string]ReleaseOperationMeasurement
+
+// External fixture resolution records flat counts in the ledger. Project its
+// baseline and final counts through the same API fields as recovery gap counts.
+func (m *releaseOperationMeasurements) UnmarshalJSON(data []byte) error {
+	var paired map[string]ReleaseOperationMeasurement
+	if err := json.Unmarshal(data, &paired); err == nil {
+		*m = paired
+		return nil
+	}
+	var counts map[string]*int
+	if err := json.Unmarshal(data, &counts); err != nil {
+		return err
+	}
+	measurements := make(releaseOperationMeasurements, len(counts))
+	for name, count := range counts {
+		if name == "before" {
+			measurements[name] = ReleaseOperationMeasurement{Before: count}
+		} else {
+			measurements[name] = ReleaseOperationMeasurement{After: count}
+		}
+	}
+	*m = measurements
+	return nil
+}
+
 type ReleaseOperationExecutor struct {
 	BackendPID  int    `json:"backend_pid"`
 	Application string `json:"application"`
@@ -116,7 +142,7 @@ type ReleaseOperationProgress struct {
 	Launches         *int                                   `json:"launches,omitempty"`
 	Executor         *ReleaseOperationExecutor              `json:"executor,omitempty"`
 	Stages           map[string]ReleaseOperationStage       `json:"stages,omitempty"`
-	Measurements     map[string]ReleaseOperationMeasurement `json:"measurements,omitempty"`
+	Measurements     releaseOperationMeasurements           `json:"measurements,omitempty"`
 	IssueReports     map[string]ReleaseOperationIssueReport `json:"issue_reports,omitempty"`
 	IssueReportError string                                 `json:"issue_report_error,omitempty"`
 	// ObservationError is the last failed read while following a live job.
