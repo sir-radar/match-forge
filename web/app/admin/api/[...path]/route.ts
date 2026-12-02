@@ -12,6 +12,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
   /^official-sources\/competitions$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
 const POSTS = new Map<string, string>([
+  ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
   ["releases/operations/retry", "/v1/admin/releases/operations/retry"],
   ["resolution/preview", "/v1/admin/resolution/preview"],

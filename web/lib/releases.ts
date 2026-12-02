@@ -111,7 +111,9 @@ export type ReleaseBuildCache = {
 export const BUILD_CACHE_LABELS: Record<BuildCacheName, string> = {
   uv: "Python packages (uv)", "go-build": "Go build cache", "go-modules": "Go modules", "cargo-target": "Rust build output (Cargo)", "next-build": "Next.js build cache",
 };
+export type DeploymentPause = { paused: boolean; paused_at?: string };
 export type ReleaseView = {
+  deployment_pause?: DeploymentPause;
   installed: boolean; message?: string; updated_at?: string; serving_commit: string; serving_matches: boolean;
   running: ReleaseRunning | null; previous: ReleaseRunning | null; latest_merged: ReleaseRecord | null;
   releases: ReleaseRecord[];
@@ -328,6 +330,12 @@ function releaseQueue(value: unknown): ReleaseView["queue"] {
   };
 }
 
+function isDeploymentPause(value: unknown): value is DeploymentPause {
+  if (!isObject(value)) return false;
+  if (value.paused === false) return value.paused_at === undefined;
+  return value.paused === true && typeof value.paused_at === "string" && Number.isFinite(Date.parse(value.paused_at));
+}
+
 /** Validates the API projection; an unexpected shape is reported, not rendered. */
 export function parseReleaseView(value: unknown): ReleaseView {
   if (!isObject(value) || typeof value.installed !== "boolean" || !Array.isArray(value.releases) || !isObject(value.agent) || !isObject(value.recovery)) {
@@ -336,6 +344,9 @@ export function parseReleaseView(value: unknown): ReleaseView {
   if (isObject(value.backups) && value.backups.copies !== undefined &&
       (!isObject(value.backups.copies) || Object.values(value.backups.copies).some((copy) => typeof copy !== "string"))) {
     throw new ContractError("Invalid backup copy status");
+  }
+  if (value.deployment_pause !== undefined && !isDeploymentPause(value.deployment_pause)) {
+    throw new ContractError("Invalid deployment pause status");
   }
   if (!validOperations(value.active_operations)) throw new ContractError("Invalid release operations");
   if (value.operation_worker !== undefined && !isOperationWorker(value.operation_worker)) {
@@ -414,6 +425,22 @@ export async function requestBuildCachePrune(caches: BuildCacheName[]): Promise<
   } catch {
     return { ok: false, error: "The request could not be sent. Check the local API and retry." };
   }
+}
+
+export async function setDeploymentPause(paused: boolean): Promise<{ pause: DeploymentPause } | { error: string }> {
+  try {
+    const response = await fetch("/admin/api/releases/deployment-pause", {
+      method: "POST", cache: "no-store", signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ paused }),
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (response.ok && isDeploymentPause(body)) return { pause: body };
+    if (!response.ok && isObject(body) && typeof body.error === "string") return { error: body.error };
+  } catch {
+    // The update can have reached the API even when the response was lost.
+  }
+  return { error: "The change could not be confirmed. Refresh Releases to check the current state." };
 }
 
 /** Queues the agent-issued retry token, then the release stream reports progress. */

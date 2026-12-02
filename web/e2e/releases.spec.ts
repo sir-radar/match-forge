@@ -151,3 +151,19 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
   await expect(queue.getByRole("button", { name: /Retry operation/ })).toHaveCount(0);
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
+
+test("pauses and resumes deployments from the queue by keyboard", async ({ page }) => {
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.abort());
+  await page.goto("/admin/releases");
+  const queue = page.getByRole("region", { name: "Deployment queue" });
+  const pause = queue.getByRole("button", { name: "Pause deployments" });
+  await pause.focus();
+  await pause.press("Enter");
+  await expect(queue.getByRole("status")).toContainText("Deployments paused");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  const resume = queue.getByRole("button", { name: "Resume deployments" });
+  await resume.focus();
+  await resume.press("Enter");
+  await expect(queue.getByRole("status")).toContainText("Automatic deployments enabled");
+});

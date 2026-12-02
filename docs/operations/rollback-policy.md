@@ -120,6 +120,15 @@ approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in
 `.local/release-agent/` of the operating workspace.
 
+In **Admin → Releases → Deployment queue**, select **Pause deployments** to
+hold new cutovers. The agent still fetches, records and verifies merged PRs.
+A cutover admitted before the hold can finish or follow its recovery path.
+The hold survives agent and service restarts. Select **Resume deployments**
+to let the agent pick up the queue on its next release check using the normal
+merge and safety gates. The control becomes available after a compatible agent
+publishes its first cycle. The supervisor falls back only to agents that
+honor the hold.
+
 Each cycle fetches `main` into a private mirror and records first-parent
 commits from the running release. The agent selects the newest deployable
 commit in the contiguous sequence whose merged PR it has verified for every

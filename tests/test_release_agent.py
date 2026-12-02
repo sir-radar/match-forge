@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from scripts.release_agent import (
+    DEPLOYMENT_PAUSE,
     Agent,
     Block,
     CIResult,
@@ -695,6 +696,7 @@ def test_restart_after_applied_migration_uses_ledger_without_repeating(
     with pytest.raises(RuntimeError, match="host interrupted"):
         harness.agent().cycle()
     harness.github.available = False
+    (harness.config.state_dir / DEPLOYMENT_PAUSE).touch()
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.database.migrations == [sha]
     assert harness.record(sha)["gates"]["migration"] == "PASS"
@@ -2049,3 +2051,56 @@ def test_statement_timeout_joins_existing_connection_options() -> None:
     assert goose_up_sql("-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 2;\n") == (
         "-- +goose Up\nSELECT 1;\n"
     )
+
+
+def test_paused_agent_stacks_verified_merges_until_resume(harness: Harness) -> None:
+    pause = harness.config.state_dir / DEPLOYMENT_PAUSE
+    pause.touch()
+    builds_before_pause = list(harness.builder.calls)
+    first = harness.merge({"go/first.go": "package x\n"})
+    assert harness.cycle()["agent"]["deployment_pause_supported"] is True
+    latest = harness.merge({"go/second.go": "package x\n"})
+    state = harness.cycle()
+    assert state["agent"]["target_sha"] == latest
+    assert state["running"]["sha"] == harness.origin.baseline
+    assert harness.builder.calls == builds_before_pause
+    for sha in (first, latest):
+        assert harness.record(sha)["merge_pr_verified"] is True
+        assert harness.record(sha)["deployment_started_at"] is None
+
+    pause.unlink()
+    assert harness.cycle()["running"]["sha"] == latest
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    assert [merge["sha"] for merge in harness.record(latest)["included_merges"]] == [first, latest]
+
+
+@pytest.mark.parametrize("step", ["DEPLOY", "MIGRATE"])
+def test_pause_during_target_recheck_prevents_cutover(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    pause = harness.config.state_dir / DEPLOYMENT_PAUSE
+    candidate = harness.merge(
+        {"infrastructure/migrations/202611200100_example.sql": INCOMPATIBLE}
+        if step == "MIGRATE"
+        else None
+    )
+    refresh = Agent.refresh_target
+
+    def pause_after_refresh(
+        agent: Agent, record: dict[str, Any], *, deploy_prepared: bool = False
+    ) -> list[dict[str, Any]]:
+        prefix = refresh(agent, record, deploy_prepared=deploy_prepared)
+        if record["step"] == step:
+            pause.touch()
+        return prefix
+
+    monkeypatch.setattr(Agent, "refresh_target", pause_after_refresh)
+    harness.services.log.clear()
+    assert harness.cycle()["running"]["sha"] == harness.origin.baseline
+    assert harness.record(candidate)["deployment_started_at"] is None
+    assert harness.services.log == []
+    assert harness.database.migrations == []
+    pause.unlink()
+    monkeypatch.setattr(Agent, "refresh_target", refresh)
+    assert harness.cycle()["running"]["sha"] == candidate
+    assert harness.builder.calls.count(candidate) == 1
