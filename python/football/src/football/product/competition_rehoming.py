@@ -24,7 +24,10 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.errors import LockNotAvailable
 
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    FixtureNeighborhoodLimitError,
+    reconcile_product_fixtures,
+)
 
 BATCH_SIZE = 200
 RECONCILE_CHUNK = 32
@@ -91,8 +94,7 @@ def run(
             # chunk the budget cuts off is still reassessed later.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                outcome = locked(partial(_reconcile, connection, chunk))
-                resolved, deferred = outcome or (0, 0)
+                resolved, deferred = _reconcile(connection, chunk, locked)
                 totals["resolved"] += resolved
                 totals["deferred"] += deferred
             totals["fixtures"] += len(fixtures)
@@ -114,28 +116,26 @@ def _move(connection: Connection[Any], redirect: Any, batch_size: int) -> dict[s
     return moved
 
 
-def _reconcile(connection: Connection[Any], chunk: tuple[UUID, ...]) -> tuple[int, int]:
-    """Reconcile a chunk; return (resolved, deferred).
-
-    Scoped reconciliation refuses a fixture whose competition and kickoff slot holds
-    more than 100 fixtures (``fixture_neighborhood``; usually a date-only placeholder
-    kickoff). Such a slot needs its own bounded review, so the chunk is retried one
-    fixture at a time and only the refused fixtures are deferred. They stay moved
-    and served as before (the scheduled duplicate pass still covers recent and
-    upcoming kickoffs) and are counted in ``deferred``. A refusal
-    never stops the move, so the copy can still be retired.
-    """
+def _reconcile(
+    connection: Connection[Any],
+    chunk: tuple[UUID, ...],
+    locked: Callable[[Callable[[], int]], int | None],
+) -> tuple[int, int]:
+    """Split overlarge neighborhoods and leave deferred moves in the same-event queue."""
     try:
-        resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
-        connection.commit()
-        return resolved, 0
-    except ValueError:
+        resolved = locked(partial(_reconcile_and_commit, connection, chunk))
+        return (0, len(chunk)) if resolved is None else (resolved, 0)
+    except FixtureNeighborhoodLimitError:
         connection.rollback()
     if len(chunk) == 1:
         return 0, 1
-    resolved = deferred = 0
-    for fixture in chunk:
-        one, refused = _reconcile(connection, (fixture,))
-        resolved += one
-        deferred += refused
-    return resolved, deferred
+    midpoint = len(chunk) // 2
+    left_resolved, left_deferred = _reconcile(connection, chunk[:midpoint], locked)
+    right_resolved, right_deferred = _reconcile(connection, chunk[midpoint:], locked)
+    return left_resolved + right_resolved, left_deferred + right_deferred
+
+
+def _reconcile_and_commit(connection: Connection[Any], chunk: tuple[UUID, ...]) -> int:
+    resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
+    connection.commit()
+    return resolved
