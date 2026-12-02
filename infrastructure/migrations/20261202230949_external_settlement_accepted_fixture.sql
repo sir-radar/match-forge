@@ -17,6 +17,12 @@ CREATE FUNCTION football.external_settlement_accepted_fixture(
             WHERE context.prediction_id=prediction_key
               AND context.context_match_id::text=revision_evidence->>'context_match_id'
         )
+        WHEN revision_evidence->>'binding_id' IS NOT NULL THEN (
+            SELECT binding.fixture_id::text
+            FROM football.external_prediction_bindings binding
+            WHERE binding.prediction_id=prediction_key
+              AND binding.binding_id::text=revision_evidence->>'binding_id'
+        )
         WHEN revision_evidence->>'native_match_id' IS NOT NULL THEN NULL
         ELSE coalesce((
             SELECT binding.fixture_id::text FROM football.external_prediction_bindings binding

@@ -63,6 +63,7 @@ from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 3
+DEPLOYMENT_PAUSE = "deployment-paused.json"
 BACKUP_CAPTURE_TIMEOUT_SECONDS = 3600
 HISTORY_LIMIT = 100
 WAL_SAMPLE_SECONDS = 900
@@ -2237,7 +2238,7 @@ class Agent:
                 return "BUSY"
             self.state = self.load()
             agent = self.state.setdefault("agent", {})
-            agent["last_cycle_at"] = iso(self.clock())
+            agent.update(last_cycle_at=iso(self.clock()), deployment_pause_supported=True)
             if not self.state.get("running"):
                 agent["message"] = "Install the release agent with a baseline commit first."
                 self.save()
@@ -2258,7 +2259,10 @@ class Agent:
             self.publish_released_pulls()
             agent["activity"] = "WAITING"
             self.save()
-            idle = not worked and not any(r["state"] != "CI_FAILED" for r in self.open_records())
+            idle = not worked and (
+                self.deployment_paused()
+                or not any(r["state"] != "CI_FAILED" for r in self.open_records())
+            )
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
             return "OK"
@@ -2496,6 +2500,21 @@ class Agent:
                     self.wake_worker()
         operations.update_milestones(self.state, self.config.state_dir)
 
+    def deployment_paused(self) -> bool:
+        # A directory entry is the hold. Even an unreadable or malformed marker holds
+        # releases. Only an absent entry enables deployment.
+        try:
+            (self.config.state_dir / DEPLOYMENT_PAUSE).lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def hold_before_cutover(self, record: dict[str, Any]) -> bool:
+        if self.in_flight(record) or not self.deployment_paused():
+            return False
+        record.update(state="PENDING", step_started_at=None)
+        return True
+
     def process_releases(self) -> bool:
         agent = self.state["agent"]
         record = self.committed_release()
@@ -2514,7 +2533,10 @@ class Agent:
                     record = self.select(commits, self.verified_prefix(commits))
                 if record is None:
                     break
-                agent.update(activity="WORKING", target_sha=record["sha"])
+                agent["target_sha"] = record["sha"]
+                if not self.in_flight(record) and self.deployment_paused():
+                    break
+                agent["activity"] = "WORKING"
                 worked = True
                 try:
                     self.advance(record)
@@ -3104,6 +3126,8 @@ class Agent:
     ) -> None:
         fenced = False
         while record["state"] not in TERMINAL:
+            if self.hold_before_cutover(record):
+                return
             step = record["step"]
             if (
                 not fenced
@@ -3611,6 +3635,9 @@ class Agent:
         except (EnvironmentBlock, Rebuild, CIWait, Reselect):
             self.restore_previous_api(record)
             raise
+        # Re-read after remote verification, immediately before fencing writers.
+        if self.hold_before_cutover(record):
+            raise CIWait
         if record["writers_fenced"] and not record.get("api_stopped"):
             self.pause_api(
                 record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
@@ -3691,7 +3718,10 @@ class Agent:
             )
         ):
             self.check_runtime(record)
-            self.begin_deployment(record, self.refresh_target(record, deploy_prepared=True))
+            prefix = self.refresh_target(record, deploy_prepared=True)
+            if self.hold_before_cutover(record):
+                raise CIWait
+            self.begin_deployment(record, prefix)
         # A cutover stopped before #448 resumes under the owner-merge authorization.
         if (
             ci_source(record) != "owner_manual_merge"

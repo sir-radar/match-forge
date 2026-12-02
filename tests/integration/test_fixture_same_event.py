@@ -17,6 +17,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import official_sources
+from football.product.external_predictions import ImportedPrediction, import_predictions
 from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
     RESOLUTION_VERSION,
@@ -599,3 +600,75 @@ def test_contradictory_final_scores_are_held(connection: Connection[Any]) -> Non
     assert cluster["classification"] == "CONFLICT"
     assert "SCORE_CONFLICT" in cluster["reasons"]
     assert _served(connection) == 2
+
+
+@pytest.mark.parametrize("both_owned,contradicted", [(False, False), (True, False), (False, True)])
+def test_prediction_ownership_applies_only_to_proven_same_events(
+    connection: Connection[Any], both_owned: bool, contradicted: bool
+) -> None:
+    weaker = _fixture(
+        connection,
+        1,
+        SPURS_A,
+        IPSWICH_A,
+        SATURDAY,
+        score=(2, 0),
+        verified=True,
+        provider=PROVIDER_A,
+    )
+    owned = _fixture(
+        connection,
+        2,
+        SPURS_A,
+        IPSWICH_A,
+        SATURDAY,
+        score=(2, int(contradicted)),
+        verified=True,
+        provider=PROVIDER_B,
+    )
+    picks = [
+        ImportedPrediction(
+            source_page=f"https://example.test/picks/{native}",
+            prediction_date=SATURDAY.date(),
+            original_date_text=SATURDAY.date().isoformat(),
+            competition="Premier League",
+            home_team="Team 49610",
+            away_team="Team 49612",
+            market="RESULT_1X2",
+            selection="HOME_WIN",
+            provider_code=provider,
+            provider_fixture_id=native,
+            kickoff_at=SATURDAY,
+        )
+        for provider, native in (
+            [("same_event_a", "1"), ("same_event_b", "2")]
+            if both_owned
+            else [("same_event_b", "2")]
+        )
+    ]
+    import_predictions(connection, picks, collected_at=SATURDAY - timedelta(hours=1))
+    before = connection.execute(
+        "SELECT prediction_id,fixture_id,collected_at FROM football.external_predictions "
+        "ORDER BY prediction_id"
+    ).fetchall()
+
+    [[decision, _]] = list(classify_clusters(connection, [[weaker, owned]]))
+    if contradicted:
+        assert decision["classification"] == "CONFLICT"
+        assert resolve_new_fixtures(connection, [weaker, owned]) == 0
+    else:
+        representative = weaker if both_owned else owned
+        assert decision["representative_fixture_id"] == str(representative)
+        assert resolve_new_fixtures(connection, [weaker, owned]) == 1
+        assert resolve_new_fixtures(connection, [weaker, owned]) == 0
+        assert connection.execute(
+            """SELECT DISTINCT effective_fixture_id FROM football.external_prediction_effective"""
+        ).fetchall() == [(representative,)]
+
+    assert (
+        connection.execute(
+            "SELECT prediction_id,fixture_id,collected_at FROM football.external_predictions "
+            "ORDER BY prediction_id"
+        ).fetchall()
+        == before
+    )

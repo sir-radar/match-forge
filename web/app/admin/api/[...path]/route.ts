@@ -12,8 +12,11 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
   /^official-sources\/competitions$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
 const POSTS = new Map<string, string>([
+  ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
   ["releases/operations/retry", "/v1/admin/releases/operations/retry"],
+  ["releases/operations/resume-review", "/v1/admin/releases/operations/resume-review"],
+  ["releases/operations/pause", "/v1/admin/releases/operations/pause"],
   ["resolution/preview", "/v1/admin/resolution/preview"],
   ["resolution/batch-preview", "/v1/admin/resolution/batch-preview"],
   ["resolution/apply", "/v1/admin/resolution/apply"],
@@ -78,7 +81,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const body = await request.text();
   if (body.length > (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY)) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
-  const ownerSession = sourceAction || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
+  const ownerSession = sourceAction || path === "releases/operations/resume-review" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
     return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {

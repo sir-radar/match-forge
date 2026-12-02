@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid5
 
@@ -11,7 +12,10 @@ from football.product.external_match_context import (
     name_form,
 )
 from football.product.external_prediction_matching import (
+    POLICY_VERSION,
     CandidateFixture,
+    Decision,
+    ScheduleChange,
     SourcePrediction,
     date_relation,
     decide,
@@ -65,6 +69,10 @@ def fixture(
         effective_fixture_id=uuid5(UUID(int=0), effective) if effective else fixture_id,
         resolution_status=resolution,
         earlier_kickoffs=earlier,
+        competition_id=uuid5(UUID(int=1), competition),
+        season_id=uuid5(UUID(int=2), competition),
+        home_team_id=uuid5(UUID(int=3), home),
+        away_team_id=uuid5(UUID(int=3), away),
     )
 
 
@@ -74,7 +82,7 @@ def test_unique_fixture_matches_without_native_id() -> None:
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
     assert decision.fixture_id == target.fixture_id
     evidence = decision.evidence(source())
-    assert evidence["policy_version"] == "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
+    assert evidence["policy_version"] == POLICY_VERSION
     assert evidence["candidates"][0]["home_rule"] == "EXACT"
 
 
@@ -158,9 +166,13 @@ def test_cup_and_league_games_between_the_same_teams_are_separated() -> None:
         division=None,
     )
     decision = decide(source(competition="England EFL Cup"), [league, cup], COUNTRIES)
-    # The league fixture conflicts with the cup label; the remaining twin still needs review.
-    assert decision.classification == "NEEDS_REVIEW"
-    assert decision.reason == "MULTIPLE_CANDIDATES"
+    # The exact cup label and both teams contradict the league alternative.
+    assert decision.classification == "CONTEXTUAL_MATCH"
+    assert decision.fixture_id == cup.fixture_id
+    assert {item.fixture.fixture_id for item in decision.candidates} == {
+        league.fixture_id,
+        cup.fixture_id,
+    }
 
 
 def test_reversed_orientation_needs_review() -> None:
@@ -205,6 +217,27 @@ def test_rescheduled_fixture_needs_review() -> None:
     )
     decision = decide(source(), [moved], COUNTRIES)
     assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "RESCHEDULED_KICKOFF")
+
+
+def test_verified_native_schedule_chain_preserves_occurrence_across_dates() -> None:
+    old = datetime(2026, 10, 17, 14, tzinfo=UTC)
+    proof = ScheduleChange(old, "fotmob", "native", UUID(int=1), UUID(int=2), UUID(int=3))
+    moved = replace(
+        fixture(kickoff=old + timedelta(days=20), earlier=(old,)), schedule_changes=(proof,)
+    )
+    decision = decide(source(), [moved], COUNTRIES)
+    assert (decision.classification, decision.reason, decision.fixture_id) == (
+        "CONTEXTUAL_MATCH",
+        "UNIQUE_RESCHEDULED",
+        moved.fixture_id,
+    )
+    assert decision.evidence(source())["candidates"][0]["schedule_change"] == proof.evidence()
+    assert decide(source(), [moved, fixture()], COUNTRIES).reason == "MULTIPLE_CANDIDATES"
+    assert decide(source(), [replace(moved, identity_status="PROVISIONAL")], COUNTRIES).reason == (
+        "RESCHEDULED_KICKOFF"
+    )
+    other_date = source(source_kickoff_at=old + timedelta(hours=1))
+    assert decide(other_date, [moved], COUNTRIES).fixture_id is None
 
 
 def test_exact_source_kickoff_and_contradictory_kickoff() -> None:
@@ -355,6 +388,8 @@ def test_decision_evidence_matches_the_cross_language_contract() -> None:
         decide(source(), [fixture(key="a"), fixture(key="b")], COUNTRIES),
         decide(source(), [fixture("Everton", "Leeds")], COUNTRIES),
         decide(source(), [], COUNTRIES),
+        decide(source(native_contradicted=True), [fixture()], COUNTRIES),
+        Decision("NEEDS_REVIEW", "SETTLEMENT_ASSOCIATION_REVIEW"),
     ):
         validator.validate(decision.evidence(source()))
 

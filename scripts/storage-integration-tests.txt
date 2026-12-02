@@ -91,6 +91,7 @@ identity tests/integration/test_team_merge.py
 identity tests/integration/test_team_merge_apply.py
 identity tests/integration/test_team_reconciliation.py
 identity tests/integration/test_fixture_same_event.py
+identity tests/integration/test_fixture_requalification.py
 critical tests/integration/test_migration_202611200300.py
 critical tests/integration/test_migration_202611200400.py
 critical tests/integration/test_migration_202611200600.py
@@ -167,4 +168,9 @@ critical tests/integration/test_migration_20261130091501.py
 identity tests/integration/test_v3_competition_redirects.py
 critical tests/integration/test_migration_20261130114345.py
 identity tests/integration/test_v3_competition_rehoming.py
-critical tests/integration/test_migration_20261130145604.py
+critical tests/integration/test_migration_20261201015741.py
+critical tests/integration/test_migration_20261202011526.py
+critical tests/integration/test_migration_20261202122241.py
+critical tests/integration/test_provider_integrity_holds.py
+critical tests/integration/test_migration_20261202172513.py
+critical tests/integration/test_migration_20261202230949.py

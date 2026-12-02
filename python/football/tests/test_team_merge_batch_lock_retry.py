@@ -1,0 +1,84 @@
+"""A lock timeout before a merge is checked retries that merge instead of ending the batch."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import timedelta
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from football.product import team_identity_reconciliation as reconciliation
+from psycopg.errors import LockNotAvailable
+
+
+class _Connection:
+    def __init__(self) -> None:
+        self.commits = 0
+        self.rollbacks = 0
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+
+
+def _pair() -> reconciliation.PairEvaluation:
+    survivor, absorbed = uuid4(), uuid4()
+    return reconciliation.PairEvaluation(
+        teams=(survivor, absorbed),
+        contract="ProductTeamMergeAutomationPolicyV1.1",
+        status="ELIGIBLE",
+        survivor=survivor,
+        absorbed=absorbed,
+    )
+
+
+def _patch(monkeypatch: pytest.MonkeyPatch, busy: Callable[[], bool]) -> list[Any]:
+    applied: list[Any] = []
+
+    def apply_unit(_connection: Any, unit: list[Any]) -> list[dict[str, Any]]:
+        if busy():
+            raise LockNotAvailable("canceling statement due to lock timeout")
+        applied.append(unit[0].absorbed)
+        return [{"status": "APPLIED", "applied": True, "decision_id": str(uuid4())}]
+
+    monkeypatch.setattr(reconciliation, "snapshot", lambda _connection: {})
+    monkeypatch.setattr(reconciliation, "duplicate_dates", lambda _connection, _team: set())
+    monkeypatch.setattr(reconciliation, "_apply_unit", apply_unit)
+    monkeypatch.setattr(reconciliation, "verify", lambda *_args: [])
+    monkeypatch.setattr(
+        reconciliation, "close_resolved_contradictions", lambda _connection, _decision: 0
+    )
+    return applied
+
+
+def test_a_lock_timeout_retries_the_unit_and_keeps_the_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = iter([False, True, True, False, False])
+    applied = _patch(monkeypatch, lambda: next(attempts))
+    pairs = [_pair(), _pair(), _pair()]
+    connection: Any = _Connection()
+    result = reconciliation.run_batch(connection, pairs, 10, timedelta(minutes=5))
+    assert applied == [pair.absorbed for pair in pairs]
+    assert result["lock_waits"] == 2
+    assert result["stopped"] is None
+    assert connection.rollbacks == 2
+    assert len(result["applied"]) == 3
+
+
+def test_a_lock_held_past_the_budget_returns_what_was_merged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = iter([False])
+    applied = _patch(monkeypatch, lambda: next(attempts, True))
+    pairs = [_pair(), _pair()]
+    connection: Any = _Connection()
+    result = reconciliation.run_batch(connection, pairs, 10, timedelta(milliseconds=50))
+    assert applied == [pairs[0].absorbed]
+    assert result["lock_waits"] >= 1
+    assert connection.rollbacks == result["lock_waits"]
+    assert result["stopped"] is None
+    assert len(result["applied"]) == 1

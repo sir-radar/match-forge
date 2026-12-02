@@ -7,14 +7,15 @@
   "additionalProperties": false,
   "required": ["policy_version", "classification", "reason", "fixture_id", "date_relation", "source", "candidates"],
   "properties": {
-    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"]},
+    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5"]},
     "classification": {"enum": ["CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]},
     "reason": {
       "enum": [
         "UNIQUE_SAME_DAY", "UNIQUE_MIDNIGHT_ADJACENT", "UNIQUE_ADJACENT_DAY", "UNIQUE_EXACT_KICKOFF", "UNIQUE_VERIFIED_TWIN",
         "MULTIPLE_CANDIDATES", "SOURCE_EVIDENCE_CONFLICT", "CANONICAL_IDENTITY_UNRESOLVED",
+        "NATIVE_IDENTITY_CONTRADICTED", "SETTLEMENT_ASSOCIATION_REVIEW",
         "WEAK_CORROBORATION", "TEAM_CATEGORY_UNCONFIRMED", "COMPETITION_UNCONFIRMED", "COMPETITION_SEASON_UNCONFIRMED", "HOME_AWAY_REVERSED", "COMPETITION_MISMATCH", "DATE_OFFSET",
-        "RESCHEDULED_KICKOFF", "KICKOFF_MISMATCH", "OPPONENT_UNCONFIRMED",
+        "RESCHEDULED_KICKOFF", "UNIQUE_RESCHEDULED", "KICKOFF_MISMATCH", "OPPONENT_UNCONFIRMED",
         "SOURCE_CONTEXT_MISSING", "NO_FIXTURES_FOR_DATE", "NO_CORRESPONDING_FIXTURE", "ONE_TEAM_ONLY",
         "REVIEWED_ASSOCIATION", "REVIEWED_REJECTION"
       ]
@@ -55,6 +56,9 @@
           "competition_country": {"type": "string"},
           "competition_markers": {"type": "array", "items": {"type": "string"}},
           "category_unconfirmed": {"type": "boolean"},
+          "competition_id": {"type": ["string", "null"], "format": "uuid"},
+          "home_team_id": {"type": ["string", "null"], "format": "uuid"},
+          "away_team_id": {"type": ["string", "null"], "format": "uuid"},
           "season_id": {"type": ["string", "null"], "format": "uuid"},
           "season_relation": {"enum": ["MATCH", "UNKNOWN", "CONFLICT", null]},
           "identity_status": {"enum": ["VERIFIED", "PROVISIONAL", "QUARANTINED"]},
@@ -63,7 +67,20 @@
           "away_rule": {"enum": ["EXACT", "VARIANT", null]},
           "orientation": {"enum": ["HOME_AWAY", "REVERSED"]},
           "competition_relation": {"enum": ["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]},
-          "date_relation": {"$ref": "#/$defs/date_relation"}
+          "date_relation": {"$ref": "#/$defs/date_relation"},
+          "schedule_change": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["previous_kickoff_at", "provider", "native_id", "previous_snapshot_id", "current_snapshot_id", "identity_decision_id"],
+            "properties": {
+              "previous_kickoff_at": {"type": "string", "format": "date-time"},
+              "provider": {"type": "string", "minLength": 1},
+              "native_id": {"type": "string", "minLength": 1},
+              "previous_snapshot_id": {"type": "string", "format": "uuid"},
+              "current_snapshot_id": {"type": "string", "format": "uuid"},
+              "identity_decision_id": {"type": "string", "format": "uuid"}
+            }
+          }
         }
       }
     },

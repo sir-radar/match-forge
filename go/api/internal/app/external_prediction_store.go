@@ -33,6 +33,7 @@ const externalResultFixtureSQL = `(result.settlement_state='PENDING' OR
             AND result.evidence->>'fixture_association'='VERIFIED_PROVIDER_ONLY'
         WHEN result.evidence->>'result_fixture_id' IS NULL
           AND result.evidence->>'context_match_id' IS NULL
+          AND result.evidence->>'binding_id' IS NULL
           AND result.evidence->>'native_match_id' IS NOT NULL THEN EXISTS (
             SELECT 1 FROM football.match_provider_mappings mapping
             JOIN football.providers provider ON provider.id=mapping.provider_id

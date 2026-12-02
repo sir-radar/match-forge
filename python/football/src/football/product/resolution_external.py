@@ -17,13 +17,15 @@ from football.product.external_prediction_association import (
     refresh_contextual_association,
     review_contextual_association,
 )
+from football.product.resolution_dispositions import not_terminal
 from football.product.resolution_errors import case_not_found
 from football.product.resolution_external_bulk import candidate_ids, disputed_fixtures
 
 KIND = "external_prediction"
 ACTIONS = frozenset({"APPROVE", "REJECT", "REVALIDATE"})
 
-EXTERNAL_CASES = """
+EXTERNAL_CASES = (
+    """
 WITH cases AS (
     SELECT 'external_prediction:'||c.prediction_id AS case_key,'external_prediction' AS kind,
            ep.source_code AS provider,
@@ -36,14 +38,19 @@ WITH cases AS (
     FROM football.external_prediction_context_current c
     JOIN football.external_prediction_effective ep USING (prediction_id)
     WHERE c.decided_at<=transaction_timestamp()
-      AND NOT (ep.effective_match_status='MATCHED' AND ep.effective_fixture_id IS NOT NULL)
+      AND (c.reason='SOURCE_EVIDENCE_CONFLICT'
+           OR NOT (ep.effective_match_status='MATCHED' AND ep.effective_fixture_id IS NOT NULL))
 ), filtered AS (
     SELECT * FROM cases WHERE (%(provider)s='' OR provider=%(provider)s)
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
       AND (%(status)s<>'' OR %(closed)s OR status IN ('NEEDS_REVIEW','UNMATCHED'))
+      AND """
+    + not_terminal("cases")
+    + """
 )
 """
+)
 
 
 def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
@@ -81,6 +88,21 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             FROM football.external_prediction_current_results WHERE prediction_id=%s""",
             (prediction,),
         ).fetchone()
+        candidate_keys = candidate_ids(current["evidence"] if current else None)
+        owned = (
+            {
+                str(row["effective_fixture_id"]): row["predictions"]
+                for row in cursor.execute(
+                    """SELECT effective_fixture_id,count(*) AS predictions
+                   FROM football.external_prediction_effective
+                   WHERE effective_fixture_id=ANY(%s::uuid[])
+                   GROUP BY effective_fixture_id""",
+                    (candidate_keys,),
+                ).fetchall()
+            }
+            if candidate_keys
+            else {}
+        )
     evidence = current["evidence"] if current else None
     disputed = sorted(disputed_fixtures(connection, candidate_ids(evidence)))
     # Evidence versions hash this detail, so keep it JSON-native like the other cases.
@@ -90,7 +112,13 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
             "status": history[-1]["classification"] if history else "NOT_EVALUATED",
             "source": source,
             "decision": evidence,
-            "candidates": evidence["candidates"] if evidence else [],
+            "candidates": [
+                candidate
+                | {"external_prediction_count": owned.get(candidate["effective_fixture_id"], 0)}
+                for candidate in evidence["candidates"]
+            ]
+            if evidence
+            else [],
             "decision_history": history,
             "last_evaluated_at": history[-1]["decided_at"].isoformat() if history else None,
             "settlement": settlement,

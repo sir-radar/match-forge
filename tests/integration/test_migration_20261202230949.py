@@ -10,8 +10,8 @@ from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_public_reports import PREDICTION, seed_report_sources
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261130145500"
-VERSION = "20261130145604"
+PREVIOUS = "20261202172513"
+VERSION = "20261202230949"
 
 
 def test_legacy_settlement_writes_and_retained_evidence_survive_upgrade() -> None:
@@ -45,6 +45,23 @@ def test_legacy_settlement_writes_and_retained_evidence_survive_upgrade() -> Non
             assert connection.execute(
                 """SELECT football.external_settlement_accepted_fixture(%s,%s,now(),%s)""",
                 (PREDICTION, Jsonb({"context_match_id": str(UUID(int=1))}), FIXTURE),
+            ).fetchone() == (None,)
+            assert connection.execute(
+                "SELECT football.external_settlement_accepted_fixture(%s,%s,now(),%s)",
+                (PREDICTION, Jsonb({"binding_id": str(UUID(int=1))}), FIXTURE),
+            ).fetchone() == (None,)
+            assert connection.execute(
+                "SELECT football.external_settlement_accepted_fixture(%s,%s,now(),%s)",
+                (
+                    PREDICTION,
+                    Jsonb(
+                        {
+                            "fixture_association": "VERIFIED_PROVIDER_ONLY",
+                            "result_fixture_id": str(FIXTURE),
+                        }
+                    ),
+                    FIXTURE,
+                ),
             ).fetchone() == (None,)
         _migrate(url, "down-to", PREVIOUS)
         with psycopg.connect(url) as connection:
