@@ -94,3 +94,24 @@ def test_official_schedule_counts_matched_missing_and_unknown(
         "SELECT count(*) FROM football.official_source_extractions WHERE snapshot_id=%s",
         (good,),
     ).fetchone() == (1,)
+
+
+def test_enabled_scope_without_usable_results_has_unknown_denominator(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    before = official_coverage(connection, tmp_path)
+    _admit(connection, "ENABLED")
+    _snapshot(connection, tmp_path, CSV, "0" * 64)
+
+    report = official_coverage(connection, tmp_path)
+
+    [scope] = [item for item in report["scopes"] if item["scope"] == "example_fa/premier"]
+    assert scope["expected"] is None
+    assert scope["retained_snapshots"] == 1
+    assert scope["seasons"] == []
+    assert [item["reason"] for item in scope["unreadable_snapshots"]] == ["CHECKSUM"]
+    assert report["competitions_measured"] == before["competitions_measured"]
+    assert (
+        report["competitions_with_unknown_denominator"]
+        == before["competitions_with_unknown_denominator"]
+    )
