@@ -402,6 +402,72 @@ consumer. Provider webhooks are an optional adapter capability only when verifie
 no supported FotMob/PitchAPI webhook was established by repository/public research.
 Upstream polling remains backend-owned. No broker/Pub/Sub service is justified.
 
+### Current and target paths for V3 assurance
+
+Current deployed path, with separate revision boundaries at the API and in
+the browser:
+
+```mermaid
+flowchart LR
+  P[Authorized provider polls and imports] --> W[Go schedules and Python workers]
+  W --> E[Retained source evidence and identity]
+  E --> C[Canonical PostgreSQL state]
+  C --> F[Fixture, report and Admin projections]
+  C --> J[Scoped PostgreSQL journal]
+  F --> J
+  C --> X[Append-only fixture effects for writer audit]
+  J --> G[Go scoped replay]
+  F --> A[Go API and read caches]
+  G --> N[Next SSE proxy]
+  N --> B[Shared tab event manager]
+  B --> R[Scoped refetch and affected component]
+  A --> R
+  C --> D[History, settlement and model inputs]
+```
+
+The fixture-effects audit and browser replay journal serve different
+purposes. Keep transaction attribution in the former and commit-ordered
+scope offsets in the latter. P04 stages fixture, live/resource, recovery,
+identity, forecast/report, sync-run and external-prediction effects. R05
+and R06 verify that every relevant accepted writer reaches the expected
+consumer and diagnose any missing or unqualified edge before considering
+new infrastructure.
+
+The V3 target reuses these owners. Waking a reader is optional for
+correctness. A committed change must remain discoverable after the normal
+notification path fails. A matching API response must remain recoverable
+when the browser receives an event and cannot apply the response.
+
+```mermaid
+flowchart LR
+  S[Authorized source poll or verified push] --> E[Retain and qualify evidence]
+  E --> C[Accepted revision and scoped journal in one transaction]
+  C --> K[Versioned projections and scoped cache invalidations]
+  C --> Q[Existing fenced dependency work]
+  C --> G[Go replay and same-view snapshot]
+  K --> G
+  G --> N[Authorized Next SSE or snapshot]
+  N --> B[Received cursor and applied resource revision]
+  B --> V[Render accepted revision and explicit freshness]
+  Q --> H[History, reports and independent settlement]
+  Q --> M[Governed feature and forecast consumers]
+  H --> K
+  M --> K
+  V --> I[Independent freshness and progress checks]
+  I --> B
+  I --> Q
+```
+
+The fixture occurrence and the accepted lifecycle/score revision govern
+list, detail, history and downstream eligibility. Independently published
+incident and statistics resources retain their own freshness. When an
+affected resource lacks qualifying evidence or an applied revision, retain
+the compatible last verified value with its explicit state and recover at
+the failing boundary. Evidence of final-only source capability governs
+FRO. The [V3 acceptance extensions](acceptance.md#v3-event-delivery-recovery-and-continuity)
+assign proof of publication, application, deployment and recovery to the
+existing owners.
+
 ### Transaction, ordering and retention
 
 P04 must add the smallest durable event log in PostgreSQL around existing
