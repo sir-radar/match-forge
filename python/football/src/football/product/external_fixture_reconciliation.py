@@ -111,7 +111,7 @@ def pending_work(
         rows = cursor.execute(
             """SELECT work.prediction_id::text,work.generation,work.completed_generation
                FROM football.external_prediction_refresh_work work
-               JOIN football.external_predictions ep USING (prediction_id)
+               JOIN football.external_prediction_effective ep USING (prediction_id)
                LEFT JOIN football.external_prediction_context_current context USING (prediction_id)
                WHERE work.generation>work.completed_generation AND ep.collected_at<=%s
                  AND (ep.prediction_id=ANY(%s::uuid[]) OR context.prediction_id IS NULL
