@@ -25,6 +25,37 @@ function fakeSource() {
 describe("release Admin", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("changes deployment control only after confirmation and accepts later live updates", async () => {
+    const { source, emit } = fakeSource();
+    const pausedAt = "2026-11-17T10:10:00Z";
+    const initial: ReleaseView = { ...view(), deployment_pause: { paused: false },
+      queue: { target: blocked, blocked_on: null, pending: 2, last_failure: null } };
+    const request = vi.fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({ paused: true, paused_at: pausedAt }))
+      .mockResolvedValueOnce(Response.json({ paused: false }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    const pause = screen.getByRole("button", { name: "Pause deployments" });
+    fireEvent.click(pause);
+    expect(pause).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The change could not be confirmed");
+    expect(pause).toBeEnabled();
+
+    fireEvent.click(pause);
+    expect(await screen.findByText("Deployments paused")).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith("/admin/api/releases/deployment-pause", expect.objectContaining({ body: '{"paused":true}' }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume deployments" }));
+    expect(await screen.findByText("Automatic deployments enabled")).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith("/admin/api/releases/deployment-pause", expect.objectContaining({ body: '{"paused":false}' }));
+
+    act(() => emit({ ...initial, deployment_pause: { paused: true, paused_at: pausedAt } }));
+    expect(screen.getByRole("button", { name: "Resume deployments" })).toBeVisible();
+    act(() => emit({ ...initial, deployment_pause: { paused: true } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+    expect(screen.getByText("Deployments paused")).toBeVisible();
+  });
+
   it("queues one retry and follows the deployment over the existing release stream", async () => {
     const token = "a".repeat(32);
     const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,

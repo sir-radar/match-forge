@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -29,17 +29,33 @@ const ACTIVE = new Set(["PENDING", "WAITING_CI", "CI_PENDING", "RETRYING", "PREP
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
-  useEffect(() => watchReleases(page, (next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
+  const streamRevision = useRef(0);
+  useEffect(() => watchReleases(page, (next) => {
+    streamRevision.current++;
+    setView(next);
+    setError(null);
+  }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
+
+  async function updateDeploymentPause(paused: boolean) {
+    const revision = streamRevision.current;
+    const result = await setDeploymentPause(paused);
+    if ("error" in result) return result.error;
+    if (streamRevision.current === revision) {
+      setView((current) => current && { ...current, deployment_pause: result.pause });
+    }
+    return null;
+  }
+
   const candidate = view?.queue ? view.queue.target : view?.latest_merged;
   return <div className="page sync-admin space-y-6">
-    <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Every merge into main is released automatically once CI, backup, migration and health gates pass. Normal releases need no action here.</p></div></header>
+    <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Merged changes deploy automatically when deployments are enabled and release checks pass.</p></div></header>
     {error && <p role="alert">{error}</p>}
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
       <RunningVersion view={view} />
+      {view.queue && <DeploymentQueue view={view} updateDeploymentPause={updateDeploymentPause} />}
       <ActiveOperations operations={view.active_operations} worker={view.operation_worker} />
-      {view.queue && <DeploymentQueue view={view} />}
-      {candidate && ACTIVE.has(candidate.state) && <ActiveRelease record={candidate} />}
+      {candidate && ACTIVE.has(candidate.state) && (!view.deployment_pause?.paused || view.agent.activity === "WORKING") && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
@@ -170,12 +186,16 @@ function ageSince(start: string | undefined, end: string | undefined) {
   return Number.isFinite(elapsed) ? seconds(Math.max(0, elapsed)) : null;
 }
 
-function DeploymentQueue({ view }: { view: ReleaseView }) {
+function DeploymentQueue({ view, updateDeploymentPause }: {
+  view: ReleaseView;
+  updateDeploymentPause: (paused: boolean) => Promise<string | null>;
+}) {
   const queue = view.queue!;
   const { target, blocked_on: blocked, last_failure: failed } = queue;
   const age = ageSince(queue.oldest_detected_at, view.updated_at);
   return <section className={panel} aria-labelledby="release-queue">
     <h2 id="release-queue">Deployment queue</h2>
+    <DeploymentPauseControl pause={view.deployment_pause} update={updateDeploymentPause} />
     <dl className="grid gap-3 sm:grid-cols-2">
       <div><dt>Pending target</dt><dd>{target ? <>{releaseLabel(target)} · {statusLabel(target)}</> : "No verified target"}</dd></div>
       <div><dt>Detected undeployed merges</dt><dd>{queue.pending}{age && ` · oldest detected ${age} ago`}</dd></div>
@@ -183,6 +203,34 @@ function DeploymentQueue({ view }: { view: ReleaseView }) {
       <div><dt>Last failed attempt</dt><dd>{failed ? <>{releaseLabel(failed)} · {failed.outcome ?? failed.ci_detail ?? statusLabel(failed)}</> : "None in retained history"}</dd></div>
     </dl>
   </section>;
+}
+
+function DeploymentPauseControl({ pause, update }: {
+  pause: ReleaseView["deployment_pause"];
+  update: (paused: boolean) => Promise<string | null>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function change(paused: boolean) {
+    setSaving(true);
+    setError(null);
+    setError(await update(paused));
+    setSaving(false);
+  }
+
+  return <div className="my-4 space-y-2 border-b border-[var(--highest)] pb-4">
+    <p role="status"><strong>{pause?.paused ? "Deployments paused" : pause ? "Automatic deployments enabled" : "Deployment pause control unavailable"}</strong>
+      {pause?.paused_at && <> · since {date(pause.paused_at)}</>}
+    </p>
+    {pause && <>
+      <p id="deployment-pause-help">Merged PRs continue to queue while paused. A deployment already starting or in progress can finish or recover.</p>
+      <button type="button" className="mf-button" aria-describedby="deployment-pause-help" disabled={saving} onClick={() => void change(!pause.paused)}>
+        {saving ? "Saving…" : pause.paused ? "Resume deployments" : "Pause deployments"}
+      </button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 function GateList({ record }: { record: ReleaseRecord }) {

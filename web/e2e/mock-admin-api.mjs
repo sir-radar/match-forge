@@ -39,6 +39,8 @@ function releasePage(number) {
   const page = Math.min(number, 2);
   return {
     installed: true, updated_at: releaseDate, serving_commit: latestRelease.sha, serving_matches: true,
+    deployment_pause: { paused: false },
+    queue: { target: null, blocked_on: null, pending: 0, last_failure: null },
     running: { sha: latestRelease.sha, release_id: latestRelease.release_id, verified: true, migration_version: 202611200600, deployed_at: releaseDate },
     previous: null, latest_merged: latestRelease, releases: releaseHistory.slice((page - 1) * 20, page * 20),
     pagination: { page, page_size: 20, total_items: 21, total_pages: 2 },
@@ -383,6 +385,11 @@ createServer(async (request, response) => {
   if (request.method === "POST" && url.pathname === "/v1/admin/sync/result-recovery") return send(response, 202, run("QUEUED", {}));
   if (request.method === "GET" && url.pathname === "/v1/admin/sync-runs/00000000-0000-4000-8000-0000000000aa") return send(response, 200, run("SUCCEEDED", { status: "COMPLETED_UNRESOLVED", request_outcome: "NOT_RETURNED" }));
   if (request.method === "GET" && url.pathname === "/v1/admin/market-readiness/scopes") return send(response, 200, { competitions: marketScopes });
+  if (request.method === "POST" && url.pathname === "/v1/admin/releases/deployment-pause") {
+    const { paused } = await body(request);
+    if (typeof paused !== "boolean") return fail(response, 400, "invalid_request", "Invalid pause state.");
+    return send(response, 200, paused ? { paused, paused_at: releaseDate } : { paused });
+  }
   if (request.method === "POST" && url.pathname === "/v1/admin/releases/retry") {
     const retry = await body(request);
     if (retry.request_id !== retryToken || retry.sha !== failedRelease.sha || retry.release_id !== failedRelease.release_id) {
