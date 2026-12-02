@@ -213,6 +213,16 @@ its first population.
 - **Resolution Center** shows cases, progress, evidence, outcomes and
   exceptions. It is not an approval step.
 
+### Provider control and integrity (R14–R16, G4)
+
+On 2 December 2026 the owner made a Data Provider Control and Integrity Center a
+mandatory V3 deliverable. Its [design](../provider-integrity-center.md) reuses
+`provider_admission_decisions`, result quarantines, the disposition ledger and
+the release operations, and adds no phase. It assigns enforcement to R14;
+assessment, incidents, impact and OpenFootball remediation to R15; governed
+deletion and all-provider integration to R16; and its acceptance rows to G4.
+The graph records that assignment once the decision is recorded.
+
 ### Team/player/context and competition-rule extensions
 
 | Contract owner | Proposed minimum extension when authorized | Required semantics and failure behavior |
