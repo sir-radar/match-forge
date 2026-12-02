@@ -34,6 +34,7 @@ SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
 # operation under the agent state directory. The file's presence is the desired
 # state, so the last pause or resume the owner chose wins.
 PAUSE_DIRECTORY = "operation-pauses"
+RESUME_REVIEW_PATH = "scripts/release_operation_resume.py"
 PAUSED = "PAUSED"
 
 LEDGER_HANDLER = "verify-migration-ledger@1"
@@ -474,7 +475,9 @@ def merge_definitions(known: dict[str, Any], entries: list[dict[str, Any]]) -> d
 
 def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
     return bool(added_migrations) or any(
-        path.startswith(handler.conflict_paths) for handler in HANDLERS.values() for path in paths
+        path.startswith((RESUME_REVIEW_PATH, *handler.conflict_paths))
+        for handler in HANDLERS.values()
+        for path in paths
     )
 
 
