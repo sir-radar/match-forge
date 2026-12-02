@@ -33,11 +33,10 @@ Reuse these; do not build parallel versions.
 | Cross-provider conflicts | `product_result_disputes`, `product_source_result_conflicts`, `product_live_score_discrepancies`, official result decisions and refusals, `fixture_identity_resolutions` | migrations `202611200100`, `202609300400`, `20261123070013`, `20261122024430` |
 | Scoped authority and coverage | `provider_resource_authority`, `provider_resource_capabilities`, `provider_resource_coverage` | migrations `202610180300`–`202610180500` |
 | Lineage | `dependency_edges`, `derived_state_events` (canonical path); `product_match_history_decisions` (when each history row was eligible); cutoffs and input digests on `product_forecasts`, `product_model_forecasts`, `product_model_artifacts`; `product_fixture_effects` (effect journal); `product_read_reports` | migrations `202609020900`, `202609290100`, `202610070100`, `20261128091304`, `202610200100` |
-| Exposure query | `affected_forecasts()` | `product/integrity_audit.py:434` |
 | Terminal dispositions | `resolution_disposition_rules`, `resolution_case_dispositions`; `DELETED` only after `TERMINAL_IRRECOVERABLE` | migration `20261202011526`, `product/resolution_dispositions.py:98` |
 | Work and fencing | `work_items` leases, generations, `BLOCKED`, publication fence | migration `202610180700`, `work/storage.py` |
 | Sync dispatch | `CommandSyncRunner.Start` (every scheduled and manual sync), `Stop`, `Eligibility` | `admin_sync.go:314`, `admin_sync.go:976`, `admin_sync_eligibility.go:35` |
-| Admin authorization | Loopback with trusted Origin or bearer token (`adminAccess`); owner credential or session (`ownerApproved`) | `admin_access.go:14`, `owner_session.go:107` |
+| Admin authorization | Loopback with trusted Origin or bearer token (`adminAccess`); owner credential or session (`ownerApproved`, which also accepts the `MATCHFORGE_ADMIN_CLI_TOKEN` bearer) | `admin_access.go:14`, `owner_session.go:107`–`110` |
 | Post-deployment work | Declarations, handlers, release ledger, pause and resume | `scripts/release_operations.py`, `scripts/release_operation_worker.py` |
 | Committed events | `product_events`; entity types `fixture`, `sync_run`, `report`, `prediction` | migration `202611180100`, line 20 |
 
@@ -302,17 +301,52 @@ its [read fence](#where-permission-is-checked).
    permission rises they are released in bounded batches; none is released while
    an `INTEGRITY` hold remains.
 
-`product_fixtures` has no provider column. Writers set
-`matchforge.source_provider` (and `matchforge.ingestion_channel`) with
-`SET LOCAL` through one Python helper. The effect journal trigger
-(`20261128091304_fixture_effect_journal.sql:28`) records it in a new
-`source_provider_code` column. The guard first records unattributed writes; once
-every writer in the inventory sets the value, it refuses unattributed changes to
-status, scores and kickoff.
+**Read fence.** Requalifying every affected history decision after a decision
+takes time. Until it finishes, `product_eligible_history_at(knowledge_time)`
+applies the provider levels in force at `knowledge_time` itself. It excludes a row
+whose scope is at `NONE`, or at `CONFIRMED_ONLY` while the row's latest decision
+predates that level. Requalification then appends decisions made under the new
+level, and confirmed rows pass the fence again. Earlier knowledge times see the
+levels in force then, so reproducing an old forecast is unchanged. Every
+model-input read goes through that function: forecast refresh
+(`product/sync_forecasts.py:386`, `:433`), the forecasting family views
+(`forecasting/family_views.py:235`, `:307`), derived standings
+(`product/derived_standings.py:31`) and statistics coverage
+(`product/statistics_coverage.py:42`). PR 7 ships the fence in the same migration
+as the model-input level, so it applies before requalification starts.
+
+Some evaluation scripts skip that function. They read the raw history table
+without decisions, quarantines or provider levels, for inputs, targets and
+labels: `scripts/run_full_coverage_v2_reevaluation.py:219`,
+`scripts/run_full_coverage_v2_replacement_holdout.py:266`,
+`scripts/run_full_coverage_v2_final.py:330`, `:729`,
+`scripts/run_context_feature_evaluation_rerun.py:245`,
+`scripts/qualify_full_coverage_v2_fresh_corpus.py:343`, `:549`, `:574`, `:604`
+and `scripts/prepare_full_coverage_v2_replacement_holdout.py:278`, `:312`, `:486`.
+PR 7 moves them onto `product_eligible_history_at()` at each run's knowledge
+time. Results they already recorded stay as evidence and are not rerun. The
+architecture check (`scripts/check_architecture_boundaries.py`) then refuses any
+read of `product_team_match_history` outside an allowlist of writers, identity
+maintenance and audits.
+
+**Attribution.** `product_fixtures` has no provider column. Writers set
+`matchforge.source_provider` and `matchforge.source_snapshot_id` with `SET LOCAL`
+through one Python helper. Any session can set those values, so the guard does
+not trust them alone. It refuses the write unless the named snapshot belongs to
+the named provider and holds the written value for this fixture, as a provider
+observation or history row from that snapshot. A forged attribution would need
+another provider to have reported the same value. The channel is never taken
+from a setting. The guard reads it from the run named by `matchforge.sync_run_id`
+(`product_sync_runs.parameters.initiator`, written by the Go runner); a write
+without a run counts as `MANUAL`, and Go dispatch remains the first intent check.
+The effect journal trigger (`20261128091304_fixture_effect_journal.sql:28`)
+records provider and snapshot in new columns. The guard first records
+unattributed writes; once every writer in the inventory sets them, it refuses
+unattributed changes to status, scores and kickoff.
 
 ### Pathway inventory
 
-"Today" is the check in place at `76e303c4`. "DB" means the PR #721 trigger
+"Today" is the check in place at `194b2c36`. "DB" means the PR #721 trigger
 (PROVIDER-scope `SUSPENDED` only).
 
 | # | Pathway | Entry | Writes | Today | Planned |
@@ -323,7 +357,7 @@ status, scores and kickoff.
 | 4 | API-Football product sync | `product/sync_storage.py:180`, `:291`, `:616`, `:770`; `product/sync_identity.py:276`, `:325`; `product/sync_responses.py:52`, `:106` | snapshots, mappings, history, `product_fixtures` | DB (not `product_fixtures`) | Attribution; canonical guard |
 | 5 | FotMob and PitchAPI operational sync | `product/operational_provider_sync.py:30`, `:51` → `product/operational_store.py:51`, `:141`, `:217`, `:338`, `:633`; `product/operational_identity.py:232`, `:365`, `:673`, `:1184`, `:1549` | snapshots, observations, mappings, history, `product_fixtures` | DB (not observations, not `product_fixtures`) | Observation and canonical guards |
 | 6 | Soccerway live, backfill and recovery | `product/cli.py:1111`, `:1147`, `:1202`; `product/soccerway_live.py:814` | observations, `product_fixtures` | Partly DB | Same as 5; Soccerway queue claim check (`soccerway_queue.go:142`) |
-| 7 | Official results | `product/official_results.py:617`, `:657`, `:712`, `:761`, `:825` (`official_<publisher>`) | snapshots, mappings, observations, history, `product_fixtures`, applications | DB (not observations, not `product_fixtures`) | Guards; official-source scope admission still applies too |
+| 7 | Official results | `product/official_results.py:617`, `:657`, `:712`, `:761`, `:825` (`official_<publisher>`) | snapshots, mappings, observations, history, `product_fixtures`, applications | DB (not observations, not `product_fixtures`) | Guards; a new publisher starts at `STAGING_ONLY` until its first owner-approved scope activation; official-source scope admission still applies too |
 | 8 | Statistics recovery | `product/statistics_recovery.py:181` → `publish_fixture_statistic_observations()` (`20261129124243`, line 49) | statistic observations | None | Guard in the routine; claim check (`:190`) |
 | 9 | Lineups and context | `product/context_ingestion.py:181`, `:350` | `product_lineup_observations` | None | Guard (`LINEUPS`) |
 | 10 | StatsBomb canonical | `ingestion/registration.py:198`; `ingestion/canonical.py:326`, `:516`, `:1503`; `ingestion/fixture_persistence.py:160` | snapshots, match and event observations | DB on snapshots only | Guards (`EVENTS`) |
@@ -338,7 +372,7 @@ status, scores and kickoff.
 | 19 | Model-input admission | `record_product_history_decisions()` (`20261127104415`, line 195) | `product_match_history_decisions` | Quarantines, identity trust | `MODEL_INPUT` level |
 | 20 | Go dispatch and schedules | `admin_sync.go:314`, `:1839`; `app.go:262`, `:314`, `:344`, `:374`, `:454`; routes `app.go:127`–`167` | Starts Python CLI jobs | None | Pre-start check, `Eligibility` reasons, stop on control events |
 | 21 | Work claims | `work/storage.py:67`; `product/history_worker.py:39` | Claims | None | `BLOCKED` with `PROVIDER_NOT_PERMITTED` |
-| 22 | Release operations | `scripts/release_operation_worker.py:1512` and other handlers | Holds, corrections, backfills | Handler checks | Holds and deletions are [exceptions](#documented-exceptions); admitting writes pass the guards |
+| 22 | Release operations | `scripts/release_operation_worker.py:1530` and other handlers | Holds, corrections, backfills | Handler checks | Holds are [exceptions](#documented-exceptions); a deletion waits for an [owner confirmation](#owner-confirmations) of its manifest; admitting writes pass the guards |
 
 Forecast publication (`product/sync_forecasts.py:200`) writes only
 `forecast_availability` on `product_fixtures`, which is not provider data and is
@@ -350,7 +384,7 @@ eligibility still passes row 19.
 
 | Write path | Scope the guard reads |
 | --- | --- |
-| `source_snapshots`, `acquired_resources` | Provider, `source_revision`, channel setting |
+| `source_snapshots`, `acquired_resources` | Provider, `source_revision`, channel from the run row named by `matchforge.sync_run_id` |
 | `match_provider_mappings` | Provider; `matches.competition_id`, `season_id` |
 | `product_team_match_history` | `source_provider_code`, `competition_id`, the fixture's season, the snapshot's revision; data types `RESULT` and `SCHEDULE` |
 | `product_fixtures` | `matchforge.source_provider`; competition and season through `matches` |
@@ -396,7 +430,7 @@ eligibility still passes row 19.
 | --- | --- | --- |
 | Identity maintenance on existing rows (team merges, competition rehoming, R08_ID corrections) | Must also apply to held rows, or a later reinstatement would revive stale identities. They never admit provider data | Eligibility is re-decided through the guarded `record_product_history_decisions()` |
 | Containment writes: quarantine holds, ineligible decisions, deletions | They only reduce admission | Attributed to an incident |
-| Investigation channel for suspended providers | Assessments and trials need upstream data | Read-only file mirrors or an isolated database; `experimental_connection()` (`storage/experimental.py:74`) refuses the operating database |
+| Investigations and trials of suspended providers | Assessments and trials need upstream data | Only read-only file mirrors or an isolated database. The operating database never accepts them: it has no investigation channel, and `experimental_connection()` (`storage/experimental.py:74`) refuses the operating target |
 | Read-only audits and assessments | They admit nothing | REPEATABLE READ READ ONLY transactions |
 | External prediction sources (`external_source_settings`) | Opinions, not football facts; never canonical data or model input; own lifecycle on the External Sources page | Listed as not applicable, with a link; settlement exposure is traced through R11 |
 | Migrations that correct provider data | Reviewed SQL under migration safety | Guards still fire; the migration sets attribution |
@@ -542,11 +576,18 @@ never tuned after seeing results.
      independent source.
 5. PR #723's holds link to findings. A hold whose finding is `REFUTED` is
    released through its incident, with a receipt.
-6. Scopes with a `CONFIRMED` systematic finding move to `CONFIRMED_ONLY` through
-   the automatic restriction policy. Unverified rows in other scopes stay in
-   model input as today: section 20.5 forbids extending a local corruption rate
-   to the whole provider without evidence, and they remain labelled
-   `UNVERIFIABLE`, never valid.
+6. Model input follows directive section 2, not a corruption rate: the restated
+   suspension keeps OpenFootball at `CONFIRMED_ONLY` for every data type, so
+   unverified rows stay out and independently verified rows stay in. PR 3 holds
+   the remaining unverified eligible rows now and skips the rows the audit
+   reported as verified. Once PR 7 enforces `CONFIRMED_ONLY`, a row stays
+   eligible only with a confirmation PR 7 can see (an official result or an
+   independent value on the same fixture) until PR 13 adds the verification
+   run's `VERIFIED` records. A reported-verified row may leave model input for
+   that interval; the error is toward exclusion. Unverified rows are counted as
+   `UNVERIFIABLE`, never as corrupt or valid, so section 20.5's rule against
+   extending a local corruption rate to the whole provider still holds for the
+   metrics.
 
 ### Recurrence
 
@@ -780,8 +821,8 @@ absence from dashboards are not physical deletion. Each has its own count;
 | Downstream object | Link | Exposed when |
 | --- | --- | --- |
 | Model input | `product_match_history_decisions`, `product_eligible_history_at(t)` | The record was eligible at time t |
-| Product forecasts | `product_forecasts` (knowledge and football cutoffs, artifact digest); `product_model_forecasts` (`input_snapshot_sha256`) | The record was eligible at the forecast's knowledge cutoff, kicked off before the forecast fixture and involves one of its teams (the `affected_forecasts()` rule) |
-| Model artifacts | `product_model_artifacts` (training window, `dataset_sha256`, manifest); `model_artifact_inputs` | Eligible at the training cutoff and inside the training window |
+| Product forecasts | `product_forecasts` (knowledge and football cutoffs, artifact digest); `product_model_forecasts` (`input_snapshot_sha256`) | The record is in `product_eligible_history_at(knowledge_cutoff)` for that forecast, kicked off before the forecast fixture's football cutoff, and involves one of its teams: the same join the forecast reads use (`forecasting/family_views.py:235`). `affected_forecasts()` (`product/integrity_audit.py:434`) answers the opposite question, results that were missing, and is not used |
+| Model artifacts | `product_model_artifacts` (training window, `dataset_sha256`, manifest); `model_artifact_inputs` | In `product_eligible_history_at(training_cutoff)` and inside the training window |
 | Ratings and form | `team_elo_history`, form inputs, `product_read_reports` (`CONTEXT`, `source_fingerprint`) | Team and window |
 | Standings | `product_standings`, derived standings | Competition season |
 | Statistics | `fixture_statistic_observations`, `fixture_statistic_decisions` | Fixture |
