@@ -289,3 +289,196 @@ are occasional bounded reconciliation, not each UI read or timer tick. Generate
 registry/schema reference excerpts where useful; never auto-rewrite owner ADRs or
 immutable reports. Safe docs corrections are dated supplements; canonical changes
 use existing prospective decision/replay owners in a separately authorized task.
+
+## V3 event delivery, recovery and continuity
+
+[The V3 acceptance index][v3-event-index] owns sequencing. [#557][v3-event-obligations]
+owns cross-issue closure, [#521][v3-event-live] owns the P0 live reliability
+cohort, [#572][v3-event-pages] owns rendered evidence and [#573][v3-event-db]
+owns database publication evidence. Apply these extensions to the existing
+requirements and phase exits. R14 proves scoped cutover, R15 proves operating
+convergence and R16/G4 independently verify the combined result. Earlier DONE
+receipts remain scoped evidence. The extensions below do not advance a gate.
+
+### Evidence and disposition
+
+From 18:39 to 18:49 WAT on 2 December 2026, the local operating API and web
+reported release `r20261202T145434-af1edabf` at
+`af1edabffaf2212cb6d4c1d026299fd61e47b540`, database migration
+`20261202122241`. The inspected main was `76e303c4`. The API returned
+`ready`. The Lagos-date fixture API returned 231, 297 and 18 fixtures
+for 1–3 December, respectively. The 2 December response had eight
+accepted LIVE fixtures with verified scores, seven marked STALE. One
+other raw LIVE row and two INTERRUPTED rows were RECOVERY_IN_PROGRESS.
+Of the 204 raw SCHEDULED rows, 79 were UPCOMING, 53 AWAITING_RESULT,
+71 RECOVERY_IN_PROGRESS and one RECOVERY_BLOCKED. On 1 December seven
+raw SCHEDULED rows were in recovery. Scheduled source status therefore
+does not by itself identify a missed kickoff or a display defect.
+
+| Owner symptom or risk | Disposition and current evidence |
+| --- | --- |
+| Started fixture still Scheduled | Partially implemented. The 2 December API distinguishes upcoming from awaiting and recovery. Independent kickoff and rendered list/detail samples are required to tell legitimate delays, source gaps and publication failures apart. The prior contradictory future-kickoff fixture in #521 remains a distinct regression case. |
+| Scores lag or advance only after refresh | Partially implemented. Deployed code contains [6aa4de57](https://github.com/sir-radar/match-forge/commit/6aa4de57), which adds first-frame timeout, resume, queued retries and a visibility-gated snapshot fallback. The seven stale rows establish fixture freshness gaps. There is no paired provider change and same-tab observation for attributing the gaps to acquisition, publication or application. |
+| FRO despite actual or expected coverage | Existing presentation requirement needs correction. [a79b611a](https://github.com/sir-radar/match-forge/commit/a79b611a) deliberately uses FRO as the default for accepted in-play missing scores and some paused cases. Only identity hold gets a different message. The tests intentionally group awaiting, uncovered, unknown and legacy absence. This confirms the classification defect in source and tests. The sampled accepted LIVE population contained zero missing scores, so it does not provide a live FRO cause denominator beyond that population. |
+| Stuck halftime, missed final or disagreement between list and detail | Partially implemented. No accepted HALF_TIME was present in the first snapshot. The scoped fixture journal nevertheless recorded a normal LIVE → HALF_TIME → LIVE progression for Karmiotissa–Apoel. Portmore–Mount Pleasant was a confirmed missed final. The four initial detail responses did not expose a comparable accepted lifecycle revision. R05/R13 must prove agreement by revision and score basis, including deliberately different resource freshness. |
+| Healthy stream with stale data | Observed at the service boundary. The same-origin bridge returned HTTP 200 and ready at checkpoint 2288, including a reset for an ahead checkpoint. The ready/reset first byte was 51 ms. A 16 s replay observation from 2288 saw ready and no changes. A subsequent isolated Chrome tab received offsets 2289 and 2290 with fixture versions 11 and 12 and made two additional fixture requests without reload. That tab's DOM extraction failed. A second isolated tab captured the DOM at 18:42:17 and 18:42:44 WAT with eight live fixtures, a connected indicator, delayed scores and zero FRO labels in both samples. At 18:42:33 it received a normal heartbeat at offset 2290. A later reconnect from offset 2288 replayed the retained changes in order. Comparing journal publication time with CDP receipt for the two observed live events gave about 47 ms and 22 ms. These are diagnostic samples using the shared host clock, with no percentile or provider-to-render claim. The DOM and receive evidence also does not exercise restore offset reuse. Untrusted-origin requests and the direct public Admin scope returned 403 in separate probes. |
+| Event delivery, resilience and continuity | Existing controls with scoped evidence. [P04 rollout](../../evidence/p04-operating-rollout-2026-11-15.json) records a historical stop-to-listening interval of 21m38s around a backup, restore and migration. For the sampled release, the operating ledger records API stop 16:34:02 WAT, service restart 16:34:14, and verified health/readiness/SHA 16:34:29. The 12 s and 27 s ledger intervals have no simultaneous external user probe. [R02](../../evidence/v3-r02-restored-rehearsal-2026-11-28.json) records a 1,501 s restored-copy rehearsal with 191 tables, 21,132,691 rows and zero count mismatches. The [R12 storage receipt](../../evidence/v3-r12-storage-budgets-2026-11-29.json) records 11 passing restore rehearsals, a 904.1 s latest restore and about 26 min including dump, staging and checksum. Both receipts time recovery work. A current full loss-to-service RTO and observed RPO remain open. |
+| Mixed workloads | Current evidence incomplete. [R12](../../evidence/v3-r12-admin-latency-2026-11-28.json) recorded concurrent-four maxima of 13.9 ms for Resolution overview, 2,106.6 ms for source registry and 6,150.8 ms for external predictions on release 16a829c7. The same receipt documents a first overview after restart or long idle of 13–20 s. These are different request populations. No new mixed-load or production fault injection was used. |
+
+The read-only `matchforge_read` queries used bounded timeouts and
+joined five known fixture IDs to source observations, fixture effects
+and result-recovery rows. The recheck found these distinct cases.
+
+| Fixture | Earliest verified boundary and remaining cause |
+| --- | --- |
+| Teuta Durrës–Vllaznia Shkodër, Soccerway `4nmjRkM7` | Source update at 18:32:36 WAT, observation at 18:32:46, worker SCHEDULED → LIVE at 18:32:59, score deadline at 18:35:46, fetch at 18:39:30. A later retained first-half observation lacked both scores. The API preserved 0–0 with stale evidence. Distinguish fetch and partial evidence from a qualified same-score confirmation. This is a successful backend Scheduled → Live transition. Browser transition timing is unavailable. |
+| Karmiotissa–Apoel, Soccerway `xEd2bccl` | Worker entered HALF_TIME at 17:51:41 and returned LIVE at 18:09:06 WAT with 0–1. Bound observations contained 0–3 at 18:32:21 and 0–4 at 18:36:58 without native update time. At recheck, list and detail still served STALE 0–1 and detail flagged a score conflict. The gap reproduces before the browser. |
+| Apollon–Omonia Aradippou `pbj4IIlK` and Olympiakos–Anorthosis `pv0AdyS0` | A retained Soccerway snapshot recorded 1–0 and 1–2 at 18:41:44 WAT, both without a native update timestamp. The corresponding live events published at 18:41:53.249 and 18:41:53.650 and reached Chrome at 18:41:53.296 and 18:41:53.672. Later list and detail reads still served STALE 0–0 for each with detail score conflict. The Go detail read restricts the provenance join to observations matching the effective fixture status/score. Event version advancement alone did not establish a new accepted score. Verify qualification and mixed clocks with independent source timing before changing the acceptance rule. |
+| Portmore United–Mount Pleasant, `058e5144-a9d6-518e-9871-4ffada6b61d6` | [Concacaf's first-leg report][v3-portmore-final] gives 1–1 at the matching 19:00 Jamaica / 01:00 WAT kickoff. At 18:40 WAT MatchForge still served raw LIVE with list RECOVERY_IN_PROGRESS and LIVE/null score in detail. No linked provider fixture observation appeared in the scoped query. The only result-recovery row was API-Football, rate-limited since 05:06:37 WAT and scheduled to retry at 01:00 WAT on 3 December. This verifies the missing accepted final, with recorded source coverage/admission evidence upstream of the browser. Trace the exact mapping and official-result acquisition path before attributing it solely to any one provider. |
+
+An isolated, read-only reproduction called the deployed
+`live_update_order` rule with the three recorded same-provider score
+changes. The newer validated observations had no match minute, added
+time, period or native update timestamp. All three were `UNORDERED`,
+with and without same-feed score-pair agreement. The live writer only
+applies `NEWER` or `SAME`. The scoped check found zero stored
+`product_live_score_discrepancies` for the three fixtures in the
+investigation window, while the Go read inferred a conflict from
+retained observations. R05/#521 must track and recover this unorderable
+class explicitly. R04/#505 must determine which qualified clock or
+source evidence is available. Both must preserve ordering safety for
+real corrections and stale reoffers. See the [P0 handoff][v3-p0-handoff].
+
+The short observation cannot establish provider-to-browser p50/p95,
+coverage across match phases, FRO cause prevalence, recent release
+interruption, provider publication lag, effective provider polling
+overrides, independent availability or full recovery time. The
+sampled API and web were on the same served release. The runtime file had no explicit Soccerway live mode/session, PitchAPI live enablement, result recovery interval, live freshness or event stream overrides among the allowlisted keys checked. Actual feed cadence still needs the scheduler and request records. A comparable
+before/after capture needs provider-native ID and qualified observation,
+effective polling and failure records, accepted transaction and journal
+offset, Next/API response and cache generation, browser receipt, applied
+revision and visible lifecycle/score, all joined by fixture and revision.
+Preserve null or unknown values and the reason where a provider omits time.
+Sample matched qualified opportunities and include misses and timeouts.
+
+### Producer, consumer and refresh inventory
+
+Use the relation/writer census in [R00](../../evidence/v3-r00-census-2026-11-28.json)
+and the [route contracts](../../frontend/api-requirements.md) for per-relation
+and per-endpoint detail. This inventory groups routes by their materialization
+behavior. A changed resource with no committed dependency or verified
+independent refresh remains an explicit gap.
+
+| Producer or rendered resource | Initial read and update path | Recovery and proof still needed |
+| --- | --- | --- |
+| Soccerway, other authorized native feeds, official sources and historical imports | Backend provider lanes poll within real quotas, retain original evidence and resolve fixture identity before qualified reconciliation. Go schedules, Python acquires and normalizes. | Measure native target coverage, unsupported push, empty/partial feeds, cursor/cache lifetime, exact identity and result basis, 429/Retry-After, browser-closed progress and fallback. Pending identity and held source evidence re-enter only on relevant proof or bounded scheduled checks. |
+| Canonical fixture, source resources and correction | R03/R04 identity and evidence precede R05 accepted selection. PostgreSQL writes accepted state and scoped committed change in one transaction where wired. R06 work admits dependency keys with leases and fencing. | Enumerate qualifying writer/routine effects against the journal; cover reschedule and redirect across old/new scopes, rollback silence, recovery with lost wakeup, scope contention and old worker fencing. |
+| Home list, filters and expanded fixture | Client fixture-day fetch and one shared date stream, targeted rereads and bounded active/error snapshots. Filters and local clock read existing data. Expanded Live, Context, predictions and forecast sections fetch their own resources via named invalidations. | Verify selected date, expansion and scroll survive reset/resume; list and Live must prove the same accepted revision, while incidents/stats and history retain separate resource freshness. Forecast and model views preserve immutable as-issued content. |
+| Performance and Predictions | Reports and predictions scoped streams reload clients. Competition/market reports, source/archive and fixture-linked reads have different request keys and generations. | Prove selected report/archive scope, cache generation, missed-event/resume and export parity. Verify stable historical reads have an intentional refresh policy and sealed forecasts never change. |
+| Admin Data Sync, audit history, Live Sync | Authorized server reads plus shared `admin:sync` stream for runs, scoped progress/history and live providers. Elapsed clocks are local. | Verify scope independence, errors and owner authorization before serving data or actions. Measure run finish and stale lease versus displayed progress. |
+| Admin Official Sources, External Sources, Resolution and Rivalries | SSR and scoped server reads. External operation completion has a scoped listener; other reads include action refresh or navigation. Resolution overview and case details have separate lifetimes. | Verify producer and invalidation for each mutable list, evidence detail, count, tab and drawer. Case and report generations must agree or show pending/stale. A completed operation elsewhere must reach the affected view. Keep unaffected sections usable after failure. |
+| Admin Storage, Backup, Releases, Market Readiness, Approvals | Guarded server reads. Storage measurement and Release channels have specialized streams; Storage includes a timer for operation refresh. Readiness changes depend on published resource/model support. Approval compatibility follows current owner policy. | Justify stream overlap, preserve required release/operation control and privilege boundaries, prove independent completion states and durable restart, retire overlapping data refresh only after replacement proof. |
+| Downstream history, standings, reports, settlement and model consumers | R10/R11 qualify history and settlement; R06 admits work from exact changed revision. M03/M09/M12–M17 consume approved evidence, bundles, displays and operations through frozen point-in-time rules. | Prove scoped replay, independent external settlement, report generation convergence and immutable historical forecasts/labels. Correction, replay or restored data grants no scientific access or promotion. |
+
+### Phase exits and accountable requirements
+
+The identifiers below extend the existing V3 audit requirements and
+#521 work. Each owner retains one write or implementation responsibility.
+Consumers depend on its receipt. The detailed transition, outage and
+failure matrix in [Live-score regression assignment](#live-score-regression-assignment)
+continues to apply.
+
+| Requirement and disposition | Owner, dependency and measurable evidence |
+| --- | --- |
+| **V3-ED-01 · P0 lifecycle and FRO** · strengthen #521/#572 | R05 owns the accepted lifecycle, score basis and explicit missing-score meaning. R04/R07–R09 and #505 supply reliable evidence/coverage. R13 serves the same accepted version across list, expanded view and SSR. Retain distinct mapping, temporary delay, unavailable provider, unknown, identity hold and publication/application lag. FRO requires verified final-only capability within actual access. Fixture-grade receipts cover each pre-kickoff, live period, halftime, final and exceptional or corrected state, including zero versus null, current versus old/moved identity, and documented source timestamps. R15 reports each FRO cause as a numerator over all displayed missing live scores, with unknowns explicit. Immediate P0 triage belongs to #521. |
+| **V3-A04 · atomic publication and replay continuity** · strengthen | R06 owns journal semantics, R05 writers and #573 verify exact transaction coverage, R14 owns handoff/restore. API snapshot and checkpoint come from the same compatible committed view. Reuse commit-ordered scope counters, journal replay, and LISTEN/NOTIFY wakeups. Distinguish scope/offset/stream history, entity previous/current version, event schema and change identity, affected resources, commit time and recovery reason. Require rollback silence, duplicate/out-of-order/gap/slow-client safety, bounded authorized reset and explicit receipt on restore with offset reuse under old tokens. |
+| **V3-A08 · applied revision and cache recovery** · strengthen | R13/#572 owns per-page receipt from R05/R06 input and R10 reports; M12/M14 consume approved outputs. Receipt, targeted request success and rendered revision are separate. Preserve last good values while bounded retry or reset is pending. Cover stale HTTP response, missing rows, failed refresh, scope changes, SSR hydration, bfcache, hidden/wake/online, and healthy stream with stale provider or projection. Measure first usable and complete sections and operation updates. Require matching applied revision in the public and permitted Admin views and explicit stale/unknown when it cannot be obtained. |
+| **V3-A09 · mixed workload and availability** · strengthen | R12 owns capacity with R02/R06 limits and M15 as a competing workload. Record sustained/burst live plus backfill, forecast, report, backup and restore workload in safe environments. Report queue age, p50/p95/p99/max, contention, live capacity reserve, backlog drain and historical fairness, CPU/RAM/disk/WAL/TOAST/pool ceilings. On actual sleep or dependency outage, separate period unable to serve, detection, readiness, recovery initiation and convergence. Quiesce only unsafe work and preserve checkpoint and lease fences. |
+| **V3-ED-02 · release continuity and recovery** · strengthen R14/R16 | R14/#513 owns staggered old/new API, web and worker compatibility, readiness and drain, SSE reconnect, transaction fencing, release identity and lossless rollback. R02/#573 contribute classified migrations and validated backup/restore. R16 verifies exact release, failure-domain evidence, vetted restore age and recovery timing. Under safe staged tests measure interruptions with an external client through cutover, old streams and in-flight jobs, then observe ordinary deployed transitions. Require one canonical writer, no lost qualified updates and no misleading successful response during degraded operation. |
+| **V3-ED-03 · independent operating receipt** · strengthen R15/R16/G4 | R15/#513 joins provider, API, browser, work and downstream receipts under concurrent normal work. R16/G4/#575 independently verify the cohort, observed releases, remaining blockers, required regressions and confidence limits. Report data freshness, stream and API availability separately, including partial/out-of-support scopes, and distinguish real operating observation from controlled failures. No gate credit for an open connection, successful refresh or process uptime alone. |
+
+R00/R01 and M00/M01 provide the census, design and ownership inputs to G0.
+R02/R03/R04/R06 minimum and G1 provide restore, identity, evidence and
+work-fence prerequisites. R05–R13 and G2 supply accepted publication,
+recovery, resources, settlement and scoped parity. M02–M09/M12–M13/M15
+contribute registry, point-in-time features, supported markets, bundles
+and governed operation. M10/M11/M14 and G3 retain their scientific and
+display gates. M16/M17 and R16 bring independently verified science and
+operating results into G4.
+
+R14 and R15 maintain their current dependencies. P0 fixture triage and
+bounded harness work may run alongside R08_ID remediation, R09_STATS
+operation and no-access scientific preparation under their existing
+authority. R15 takes R14 parity, R08_ID scoped dispositions and R09_STATS
+evidence. R16 and G4 take the R15 result plus existing scientific
+dependencies. #509 is landed discovery evidence and stays closed.
+#496/#510 own identity and scoped remediation. #373 owns external
+settlement invariants. Active work reviewed included #699 (score-only refresh), #687 (scoreless
+final qualification), #695 (recovery-window reasons), #700 (identity
+rehoming), #709 (external replay) and #724 (provider integrity design).
+#652 and #686 are merged FRO presentation and event database test evidence.
+Each PR stays with its existing workstream and acceptance scope. #397 is the Admin hook regression follow-up,
+while #572 owns whole-page production evidence. No scientific candidate,
+threshold or access decision follows from a repaired live projection.
+
+### Reliability objectives and safe verification
+
+Retain the published #521 proposed p95 targets: provider change to rendered
+score under 25 s, qualified final to FT under 60 s, resume to fresh
+snapshot under 3 s with healthy API, wake to recovery initiation under
+5 s after readiness, and reachable network recovery under 30 s. Keep
+24–48 hours of representative post-change live observation and extend until
+fixture/source diversity, interruption cases and mixed load are covered.
+Allocate commit-to-receipt and receipt-to-render budgets within the existing
+25 s budget after measuring provider and internal shares. A timely result
+must include version proof in the visible component. Record latency against
+the first observable provider state, not a guessed source publication timestamp.
+
+R12/R14 establish bounded detection, retry/failover, process restart and
+release interruption budgets from the operating envelope. R16 measures
+successful eligible operations over all opportunities per API, stream
+and fresh-content service, across a sustained window with outside-host
+observations. Use monthly budgets of 43m12s at 99.9%, 21m36s at 99.95%
+and about 4m19s at 99.99% as cost and architecture comparisons. 99.99%
+is aspirational. A single Mac with shared storage, PostgreSQL and network
+cannot establish a defensible percentage from the sampled evidence.
+Use 99.9% as an initial evaluation target for ordinary compatible service
+windows, while reporting full-window availability including sleep and
+planned downtime separately. Freeze an external commitment only after
+a longer measured window and relevant independent failure domains.
+For RPO measure age of latest recoverable qualified writes and cross-store
+manifest consistency. For RTO start at loss, include restore, validation
+and catch-up, and end at correct service under an accepted revision.
+Existing retained backups and role rehearsals support planning these
+budgets. They supply no general RPO/RTO guarantee.
+
+Compare current launchd supervision, an always-on single host, redundant
+application processes behind readiness-aware routing and an independently
+recoverable data tier. The first three leave some common host/DB/network/
+storage failures. Independently powered and networked replay-safe serving
+with PostgreSQL and source-evidence recovery can reduce the common failures
+at higher hardware/service, network, storage and operating costs. R12/R16
+must measure the constraint and compare recurring cost before any separate
+infrastructure decision. Preserve graceful degradation: available fresh
+resources keep serving, last verified data carries staleness, and
+authorization/qualification failures stay closed.
+
+Use the existing Go DB and SSE tests, worker/lease/reconciliation integration,
+release and restore rehearsals and Playwright fixture and Admin suites.
+Exercise dropped wakeups, timeouts, expired or reused offsets, retries,
+DB/API/web loss, provider partial/empty/429, slow clients, cached or
+reordered responses, release and restore around commits, wrong identity,
+result-less finals and protected access in disposable environments.
+Verify browser moves and renders through kickoff, goals/correction,
+halftime and FT, FRO recovery, background/resume, healthy-but-stale,
+detail/list parity, and Admin operation completion. Production exercises
+observe ordinary operations read-only. Record exact head, deployment,
+cohort, expected revision, known unavailable inputs and actual result.
+
+[v3-event-index]: https://github.com/sir-radar/match-forge/issues/575
+[v3-event-obligations]: https://github.com/sir-radar/match-forge/issues/557
+[v3-event-live]: https://github.com/sir-radar/match-forge/issues/521
+[v3-event-pages]: https://github.com/sir-radar/match-forge/issues/572
+[v3-event-db]: https://github.com/sir-radar/match-forge/issues/573
+[v3-portmore-final]: https://www.concacaf.com/competitions/caribbean-cup/news/all-even-between-portmore-united-mt-pleasant-in-final-first-leg
+[v3-p0-handoff]: https://github.com/sir-radar/match-forge/issues/521#issuecomment-7353678966

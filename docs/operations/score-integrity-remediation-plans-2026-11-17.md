@@ -376,6 +376,31 @@ On 30 November 2026 the owner authorized further rules for the pairs still held
   is reversible (`football.reverse_competition_rehoming`, required before a
   redirect can be reversed).
 
+### Subsequent merges of merged teams
+
+On 1 December 2026 the owner amended the V1 eligibility rule "no earlier merge
+decision" ([decision](../evidence/owner-decision-subsequent-team-merges-2026-12-01.json),
+`AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1`). Candidate pairs are first
+restated between current merge roots, so a pair an earlier merge already joined
+is settled rather than held.
+
+- **Lineage root.** A team whose every decision is a `MERGED` it survived, each
+  still in force, may take part in a later merge. A team that was absorbed, or
+  whose history holds a reversed or superseded decision, stays held as
+  `EARLIER_MERGE_DECISION`.
+- **Survivor.** The root survives and counts as a survivor check of its own.
+  Chains stay refused by the decision trigger and no redirect is re-pointed:
+  `LINEAGE_ROOT_NOT_SURVIVOR` and `MULTIPLE_LINEAGE_ROOTS` hold the pair.
+- **Whole lineage.** The other team is checked against every absorbed member:
+  `LINEAGE_MEMBERS_MEET`, `LINEAGE_MEMBERS_SAME_DAY`,
+  `LINEAGE_UNPAIRED_MEMBER_MATCH` (a match only the member holds, which the
+  root's gate cannot pair) and `LINEAGE_CATEGORY_MARKERS_DIFFER`.
+- **Gates and apply.** The contract's own gate, the exclusions and the
+  after-merge checks are unchanged. The plan records the root's live decisions
+  (`merge_lineage`); apply revalidates them under the identity fence and
+  refuses a changed lineage (`REFUSED_LINEAGE_CHANGED`). Reversing the later
+  merge leaves the earlier ones in force.
+
 ### Owner decisions
 
 - Approve the merge contract.

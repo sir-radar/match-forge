@@ -1,0 +1,282 @@
+{
+  "version": 1,
+  "description": "Single owner of the MatchForge agent reasoning-effort policy. Read by scripts/agent_effort.py (Claude Code hooks, Codex launcher, report) and validated by tests/test_agent_effort.py. Guide: docs/engineering/model-routing.md#reasoning-effort.",
+  "levels": ["low", "medium", "high", "xhigh", "max"],
+  "default_level": "medium",
+  "classes": {
+    "routine_ops": {
+      "level": "low",
+      "cap": "low",
+      "summary": "Reading files, PR or CI status, deployment and release monitoring, log retrieval, status-file updates, deterministic operations.",
+      "signals": [
+        "pr status",
+        "ci status",
+        "check status",
+        "checks pass",
+        "monitor",
+        "watch the",
+        "deployment status",
+        "release ledger",
+        "/readyz",
+        "/version",
+        "tail the log",
+        "retrieve log",
+        "fetch log",
+        "read the file",
+        "list files",
+        "update status",
+        "current_task_status",
+        "summarise the log",
+        "summarize the log"
+      ]
+    },
+    "standard": {
+      "level": "medium",
+      "summary": "Standard implementation, routine coding, writing tests, documentation and straightforward fixes.",
+      "signals": [
+        "implement",
+        "add a test",
+        "write tests",
+        "documentation",
+        "docs",
+        "rename",
+        "refactor",
+        "fix typo",
+        "lint",
+        "format"
+      ]
+    },
+    "complex": {
+      "level": "high",
+      "summary": "Complex debugging, code review, failed-validation investigation and multi-component changes.",
+      "signals": [
+        "debug",
+        "root cause",
+        "investigate",
+        "review",
+        "regression",
+        "flaky",
+        "failing test",
+        "test failure",
+        "validation failed",
+        "race condition",
+        "deadlock",
+        "multi-component",
+        "across services",
+        "migration"
+      ]
+    },
+    "critical": {
+      "level": "xhigh",
+      "summary": "Architecture decisions, ambiguous team or competition identity reconciliation, conflicting provider data, complex merge logic and critical data-integrity decisions.",
+      "signals": [
+        "architecture",
+        "adr",
+        "identity resolution",
+        "identity reconciliation",
+        "team identity",
+        "competition identity",
+        "merge lineage",
+        "merge root",
+        "conflicting provider",
+        "provider conflict",
+        "data integrity",
+        "bitemporal",
+        "knowledge_cutoff",
+        "football_cutoff",
+        "leakage",
+        "point-in-time",
+        "same-kickoff",
+        "phase gate",
+        "threshold",
+        "governance",
+        "promotion"
+      ],
+      "floor": true
+    },
+    "systemic": {
+      "level": "max",
+      "summary": "Exceptionally difficult problems, systemic failures and critical investigations where lower levels proved insufficient or the risk warrants it.",
+      "signals": [
+        "systemic failure",
+        "data loss",
+        "data corruption",
+        "corrupted",
+        "production outage",
+        "irreplaceable",
+        "restore from backup",
+        "incident"
+      ],
+      "floor": true
+    }
+  },
+  "risk_floors": [
+    {
+      "name": "identity",
+      "level": "xhigh",
+      "paths": [
+        "scripts/identity/",
+        "python/matchforge/identity",
+        "identity_",
+        "merge_lineage",
+        "team_identity"
+      ],
+      "reason": "Team or competition identity and merge decisions can corrupt canonical history."
+    },
+    {
+      "name": "schema",
+      "level": "high",
+      "paths": ["migrations/", ".sql", "schemas/"],
+      "reason": "Schema and migration changes are hard to reverse."
+    },
+    {
+      "name": "governance",
+      "level": "xhigh",
+      "paths": [
+        "docs/project-status.json",
+        "docs/governance/",
+        "gate_",
+        "promotion"
+      ],
+      "reason": "Gates, thresholds and promotion are governance decisions."
+    }
+  ],
+  "escalation": {
+    "same_failure_threshold": 2,
+    "any_failure_threshold": 4,
+    "step": 1,
+    "ceiling": "max",
+    "reset_on_success": true
+  },
+  "infrastructure_failure_patterns": [
+    "could not resolve host",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "operation timed out",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "tls handshake",
+    "ssl_error",
+    "rate limit",
+    "secondary rate limit",
+    "api rate limit exceeded",
+    "http 429",
+    "429 too many requests",
+    "http 502",
+    "http 503",
+    "http 504",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "bad gateway",
+    "service unavailable",
+    "error connecting to api.github.com",
+    "unable to access 'https://github.com",
+    "remote end hung up",
+    "early eof",
+    "no checks reported",
+    "checks are still pending",
+    "some checks are still pending",
+    "waiting for status to be reported",
+    "deployment is queued",
+    "cannot connect to the docker daemon",
+    "docker daemon is not running"
+  ],
+  "infrastructure_retry": {
+    "attempts": 4,
+    "base_seconds": 5,
+    "max_seconds": 120
+  },
+  "runtimes": {
+    "claude-code": {
+      "control": "Agent tool input `effort` (set by the PreToolUse hook), subagent frontmatter `effort`, session `--effort` / `/effort`, desktop `set_session_effort` for sessions this session started.",
+      "evidence": "Transcript records of type api-request-blob carry message.output_config.effort, the effort sent to the API.",
+      "models": {
+        "opus-4-6": ["low", "medium", "high", "max"],
+        "sonnet-4-6": ["low", "medium", "high", "max"],
+        "opus": ["low", "medium", "high", "xhigh", "max"],
+        // "fable": [
+        //   "low",
+        //   "medium",
+        //   "high",
+        //   "xhigh",
+        //   "max"
+        // ],
+        "sonnet": ["low", "medium", "high", "xhigh", "max"],
+        "haiku-5": ["low", "medium", "high", "xhigh", "max"],
+        "haiku": []
+      },
+      "unknown_model": ["low", "medium", "high", "xhigh", "max"],
+      "note": "unknown_model applies when the model cannot be read (inherited); the runtime itself falls back to the highest supported level at or below the request. A known model missing from this map takes no effort parameter."
+    },
+    "codex": {
+      "control": "`-c model_reasoning_effort=<level>` per invocation; project default in .codex/config.toml.",
+      "evidence": "Codex session rollout turn_context.effort under ~/.codex/sessions.",
+      "models": {
+        "gpt-5.6-luna": ["low", "medium", "high", "xhigh"],
+        "gpt-5.6-terra": ["low", "medium", "high", "xhigh"],
+        "gpt-5.6-sol": ["low", "medium", "high", "xhigh"],
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh"]
+      },
+      "unknown_model": ["low", "medium", "high"],
+      "note": "Codex CLI 0.137 accepts none, minimal, low, medium, high and xhigh; it rejects max, so max falls back to xhigh."
+    }
+  },
+  "agents": {
+    "mf-ops-monitor": {
+      "level": "low",
+      "class": "routine_ops",
+      "roles": [
+        "deployment and release management",
+        "production monitoring",
+        "PR and CI status"
+      ]
+    },
+    "mf-implementer": {
+      "level": "medium",
+      "class": "standard",
+      "roles": [
+        "development and implementation",
+        "testing and quality assurance",
+        "documentation and project coordination"
+      ]
+    },
+    "mf-reviewer": {
+      "level": "high",
+      "class": "complex",
+      "roles": ["code review"]
+    },
+    "mf-debugger": {
+      "level": "high",
+      "class": "complex",
+      "roles": ["complex debugging", "failed validation investigation"]
+    },
+    "mf-architect": {
+      "level": "xhigh",
+      "class": "critical",
+      "roles": ["architecture"]
+    },
+    "mf-identity-reconciler": {
+      "level": "xhigh",
+      "class": "critical",
+      "roles": [
+        "data reconciliation",
+        "team and competition identity resolution"
+      ]
+    }
+  },
+  "builtin_agents": {
+    "Explore": "low",
+    "statusline-setup": "low",
+    "claude-code-guide": "low",
+    "web-fetch": "low",
+    "general-purpose": null,
+    "Plan": "high",
+    "fork": null
+  },
+  "log": {
+    "dir": ".local/logs/agent-effort",
+    "file": "events.jsonl"
+  }
+}
