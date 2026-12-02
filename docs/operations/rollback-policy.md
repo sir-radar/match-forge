@@ -120,6 +120,15 @@ approval, commands or restarts. A launchd job runs one cycle a minute. A file
 lock serializes cycles, and the state, append-only ledger and logs live in
 `.local/release-agent/` of the operating workspace.
 
+In **Admin → Releases → Deployment queue**, select **Pause deployments** to
+hold new cutovers. The agent still fetches, records and verifies merged PRs.
+A cutover admitted before the hold can finish or follow its recovery path.
+The hold survives agent and service restarts. Select **Resume deployments**
+to let the agent pick up the queue on its next release check using the normal
+merge and safety gates. The control becomes available after a compatible agent
+publishes its first cycle. The supervisor falls back only to agents that
+honor the hold.
+
 Each cycle fetches `main` into a private mirror and records first-parent
 commits from the running release. The agent selects the newest deployable
 commit in the contiguous sequence whose merged PR it has verified for every
@@ -797,6 +806,85 @@ verification. An earlier release can finish its operations while a newer release
 serves. Admin keeps unfinished operations visible even after those releases
 leave the recent history page.
 
+Each outstanding operation leads with a short overview: its progress (ledger
+stages done, items processed and remaining, failed attempts out of the
+allowed attempts), the last problem in one plain sentence with the failed stage
+and the recorded error, and the next step. A later successful step clears the
+problem. Database failures record only the error class and SQLSTATE, never the
+database message, because those can quote row data.
+
+#### Pause and resume an operation
+
+Select **Pause** on an outstanding operation to let other operations run first.
+Pause is offered in every open status, including `PENDING`, `RETRY_SCHEDULED`,
+`FAILED` and `BLOCKED`. It is not offered once an operation is `COMPLETED`,
+`CANCELLED` or `SUPERSEDED`, or while its checkpoint is unreadable.
+
+- The choice is recorded at once and shown as *pausing* or *resuming* until the
+  operation worker applies it on its next cycle, including during a cutover.
+  The last choice wins, and repeating it changes nothing.
+- A paused operation keeps its checkpoint and evidence and is skipped, so the
+  worker runs the next eligible operation. Operations that depend on it wait and
+  name it in their reason.
+- An in-process batch is never interrupted: the pause applies after the current
+  step. A command job is stopped with `SIGTERM`; Admin shows the job as still
+  exiting until it ends. Its run ledger resumes at the first unfinished stage,
+  and a job stopped for a pause is not counted as a failure. Another executor
+  that holds the run ledger keeps running.
+- **Resume** restores the exact status, reason, retry schedule and retry token
+  the operation had when it was paused. A paused operation accepts no retry
+  until it resumes. An owner disposition still settles a paused operation.
+
+- Pausing a `FAILED` command operation whose job was still running stops the
+  job; resuming continues it without a separate Retry, as the worker would have
+  adopted the live job. Time spent paused does not count against the idle-host
+  wait of the release performance check.
+
+The API records the choice as an owner-only file under
+`.local/release-agent/operation-pauses/`. Resume every paused operation before
+rolling back to a release from before this control. Such a release does not
+know the `PAUSED` status: its Admin rejects the release view, its worker leaves
+a paused operation that was never activated as it is, and it counts the exit of
+a job stopped for a pause as a failed attempt.
+
+#### Resume after a dependency change
+
+When a verified release changes dependencies watched by an unfinished operation,
+the worker compares the serving tree and Goose ledger against the existing review.
+**Admin → Releases** displays changed paths and unexpected or missing migration
+versions. Exact matches to a tracked review resume automatically. Unexplained
+migration versions block approval until the ledger is reconciled through the
+existing migration safety process.
+
+For a compatible change, review the dependency diff and rehearse the saved
+checkpoint when needed. In **Review & Refresh Resume**, give the evidence and
+approve with the owner session. On the operating host, the equivalent commands
+use the same review and approval contract. Run from the serving release:
+
+```bash
+.venv/bin/python -m scripts.release_operation_worker ~/.config/matchforge/release-agent.json \
+  --review-resume OPERATION_ID
+.venv/bin/python -m scripts.release_operation_worker ~/.config/matchforge/release-agent.json \
+  --review-resume OPERATION_ID --approve-resume REVIEW_ID --reason "Review evidence"
+```
+
+An approval binds the declaration, original activation, reviewed serving SHA,
+exact dependency modes and blobs, full applied ledger, database identity and
+the saved checkpoint. The next eligible worker cycle verifies the binding,
+readiness and retained recovery point (when present) under the existing
+operation lock. It stores the accepted record under the operation's evidence
+directory and resumes the same checkpoint. Later releases may reuse that review
+when the dependency blobs, migration ledger and database identity still match.
+Handler-level approval, backup, writer protections and completion checks still apply. The final operation
+status and receipt record execution and verification.
+
+A tracked review can still ship at
+`infrastructure/release/operation-resumes/<operation-id>.json`.
+Its version is `1`. It records `declaration_sha256`, `paths` (Git mode plus
+blob or `null` for a reviewed deletion), and `applied_only_migrations`.
+Keep every changed watched dependency in `paths`. Inspect the operation
+status and receipt after deployment.
+
 #### The operations service
 
 The release agent deploys, verifies readiness and registers operations; it
@@ -980,6 +1068,13 @@ ineligible, and append-only audit IDs identify prior effects. Completion records
 a read-only eligibility check, including when earlier work has already exhausted
 the cohort. Operational evidence can show a remaining unresolved prediction count
 different from the count still eligible for processing.
+
+For the external fixture replay, confirm the `v3-external-fixture-resolution`
+operation from #705 is `COMPLETED` before merging a follow-up that changes its
+worker or schema when #705 was deployed separately. The release compatibility
+check stops an activated replay if the serving release changes those dependencies.
+The follow-up operation requires the predecessor's completion receipt and uses
+its own verified backup and case census.
 
 Prerequisites and approval are checked each cycle. Transient database failures
 retry with bounded exponential backoff. An exhausted transient retry can be

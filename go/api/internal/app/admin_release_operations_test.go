@@ -82,6 +82,34 @@ func TestReleaseOperationRetryIsCommitScoped(t *testing.T) {
 	}
 }
 
+func TestReleaseProjectionReportsFlatOperationMeasurements(t *testing.T) {
+	const raw = `{"running":{"sha":"a"},"releases":[{"release_id":"r1","operation_ids":["external","recovery"]}],
+	"operations":{"external":{"id":"external"},"recovery":{"id":"recovery"}},
+	"operation_progress":{
+		"external":{"status":"COMPLETED","measurements":{"before":40,"remaining":12,"safely_resolvable":0}},
+		"recovery":{"status":"RUNNING","measurements":{"overdue":{"before":25,"after":null}}}
+	}}`
+	view := projectReleases([]byte(raw), "a", time.Now())
+	if !view.Installed {
+		t.Fatalf("release state unavailable: %s", view.Message)
+	}
+	encoded, err := json.Marshal(view.Releases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"release_id":"r1"`,
+		`"before":{"before":40,"after":null}`,
+		`"remaining":{"before":null,"after":12}`,
+		`"safely_resolvable":{"before":null,"after":0}`,
+		`"overdue":{"before":25,"after":null}`,
+	} {
+		if !strings.Contains(string(encoded), want) {
+			t.Errorf("projection lacks %s: %s", want, encoded)
+		}
+	}
+}
+
 // A command operation's evidence passes through; stage summaries stay in the evidence file.
 func TestReleaseOperationProjectsCommandEvidence(t *testing.T) {
 	const raw = `{"running":{"sha":"a","verified":true},"releases":[],

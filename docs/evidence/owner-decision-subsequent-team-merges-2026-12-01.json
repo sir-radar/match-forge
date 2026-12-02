@@ -1,0 +1,24 @@
+{
+  "decision_id": "AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1",
+  "recorded_at": "2026-12-01T12:00:00Z",
+  "date": "2026-12-01",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 1 December 2026, after the read-only census showed 28 pairs held by EARLIER_MERGE_DECISION: \"Amend the existing R08_ID team merge policy to permit subsequent merges of previously merged canonical teams when independently verified, evidence-backed, reversible and safe, rather than categorically blocking them through EARLIER_MERGE_DECISION.\"",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "amends": "APPROVE_PRODUCT_TEAM_MERGE_AUTOMATION_POLICY_V1 eligibility \"no earlier merge decision\"",
+  "depends_on": [
+    "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1",
+    "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1",
+    "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1",
+    "RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1"
+  ],
+  "approved": {
+    "lineage_root": "A current canonical team whose every merge decision is a MERGED it survived, each still in force, is a clean lineage root and may take part in a later merge. A team that was absorbed, or that has a reversed or superseded decision, stays held as EARLIER_MERGE_DECISION.",
+    "survivor": "The lineage root survives the later merge and counts as a survivor check of its own. Merge chains stay refused and existing redirects are never re-pointed; a pair whose checks choose the other team (LINEAGE_ROOT_NOT_SURVIVOR) or that joins two lineage roots (MULTIPLE_LINEAGE_ROOTS) is held.",
+    "lineage_verification": "The other team is checked against every member the root absorbed: members that met it (LINEAGE_MEMBERS_MEET), played it on the same day in another competition (LINEAGE_MEMBERS_SAME_DAY), hold a match with it that the root does not hold (LINEAGE_UNPAIRED_MEMBER_MATCH) or carry different category markers (LINEAGE_CATEGORY_MARKERS_DIFFER) hold the pair.",
+    "independent_verification": "Every later merge passes the unchanged gate of its contract (ProductTeamMergeAutomationPolicyV1.1, ProductTeamContinuityMergeV1 or ProductTeamGroupMergeV1), the exclusions and the after-merge checks; failure reverses it.",
+    "revalidation": "The root's live decisions are recorded with the plan and revalidated under the identity fence at apply; a changed lineage is refused (REFUSED_LINEAGE_CHANGED). The approval reference names this decision and the lineage digest.",
+    "reversibility": "A later merge is its own reversible decision; reversing it leaves the earlier merges in force. Forecasts, settlements, fixtures and provenance are kept as for every merge."
+  },
+  "standing": "Applies to all existing and future equivalent cases without per-merge approval. Recorded in the R08_ID policy and config/v3-programme.json authorities."
+}

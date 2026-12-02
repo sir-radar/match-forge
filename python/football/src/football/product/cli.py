@@ -49,6 +49,7 @@ from football.product.identity_backlog import add_backlog_arguments, run_backlog
 from football.product.official_sources import run_operation as run_official_operation
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.provider_admission import ProviderSuspendedError, suspended_skip
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
 from football.product.public_reports import (
     drain_context_reports,
@@ -1342,6 +1343,14 @@ def _openfootball(
     return result
 
 
+def _unless_suspended(step: Callable[[], dict[str, object]]) -> dict[str, object]:
+    """Composite syncs skip a suspended provider; its direct command still fails."""
+    try:
+        return step()
+    except ProviderSuspendedError as error:
+        return suspended_skip(error)
+
+
 def _football_data_uk(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1379,7 +1388,10 @@ def _history_backfill(
     openfootball = football_data_uk = None
     if not scheduled and args.provider_only in (None, "openfootball"):
         openfootball = _run_sync_step(
-            connection, "openfootball", lambda: _openfootball(connection, args), errors
+            connection,
+            "openfootball",
+            lambda: _unless_suspended(lambda: _openfootball(connection, args)),
+            errors,
         )
     if not scheduled and args.provider_only in (None, "football_data_uk"):
         football_data_uk = _run_sync_step(
@@ -1534,7 +1546,10 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
     progress("Importing historical archives")
     history = {
         "openfootball": _run_sync_step(
-            connection, "openfootball", lambda: _openfootball(connection, selectors), errors
+            connection,
+            "openfootball",
+            lambda: _unless_suspended(lambda: _openfootball(connection, selectors)),
+            errors,
         ),
         "football_data_uk": _run_sync_step(
             connection,

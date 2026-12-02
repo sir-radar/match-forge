@@ -29,6 +29,7 @@ case "$1 $2" in
     echo "cycle start $(date +%s)" >> "$log"
     sleep "${FAKE_CYCLE_SECONDS:-1}"
     echo "cycle end $(date +%s)" >> "$log"
+    if [ "$PWD" = "${FAKE_FAILED_RELEASE:-}" ]; then exit 1; fi
     ;;
 "-m scripts.release_operation_worker")
     echo "worker $(date +%s)" >> "$log"
@@ -137,6 +138,26 @@ def test_the_agent_exits_for_launchd_after_a_cutover(agent: Supervisor) -> None:
     agent.cut_over()
     assert agent.process is not None
     assert agent.process.wait(timeout=20) == 0
+
+
+@pytest.mark.parametrize("compatible", [False, True])
+def test_release_fallback_requires_pause_support(agent: Supervisor, compatible: bool) -> None:
+    previous = agent.make_release("c" * 40)
+    (agent.releases / "previous").unlink()
+    (agent.releases / "previous").symlink_to(previous)
+    (previous / "scripts/release_agent.py").write_text(
+        'DEPLOYMENT_PAUSE = "deployment-paused.json"\n' if compatible else ""
+    )
+    agent.start(FAKE_CYCLE_SECONDS="0", FAKE_FAILED_RELEASE=str(agent.release))
+    assert agent.process is not None
+    _, stderr = agent.process.communicate(timeout=20)
+    if compatible:
+        assert agent.process.returncode == 0
+        assert len(agent.lines("cycle end")) == 2
+    else:
+        assert agent.process.returncode == 1
+        assert len(agent.lines("cycle end")) == 1
+        assert "Previous agent does not support deployment pauses" in stderr
 
 
 def test_workers_run_repeatedly_with_no_release_agent_at_all(supervisor: Supervisor) -> None:

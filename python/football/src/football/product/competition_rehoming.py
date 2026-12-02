@@ -17,15 +17,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import Any, TypeVar
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.errors import LockNotAvailable
 
 from football.product.fixture_reconciliation import reconcile_product_fixtures
 
 BATCH_SIZE = 200
 RECONCILE_CHUNK = 32
+
+T = TypeVar("T")
 
 _PENDING = """
 SELECT r.redirect_id, r.competition_id
@@ -52,26 +56,45 @@ def run(
     the next run continues from what is left.
     """
     deadline = clock() + budget
-    totals = {"fixtures": 0, "history": 0, "resolved": 0, "retired": 0, "remaining_copies": 0}
+    totals = {
+        "fixtures": 0,
+        "history": 0,
+        "resolved": 0,
+        "deferred": 0,
+        "retired": 0,
+        "lock_waits": 0,
+        "remaining_copies": 0,
+    }
+
+    def locked(step: Callable[[], T]) -> T | None:
+        # Ingestion holds the admission lock in short bursts; a lock timeout costs
+        # only this batch's transaction, so wait and try again until the budget ends.
+        while clock() < deadline:
+            try:
+                return step()
+            except LockNotAvailable:
+                connection.rollback()
+                totals["lock_waits"] += 1
+        return None
+
     pending = connection.execute(_PENDING).fetchall()
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
         while True:
-            if clock() >= deadline:
+            moved = locked(partial(_move, connection, redirect, batch_size))
+            if moved is None:
                 totals["remaining_copies"] = len(pending) - position
                 return totals
-            row = connection.execute(
-                "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
-            ).fetchone()
-            assert row is not None
-            moved: dict[str, Any] = row[0]
             fixtures = tuple(UUID(value) for value in moved["fixtures"])
-            connection.commit()
             # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
+            # Moved fixtures are already queued for the same-event resolver, so a
+            # chunk the budget cuts off is still reassessed later.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                totals["resolved"] += reconcile_product_fixtures(connection, fixture_ids=chunk)
-                connection.commit()
+                outcome = locked(partial(_reconcile, connection, chunk))
+                resolved, deferred = outcome or (0, 0)
+                totals["resolved"] += resolved
+                totals["deferred"] += deferred
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
             totals["retired"] += int(bool(moved["retired"]))
@@ -79,3 +102,40 @@ def run(
                 # Retired, or only rows the same-event queue still holds are left.
                 break
     return totals
+
+
+def _move(connection: Connection[Any], redirect: Any, batch_size: int) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
+    ).fetchone()
+    assert row is not None
+    connection.commit()
+    moved: dict[str, Any] = row[0]
+    return moved
+
+
+def _reconcile(connection: Connection[Any], chunk: tuple[UUID, ...]) -> tuple[int, int]:
+    """Reconcile a chunk; return (resolved, deferred).
+
+    Scoped reconciliation refuses a fixture whose competition and kickoff slot holds
+    more than 100 fixtures (``fixture_neighborhood``; usually a date-only placeholder
+    kickoff). Such a slot needs its own bounded review, so the chunk is retried one
+    fixture at a time and only the refused fixtures are deferred. They stay moved
+    and served as before (the scheduled duplicate pass still covers recent and
+    upcoming kickoffs) and are counted in ``deferred``. A refusal
+    never stops the move, so the copy can still be retired.
+    """
+    try:
+        resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
+        connection.commit()
+        return resolved, 0
+    except ValueError:
+        connection.rollback()
+    if len(chunk) == 1:
+        return 0, 1
+    resolved = deferred = 0
+    for fixture in chunk:
+        one, refused = _reconcile(connection, (fixture,))
+        resolved += one
+        deferred += refused
+    return resolved, deferred

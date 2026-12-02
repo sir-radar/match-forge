@@ -19,6 +19,7 @@ import psycopg
 from psycopg import Connection
 
 from football.product.resolution_cases import fixture_cases, identity_cases
+from football.product.resolution_dispositions import terminal_counts, with_dispositions
 from football.product.resolution_errors import classify
 from football.product.resolution_external import EXTERNAL_CASES
 from football.product.resolution_migration import migration_page
@@ -42,7 +43,8 @@ def status_counts(connection: Connection[Any], cte: str, closed: bool = False) -
     """Counts per status of the open cases; ``closed`` also counts closed records."""
     params = {**EMPTY, "closed": closed, "recovery_providers": list(RECOVERY_PROVIDERS)}
     rows = connection.execute(
-        cte + "SELECT status,count(*) FROM filtered GROUP BY status", params
+        with_dispositions(connection, cte) + "SELECT status,count(*) FROM filtered GROUP BY status",
+        params,
     ).fetchall()
     return {status: count for status, count in rows}
 
@@ -147,6 +149,7 @@ def overview(connect: Callable[[], Connection[Any]], repo: Path, root: Path) -> 
         "missing": lambda c: missing_counts(c, root),
         "work": work_counts,
         "migration": lambda c: migration_counts(c, repo),
+        "terminal": terminal_counts,
     }
     generated = datetime.now(UTC).isoformat()
     futures = {
@@ -198,6 +201,7 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
     identity, fixtures = s.get("identity"), s.get("fixtures")
     external, results = s.get("external"), s.get("results")
     work, missing, migration = s.get("work"), s.get("missing"), s.get("migration")
+    terminal = s.get("terminal")
 
     def known(*names: str) -> bool:
         return all(name in s for name in names)
@@ -278,6 +282,14 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
             )
             + total((migration or {}).get("cutover"), "BLOCKED"),
             "Cases that cannot progress until a named blocker is cleared.",
+        ),
+        (
+            "terminal",
+            "Closed by terminal disposition",
+            known("terminal"),
+            total(terminal, "TERMINAL_REJECTED", "TERMINAL_IRRECOVERABLE", "DELETED"),
+            "Cases a registered rule closed as invalid, irrecoverable or deleted, each with a "
+            "reconstruction receipt. They are listed in History and reopen on new evidence.",
         ),
     ]
     return [

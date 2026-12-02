@@ -18,6 +18,7 @@ from football.product.identity_correction import (
 )
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.resolution_cases import append_event, case_detail, latest_review
+from football.product.resolution_dispositions import require_not_terminal
 from football.product.resolution_external import apply_external, qualify_external
 from football.product.resolution_files import enqueue_file_recovery, recovery_plan
 from football.product.resolution_parity import enqueue_parity
@@ -341,6 +342,7 @@ def apply_one(
         previous = replayed_decision(connection, request["request_id"], request_hash)
         if previous:
             return previous
+        require_not_terminal(connection, request["case_key"])
         # Domain owners acquire the same identity lock; stale previews cannot slip between checks.
         if request["case_key"].split(":", 1)[0] in {"team", "competition", "fixture"}:
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
