@@ -53,6 +53,11 @@ while :; do
     cycle_status=$?
     cycle=
     if [ "$cycle_status" -ne 0 ]; then
+        # A legacy agent could start a cutover without checking the Admin hold.
+        if ! grep -q '^DEPLOYMENT_PAUSE = ' "$releases/previous/scripts/release_agent.py"; then
+            echo "Release agent from current failed. Previous agent does not support deployment pauses." >&2
+            exit "$cycle_status"
+        fi
         echo "Release agent from current failed. Trying the previous release." >&2
         release_cycle "$releases/previous" || exit $?
         exit 0
