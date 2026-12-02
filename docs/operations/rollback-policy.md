@@ -806,6 +806,47 @@ verification. An earlier release can finish its operations while a newer release
 serves. Admin keeps unfinished operations visible even after those releases
 leave the recent history page.
 
+Each outstanding operation leads with a short overview: its progress (ledger
+stages done, items processed and remaining, failed attempts out of the
+allowed attempts), the last problem in one plain sentence with the failed stage
+and the recorded error, and the next step. A later successful step clears the
+problem. Database failures record only the error class and SQLSTATE, never the
+database message, because those can quote row data.
+
+#### Pause and resume an operation
+
+Select **Pause** on an outstanding operation to let other operations run first.
+Pause is offered in every open status, including `PENDING`, `RETRY_SCHEDULED`,
+`FAILED` and `BLOCKED`. It is not offered once an operation is `COMPLETED`,
+`CANCELLED` or `SUPERSEDED`, or while its checkpoint is unreadable.
+
+- The choice is recorded at once and shown as *pausing* or *resuming* until the
+  operation worker applies it on its next cycle, including during a cutover.
+  The last choice wins, and repeating it changes nothing.
+- A paused operation keeps its checkpoint and evidence and is skipped, so the
+  worker runs the next eligible operation. Operations that depend on it wait and
+  name it in their reason.
+- An in-process batch is never interrupted: the pause applies after the current
+  step. A command job is stopped with `SIGTERM`; Admin shows the job as still
+  exiting until it ends. Its run ledger resumes at the first unfinished stage,
+  and a job stopped for a pause is not counted as a failure. Another executor
+  that holds the run ledger keeps running.
+- **Resume** restores the exact status, reason, retry schedule and retry token
+  the operation had when it was paused. A paused operation accepts no retry
+  until it resumes. An owner disposition still settles a paused operation.
+
+- Pausing a `FAILED` command operation whose job was still running stops the
+  job; resuming continues it without a separate Retry, as the worker would have
+  adopted the live job. Time spent paused does not count against the idle-host
+  wait of the release performance check.
+
+The API records the choice as an owner-only file under
+`.local/release-agent/operation-pauses/`. Resume every paused operation before
+rolling back to a release from before this control. Such a release does not
+know the `PAUSED` status: its Admin rejects the release view, its worker leaves
+a paused operation that was never activated as it is, and it counts the exit of
+a job stopped for a pause as a failed attempt.
+
 #### Resume after a dependency change
 
 When a serving release changes dependencies watched by an unfinished operation,
