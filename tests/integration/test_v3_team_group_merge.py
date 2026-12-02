@@ -134,7 +134,11 @@ def test_one_failing_member_holds_the_whole_group(connection: psycopg.Connection
     members = _members(connection)
     assert not any(member.eligible for member in members)
     assert all("GROUP_MEMBER_HELD" in member.reasons for member in members)
-    assert reconciliation.run_batch(connection, members, 10) == {"applied": [], "stopped": None}
+    assert reconciliation.run_batch(connection, members, 10) == {
+        "applied": [],
+        "stopped": None,
+        "lock_waits": 0,
+    }
     assert connection.execute(
         "SELECT count(*) FROM football.product_team_merge_decisions"
     ).fetchone() == (0,)

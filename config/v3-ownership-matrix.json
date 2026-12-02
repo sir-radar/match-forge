@@ -941,6 +941,11 @@
       "kind": "canonical",
       "writer": "matchforge_worker"
     },
+    "provider_admission_decisions": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "provider_mapping_history": {
       "domain": "identity",
       "kind": "identity_decision",
@@ -1023,7 +1028,17 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "resolution_case_dispositions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "resolution_decisions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_disposition_rules": {
       "domain": "identity",
       "kind": "identity_decision",
       "writer": "matchforge_worker"

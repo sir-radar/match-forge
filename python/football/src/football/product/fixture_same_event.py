@@ -32,7 +32,7 @@ A cluster is resolved automatically only when nothing contradicts it:
 * final scores agree, a non-final score never exceeds the final one, and rounds agree.
 
 Names never admit a cluster; their markers can only block one. Resolving writes
-DUPLICATE_RESOLVED rows for the other members under ``ProductFixtureSameEventV2``,
+DUPLICATE_RESOLVED rows for the other members under ``ProductFixtureSameEventV3``,
 superseding a member's active UNIQUE row. Source rows, provider mappings, forecasts and
 history stay as they are; ``reverse`` deactivates the rows and restores what they
 superseded.
@@ -66,9 +66,9 @@ from football.product.external_match_context import match_name, name_form
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
-RESOLUTION_VERSION = "ProductFixtureSameEventV2"
+RESOLUTION_VERSION = "ProductFixtureSameEventV3"
 # Versions this module writes; reversal and the reversed check cover all of them.
-POLICY_VERSIONS = ("ProductFixtureSameEventV1", RESOLUTION_VERSION)
+POLICY_VERSIONS = ("ProductFixtureSameEventV1", "ProductFixtureSameEventV2", RESOLUTION_VERSION)
 RESOLUTION_REASON = "Same competition and exact kickoff, both teams matched"
 MAX_MEMBERS = 8
 MIN_CORROBORATING_KICKOFFS = 3
@@ -154,8 +154,48 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
-       e.round_name
+       e.round_name,m.season_id,
+       ARRAY(
+           SELECT linked.prediction_id FROM (
+               SELECT ep.prediction_id FROM football.external_predictions ep
+               WHERE ep.fixture_id=e.fixture_id AND ep.match_status='MATCHED'
+                 AND NOT EXISTS (SELECT 1 FROM football.external_prediction_bindings b
+                                 WHERE b.prediction_id=ep.prediction_id)
+               UNION
+               SELECT b.prediction_id FROM football.external_prediction_bindings b
+               WHERE b.fixture_id=e.fixture_id AND b.match_status='MATCHED'
+                 AND NOT EXISTS (SELECT 1 FROM football.external_prediction_bindings next
+                                 WHERE next.previous_binding_id=b.binding_id)
+               UNION
+               SELECT context.prediction_id
+               FROM football.external_prediction_context_matches context
+               JOIN football.external_predictions ep USING (prediction_id)
+               WHERE context.fixture_id=e.fixture_id AND context.classification='CONTEXTUAL_MATCH'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.external_prediction_context_matches next
+                     WHERE next.previous_context_match_id=context.context_match_id
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.external_prediction_bindings binding
+                     WHERE binding.prediction_id=context.prediction_id
+                       AND binding.match_status='MATCHED'
+                       AND NOT EXISTS (SELECT 1 FROM football.external_prediction_bindings next
+                                       WHERE next.previous_binding_id=binding.binding_id)
+                 )
+                 AND (ep.fixture_id IS NULL OR EXISTS (
+                     SELECT 1 FROM football.external_prediction_bindings binding
+                     WHERE binding.prediction_id=ep.prediction_id
+                 ))
+           ) linked
+           JOIN football.external_prediction_fixture_identity identity USING (prediction_id)
+           LEFT JOIN football.native_identity_states native
+             ON native.provider_code=identity.provider_code
+             AND native.provider_match_id=identity.provider_fixture_id
+           WHERE NOT identity.conflicting AND native.state IS DISTINCT FROM 'CONTRADICTED'
+           ORDER BY linked.prediction_id
+       ) AS external_prediction_ids
 FROM football.product_effective_fixtures e
+JOIN football.matches m ON m.id=e.fixture_id
 JOIN football.product_competitions c ON c.competition_id=e.competition_id
 JOIN football.product_teams home ON home.team_id=e.home_team_id
 JOIN football.product_teams away ON away.team_id=e.away_team_id
@@ -362,6 +402,8 @@ class Member:
     kickoff_precision: str
     providers: tuple[str, ...]
     round_name: str | None = None
+    season_id: UUID | None = None
+    external_prediction_ids: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,7 +518,11 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
 
 
 def representative(members: Sequence[Member]) -> Member:
-    """The fixture already chosen for the cluster, else the best-evidenced VERIFIED one."""
+    """Keep an accepted representative, otherwise prefer qualified prediction ownership.
+
+    Final results and available history take precedence so changing which copy
+    serves cannot remove those facts. Prediction counts do not confer authority.
+    """
     ids = {member.fixture_id for member in members}
     for member in members:
         if member.resolution_status == "DUPLICATE_RESOLVED" and (
@@ -484,11 +530,13 @@ def representative(members: Sequence[Member]) -> Member:
         ):
             return next(m for m in members if m.fixture_id == member.representative_fixture_id)
     verified = [member for member in members if member.identity_status == "VERIFIED"]
+    owned = [member for member in verified if member.external_prediction_ids]
     return min(
         verified,
         key=lambda m: (
             m.status not in FINAL_STATUSES,
             not m.has_history,
+            len(owned) == 1 and not m.external_prediction_ids,
             -len(m.providers),
             str(m.fixture_id),
         ),
@@ -520,6 +568,8 @@ def _self_contradicting(
 
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
     reasons: list[str] = []
+    if len({member.season_id for member in members}) > 1:
+        reasons.append("SEASON_CONFLICT")
     for side in ("home", "away"):
         if len({markers(member, side) for member in members}) > 1:
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
@@ -794,7 +844,14 @@ def classify_clusters(
     with connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(_MEMBERS, (list(POLICY_VERSIONS), fixtures)).fetchall()
     by_id = {
-        row["fixture_id"]: Member(**{**row, "providers": tuple(row["providers"])}) for row in rows
+        row["fixture_id"]: Member(
+            **{
+                **row,
+                "providers": tuple(row["providers"]),
+                "external_prediction_ids": tuple(row["external_prediction_ids"]),
+            }
+        )
+        for row in rows
     }
     members = [[by_id[fixture] for fixture in group if fixture in by_id] for group in groups]
     facts = _facts(connection, members)
@@ -980,6 +1037,8 @@ def member_records(members: Sequence[Member]) -> list[dict[str, Any]]:
             "fixture_id": str(member.fixture_id),
             "identity_status": member.identity_status,
             "providers": list(member.providers),
+            "external_prediction_ids": [str(value) for value in member.external_prediction_ids],
+            "season_id": str(member.season_id) if member.season_id else None,
             "home_team_id": str(member.home_team_id),
             "home": member.home,
             "away_team_id": str(member.away_team_id),
@@ -1147,6 +1206,9 @@ def resolve_same_event_fixtures(
     caller's locks, so concurrent mapping changes cannot slip between check and write.
     """
     groups = clusters(same_event_edges(connection, fixture_ids=fixture_ids, start=start, end=end))
+    if fixture_ids is not None:
+        scoped = set(fixture_ids)
+        groups = [group for group in groups if scoped.intersection(group)]
     if not groups:
         return 0
     written = 0

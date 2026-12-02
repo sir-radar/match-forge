@@ -162,6 +162,22 @@ its first population.
 
   A case no rule settles stays an explicit exception, with its evidence and its
   next retry.
+- **External prediction ownership.** The same-event resolver first proves a
+  common competition, season, oriented participants and kickoff under its
+  existing evidence rules. If one verified member owns external picks, it is
+  preferred among candidates that preserve the final result and eligible
+  history. Established representatives retain precedence. Prediction counts
+  confer no additional authority. The decision records the prediction IDs
+  it considered. Native bindings and picks keep their original fixture IDs.
+  The current read uses the accepted representative and R11 retains the
+  as-accepted settlement reference. The R08_ID replay works through the
+  existing writers for the open Resolution Center cohort. It can attach a
+  pick to a verified rescheduled occurrence when an accepted native identity
+  links the old and new observations. It preserves the original pick and
+  records both snapshots in the contextual decision. The replay checks
+  coalesced dependency days and prediction refresh generations before
+  recording before and after dispositions. R14 retains its separate handoff
+  proof and R15 consumes the scoped operating receipt.
 - **Contradictions caused by the candidate.** This is a standing rule
   ([decision](../../evidence/owner-decision-duplicate-caused-contradiction-scope-2026-11-29.json)).
   A contradiction caused only by the identity pair under reconciliation is
@@ -196,6 +212,16 @@ its first population.
   finalized settlements.
 - **Resolution Center** shows cases, progress, evidence, outcomes and
   exceptions. It is not an approval step.
+
+### Provider control and integrity (R14–R16, G4)
+
+On 2 December 2026 the owner made a Data Provider Control and Integrity Center a
+mandatory V3 deliverable. Its [design](../provider-integrity-center.md) reuses
+`provider_admission_decisions`, result quarantines, the disposition ledger and
+the release operations, and adds no phase. It assigns enforcement to R14;
+assessment, incidents, impact and OpenFootball remediation to R15; governed
+deletion and all-provider integration to R16; and its acceptance rows to G4.
+The graph records that assignment once the decision is recorded.
 
 ### Team/player/context and competition-rule extensions
 
@@ -375,6 +401,72 @@ updates; WebSockets add bidirectional session/protocol work without a demonstrat
 consumer. Provider webhooks are an optional adapter capability only when verified;
 no supported FotMob/PitchAPI webhook was established by repository/public research.
 Upstream polling remains backend-owned. No broker/Pub/Sub service is justified.
+
+### Current and target paths for V3 assurance
+
+Current deployed path, with separate revision boundaries at the API and in
+the browser:
+
+```mermaid
+flowchart LR
+  P[Authorized provider polls and imports] --> W[Go schedules and Python workers]
+  W --> E[Retained source evidence and identity]
+  E --> C[Canonical PostgreSQL state]
+  C --> F[Fixture, report and Admin projections]
+  C --> J[Scoped PostgreSQL journal]
+  F --> J
+  C --> X[Append-only fixture effects for writer audit]
+  J --> G[Go scoped replay]
+  F --> A[Go API and read caches]
+  G --> N[Next SSE proxy]
+  N --> B[Shared tab event manager]
+  B --> R[Scoped refetch and affected component]
+  A --> R
+  C --> D[History, settlement and model inputs]
+```
+
+The fixture-effects audit and browser replay journal serve different
+purposes. Keep transaction attribution in the former and commit-ordered
+scope offsets in the latter. P04 stages fixture, live/resource, recovery,
+identity, forecast/report, sync-run and external-prediction effects. R05
+and R06 verify that every relevant accepted writer reaches the expected
+consumer and diagnose any missing or unqualified edge before considering
+new infrastructure.
+
+The V3 target reuses these owners. Waking a reader is optional for
+correctness. A committed change must remain discoverable after the normal
+notification path fails. A matching API response must remain recoverable
+when the browser receives an event and cannot apply the response.
+
+```mermaid
+flowchart LR
+  S[Authorized source poll or verified push] --> E[Retain and qualify evidence]
+  E --> C[Accepted revision and scoped journal in one transaction]
+  C --> K[Versioned projections and scoped cache invalidations]
+  C --> Q[Existing fenced dependency work]
+  C --> G[Go replay and same-view snapshot]
+  K --> G
+  G --> N[Authorized Next SSE or snapshot]
+  N --> B[Received cursor and applied resource revision]
+  B --> V[Render accepted revision and explicit freshness]
+  Q --> H[History, reports and independent settlement]
+  Q --> M[Governed feature and forecast consumers]
+  H --> K
+  M --> K
+  V --> I[Independent freshness and progress checks]
+  I --> B
+  I --> Q
+```
+
+The fixture occurrence and the accepted lifecycle/score revision govern
+list, detail, history and downstream eligibility. Independently published
+incident and statistics resources retain their own freshness. When an
+affected resource lacks qualifying evidence or an applied revision, retain
+the compatible last verified value with its explicit state and recover at
+the failing boundary. Evidence of final-only source capability governs
+FRO. The [V3 acceptance extensions](acceptance.md#v3-event-delivery-recovery-and-continuity)
+assign proof of publication, application, deployment and recovery to the
+existing owners.
 
 ### Transaction, ordering and retention
 
