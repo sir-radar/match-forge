@@ -38,7 +38,11 @@ from football.product.fixture_same_event import (
     resolve_new_fixtures,
     same_event_edges,
 )
-from football.product.resolution_dispositions import with_dispositions
+from football.product.resolution_dispositions import (
+    dispositions_ready,
+    locked_case_disposition,
+    with_dispositions,
+)
 from football.product.resolution_external import EXTERNAL_CASES
 
 _CASE_PARAMS = {"provider": "", "status": "", "kind": "", "q": "", "closed": False}
@@ -59,6 +63,34 @@ def open_cases(connection: Connection[Any], cutoff: datetime) -> list[UUID]:
             with_dispositions(connection, _OPEN_CASES), {**_CASE_PARAMS, "cutoff": cutoff}
         )
     ]
+
+
+def lock_replay_cases(connection: Connection[Any], predictions: Sequence[UUID]) -> dict[str, str]:
+    """Return terminal dispositions and hold case locks for the batch connection's lifetime."""
+    return {
+        str(prediction): disposition
+        for prediction in sorted(predictions)
+        if (
+            disposition := locked_case_disposition(
+                connection, f"external_prediction:{prediction}", session_lock=True
+            )
+        )
+    }
+
+
+def replay_terminal_dispositions(
+    connection: Connection[Any], predictions: Sequence[UUID]
+) -> dict[str, str]:
+    """Read terminal decisions for the frozen cohort in the replay's read snapshot."""
+    if not predictions or not dispositions_ready(connection):
+        return {}
+    return dict(
+        connection.execute(
+            """SELECT split_part(case_key, ':', 2), disposition
+               FROM football.resolution_terminal_cases WHERE case_key=ANY(%s::text[])""",
+            ([f"external_prediction:{prediction}" for prediction in predictions],),
+        ).fetchall()
+    )
 
 
 def inventory(connection: Connection[Any], predictions: Sequence[UUID]) -> dict[str, Any]:
@@ -139,12 +171,14 @@ def dispositions(
     """Compare the original cohort and separately recorded new cases by stored cause."""
     current = {row["prediction_id"]: row for row in after["cases"]}
     unresolved = {str(pick) for pick in remaining}
+    terminal = after.get("terminal_dispositions", {})
     totals = Counter(
         (
             row["source_code"],
             row["competition_text"],
             _case_outcome(row),
-            _disposition(row, current[row["prediction_id"]], unresolved),
+            terminal.get(row["prediction_id"])
+            or _disposition(row, current[row["prediction_id"]], unresolved),
         )
         for row in before["cases"]
     )

@@ -58,28 +58,40 @@ def with_dispositions(connection: Connection[Any], sql: str) -> str:
     return sql if dispositions_ready(connection) else _NOT_TERMINAL.sub("true", sql)
 
 
-def _lock_case(connection: Connection[Any], case_key: str) -> None:
-    connection.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("resolution-case:" + case_key,)
+def _lock_case(connection: Connection[Any], case_key: str, *, session_lock: bool = False) -> None:
+    statement = (
+        "SELECT pg_advisory_lock(hashtextextended(%s,0))"
+        if session_lock
+        else "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))"
     )
+    connection.execute(statement, ("resolution-case:" + case_key,))
+
+
+def locked_case_disposition(
+    connection: Connection[Any], case_key: str, *, session_lock: bool = False
+) -> str | None:
+    """Hold the case lock and read its current chain head, or return no terminal disposition."""
+    if not dispositions_ready(connection):
+        return None
+    _lock_case(connection, case_key, session_lock=session_lock)
+    # The historical view's transaction cutoff can miss a disposition we waited for.
+    row = connection.execute(
+        """SELECT d.disposition FROM football.resolution_case_dispositions d
+           WHERE d.case_key=%s AND d.disposition <> 'REOPENED'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.resolution_case_dispositions n
+                 WHERE n.supersedes=d.disposition_id
+             )""",
+        (case_key,),
+    ).fetchone()
+    return str(row[0]) if row else None
 
 
 def require_not_terminal(connection: Connection[Any], case_key: str) -> None:
-    """Refuse an owner action on a terminal case; it must be reopened with new evidence first.
-
-    Call inside the action's transaction: the per-case lock keeps a disposition from
-    landing between this check and the action.
-    """
-    if not dispositions_ready(connection):
-        return
-    _lock_case(connection, case_key)
-    row = connection.execute(
-        "SELECT disposition FROM football.resolution_terminal_cases WHERE case_key=%s",
-        (case_key,),
-    ).fetchone()
-    if row is not None:
+    """Refuse a terminal case under the same transaction lock as the disposition writer."""
+    if disposition := locked_case_disposition(connection, case_key):
         raise ValueError(
-            f"case {case_key} is {row[0]}; reopen it with NEW_EVIDENCE_REOPEN_V1 before acting"
+            f"case {case_key} is {disposition}; reopen it with NEW_EVIDENCE_REOPEN_V1 before acting"
         )
 
 

@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psycopg
 import pytest
+from football.product.external_fixture_reconciliation import lock_replay_cases
 from football.product.resolution_cases import case_page
 from football.product.resolution_dispositions import (
     fixture_reconstruction,
@@ -254,3 +256,42 @@ def test_terminal_case_leaves_open_lists_and_reopens(tmp_path: Path) -> None:
         connection.commit()
         assert case_page(connection, "fixtures", {})["total"] == 2
         assert terminal_counts(connection) == {}
+
+
+def test_replay_case_lock_survives_prediction_commits() -> None:
+    prediction = UUID(int=42)
+    key = f"external_prediction:{prediction}"
+    with (
+        isolated_database() as url,
+        psycopg.connect(url, autocommit=True) as replay,
+        psycopg.connect(url) as reviewer,
+    ):
+        assert lock_replay_cases(replay, [prediction]) == {}
+        with replay.transaction():
+            replay.execute("SELECT 1")
+        with (
+            pytest.raises(psycopg.errors.LockNotAvailable),
+            reviewer.transaction(),
+        ):
+            reviewer.execute("SET LOCAL lock_timeout = '100ms'")
+            _record(
+                reviewer,
+                "REVIEWED_INVALID_RECORD_V1",
+                INVALID,
+                case_key=key,
+                reconstruction=RECEIPT,
+            )
+
+        replay.close()
+        _record(
+            reviewer, "REVIEWED_INVALID_RECORD_V1", INVALID, case_key=key, reconstruction=RECEIPT
+        )
+        reviewer.commit()
+        with psycopg.connect(url, autocommit=True) as resumed:
+            assert lock_replay_cases(resumed, [prediction]) == {
+                str(prediction): "TERMINAL_REJECTED"
+            }
+        _record(reviewer, "NEW_EVIDENCE_REOPEN_V1", {"new_evidence": "snapshot"}, case_key=key)
+        reviewer.commit()
+        with psycopg.connect(url, autocommit=True) as resumed:
+            assert lock_replay_cases(resumed, [prediction]) == {}

@@ -325,7 +325,11 @@ class Worker:
                 progress["following_sha"] = running["sha"]
             return
         if not self.compatible(operation, activation, running):
-            raise Block("The serving release changed this handler's code or schema dependency.")
+            progress.setdefault("declaration_sha256", declaration_digest(operation, activation))
+            raise Block(
+                "The serving release changed this handler's code or schema dependency. "
+                "A matching reviewed operation resume record is required."
+            )
 
     def resume_reviewed_operation(
         self, operation: dict[str, Any], progress: dict[str, Any]
@@ -455,55 +459,51 @@ class Worker:
         }
         if not conflicts:
             return True
-        return self.compatible_external_replay_repair(operation, base, live, conflicts)
+        return self.reviewed_resume(operation, activation, live, conflicts)
 
-    def compatible_external_replay_repair(
-        self, operation: dict[str, Any], base: str, live: str, conflicts: set[str]
+    def reviewed_resume(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        live: str,
+        conflicts: set[str],
     ) -> bool:
-        # PR #705 stopped before a batch receipt, then failed its pending-work
-        # query. Resume that checkpoint only with the exact reviewed repairs.
-        origin = "7ace1d1430caca879265e83653950a545faa64e4"
-        worker = "scripts/release_operation_worker.py"
-        query = "python/football/src/football/product/external_fixture_reconciliation.py"
-        evidence_name = {
-            frozenset({worker}): "v3-external-replay-repair-worker.txt",
-            frozenset({worker, query}): "v3-external-replay-query-repair.txt",
-        }.get(frozenset(conflicts))
+        path = f"infrastructure/release/operation-resumes/{operation['id']}.json"
+        raw = self.agent.git.show(live, path)
+        if raw is None:
+            return False
+        try:
+            record = json.loads(raw, object_pairs_hook=operations.unique_object)
+        except ValueError:
+            return False
         if (
-            operation["handler"] != operations.EXTERNAL_FIXTURE_HANDLER
-            or operation["id"] != "v3-external-fixture-resolution"
-            or operation.get("source_pr") != 705
-            or operation.get("merge_sha") != origin
-            or base != origin
-            or evidence_name is None
+            not isinstance(record, dict)
+            or set(record) != {"version", "declaration_sha256", "paths", "applied_only_migrations"}
+            or type(record["version"]) is not int
+            or record["version"] != 1
+            or record["declaration_sha256"] != declaration_digest(operation, activation)
         ):
             return False
-        evidence = f"infrastructure/release/{evidence_name}"
-        sources = self.agent.git.run(
-            "log",
-            "--first-parent",
-            "--diff-merges=first-parent",
-            "--no-patch",
-            "--no-renames",
-            "--diff-filter=A",
-            "--format=%H",
-            f"{base}..{live}",
-            "--",
-            evidence,
-        ).splitlines()
-        if len(sources) != 1:
+        paths = record["paths"]
+        applied_only = record["applied_only_migrations"]
+        if not isinstance(paths, dict) or conflicts.difference(paths):
             return False
-        # The introducing merge pins the blobs in path order. Later code and
-        # evidence edits cannot authorize one another.
-        reviewed = self.agent.git.run("show", f"{sources[0]}:{evidence}")
-        if (
-            self.agent.git.run("rev-parse", *(f"{live}:{path}" for path in sorted(conflicts)))
-            != reviewed
+        if not isinstance(applied_only, list) or any(
+            type(version) is not int for version in applied_only
         ):
             return False
-        # A failed release can leave compatible migrations applied. The
-        # activation ledger includes the recovered, applied-only 22 October row.
-        expected = set(migration_blobs(self.agent.git.mirror, base)) | {202610220100}
+        entries = self.agent.git.run(
+            "--literal-pathspecs", "ls-tree", "--full-tree", "-z", live, "--", *sorted(paths)
+        )
+        reviewed = dict.fromkeys(paths)
+        for entry in entries.split("\0"):
+            if entry:
+                metadata, filename = entry.split("\t", 1)
+                mode, _, blob = metadata.split()
+                reviewed[filename] = f"{mode} {blob}"
+        if reviewed != paths:
+            return False
+        expected = set(migration_blobs(self.agent.git.mirror, live)) | set(applied_only)
         return set(self.agent.database.applied()) == expected
 
     def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
@@ -715,7 +715,14 @@ class Worker:
                 return self.verify_external_fixtures(
                     db, key, before, predictions, progress, running, cutoff, limit
                 )
-            preview = external_fixtures.plan(db, selected)
+            terminal = external_fixtures.replay_terminal_dispositions(db, selected)
+            preview = external_fixtures.plan(
+                db, [pick for pick in selected if str(pick) not in terminal]
+            )
+            if terminal:
+                preview.pop("evidence_sha256")
+                preview["terminal_dispositions"] = terminal
+                preview["evidence_sha256"] = sha256_json(preview)
         pass_number = progress.get("pass", 1)
         path = audit / f"pass-{pass_number}-{offset}.json"
         receipt: dict[str, Any] = (
@@ -729,10 +736,14 @@ class Worker:
             self.backup(key, identity, progress)
             self.require_reviewed_target(running, operation)
             with self.connect(read_only=False) as db:
+                # Session locks survive the settlement writer's per-prediction commits.
+                db.autocommit = True
                 with db.transaction():
                     if operating_identity(db) != identity:
                         raise Block("Operating database changed after external fixture preview.")
                     check_v4_protections(db)
+                if external_fixtures.lock_replay_cases(db, selected) != terminal:
+                    raise Retry("A case disposition changed after the external fixture preview.")
                 result = external_fixtures.apply_batch(db, self.now(), preview)
                 result["confirmed_duplicate_members"] = (
                     external_fixtures.confirmed_duplicate_members(db, candidate_previews, cutoff)
@@ -768,6 +779,9 @@ class Worker:
         remaining = external_fixtures.open_cases(db, cutoff)
         discovered = sorted(set(remaining).difference(predictions))
         after = external_fixtures.inventory(db, [*predictions, *discovered])
+        after["terminal_dispositions"] = external_fixtures.replay_terminal_dispositions(
+            db, predictions
+        )
         days, queued = external_fixtures.pending_work(db, cutoff, [*predictions, *discovered])
         if days or queued:
             raise Prerequisite(

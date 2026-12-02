@@ -806,6 +806,31 @@ verification. An earlier release can finish its operations while a newer release
 serves. Admin keeps unfinished operations visible even after those releases
 leave the recent history page.
 
+#### Resume after a dependency change
+
+When a serving release changes dependencies watched by an unfinished operation,
+review how the new code and schema will use its saved checkpoint. Rehearse the
+resume and check that the operation can still respect the original eligibility,
+audit and backup requirements. Ship the review through a normal PR under
+`infrastructure/release/operation-resumes/<operation-id>.json` with these fields:
+
+- `version` set to `1`.
+- `declaration_sha256` copied from the operation's status. It binds both the
+  registered declaration and the original activation.
+- `paths` mapping every watched file changed since activation to its reviewed
+  Git mode and blob, in the format `100644 <blob>` from `git ls-tree` or
+  `git ls-files --stage`. Use `null` for a reviewed deletion. Include any
+  additional files that the review relies on.
+- `applied_only_migrations` listing verified, applied Goose versions that lack a
+  migration file in the reviewed serving source.
+
+The worker checks the record against the serving commit and the live Goose
+ledger each time. The existing operation resumes automatically from its
+checkpoint when the record matches. A later change to a reviewed path, a new
+watched change, or a different ledger needs a new review. Inspect the operation
+status and receipt after deployment. The operation's normal approval, readiness,
+backup, and integrity checks still apply.
+
 #### The operations service
 
 The release agent deploys, verifies readiness and registers operations; it
