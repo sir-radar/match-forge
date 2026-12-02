@@ -43,6 +43,8 @@ def reconcile_product_fixtures(
         # Mapping and history-decision triggers use this lock. Acquire it before
         # the fixture crosswalk lock, including when no mapping is being changed.
         acquire_locks(cursor, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        # Requalification promotes only the requested fixtures, never their neighbours.
+        requested = fixture_ids
         if fixture_ids is not None:
             fixture_ids = fixture_neighborhood(connection, fixture_ids)
         cursor.execute(
@@ -225,7 +227,7 @@ def reconcile_product_fixtures(
                 (list(fixture_ids),),
             ).fetchone()
             assert repaired is not None
-            requalified = requalify_provisional_fixtures(connection, fixture_ids=fixture_ids)
+            requalified = requalify_provisional_fixtures(connection, fixture_ids=requested)
             return len(pairs) + same_event + int(repaired[0]) + requalified
         cursor.execute("SELECT football.reconcile_unknown_season_fixtures()")
         repaired_unknown_season_result = cursor.fetchone()

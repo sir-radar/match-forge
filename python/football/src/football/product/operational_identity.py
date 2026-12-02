@@ -599,6 +599,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 ),
             )
             nearby = cursor.fetchall()
+        # A requalified provider-scoped fixture is this native's own record, not a
+        # second provider's candidate for it.
+        own = stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
+        nearby = [candidate for candidate in nearby if candidate[0] != own]
         exact = [
             candidate
             for candidate in nearby

@@ -27,25 +27,33 @@ HOME, AWAY = (31001, "Requalify Home"), (31002, "Requalify Away")
 
 
 def _provisional_fixture(
-    connection: Connection[Any], tmp_path: Path, number: int = 9310001
+    connection: Connection[Any],
+    tmp_path: Path,
+    number: int = 9310001,
+    *,
+    home: tuple[int, str] = HOME,
+    away: tuple[int, str] = AWAY,
+    kickoff: datetime = KICKOFF,
+    seed_competition: bool = True,
 ) -> tuple[OperationalProviderSync, UUID]:
     """A single-source FotMob final in a verified competition, admitted before its teams."""
-    acquired = KICKOFF + timedelta(days=2)
-    api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
-    api_snapshot = api._record_response(
-        "leagues-requalify", ApiResponse("/leagues", acquired, b"{}", (), None)
-    )
-    api._store_competitions(
-        [
-            {
-                "league": {"id": 931, "name": "Requalify League", "type": "League"},
-                "country": {"name": "Bulgaria"},
-                "seasons": [{"year": 2020, "current": True}],
-            }
-        ],
-        api_snapshot,
-        acquired,
-    )
+    acquired = kickoff + timedelta(days=2)
+    if seed_competition:
+        api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+        api_snapshot = api._record_response(
+            "leagues-requalify", ApiResponse("/leagues", acquired, b"{}", (), None)
+        )
+        api._store_competitions(
+            [
+                {
+                    "league": {"id": 931, "name": "Requalify League", "type": "League"},
+                    "country": {"name": "Bulgaria"},
+                    "seasons": [{"year": 2020, "current": True}],
+                }
+            ],
+            api_snapshot,
+            acquired,
+        )
     competition = stable_id("competition", "api_football", "931")
     fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
     payload = {
@@ -55,10 +63,10 @@ def _provisional_fixture(
                 {
                     "id": number,
                     "round": "20",
-                    "home": {"id": HOME[0], "name": HOME[1]},
-                    "away": {"id": AWAY[0], "name": AWAY[1]},
+                    "home": {"id": home[0], "name": home[1]},
+                    "away": {"id": away[0], "name": away[1]},
                     "status": {
-                        "utcTime": KICKOFF.isoformat(),
+                        "utcTime": kickoff.isoformat(),
                         "started": True,
                         "finished": True,
                         "cancelled": False,
@@ -71,9 +79,10 @@ def _provisional_fixture(
     }
     raw = json.dumps(payload).encode()
     response = FotmobResponse("/leagues", acquired, hashlib.sha256(raw).hexdigest(), raw, payload)
-    snapshot = fotmob._record_response("league-9931-2020/2021", response)
+    snapshot = fotmob._record_response(f"league-9931-2020/2021-{number}", response)
     (row,) = _fotmob_season_rows(response, "9931", "2020/2021")
-    _seed_schedule_crosswalks(connection, snapshot, 9931, competition)
+    if seed_competition:
+        _seed_schedule_crosswalks(connection, snapshot, 9931, competition)
     fixture = fotmob._create_provider_scoped_fixture(row, snapshot, season_label="2020/2021")
     assert fixture == stable_id("provider-scoped-match", "fotmob", str(number))
     fotmob._store_observation(row, snapshot, fixture)
@@ -127,7 +136,8 @@ def test_provisional_fixture_requalifies_once_teams_are_admitted_with_evidence(
             (fixture,),
         ).fetchone()[0]
         assert evidence["home_team"]["admission_rule"] == "schedule_corroborated_new_club_v1"
-        assert evidence["native"] == {"provider_code": "fotmob", "provider_match_id": "9310001"}
+        native = evidence["native"]
+        assert (native["provider_code"], native["provider_match_id"]) == ("fotmob", "9310001")
 
         # Idempotent: a promoted fixture is never promoted or recorded again.
         versions = (
@@ -175,3 +185,45 @@ def test_a_nearby_fixture_of_either_team_blocks_requalification(tmp_path: Path, 
         )
         reconcile_product_fixtures(connection, fixture_ids=(fixture,))
         assert _state(connection, fixture) == ("PROVISIONAL", None, None)
+
+
+def test_a_same_name_club_in_the_competition_blocks_requalification(tmp_path: Path) -> None:
+    """A second club ID with the same name is a duplicate for team reconciliation to settle."""
+    with (
+        psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection,
+        connection.transaction(force_rollback=True),
+    ):
+        _, fixture = _provisional_fixture(connection, tmp_path)
+        _decide_teams(connection, fixture, "schedule_corroborated_new_club_v1")
+        _provisional_fixture(
+            connection,
+            tmp_path,
+            9310002,
+            home=(31009, HOME[1]),
+            away=(31010, "Requalify Third"),
+            kickoff=KICKOFF + timedelta(days=60),
+            seed_competition=False,
+        )
+        reconcile_product_fixtures(connection, fixture_ids=(fixture,))
+        assert _state(connection, fixture) == ("PROVISIONAL", None, None)
+
+
+def test_scoped_requalification_leaves_neighbouring_fixtures_alone(tmp_path: Path) -> None:
+    with (
+        psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection,
+        connection.transaction(force_rollback=True),
+    ):
+        _, fixture = _provisional_fixture(connection, tmp_path)
+        _decide_teams(connection, fixture, "schedule_corroborated_new_club_v1")
+        _, neighbour = _provisional_fixture(
+            connection,
+            tmp_path,
+            9310003,
+            home=(31011, "Requalify Fourth"),
+            away=(31012, "Requalify Fifth"),
+            seed_competition=False,
+        )
+        _decide_teams(connection, neighbour, "schedule_corroborated_new_club_v1")
+        reconcile_product_fixtures(connection, fixture_ids=(fixture,))
+        assert _state(connection, fixture)[0] == "VERIFIED"
+        assert _state(connection, neighbour) == ("PROVISIONAL", None, None)
