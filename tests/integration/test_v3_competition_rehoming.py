@@ -147,7 +147,7 @@ def test_rehoming_respects_expanded_neighborhoods(
     totals = competition_rehoming.run(connection, timedelta(minutes=5))
 
     assert (totals["fixtures"], totals["history"], totals["retired"]) == (2, 2, 1)
-    assert totals["reconciliation_deferred"] == deferred
+    assert totals["deferred"] == deferred
     assert connection.execute(
         """SELECT count(*) FROM football.competition_fixture_moves
            WHERE fixture_id=ANY(%s::uuid[]) AND reversed_at IS NULL""",

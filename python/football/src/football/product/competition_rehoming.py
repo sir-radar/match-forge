@@ -8,8 +8,7 @@ history rows to the root in bounded batches through
 decisions and enqueue refreshes as for any other change. Each moved fixture is
 reassessed at once by the scoped same-event resolver, so a match that both
 competitions held becomes one served fixture (a ``DUPLICATE_RESOLVED`` member,
-never a delete). Neighborhoods outside the scoped limit remain queued for the
-scheduled resolver. A copy left with no product rows is retired and leaves the public
+never a delete). A copy left with no product rows is retired and leaves the public
 competition list; it stays for lineage and provider mappings. Every move is
 journaled in ``football.competition_fixture_moves`` and reversible.
 """
@@ -18,10 +17,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import Any, TypeVar
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.errors import LockNotAvailable
 
 from football.product.fixture_reconciliation import (
     FixtureNeighborhoodLimitError,
@@ -30,6 +31,8 @@ from football.product.fixture_reconciliation import (
 
 BATCH_SIZE = 200
 RECONCILE_CHUNK = 32
+
+T = TypeVar("T")
 
 _PENDING = """
 SELECT r.redirect_id, r.competition_id
@@ -41,34 +44,6 @@ WHERE r.reversed_at IS NULL
        OR NOT football.product_competition_retired(r.competition_id))
 ORDER BY r.decided_at, r.redirect_id
 """
-
-
-def _reconcile_moved_chunk(
-    connection: Connection[Any],
-    fixtures: tuple[UUID, ...],
-    totals: dict[str, int],
-    deadline: datetime,
-    clock: Callable[[], datetime],
-) -> None:
-    pending = [fixtures]
-    while pending:
-        chunk = pending.pop()
-        if clock() >= deadline:
-            # The move wrote the work queue in the same committed transaction.
-            totals["reconciliation_deferred"] += len(chunk)
-            continue
-        try:
-            resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
-        except FixtureNeighborhoodLimitError:
-            connection.rollback()
-            if len(chunk) == 1:
-                totals["reconciliation_deferred"] += 1
-            else:
-                middle = len(chunk) // 2
-                pending.extend((chunk[middle:], chunk[:middle]))
-            continue
-        connection.commit()
-        totals["resolved"] += resolved
 
 
 def run(
@@ -88,28 +63,40 @@ def run(
         "fixtures": 0,
         "history": 0,
         "resolved": 0,
-        "reconciliation_deferred": 0,
+        "deferred": 0,
         "retired": 0,
+        "lock_waits": 0,
         "remaining_copies": 0,
     }
+
+    def locked(step: Callable[[], T]) -> T | None:
+        # Ingestion holds the admission lock in short bursts; a lock timeout costs
+        # only this batch's transaction, so wait and try again until the budget ends.
+        while clock() < deadline:
+            try:
+                return step()
+            except LockNotAvailable:
+                connection.rollback()
+                totals["lock_waits"] += 1
+        return None
+
     pending = connection.execute(_PENDING).fetchall()
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
         while True:
-            if clock() >= deadline:
+            moved = locked(partial(_move, connection, redirect, batch_size))
+            if moved is None:
                 totals["remaining_copies"] = len(pending) - position
                 return totals
-            row = connection.execute(
-                "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
-            ).fetchone()
-            assert row is not None
-            moved: dict[str, Any] = row[0]
             fixtures = tuple(UUID(value) for value in moved["fixtures"])
-            connection.commit()
             # Scoped reconciliation takes at most RECONCILE_CHUNK fixtures at a time.
+            # Moved fixtures are already queued for the same-event resolver, so a
+            # chunk the budget cuts off is still reassessed later.
             for start in range(0, len(fixtures), RECONCILE_CHUNK):
                 chunk = fixtures[start : start + RECONCILE_CHUNK]
-                _reconcile_moved_chunk(connection, chunk, totals, deadline, clock)
+                resolved, deferred = _reconcile(connection, chunk, locked)
+                totals["resolved"] += resolved
+                totals["deferred"] += deferred
             totals["fixtures"] += len(fixtures)
             totals["history"] += int(moved["history"])
             totals["retired"] += int(bool(moved["retired"]))
@@ -117,3 +104,38 @@ def run(
                 # Retired, or only rows the same-event queue still holds are left.
                 break
     return totals
+
+
+def _move(connection: Connection[Any], redirect: Any, batch_size: int) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT football.rehome_competition_batch(%s,%s)", (redirect, batch_size)
+    ).fetchone()
+    assert row is not None
+    connection.commit()
+    moved: dict[str, Any] = row[0]
+    return moved
+
+
+def _reconcile(
+    connection: Connection[Any],
+    chunk: tuple[UUID, ...],
+    locked: Callable[[Callable[[], int]], int | None],
+) -> tuple[int, int]:
+    """Split overlarge neighborhoods and leave deferred moves in the same-event queue."""
+    try:
+        resolved = locked(partial(_reconcile_and_commit, connection, chunk))
+        return (0, len(chunk)) if resolved is None else (resolved, 0)
+    except FixtureNeighborhoodLimitError:
+        connection.rollback()
+    if len(chunk) == 1:
+        return 0, 1
+    midpoint = len(chunk) // 2
+    left_resolved, left_deferred = _reconcile(connection, chunk[:midpoint], locked)
+    right_resolved, right_deferred = _reconcile(connection, chunk[midpoint:], locked)
+    return left_resolved + right_resolved, left_deferred + right_deferred
+
+
+def _reconcile_and_commit(connection: Connection[Any], chunk: tuple[UUID, ...]) -> int:
+    resolved = reconcile_product_fixtures(connection, fixture_ids=chunk)
+    connection.commit()
+    return resolved

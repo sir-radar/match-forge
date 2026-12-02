@@ -52,9 +52,16 @@ def body(operation: dict[str, Any], progress: dict[str, Any], key: str) -> str:
         if progress.get(field):
             lines.append(f"- {label}: {progress[field]}")
     if measurements := progress.get("measurements"):
-        lines += ["", "| Gap | Before | After |", "| --- | ---: | ---: |"]
-        for name, values in sorted(measurements.items()):
-            lines.append(f"| `{name}` | {values.get('before')} | {values.get('after')} |")
+        # Handlers record either before/after gaps or flat counts.
+        gaps = {k: v for k, v in measurements.items() if isinstance(v, dict)}
+        counts = {k: v for k, v in measurements.items() if not isinstance(v, dict)}
+        if gaps:
+            lines += ["", "| Gap | Before | After |", "| --- | ---: | ---: |"]
+            for name, values in sorted(gaps.items()):
+                lines.append(f"| `{name}` | {values.get('before')} | {values.get('after')} |")
+        if counts:
+            lines += ["", "| Measure | Value |", "| --- | ---: |"]
+            lines += [f"| `{name}` | {value} |" for name, value in sorted(counts.items())]
     if stages := progress.get("stages"):
         lines += ["", "<details><summary>Stage summaries</summary>", "", "```json"]
         lines += [json.dumps(stages, indent=1, sort_keys=True)[:20_000], "```", "</details>"]

@@ -14,6 +14,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from psycopg import Connection
+from psycopg.rows import dict_row
 
 from football.product.domain import (
     map_external_market,
@@ -63,44 +64,115 @@ def r2bet_match_id(reference: str | None) -> str | None:
     return match[1] if match else None
 
 
+def verified_native_mappings(
+    connection: Connection[Any],
+    provider_code: str | None,
+    provider_fixture_id: str | None,
+    kickoff_at: datetime | None,
+    *,
+    previous_mapping_id: UUID | None = None,
+    require_snapshot: bool = False,
+    allow_reviewed_replacement: bool = False,
+) -> list[dict[str, Any]]:
+    """Return usable native links, with the retained member and its accepted representative."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            """SELECT mapping.id,mapping.match_id AS fixture_id,mapping.source_snapshot_id,
+                      mapping.mapping_method,f.kickoff_at,member.kickoff_at AS member_kickoff_at,
+                      home.name AS home,away.name AS away,competition.name AS competition,
+                      f.fixture_id AS effective_fixture_id,
+                      coalesce(mapping.valid_from>member.kickoff_at,false) AS retrospective
+               FROM football.match_provider_mappings mapping
+               JOIN football.providers p ON p.id=mapping.provider_id
+               JOIN football.product_fixtures member ON member.fixture_id=mapping.match_id
+               LEFT JOIN football.fixture_identity_resolutions resolution
+                 ON resolution.member_fixture_id=member.fixture_id AND resolution.active
+               JOIN football.product_effective_fixtures f ON f.fixture_id=CASE
+                 WHEN resolution.resolution_status='DUPLICATE_RESOLVED'
+                   AND resolution.representative_fixture_id<>member.fixture_id
+                 THEN football.external_fixture_representative(member.fixture_id)
+                 ELSE member.fixture_id END
+               JOIN football.product_teams home ON home.team_id=f.home_team_id
+               JOIN football.product_teams away ON away.team_id=f.away_team_id
+               JOIN football.product_competitions competition
+                 ON competition.competition_id=football.product_competition_root(f.competition_id)
+               LEFT JOIN football.source_snapshots snapshot
+                 ON snapshot.id=mapping.source_snapshot_id
+                 AND snapshot.provider_id=p.id AND snapshot.status='validated'
+               LEFT JOIN football.native_identity_states state
+                 ON state.provider_code=p.code AND state.provider_match_id=mapping.provider_match_id
+               WHERE ((%(provider)s::text IS NOT NULL AND p.code=%(provider)s
+                       AND mapping.provider_match_id=%(native)s)
+                      OR (%(provider)s::text IS NULL AND mapping.id=%(previous)s))
+                 AND mapping.mapping_confidence=1
+                 AND mapping.mapping_method IN ('explicit_crosswalk','manual','deterministic')
+                 AND (NOT %(snapshot)s OR snapshot.id IS NOT NULL)
+                 AND member.identity_status='VERIFIED' AND f.identity_status='VERIFIED'
+                 AND state.state IS DISTINCT FROM 'CONTRADICTED'
+                 AND (state.state IS DISTINCT FROM 'ACCEPTED'
+                      OR state.candidate_fixture_id IN (member.fixture_id,f.fixture_id))
+                 AND coalesce(resolution.resolution_status,'UNIQUE')
+                     IN ('UNIQUE','DUPLICATE_RESOLVED')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.fixture_identity_resolutions target
+                     WHERE target.active AND target.member_fixture_id=f.fixture_id
+                       AND (target.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                            OR target.representative_fixture_id<>f.fixture_id)
+                 )
+                 AND (
+                     ((mapping.valid_from IS NULL OR mapping.valid_from<=member.kickoff_at)
+                      AND (mapping.valid_to IS NULL OR mapping.valid_to>member.kickoff_at))
+                     OR (%(reviewed)s AND EXISTS (
+                         SELECT 1 FROM football.external_reviewed_fixture_mappings reviewed
+                         WHERE reviewed.mapping_id=mapping.id))
+                 )
+                 AND mapping.first_seen_at<=statement_timestamp()
+                 AND (%(kickoff)s::timestamptz IS NULL OR member.kickoff_at=%(kickoff)s)
+               ORDER BY (mapping.id=%(previous)s) DESC NULLS LAST,
+                        (mapping.match_id=f.fixture_id) DESC, mapping.id""",
+            {
+                "provider": provider_code,
+                "native": provider_fixture_id,
+                "previous": previous_mapping_id,
+                "kickoff": kickoff_at,
+                "snapshot": require_snapshot,
+                "reviewed": allow_reviewed_replacement,
+            },
+        ).fetchall()
+
+
+def canonical_native_mapping(matches: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Use an existing verified native link only when all its claims lead to one match."""
+    targets = {match["effective_fixture_id"] for match in matches}
+    return matches[0] if len(targets) == 1 else None
+
+
 def verified_r2bet_mapping(connection: Connection[Any], row: ImportedPrediction) -> UUID | None:
     """Corroborate the R2Bet link ID with independent native context in PostgreSQL."""
     match_id = r2bet_match_id(row.fixture_reference_url)
     if match_id is None or row.source_kickoff_text is None or row.conflicting_fixture_references:
         return None
-    candidates = connection.execute(
-        """SELECT mapping.id,f.kickoff_at,home.name,away.name,competition.name
-        FROM football.match_provider_mappings mapping
-        JOIN football.providers p ON p.id=mapping.provider_id AND p.code='api_football'
-        JOIN football.source_snapshots snap ON snap.id=mapping.source_snapshot_id
-            AND snap.provider_id=p.id AND snap.status='validated'
-        JOIN football.product_effective_fixtures f ON f.fixture_id=mapping.match_id
-        JOIN football.product_teams home ON home.team_id=f.home_team_id
-        JOIN football.product_teams away ON away.team_id=f.away_team_id
-        JOIN football.product_competitions competition
-            ON competition.competition_id=f.competition_id
-        WHERE mapping.provider_match_id=%s AND mapping.mapping_confidence=1
-          AND mapping.mapping_method IN ('explicit_crosswalk','manual','deterministic')
-          AND mapping.first_seen_at<=statement_timestamp() AND f.identity_status='VERIFIED'
-          AND (
-              ((mapping.valid_from IS NULL OR mapping.valid_from<=f.kickoff_at)
-               AND (mapping.valid_to IS NULL OR mapping.valid_to>f.kickoff_at))
-              OR EXISTS (SELECT 1 FROM football.external_reviewed_fixture_mappings reviewed
-                  WHERE reviewed.mapping_id=mapping.id)
-          )
-          AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions resolution
-              WHERE resolution.member_fixture_id=f.fixture_id AND resolution.active
-              AND (resolution.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
-                   OR resolution.representative_fixture_id<>f.fixture_id))
-        """,
-        (match_id,),
-    ).fetchall()
+    candidates = verified_native_mappings(
+        connection,
+        "api_football",
+        match_id,
+        None,
+        require_snapshot=True,
+        allow_reviewed_replacement=True,
+    )
     confirmed = [
-        mapping
-        for mapping, kickoff, home, away, competition in candidates
-        if _r2bet_context_matches(row, kickoff, home, away, competition)
+        candidate
+        for candidate in candidates
+        if _r2bet_context_matches(
+            row,
+            candidate["member_kickoff_at"],
+            candidate["home"],
+            candidate["away"],
+            candidate["competition"],
+        )
     ]
-    return cast(UUID, confirmed[0]) if len(confirmed) == 1 else None
+    match = canonical_native_mapping(confirmed)
+    return cast(UUID, match["id"]) if match else None
 
 
 def _r2bet_context_matches(
@@ -449,32 +521,12 @@ def _match_fixture(
     if row.conflicting_fixture_references:
         return None, "AMBIGUOUS", {"method": "CONFLICTING_NATIVE_REFERENCES"}
     if row.provider_code and row.provider_fixture_id:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT mapping.match_id
-                FROM football.match_provider_mappings mapping
-                JOIN football.providers provider ON provider.id = mapping.provider_id
-                JOIN football.product_fixtures fixture ON fixture.fixture_id = mapping.match_id
-                WHERE provider.code = %s AND mapping.provider_match_id = %s
-                  AND mapping.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
-                  AND mapping.mapping_confidence = 1
-                  AND fixture.identity_status = 'VERIFIED'
-                  AND (mapping.valid_from IS NULL OR mapping.valid_from <= fixture.kickoff_at)
-                  AND (mapping.valid_to IS NULL OR mapping.valid_to > fixture.kickoff_at)
-                  AND mapping.first_seen_at <= statement_timestamp()
-                  AND (%s::timestamptz IS NULL OR fixture.kickoff_at=%s)
-                  AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions resolution
-                      WHERE resolution.member_fixture_id=fixture.fixture_id AND resolution.active
-                      AND (resolution.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
-                           OR resolution.representative_fixture_id<>fixture.fixture_id))
-                """,
-                (row.provider_code, row.provider_fixture_id, row.kickoff_at, row.kickoff_at),
-            )
-            matches = cursor.fetchall()
-        if len(matches) == 1:
+        matches = verified_native_mappings(
+            connection, row.provider_code, row.provider_fixture_id, row.kickoff_at
+        )
+        if match := canonical_native_mapping(matches):
             return (
-                matches[0][0],
+                match["fixture_id"],
                 "MATCHED",
                 {
                     "method": "VERIFIED_PROVIDER_ID",
@@ -482,7 +534,7 @@ def _match_fixture(
                     "provider_fixture_id": row.provider_fixture_id,
                 },
             )
-        if len(matches) > 1:
+        if matches:
             return (
                 None,
                 "AMBIGUOUS",

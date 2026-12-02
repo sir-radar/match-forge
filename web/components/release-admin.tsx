@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ActionButton, SourceActionError } from "@/components/external-sources/owner-actions";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -29,17 +30,33 @@ const ACTIVE = new Set(["PENDING", "WAITING_CI", "CI_PENDING", "RETRYING", "PREP
 
 export function ReleaseAdmin({ page = 1, initial, initialError = null, createSource, requestPrune = requestBuildCachePrune }: { page?: number; initial: ReleaseView | null; initialError?: string | null; createSource?: Parameters<typeof watchReleases>[3]; requestPrune?: typeof requestBuildCachePrune }) {
   const [view, setView] = useState(initial), [error, setError] = useState(initialError);
-  useEffect(() => watchReleases(page, (next) => { setView(next); setError(null); }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
+  const streamRevision = useRef(0);
+  useEffect(() => watchReleases(page, (next) => {
+    streamRevision.current++;
+    setView(next);
+    setError(null);
+  }, () => setError("Live release updates returned an incompatible record."), createSource), [page, createSource]);
+
+  async function updateDeploymentPause(paused: boolean) {
+    const revision = streamRevision.current;
+    const result = await setDeploymentPause(paused);
+    if ("error" in result) return result.error;
+    if (streamRevision.current === revision) {
+      setView((current) => current && { ...current, deployment_pause: result.pause });
+    }
+    return null;
+  }
+
   const candidate = view?.queue ? view.queue.target : view?.latest_merged;
   return <div className="page sync-admin space-y-6">
-    <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Every merge into main is released automatically once CI, backup, migration and health gates pass. Normal releases need no action here.</p></div></header>
+    <header className="page-heading"><div><small>Local operations</small><h1>Releases</h1><p>Merged changes deploy automatically when deployments are enabled and release checks pass.</p></div></header>
     {error && <p role="alert">{error}</p>}
     {view && !view.installed && <section className={panel}><h2>Automated releases not installed</h2><p>{view.message ?? "Complete the one-time release agent setup."}</p></section>}
     {view?.installed && <>
       <RunningVersion view={view} />
+      {view.queue && <DeploymentQueue view={view} updateDeploymentPause={updateDeploymentPause} />}
       <ActiveOperations operations={view.active_operations} worker={view.operation_worker} />
-      {view.queue && <DeploymentQueue view={view} />}
-      {candidate && ACTIVE.has(candidate.state) && <ActiveRelease record={candidate} />}
+      {candidate && ACTIVE.has(candidate.state) && (!view.deployment_pause?.paused || view.agent.activity === "WORKING") && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
@@ -61,7 +78,7 @@ function ActiveOperations({ operations, worker }: { operations?: ReleaseOperatio
         (worker.next_start_at && worker.worker !== "RUNNING" ? ` Next run ${date(worker.next_start_at)}.` : "")
       : "Operation worker: no report yet."}</p>
     <ul className="space-y-3">{operations.map((operation) =>
-      <li key={operation.id}><OperationDetails operation={operation} allowRetry /></li>)}</ul>
+      <li key={operation.id}><OperationDetails operation={operation} controls /></li>)}</ul>
   </section>;
 }
 
@@ -72,10 +89,13 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
     {operation.ledger_kind && <><dt>Run ledger</dt><dd><code>{operation.ledger_kind}</code>{operation.launches !== undefined && ` · ${operation.launches} launch(es)`}</dd></>}
     {job && <><dt>Job</dt><dd>PID {job.pid} since {date(job.started_at)} on <code>{shortSha(job.release_sha)}</code></dd></>}
     {job && operation.observation_error && <><dt>Last progress read</dt><dd>Failed ({operation.observation_error}); the job keeps running</dd></>}
-    {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} with {last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}</dd></>}
+    {!job && last && <><dt>Last job</dt><dd>Ended {date(last.finished_at)} {last.stopped_for_pause ? "after it was stopped for a pause"
+      : `with ${last.exit_code === null || last.exit_code === undefined ? "no exit record" : `exit ${last.exit_code}`}`}</dd></>}
     {executor && <><dt>Other executor</dt><dd>Database backend {executor.backend_pid} since {date(executor.since)}</dd></>}
-    {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd>{Object.entries(stages).map(([name, stage]) =>
-      `${name} ${stage.status}`).join(" · ")}</dd></>}
+    {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd><ol>{Object.entries(stages).map(([name, stage]) =>
+      <li key={name}><code>{name}</code> · {STAGE_LABELS[stage.status] ?? stage.status}
+        {stage.finished_at ? ` ${date(stage.finished_at)}` : stage.started_at ? ` since ${date(stage.started_at)}` : ""}
+        {stage.error && <> · <span className="text-[var(--error)]">{stage.error}</span></>}</li>)}</ol></dd></>}
     {measurements && <><dt>Before → after</dt><dd><ul>{Object.entries(measurements).map(([name, value]) =>
       <li key={name}><code>{name}</code>: {value.before ?? "–"} → {value.after ?? "–"}</li>)}</ul></dd></>}
     {operation.issues && <><dt>Evidence</dt><dd>{operation.issues.map((issue) => {
@@ -85,28 +105,56 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
   </>;
 }
 
-function OperationDetails({ operation, allowRetry = false }: { operation: ReleaseOperation; allowRetry?: boolean }) {
+const STAGE_LABELS: Record<string, string> = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", PENDING: "not started" };
+const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
+const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
+const REQUEST_LABELS = { PAUSE_REQUESTED: "pausing", RESUME_REQUESTED: "resuming" } as const;
+
+// What an owner reads first, without opening the details: progress, the last problem and what happens next.
+function OperationOverview({ operation }: { operation: ReleaseOperation }) {
+  const progress = operationProgress(operation, date);
+  const next = operationNextStep(operation, date);
+  const failure = operation.failure;
+  return <div className="mt-1 space-y-1 text-sm">
+    {progress && <p>{progress}</p>}
+    {failure && <div className="border-l-2 border-[var(--error)] pl-2">
+      <p><strong>{ATTENTION_OPERATIONS.has(operation.status) ? "Problem" : "Last problem"}</strong> · {date(failure.at)}{failure.stage && ` · stage ${failure.stage}`}</p>
+      <p>{failure.summary}</p>
+      {failure.error && failure.error !== failure.summary && <p className="break-words"><code>{failure.error}</code></p>}
+    </div>}
+    {next && <p><strong>Next</strong> · {next}</p>}
+    {operation.updated_at && <p className="text-[var(--muted)]">Last worker update {date(operation.updated_at)}</p>}
+  </div>;
+}
+
+function OperationDetails({ operation, controls = false }: { operation: ReleaseOperation; controls?: boolean }) {
   const { backup_evidence: backup, retry_token: token } = operation;
-  return <details>
-    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}</summary>
+  const reasonLabel = SETTLED_OPERATIONS.has(operation.status) ? "Decision"
+    : ATTENTION_OPERATIONS.has(operation.status) || operation.status.startsWith("WAITING") ? "Blocker" : "Detail";
+  return <div>
+    <details>
+    <summary className="cursor-pointer font-semibold">{operation.purpose} · {operationLabel(operation.status)}
+      {operation.pause_request && ` (${REQUEST_LABELS[operation.pause_request]})`}</summary>
     <dl className="mt-2 break-words">
       <dt>Operation</dt><dd><code>{operation.id}</code> ({operation.handler})</dd>
       <dt>Origin</dt><dd>PR #{operation.source_pr} · <code>{shortSha(operation.merge_sha)}</code></dd>
       <dt>Target</dt><dd>{operation.environment} · {operation.database}</dd>
       <dt>Started</dt><dd>{date(operation.started_at)}</dd>
       {operation.completed_at && <><dt>Completed</dt><dd>{date(operation.completed_at)}</dd></>}
-      {operation.reason && <><dt>{operation.status === "SUPERSEDED" || operation.status === "CANCELLED" ? "Decision" : "Blocker"}</dt><dd>{operation.reason}</dd></>}
+      {operation.reason && <><dt>{reasonLabel}</dt><dd>{operation.reason}</dd></>}
       {operation.superseded_by && <><dt>Successor</dt><dd>{operation.superseded_by}</dd></>}
       {operation.recovery_instructions && operation.reason && <><dt>Recovery</dt><dd>{operation.recovery_instructions}</dd></>}
       {operation.depends_on.length > 0 && <><dt>Dependencies</dt><dd>{operation.depends_on.join(", ")}</dd></>}
       {operation.classification === "APPROVAL_REQUIRED" && <><dt>Owner approval</dt><dd>{operation.approval_reference ?? "Required before mutation"}</dd></>}
       {operation.declaration_sha256 && <><dt>Declaration checksum</dt><dd><code>{operation.declaration_sha256}</code></dd></>}
+      {operation.resume_review_id && <><dt>Accepted resume review</dt><dd><code>{operation.resume_review_id}</code></dd></>}
       {operation.cutoff && <><dt>Cohort cutoff</dt><dd>{date(operation.cutoff)}</dd></>}
       {operation.processed !== undefined && <><dt>Processed</dt><dd>{operation.processed}</dd></>}
       {operation.changed !== undefined && <><dt>Decisions appended</dt><dd>{operation.changed}</dd></>}
       {operation.remaining !== undefined && <><dt>Remaining eligible</dt><dd>{operation.remaining}</dd></>}
       {operation.checkpoint && <><dt>Audit checkpoint</dt><dd><code>{operation.checkpoint}</code></dd></>}
-      {operation.retry_attempts !== undefined && <><dt>Retry attempts</dt><dd>{operation.retry_attempts}</dd></>}
+      {operation.retry_attempts !== undefined && <><dt>Retry attempts</dt><dd>{operation.retry_attempts}{operation.max_attempts !== undefined && ` of ${operation.max_attempts}`}</dd></>}
+      {operation.resumed_at && <><dt>Last resumed</dt><dd>{date(operation.resumed_at)}</dd></>}
       {operation.next_attempt_at && <><dt>Next retry</dt><dd>{date(operation.next_attempt_at)}</dd></>}
       {backup && <><dt>Recovery point</dt><dd><code>{shortSha(backup.snapshot_id)}</code> · isolated restore {backup.restore} · {date(backup.verified_at)}</dd></>}
       {operation.verified_decisions !== undefined && <><dt>Current decisions verified</dt><dd>{operation.verified_decisions}</dd></>}
@@ -114,9 +162,86 @@ function OperationDetails({ operation, allowRetry = false }: { operation: Releas
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
       <CommandEvidence operation={operation} />
     </dl>
-    {allowRetry && token && <RetryAction key={token} target={`operation ${operation.id}`}
-      request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
+    </details>
+    <OperationOverview operation={operation} />
+    {operation.resume_review && <ResumeReview key={operation.resume_review.review_id ?? operation.resume_review.serving_sha} operation={operation} controls={controls} />}
+    {controls && <div className="mt-2 flex flex-wrap items-start gap-2">
+      {operation.pause_action && <OperationPauseControl key={`${operation.pause_action}-${operation.pause_request ?? ""}`} operation={operation} action={operation.pause_action} />}
+      {token && operation.status === "FAILED" && <RetryAction key={token} target={`operation ${operation.id}`}
+        request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
+    </div>}
+  </div>;
+}
+
+function ResumeReview({ operation, controls }: { operation: ReleaseOperation; controls: boolean }) {
+  const [reason, setReason] = useState("");
+  const [requested, setRequested] = useState(false);
+  const review = operation.resume_review;
+  if (!review) return null;
+  const { review_id: reviewID, state } = review;
+  const canApprove = controls && operation.status === "BLOCKED" && state === "REVIEW_REQUIRED" && !!reviewID;
+  async function approve() {
+    const response = await fetch("/admin/api/releases/operations/resume-review", {
+      method: "POST", cache: "no-store", signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation_id: operation.id, review_id: reviewID, reason }),
+    });
+    if (response.status !== 202) {
+      const body = await response.json().catch(() => ({}));
+      throw new SourceActionError(body.error ?? "The resume approval could not be recorded.", body.code);
+    }
+    return { status: "approved" };
+  }
+
+  return <details className="mt-2 break-words">
+    <summary className="cursor-pointer font-semibold">
+      {state === "READY_TO_RESUME" ? "Ready to resume" : state === "REVIEW_REQUIRED" ? "Review required" : "Blocked — stale resume record"}
+    </summary>
+    <p>Serving commit <code>{review.serving_sha}</code></p>
+    {review.changes.length > 0 && <ul className="list-disc ps-5">
+      {review.changes.map(({ path, before, after }) => <li key={path}>
+        <code>{path}</code> <span>{before ?? "No previous pin"} → {after ?? "Removed"}</span>
+      </li>)}
+    </ul>}
+    {review.missing_migrations.length > 0 && <p>Missing Goose versions {review.missing_migrations.join(", ")}</p>}
+    {review.unexpected_migrations.length > 0 && <p>Unexpected Goose versions {review.unexpected_migrations.join(", ")}</p>}
+    {canApprove && <div className="mt-2 grid justify-items-start gap-2">
+      <p>The worker checked readiness, database identity, the migration ledger and the saved checkpoint. Review the dependency changes and record why they are safe for this checkpoint.</p>
+      <label className="grid gap-1">Compatibility evidence
+        <textarea className="rounded border border-[var(--highest)] bg-[var(--lowest)] p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
+      </label>
+      <ActionButton label="Review & Refresh Resume" owner perform={approve} disabled={requested || !reason.trim()}
+        confirm="Approve these dependency changes for this saved operation checkpoint?" onResult={() => setRequested(true)} />
+      {requested && <p role="status">Approval recorded. The worker will recheck it before resuming.</p>}
+    </div>}
   </details>;
+}
+
+// Pause lets another operation run first; it is offered in every open status, PENDING included.
+function OperationPauseControl({ operation, action }: { operation: ReleaseOperation; action: "PAUSE" | "RESUME" }) {
+  const pending = useRef<AbortController | null>(null);
+  const [state, setState] = useState<{ sending: boolean; error: string | null; sent: boolean }>({ sending: false, error: null, sent: false });
+  useEffect(() => () => pending.current?.abort(), []);
+  const pause = action === "PAUSE";
+  async function submit() {
+    if (pending.current !== null) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ sending: true, error: null, sent: false });
+    const outcome = await setOperationPause(operation.id, pause, controller.signal);
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    setState("error" in outcome ? { sending: false, error: outcome.error, sent: false } : { sending: false, error: null, sent: true });
+  }
+  const verb = pause ? "Pause" : "Resume";
+  const label = state.sending ? `${pause ? "Pausing" : "Resuming"}…` : state.sent ? `${verb} requested` : verb;
+  return <div>
+    <button type="button" className="mf-button" aria-label={`${label} operation ${operation.id}`} disabled={state.sending || state.sent} onClick={() => void submit()}>
+      {label}
+    </button>
+    {state.error ? <p role="alert">{state.error}</p>
+      : state.sent && <p role="status">{pause ? "The worker pauses it after its current step." : "The worker continues it on its next cycle."}</p>}
+  </div>;
 }
 
 function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord; details?: boolean }) {
@@ -124,12 +249,13 @@ function ReleaseMilestones({ record, details = false }: { record: ReleaseRecord;
   const operations = record.operations ?? [];
   const complete = operations.filter((operation) => operation.status === "COMPLETED").length;
   const running = operations.filter((operation) => operation.status === "RUNNING").length;
+  const paused = operations.filter((operation) => operation.status === "PAUSED").length;
   const attention = operations.filter((operation) => ["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "CANCELLED", "SUPERSEDED"].includes(operation.status)).length;
   return <div>
     <p><strong>Service deployment</strong> · Healthy at {date(record.service_deployed_at)}{record.deployment_duration_seconds !== undefined && ` · ${seconds(record.deployment_duration_seconds)}`}</p>
     <p><strong>Operational completion</strong> · {record.operations_completed_at
       ? operations.length ? `Completed at ${date(record.operations_completed_at)}` : "No operations required"
-      : `${complete} of ${operations.length} completed · ${running} running · ${attention} need attention · ${operations.length - complete - running - attention} pending`}</p>
+      : `${complete} of ${operations.length} completed · ${running} running · ${paused} paused · ${attention} need attention · ${operations.length - complete - running - paused - attention} pending`}</p>
     <p>{record.rollout_state === "ROLLOUT_COMPLETE" ? "Rollout complete" : "Rollout in progress"}</p>
     {details && operations.length > 0 && <ul className="space-y-2">{operations.map((operation) =>
       <li key={operation.id}><OperationDetails operation={operation} /></li>)}</ul>}
@@ -170,12 +296,16 @@ function ageSince(start: string | undefined, end: string | undefined) {
   return Number.isFinite(elapsed) ? seconds(Math.max(0, elapsed)) : null;
 }
 
-function DeploymentQueue({ view }: { view: ReleaseView }) {
+function DeploymentQueue({ view, updateDeploymentPause }: {
+  view: ReleaseView;
+  updateDeploymentPause: (paused: boolean) => Promise<string | null>;
+}) {
   const queue = view.queue!;
   const { target, blocked_on: blocked, last_failure: failed } = queue;
   const age = ageSince(queue.oldest_detected_at, view.updated_at);
   return <section className={panel} aria-labelledby="release-queue">
     <h2 id="release-queue">Deployment queue</h2>
+    <DeploymentPauseControl pause={view.deployment_pause} update={updateDeploymentPause} />
     <dl className="grid gap-3 sm:grid-cols-2">
       <div><dt>Pending target</dt><dd>{target ? <>{releaseLabel(target)} · {statusLabel(target)}</> : "No verified target"}</dd></div>
       <div><dt>Detected undeployed merges</dt><dd>{queue.pending}{age && ` · oldest detected ${age} ago`}</dd></div>
@@ -183,6 +313,34 @@ function DeploymentQueue({ view }: { view: ReleaseView }) {
       <div><dt>Last failed attempt</dt><dd>{failed ? <>{releaseLabel(failed)} · {failed.outcome ?? failed.ci_detail ?? statusLabel(failed)}</> : "None in retained history"}</dd></div>
     </dl>
   </section>;
+}
+
+function DeploymentPauseControl({ pause, update }: {
+  pause: ReleaseView["deployment_pause"];
+  update: (paused: boolean) => Promise<string | null>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function change(paused: boolean) {
+    setSaving(true);
+    setError(null);
+    setError(await update(paused));
+    setSaving(false);
+  }
+
+  return <div className="my-4 space-y-2 border-b border-[var(--highest)] pb-4">
+    <p role="status"><strong>{pause?.paused ? "Deployments paused" : pause ? "Automatic deployments enabled" : "Deployment pause control unavailable"}</strong>
+      {pause?.paused_at && <> · since {date(pause.paused_at)}</>}
+    </p>
+    {pause && <>
+      <p id="deployment-pause-help">Merged PRs continue to queue while paused. A deployment already starting or in progress can finish or recover.</p>
+      <button type="button" className="mf-button" aria-describedby="deployment-pause-help" disabled={saving} onClick={() => void change(!pause.paused)}>
+        {saving ? "Saving…" : pause.paused ? "Resume deployments" : "Pause deployments"}
+      </button>
+    </>}
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 function GateList({ record }: { record: ReleaseRecord }) {
