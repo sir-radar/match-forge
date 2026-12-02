@@ -86,9 +86,9 @@ intent, trust and automated restrictions. Add:
 | `scope_kind` | adds `SOURCE_REVISION` | Restriction by upstream revision |
 | `state` | `TRUST`: the four existing values; `INTENT`: `ENABLED`, `DISABLED` | Checked per kind |
 | `canonical_level`, `model_input_level` | `FULL`, `CONFIRMED_ONLY`, `STAGING_ONLY`, `NONE` | See [levels](#levels-and-ceilings) |
-| `cause` | `BASELINE`, `INTEGRITY`, `LICENSING`, `OPERATIONAL` | An `INTEGRITY` hold is lifted only by [reinstatement](#re-enabling-versus-reinstatement) |
+| `cause` | `BASELINE`, `NEW_PROVIDER`, `INTEGRITY`, `LICENSING`, `OPERATIONAL` | An `INTEGRITY` hold is lifted only by [reinstatement](#re-enabling-versus-reinstatement) |
 | `origin` | `MANUAL`, `AUTOMATED`, `MIGRATION`, `OPERATION` | Who made the decision |
-| `policy_version`, `incident_id`, `assessment_id` | References | Required by the origin and transition rules |
+| `policy_version`, `incident_id`, `assessment_id`, `owner_confirmation_id` | References; `owner_confirmation_id` is `UNIQUE` | Required by the origin and transition rules |
 | `previous_decision_id` | Decision it replaces at the same key | Previous and new state in the audit |
 | `control_seq` | From sequence `football.provider_control_seq` | Decision version |
 | `effective_before`, `effective_after` | JSON summary from `provider_permission()` at write time | The effective operational result, in the audit |
@@ -110,23 +110,23 @@ Each decision updates it in the same transaction; writers lock that row
 | `TRUSTED` | Per intent | `FULL` | `FULL` |
 | `CONDITIONAL` | Per intent | `FULL` | `FULL` or `CONFIRMED_ONLY` |
 | `RESTRICTED` | Per intent; kept as evidence | `CONFIRMED_ONLY` or `STAGING_ONLY` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
-| `SUSPENDED` | Investigation channel only: read-only file mirrors or an isolated database | `NONE` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
+| `SUSPENDED` | None in the operating database; investigations read file mirrors or use an isolated database | `NONE` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
 
 - `FULL`: the normal qualification rules decide (identity trust, quarantines,
   official-result authority).
 - `CONFIRMED_ONLY`: a record is admitted only when an independent permitted
   provider, or an accepted official result, reports the same value for the same
   MatchForge fixture through the accepted representative in
-  `fixture_identity_resolutions`. Unresolved identity means not confirmed.
+  `fixture_identity_resolutions`, or (from PR 13) a verification run recorded the
+  record `VERIFIED` against an independent source. Unresolved identity means not
+  confirmed.
 - `STAGING_ONLY`: raw bytes and typed observations are kept; nothing canonical is
   written.
 - `NONE`: nothing.
 
 A model-input level above `NONE` under `RESTRICTED` or `SUSPENDED` applies to rows
 admitted before the decision. The decision states it, and the Admin shows how
-many rows it keeps in model input. This keeps the restated OpenFootball
-suspension faithful to PR #721 (existing rows unchanged) while scoped
-restrictions remove the bad scopes.
+many rows it keeps in model input.
 
 ### Effective permission
 
@@ -137,8 +137,11 @@ restrictions remove the bad scopes.
 1. An unknown provider, or one without a PROVIDER-scope `TRUST` decision, gets
    `NONE`.
 2. `FETCH` is `NONE` if any applicable `INTENT` row (the channel or `ALL`) is
-   `DISABLED`, or an applicable `TRUST` decision is `SUSPENDED` and the channel
-   is not `INVESTIGATION`.
+   `DISABLED`, or an applicable `TRUST` decision is `SUSPENDED`. Investigations
+   and trials of a suspended provider read file mirrors or write to an isolated
+   database. The operating database has no investigation channel, and
+   `experimental_connection()` (`storage/experimental.py:74`) refuses the
+   operating target.
 3. Every current `TRUST` decision whose scope matches the record (provider,
    country, competition, season, data types, revision) applies, and the most
    restrictive level wins. A narrower decision can only lower what the provider
@@ -161,20 +164,32 @@ A BEFORE INSERT trigger on the ledger enforces these rules, so they also bind th
 release agent's bootstrap login and migrations (G1 left the admin plane on that
 login). The only runtime write path is the SECURITY DEFINER routine
 `football.record_provider_decision()`; in `config/v3-ownership-matrix.json` the
-ledger's writer becomes `routine`.
+ledger's writer becomes `routine`. Agents and release operations call the same
+routine through a CLI command, which cannot reinstate.
+
+A decision is a **raise** when it raises the state or either level, or when it
+clears or changes `approved_revision`.
 
 | From (current row at the key) | To | Allowed when |
 | --- | --- | --- |
-| None (new provider) | `CONDITIONAL`, cause `BASELINE`, levels `FULL` | Written by a trigger on `football.providers` insert |
-| Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id` |
-| `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` whose cause is not `INTEGRITY` | Higher | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
-| `RESTRICTED` or `SUSPENDED` with cause `INTEGRITY` (or a legacy row without cause) | Anything higher | [Reinstatement](#re-enabling-versus-reinstatement) only |
+| None: a provider registered after rollout | `RESTRICTED`, cause `NEW_PROVIDER`, canonical `STAGING_ONLY`, model input `NONE` | Written by a trigger on `football.providers` insert, whichever code registers the provider |
+| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: owner approval and a completed assessment of its staged data |
+| Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id`. From PR 13, cause `INTEGRITY` needs an incident |
+| `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` with cause `BASELINE`, `LICENSING` or `OPERATIONAL` | A raise | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
+| Any with `approved_revision` set | `approved_revision` cleared or changed | A completed `TRIAL` assessment of the new revision with no `CONFIRMED` or `SUSPECTED` finding. Under an `INTEGRITY` hold it is a reinstatement |
+| `RESTRICTED` or `SUSPENDED` with cause `INTEGRITY` (or a legacy row without cause) | A raise at that key | [Reinstatement](#re-enabling-versus-reinstatement) only |
 | `ENABLED` / `DISABLED` (`INTENT`) | The other | Reason; never changes trust |
 | Any | Any | Refused when `expected_control_seq` differs from `providers.control_seq` (stale decision) |
 
 Where a transition needs evidence, it cites persisted rows (assessment, incident,
-receipt). The trigger checks that they exist and are in the required state, so
-free text cannot lift a hold.
+owner confirmation, receipt). The trigger checks that they exist and are in the
+required state, so free text cannot lift a hold.
+
+PR 4 ships these rules before assessments and incidents exist. Until PRs 5 and 13
+land, it refuses every raise that needs them: `TRUSTED`, a `NEW_PROVIDER` raise
+other than official-source activation, and any revision change. It refuses every
+lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
+so R14 never waits on R15.
 
 ### Re-enabling versus reinstatement
 
@@ -185,20 +200,60 @@ effective permission is the minimum of intent and trust.
 **Reinstatement** lifts an `INTEGRITY` hold at any scope. The trigger refuses it
 unless:
 
-- every incident linked to the hold is `RESOLVED`, which already requires
-  remediation receipts, recurrence prevention and a verification run
-  ([section 4](#4-incidents-and-alerts));
-- a `TRIAL` assessment of the approved revision ran in an isolated database and
-  found no `CONFIRMED` or `SUSPECTED` finding;
+- the hold has at least one linked incident, and every linked incident is
+  `RESOLVED`, which already requires remediation receipts, recurrence prevention
+  and a verification run ([section 4](#4-incidents-and-alerts)). A hold with no
+  linked incident cannot be lifted;
+- a controlled trial ingestion of the approved revision into an isolated
+  database, followed by a `TRIAL` assessment, found no `CONFIRMED` or `SUSPECTED`
+  finding;
 - the provider decision pins `approved_revision` when the provider is versioned
-  (`git_repository` or `file_download` source types);
+  (`git_repository` or `file_download` source types). Changing the pin is itself
+  a raise;
 - the target is `RESTRICTED` with `CONFIRMED_ONLY`, or `CONDITIONAL` with model
   input `CONFIRMED_ONLY`. `TRUSTED` comes later through the assessment rule above;
-- it comes from an owner-approved Admin action (owner session and confirmation).
-  The API refuses any other caller, and the trigger requires actor `owner`.
+- the decision cites an unused [owner confirmation](#owner-confirmations) of this
+  exact decision at the provider's current `control_seq`.
 
 The Admin lists each unmet requirement with the row that decides it. The same
 rules apply to every suspended provider.
+
+### Owner confirmations
+
+Reinstatement and physical deletion need the owner's yes on the exact change.
+`ownerApproved` is not enough for that, because it also accepts the
+`MATCHFORGE_ADMIN_CLI_TOKEN` bearer that automation holds
+(`owner_session.go:107`–`110`). PR 9 adds `football.owner_confirmations`, an
+append-only table with one row per confirmation:
+
+| Column | Holds |
+| --- | --- |
+| `confirmation_id` | Primary key |
+| `subject_kind` | `DELETION_MANIFEST` or `REINSTATEMENT` |
+| `subject_sha256` | The manifest's `manifest_sha256`, or the digest of the reinstatement decision |
+| `control_seq` | For a reinstatement, the provider's `control_seq` the owner saw |
+| `shown` | What the owner confirmed: tables, row counts, backup ID and rehearsal result; or the decision and its checklist |
+| `session_expires_at`, `confirmed_at` | From the owner session |
+
+- **Writer.** Only `POST /v1/admin/owner-confirmations` writes it, through the
+  SECURITY DEFINER routine `football.record_owner_confirmation()`, which only
+  `matchforge_api` may execute. The endpoint accepts an owner session
+  (`X-MatchForge-Owner-Session`) from the Admin origin and refuses the bearer
+  credential. `POST /v1/admin/owner-session` stops issuing sessions to requests
+  without the Admin origin, and each issuance is logged.
+- **Single use.** A reinstatement decision cites its confirmation in the
+  `UNIQUE` ledger column `owner_confirmation_id`. A deletion run claims its
+  confirmation once with a `REMEDIATION_STARTED` incident event (unique per
+  confirmation), and every `DELETED` disposition of that run cites the same
+  confirmation.
+- **Checks.** The ledger trigger and the disposition validator both check that
+  the confirmation exists, matches `subject_sha256`, and was given after the
+  rehearsal it shows. For a reinstatement it must also match `control_seq`, so any
+  later decision invalidates it. It must be unclaimed, or claimed by this run.
+- **Limit.** A session is still derived from the owner credential, so a process
+  holding that credential could mint one. Agents and release operations never
+  request owner sessions: they prepare and rehearse manifests, then wait for the
+  confirmation.
 
 ### Baseline at rollout
 
@@ -206,10 +261,23 @@ The migration appends, for each existing provider, a `MIGRATION`-origin `TRUST`
 decision (`CONDITIONAL`, cause `BASELINE`, both levels `FULL`, evidence
 `{"basis": "admitted before governed admission"}`) and an `INTENT` row
 (`ENABLED`, channel `ALL`). Behavior does not change, and nothing is labelled
-`TRUSTED` without an assessment. The OpenFootball row from PR #721 is restated
-with `previous_decision_id`: `SUSPENDED`, cause `INTEGRITY`, canonical `NONE`,
-model input `FULL` as today. PR #723's holds keep the known-bad rows out of model
-input until the first assessment's scoped restrictions take over.
+`TRUSTED` without an assessment.
+
+Providers registered later start `RESTRICTED` with cause `NEW_PROVIDER`,
+canonical `STAGING_ONLY` and model input `NONE`, whichever of the eight insert
+sites registers them (including `product/historical_backfill.py:919` and
+`product/official_results.py:625`). An `official_<publisher>` provider is raised
+by the first owner-approved activation of one of its official-source scopes, which
+records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8). The
+official-source registry still gates each scope. Any other new provider needs an
+owner-approved decision citing an assessment of its staged data.
+
+The OpenFootball row from PR #721 is restated with `previous_decision_id`:
+`SUSPENDED`, cause `INTEGRITY`, canonical `NONE`, model input `CONFIRMED_ONLY`.
+Directive section 2 requires unverified OpenFootball data to stay out of model
+input and independently verified rows to be kept. PR 3 applies that now with a
+second hold manifest for the PR #723 hold handler; PR 7 enforces the level and
+its [read fence](#where-permission-is-checked).
 
 ## 2. Enforcement
 
@@ -515,8 +583,16 @@ the event chain, which a trigger serializes per incident.
 States: `DETECTED` → `INVESTIGATING` → `CONTAINED` → `REMEDIATING` → `VERIFYING`
 → `RESOLVED`; `REOPENED` returns to `INVESTIGATING`. Events that do not change
 state: `ACKNOWLEDGED`, `ESCALATED`, `SEVERITY_RAISED`, `FINDINGS_ADDED`, `NOTE`,
-`AUTO_RESTRICTED`, `REMEDIATION_PLANNED`, `REMEDIATION_EXECUTED`,
-`RECURRENCE_DETECTED`.
+`HOLD_LINKED`, `AUTO_RESTRICTED`, `REMEDIATION_PLANNED`, `REMEDIATION_STARTED`,
+`REMEDIATION_EXECUTED`, `RECURRENCE_DETECTED`.
+
+Every `INTEGRITY` decision is linked to at least one incident through a
+`HOLD_LINKED` event naming the decision. From PR 13 the ledger trigger refuses an
+`INTEGRITY` decision without one; the Admin action opens an incident when none
+is named. PR 13 also links the restated OpenFootball suspension to the incidents
+opened from its first assessment. Reinstatement needs every linked incident
+`RESOLVED`, and a hold with no linked incident cannot be lifted, so "all linked
+incidents resolved" is never true by default.
 
 The trigger enforces:
 
@@ -536,8 +612,8 @@ The trigger enforces:
 - One open incident per dedup key. New findings append `FINDINGS_ADDED`.
 - Notifications go out only on `DETECTED`, `SEVERITY_RAISED`,
   `RECURRENCE_DETECTED`, `AUTO_RESTRICTED` and `ESCALATED`: a committed product
-  event (new entity type `provider`) drives the Admin navigation badge and the
-  overview banner; `GET /v1/admin/provider-integrity/alerts` serves agents
+  event (entity type `provider`, added by PR 4) drives the Admin navigation badge
+  and the overview banner; `GET /v1/admin/provider-integrity/alerts` serves agents
   (`mf-ops-monitor`); the release agent's status summary lists open `CRITICAL`
   incidents.
 - A `CRITICAL` incident not acknowledged within the policy window, or any
@@ -560,10 +636,20 @@ When a material failure is found, the policy evaluator:
 
 | Trigger (policy v1) | Automatic action |
 | --- | --- |
-| `CONFIRMED` systematic finding whose records are admitted | `RESTRICTED` at the narrowest scope covering the root cause (season, competition, revision or data type), with canonical and model input `CONFIRMED_ONLY`, so independently confirmed records stay; record holds for confirmed records in scopes that stay `FULL` |
+| `CONFIRMED` systematic finding whose records are admitted | `RESTRICTED` at the narrowest scope covering the root cause (season, competition or revision), only for the data types it corrupts, with canonical and model input `CONFIRMED_ONLY` so independently confirmed records stay; record holds for confirmed records in scopes that stay `FULL` |
 | Recurrence of a remediated fingerprint | `SUSPENDED` at the recurrence scope |
-| Root cause at provider level (a parser defect affecting every file, the same upstream defect across several scopes) | Provider-level `RESTRICTED`; `SUSPENDED` only where the policy says so |
+| Root cause in shared code (a parser or identity defect affecting every file) | Provider-level `RESTRICTED` for the affected data types only; `SUSPENDED` only where the policy says so |
 | `DISPUTED` | Nothing beyond the existing `PROVIDER_FINAL_DISAGREEMENT` quarantine |
+
+Restrictions are per data type. A wrong score block restricts `RESULT`; wrong
+dates, kickoffs or timezones restrict `SCHEDULE`; unstable IDs and unlinked
+teams restrict `IDENTITY`. A history row carries `RESULT` and `SCHEDULE`, so
+model input admits it at the lower of the two. `IDENTITY` restrictions govern
+mapping writes and reach model input only through identity trust. OpenFootball's
+provider-wide root cause (position-based match IDs) therefore restricts
+`IDENTITY` and does not by itself remove its history from model input. Its
+`CONFIRMED_ONLY` model-input level comes from directive section 2
+([baseline](#baseline-at-rollout)), not from this table.
 
 Every automatic restriction records the policy version and rule, its evidence
 (finding IDs and counts), its consequence (effective permission before and after,
@@ -598,27 +684,58 @@ from the plan.
 
 Remediation can start from the Admin (owner approval) or from a release
 operation. Both use the same job and write the same receipts, as Storage
-Management already does for Admin-started deletions.
+Management already does for Admin-started deletions. A release operation can
+build and rehearse a deletion manifest, but the deletion itself stays paused
+until an [owner confirmation](#owner-confirmations) of that manifest exists.
 
 ### Governed deletion
 
-The #715 ledger allows `DELETED` only after `TERMINAL_IRRECOVERABLE`. Add two
-rules:
+The #715 ledger allows `DELETED` only after `TERMINAL_IRRECOVERABLE`. Its
+validator binds each rule to a disposition
+(`20261202011526_resolution_case_dispositions.sql:78`) and each transition to a
+pair of dispositions (`:109`); it never looks at the rule that came before. Add
+two rules:
 
 | Rule | Disposition | Required evidence |
 | --- | --- | --- |
 | `CONSOLIDATED_DUPLICATE_V1` | `TERMINAL_REJECTED` | `survivor_id`, `identity_proof`, `references_migrated_sha256` |
 | `PROVIDER_INTEGRITY_DELETION_V1` | `DELETED` | `manifest_sha256`, `backup_id`, `rehearsal_receipt_sha256`, `verification_assessment_id`, `dependency_check_sha256`, `incident_id`, `standing_authorization`, `owner_manifest_confirmation` |
 
-`validate_resolution_case_disposition()` then allows `TERMINAL_REJECTED` →
-`DELETED` only under `PROVIDER_INTEGRITY_DELETION_V1`. `TERMINAL_IRRECOVERABLE` →
-`DELETED` keeps `APPROVED_DELETION_MANIFEST_V1`, and existing rows do not change.
-`standing_authorization` names section 20.11 of the master directive and
-`AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`: those decisions
+Then `validate_resolution_case_disposition()` checks the pair (previous rule,
+new rule) against a new append-only table
+`football.resolution_disposition_transitions (from_rule, to_rule)`, with an
+empty `from_rule` for a case's first disposition. Seeded pairs:
+
+| Previous rule | Allowed next rules |
+| --- | --- |
+| None (first disposition) | `REVIEWED_INVALID_RECORD_V1`, `REASSESSMENT_EXHAUSTED_V1`, `CONSOLIDATED_DUPLICATE_V1` |
+| `REVIEWED_INVALID_RECORD_V1` | `NEW_EVIDENCE_REOPEN_V1`, `PROVIDER_INTEGRITY_DELETION_V1` |
+| `CONSOLIDATED_DUPLICATE_V1` | `NEW_EVIDENCE_REOPEN_V1`, `PROVIDER_INTEGRITY_DELETION_V1` |
+| `REASSESSMENT_EXHAUSTED_V1` | `NEW_EVIDENCE_REOPEN_V1`, `APPROVED_DELETION_MANIFEST_V1` |
+| `APPROVED_DELETION_MANIFEST_V1`, `PROVIDER_INTEGRITY_DELETION_V1` | `NEW_EVIDENCE_REOPEN_V1` |
+| `NEW_EVIDENCE_REOPEN_V1` | `REVIEWED_INVALID_RECORD_V1`, `REASSESSMENT_EXHAUSTED_V1`, `CONSOLIDATED_DUPLICATE_V1` |
+
+The pairs that use only the existing rules reproduce today's disposition
+transitions, so existing chains still validate. `PROVIDER_INTEGRITY_DELETION_V1`
+can follow only a proven-invalid or consolidated-duplicate case, and
+`APPROVED_DELETION_MANIFEST_V1` still follows only an irrecoverable one. Both
+keep the existing check that a deletion carries the reconstruction receipt it
+removes. For `PROVIDER_INTEGRITY_DELETION_V1` the validator also checks that
+`owner_manifest_confirmation` names a `DELETION_MANIFEST`
+[owner confirmation](#owner-confirmations) for this `manifest_sha256`, claimed by
+this run.
+
+`standing_authorization` names sections 5 and 20.11 of the master directive and
+`AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`. Those decisions
 authorize the scope: deletion of confirmed invalid and redundant records under
-the safeguards. They do not replace per-manifest confirmation. Before each
+the safeguards, which include "applicable owner-confirmation requirements"
+(section 5B). They do not replace per-manifest confirmation. The owner's 2
+December 2026 Resolution Center clarification says the standing authorization
+covers scope, and each permanent deletion still needs the owner's yes on the
+exact manifest (tables, row counts, backup ID, rehearsal result). PR 2 records
+that clarification as owner-decision evidence next to the directive. Before each
 physical deletion the owner sees the exact manifest: tables, row counts,
-`manifest_sha256`, backup id and rehearsal result. The owner's one-time
+`manifest_sha256`, backup ID and rehearsal result. The owner's one-time
 confirmation of those specific rows is recorded as `owner_manifest_confirmation`
 next to `standing_authorization`. The backup, rehearsal and verification
 receipts remain mandatory.
@@ -637,12 +754,16 @@ Procedure:
    deleted; the manifest lists them as `RETAINED_REFERENCED`.
 3. Take a verified backup and rehearse the same manifest on a restored copy; the
    counts must match.
-4. Execute in bounded batches through the operation worker (pause and resume
-   apply). Each batch first appends an ineligible history decision (reason
-   `deleted:<disposition_id>`), so earlier knowledge cutoffs still resolve and
-   current eligibility cannot keep a deleted row.
-5. Count rows deleted per table after commit, record `DELETED` per case, and
-   append the receipt to the incident.
+4. Show the owner the manifest summary and wait for the confirmation. The run
+   claims it with a `REMEDIATION_STARTED` incident event.
+5. Execute in bounded batches through the operation worker (pause and resume
+   apply). Each batch is one transaction that, in order, records the `DELETED`
+   disposition per case, appends an ineligible history decision whose reason
+   names that disposition (`deleted:<disposition_id>`), and deletes the rows.
+   Earlier knowledge cutoffs still resolve, and current eligibility cannot keep
+   a deleted row.
+6. After each commit, count the rows deleted per table and append the receipt to
+   the incident (`REMEDIATION_EXECUTED`).
 
 Never deleted: raw bytes, `source_snapshots`, and the append-only ledgers
 (history decisions, effect journal, mapping history, quarantines, dispositions,
@@ -719,14 +840,17 @@ transactions over views, as `admin_external_sources.go` does.
 | `POST /v1/admin/providers/{code}/actions/preview` | Effective permission before and after, records leaving or entering model input, running and queued work affected |
 | `POST /v1/admin/providers/{code}/actions` | Enable or disable a channel, restrict, suspend, lift, set levels, approve a revision, reinstate, start an assessment |
 | `POST /v1/admin/provider-incidents/{id}/actions` | Acknowledge, note, investigate, plan or start remediation, request verification |
+| `POST /v1/admin/owner-confirmations` | Record the owner's yes on one deletion manifest or one reinstatement decision ([owner confirmations](#owner-confirmations)); owner session only |
 
 Every route sits behind `adminAccess`. Mutations also need `ownerApproved`
 (owner credential or session, as for external sources), explicit confirmation for
 suspend, restrict, reinstate and remediation, a reason, and `expected_control_seq`.
-Decisions are written only through `record_provider_decision()`. Actors are
-`owner` with the request ID, `policy:<version>`, or `operation:<id>`. The Next
-bridge (`web/app/admin/api/[...path]/route.ts`) adds these routes to its allowlist
-and forwards the owner session as it does for source actions.
+Reinstatement and physical deletion additionally need an unused owner
+confirmation, which the bearer credential cannot create. Decisions are written
+only through `record_provider_decision()`. Actors are `owner` with the request
+ID, `policy:<version>`, `operation:<id>` or `agent:<name>` (the CLI). The Next
+bridge (`web/app/admin/api/[...path]/route.ts`) adds these routes to its
+allowlist and forwards the owner session as it does for source actions.
 
 ### Pages
 
@@ -738,7 +862,7 @@ first, client islands only for actions and filters, state in the URL, a
 | Route | Content |
 | --- | --- |
 | `/admin/providers` | Overview: provider comparison, integrity trends, active incidents, corruption rates with denominators, conflicts, impact, remediation progress, reinstatement eligibility, recommendations; filters by provider, country, competition, season, data type, severity, revision, assessment status, period |
-| `/admin/providers/[code]` | Tabs (`tab=`): overview (states, reasons, timestamps, evidence), scope controls, health, findings, conflicts, impact, incidents, remediation, reinstatement, history |
+| `/admin/providers/[code]` | Tabs (`tab=`): overview (states, reasons, timestamps, evidence), scope controls, health, findings, conflicts, impact, incidents, remediation, reinstatement, history. PR 22 alone owns the reinstatement tab |
 | `/admin/providers/conflicts` | Side-by-side cross-provider investigation |
 | `/admin/providers/incidents` | All incidents with lifecycle, acknowledgment and escalation |
 | `/admin/providers/remediation` | Plans, receipts, physical deletion and recovery results |
