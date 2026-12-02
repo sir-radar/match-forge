@@ -14,7 +14,7 @@ from tests.integration.test_operational_provider_sync import (
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261202172513"
+PREVIOUS = "20261202230949"
 VERSION = "20261202231412"
 
 

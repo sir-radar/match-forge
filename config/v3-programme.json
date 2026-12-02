@@ -18,7 +18,8 @@
     "model_promotion": "G3 and M16 with exact governance; not granted",
     "identity_reconciliation": "R08_ID autonomous identity reconciliation: AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1, SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1 (ProductTeamMergeAutomationPolicyV1.1), APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1 and APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1 (ProductTeamGroupMergeV1, quarantine scope, survivor tie-break) and AUTHORIZE_PROVISIONAL_TEAM_ADMISSION_V1 (TeamProvisionalAdmissionV1) and REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1 (provider-minted pre-ledger placeholder teams return to TeamProvisionalAdmissionV1; FotMob/PitchAPI retained-evidence corroboration; one active native per provider and fixture) and RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1 (own-copy resolutions, resolution discovery, opponent-copy quarantines, COMP-01 competition reconciliation) and AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1 (a clean merge lineage root may survive a later merge, revalidated against its whole lineage); applies to all existing and future team identity conflicts without per-merge approval",
     "data_integrity": "AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1 (2026-11-29): evidence-backed reconciliation, consolidation and deletion of useless, duplicate, redundant and obsolete data and schema objects through the owning phases; protected ledgers, the pre-V3 copy, unique evidence, settlements, lineage and holdouts preserved; acceptance is part of R15, R16 and G4 (docs/evidence/owner-decision-data-integrity-programme-2026-11-29.json)",
-    "issue_closure": "AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1 (2026-11-29): agents close fully resolved V3 issues after independent verification of implementation, recurrence prevention and production outcome, without owner approval; blocked or deferred issues stay open with reason and recovery path (docs/evidence/owner-decision-data-integrity-programme-2026-11-29.json)"
+    "issue_closure": "AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1 (2026-11-29): agents close fully resolved V3 issues after independent verification of implementation, recurrence prevention and production outcome, without owner approval; blocked or deferred issues stay open with reason and recovery path (docs/evidence/owner-decision-data-integrity-programme-2026-11-29.json)",
+    "provider_integrity": "AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1 (2026-12-02): containment, investigation, remediation, physical cleanup, historical recovery and permanent prevention of provider data integrity defects, OpenFootball first and then every applicable provider, and the Data Provider Control and Integrity Center (section 20) as a mandatory V3 deliverable; no new phase, owned by R14, R15, R16 and G4 (docs/architecture/provider-integrity-center.md); OpenFootball stays suspended until its reinstatement requirements are met; each permanent deletion needs the owner's explicit confirmation of its exact manifest (tables, row counts, manifest_sha256, backup id, rehearsal result) per the 2 December clarification (docs/evidence/owner-decision-provider-data-integrity-2026-12-02.json)"
   },
   "rules": [
     "Dependencies apply to the same bounded scope and capability, not whole upstream closure.",
@@ -537,7 +538,7 @@
         "R13"
       ],
       "deliverable": "Required scoped handoffs and integrated cutover",
-      "exit_evidence": "Frozen shadow parity baseline plus commit catch-up, privilege fencing and post-handoff rollback",
+      "exit_evidence": "Frozen shadow parity baseline plus commit catch-up, privilege fencing and post-handoff rollback; provider integrity enforcement (PIC-01 to PIC-04, PIC-14, PIC-18, PIC-19): control ledger, effective permission, scoped guards on every write path, attribution, model-input read fence, bypass closure, Go, Python and worker checks, routine-only ledger writes and owner confirmations",
       "status": "NOT_STARTED"
     },
     {
@@ -564,7 +565,7 @@
         "R09_STATS"
       ],
       "deliverable": "Operating reconstruction and verified versioned convergence",
-      "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers; data-integrity census per defect class with repaired, root cause eliminated, recurrence prevented and production-verified outcomes; zero safely resolvable inconsistencies; every residual case quarantined with reason, evidence requirement and reassessment",
+      "exit_evidence": "Measured #487/#496/#497/#501/#510/#512/#521 dispositions, #486 unchanged, safe resume, residual blockers; data-integrity census per defect class with repaired, root cause eliminated, recurrence prevented and production-verified outcomes; zero safely resolvable inconsistencies; every residual case quarantined with reason, evidence requirement and reassessment; provider integrity operation (PIC-05 to PIC-10, PIC-12, PIC-13, PIC-20 to PIC-23): OpenFootball containment, persisted assessment, health, incidents, alerts, automatic restriction, recurrence guard, cross-provider conflicts, downstream impact, OpenFootball remediation and the reinstatement workflow with their Admin pages; not DONE before R14",
       "status": "NOT_STARTED"
     },
     {
@@ -575,7 +576,7 @@
         "R15"
       ],
       "deliverable": "Observation, retirement and football-independent extension proof",
-      "exit_evidence": "Zero legacy authoritative writes and references, recovery lineage, compatibility, bounded maintenance handoff; governed retention and automated cleanup with zero confirmed useless, redundant or duplicate records eligible for safe removal; quantified deletion, consolidation and reclaimed storage",
+      "exit_evidence": "Zero legacy authoritative writes and references, recovery lineage, compatibility, bounded maintenance handoff; governed retention and automated cleanup with zero confirmed useless, redundant or duplicate records eligible for safe removal; quantified deletion, consolidation and reclaimed storage; provider integrity retirement (PIC-10, PIC-11, PIC-15, PIC-16): governed deletion executed under owner-confirmed exact manifests, continuous observation, every applicable provider integrated, including onboarding of a new provider",
       "status": "NOT_STARTED"
     },
     {
@@ -916,7 +917,7 @@
         "M17"
       ],
       "deliverable": "Integrated operating and product acceptance",
-      "exit_evidence": "Separate signed-off engineering, data, science and operating dispositions with protected residual work; independently verified before-and-after data-integrity report (AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1); #651 starts only after this passes; every open V3 issue (#557 closure matrix, parent and companion specifications, later and newly discovered issues) mapped to its phase and session, resolved issues closed after independent verification, blocked or deferred issues open with reason and recovery path (AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1)",
+      "exit_evidence": "Separate signed-off engineering, data, science and operating dispositions with protected residual work; independently verified before-and-after data-integrity report (AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1); #651 starts only after this passes; every open V3 issue (#557 closure matrix, parent and companion specifications, later and newly discovered issues) mapped to its phase and session, resolved issues closed after independent verification, blocked or deferred issues open with reason and recovery path (AUTHORIZE_V3_ISSUE_RECONCILIATION_AND_CLOSURE_V1); Data Provider Control and Integrity Center acceptance rows PIC-01 to PIC-23 (docs/architecture/provider-integrity-center.md#acceptance-matrix), each passing with tests and production evidence (AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1)",
       "status": "NOT_STARTED"
     }
   ]
