@@ -4,7 +4,8 @@ Status: **design for a mandatory V3 deliverable; not implemented beyond PR #721
 (provider admission gate, OpenFootball suspended) and PR #723 (OpenFootball
 model-input holds).** The requirement is section 20 of the owner's 2 December
 2026 master directive `AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1`.
-PR 2 of the [sequence below](#9-pr-sequence) records it as an owner decision.
+PR 2 of the [sequence below](#9-pr-sequence) records it as an
+[owner decision](../evidence/owner-decision-provider-data-integrity-2026-12-02.json).
 
 This document sets the state model, enforcement, integrity assessment, incidents,
 remediation, downstream impact, Admin API and pages, V3 ownership and PR order.
@@ -17,7 +18,7 @@ sections here (8 and 9) are retired, following the
 
 Paths below are repository-relative; Python modules are under
 `python/football/src/football/` and Go files under `go/api/internal/app/` unless a
-full path is given. Line numbers are at `76e303c4`.
+full path is given. Line numbers are at `194b2c36`.
 
 ## Starting point
 
@@ -33,11 +34,10 @@ Reuse these; do not build parallel versions.
 | Cross-provider conflicts | `product_result_disputes`, `product_source_result_conflicts`, `product_live_score_discrepancies`, official result decisions and refusals, `fixture_identity_resolutions` | migrations `202611200100`, `202609300400`, `20261123070013`, `20261122024430` |
 | Scoped authority and coverage | `provider_resource_authority`, `provider_resource_capabilities`, `provider_resource_coverage` | migrations `202610180300`–`202610180500` |
 | Lineage | `dependency_edges`, `derived_state_events` (canonical path); `product_match_history_decisions` (when each history row was eligible); cutoffs and input digests on `product_forecasts`, `product_model_forecasts`, `product_model_artifacts`; `product_fixture_effects` (effect journal); `product_read_reports` | migrations `202609020900`, `202609290100`, `202610070100`, `20261128091304`, `202610200100` |
-| Exposure query | `affected_forecasts()` | `product/integrity_audit.py:434` |
 | Terminal dispositions | `resolution_disposition_rules`, `resolution_case_dispositions`; `DELETED` only after `TERMINAL_IRRECOVERABLE` | migration `20261202011526`, `product/resolution_dispositions.py:98` |
 | Work and fencing | `work_items` leases, generations, `BLOCKED`, publication fence | migration `202610180700`, `work/storage.py` |
 | Sync dispatch | `CommandSyncRunner.Start` (every scheduled and manual sync), `Stop`, `Eligibility` | `admin_sync.go:314`, `admin_sync.go:976`, `admin_sync_eligibility.go:35` |
-| Admin authorization | Loopback with trusted Origin or bearer token (`adminAccess`); owner credential or session (`ownerApproved`) | `admin_access.go:14`, `owner_session.go:107` |
+| Admin authorization | Loopback with trusted Origin or bearer token (`adminAccess`); owner credential or session (`ownerApproved`, which also accepts the `MATCHFORGE_ADMIN_CLI_TOKEN` bearer) | `admin_access.go:14`, `owner_session.go:107`–`110` |
 | Post-deployment work | Declarations, handlers, release ledger, pause and resume | `scripts/release_operations.py`, `scripts/release_operation_worker.py` |
 | Committed events | `product_events`; entity types `fixture`, `sync_run`, `report`, `prediction` | migration `202611180100`, line 20 |
 
@@ -86,9 +86,9 @@ intent, trust and automated restrictions. Add:
 | `scope_kind` | adds `SOURCE_REVISION` | Restriction by upstream revision |
 | `state` | `TRUST`: the four existing values; `INTENT`: `ENABLED`, `DISABLED` | Checked per kind |
 | `canonical_level`, `model_input_level` | `FULL`, `CONFIRMED_ONLY`, `STAGING_ONLY`, `NONE` | See [levels](#levels-and-ceilings) |
-| `cause` | `BASELINE`, `INTEGRITY`, `LICENSING`, `OPERATIONAL` | An `INTEGRITY` hold is lifted only by [reinstatement](#re-enabling-versus-reinstatement) |
+| `cause` | `BASELINE`, `NEW_PROVIDER`, `INTEGRITY`, `LICENSING`, `OPERATIONAL` | An `INTEGRITY` hold is lifted only by [reinstatement](#re-enabling-versus-reinstatement) |
 | `origin` | `MANUAL`, `AUTOMATED`, `MIGRATION`, `OPERATION` | Who made the decision |
-| `policy_version`, `incident_id`, `assessment_id` | References | Required by the origin and transition rules |
+| `policy_version`, `incident_id`, `assessment_id`, `owner_confirmation_id` | References; `owner_confirmation_id` is `UNIQUE` | Required by the origin and transition rules |
 | `previous_decision_id` | Decision it replaces at the same key | Previous and new state in the audit |
 | `control_seq` | From sequence `football.provider_control_seq` | Decision version |
 | `effective_before`, `effective_after` | JSON summary from `provider_permission()` at write time | The effective operational result, in the audit |
@@ -110,23 +110,23 @@ Each decision updates it in the same transaction; writers lock that row
 | `TRUSTED` | Per intent | `FULL` | `FULL` |
 | `CONDITIONAL` | Per intent | `FULL` | `FULL` or `CONFIRMED_ONLY` |
 | `RESTRICTED` | Per intent; kept as evidence | `CONFIRMED_ONLY` or `STAGING_ONLY` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
-| `SUSPENDED` | Investigation channel only: read-only file mirrors or an isolated database | `NONE` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
+| `SUSPENDED` | None in the operating database; investigations read file mirrors or use an isolated database | `NONE` | `FULL`, `CONFIRMED_ONLY` or `NONE` |
 
 - `FULL`: the normal qualification rules decide (identity trust, quarantines,
   official-result authority).
 - `CONFIRMED_ONLY`: a record is admitted only when an independent permitted
   provider, or an accepted official result, reports the same value for the same
   MatchForge fixture through the accepted representative in
-  `fixture_identity_resolutions`. Unresolved identity means not confirmed.
+  `fixture_identity_resolutions`, or (from PR 13) a verification run recorded the
+  record `VERIFIED` against an independent source. Unresolved identity means not
+  confirmed.
 - `STAGING_ONLY`: raw bytes and typed observations are kept; nothing canonical is
   written.
 - `NONE`: nothing.
 
 A model-input level above `NONE` under `RESTRICTED` or `SUSPENDED` applies to rows
 admitted before the decision. The decision states it, and the Admin shows how
-many rows it keeps in model input. This keeps the restated OpenFootball
-suspension faithful to PR #721 (existing rows unchanged) while scoped
-restrictions remove the bad scopes.
+many rows it keeps in model input.
 
 ### Effective permission
 
@@ -137,8 +137,11 @@ restrictions remove the bad scopes.
 1. An unknown provider, or one without a PROVIDER-scope `TRUST` decision, gets
    `NONE`.
 2. `FETCH` is `NONE` if any applicable `INTENT` row (the channel or `ALL`) is
-   `DISABLED`, or an applicable `TRUST` decision is `SUSPENDED` and the channel
-   is not `INVESTIGATION`.
+   `DISABLED`, or an applicable `TRUST` decision is `SUSPENDED`. Investigations
+   and trials of a suspended provider read file mirrors or write to an isolated
+   database. The operating database has no investigation channel, and
+   `experimental_connection()` (`storage/experimental.py:74`) refuses the
+   operating target.
 3. Every current `TRUST` decision whose scope matches the record (provider,
    country, competition, season, data types, revision) applies, and the most
    restrictive level wins. A narrower decision can only lower what the provider
@@ -161,20 +164,32 @@ A BEFORE INSERT trigger on the ledger enforces these rules, so they also bind th
 release agent's bootstrap login and migrations (G1 left the admin plane on that
 login). The only runtime write path is the SECURITY DEFINER routine
 `football.record_provider_decision()`; in `config/v3-ownership-matrix.json` the
-ledger's writer becomes `routine`.
+ledger's writer becomes `routine`. Agents and release operations call the same
+routine through a CLI command, which cannot reinstate.
+
+A decision is a **raise** when it raises the state or either level, or when it
+clears or changes `approved_revision`.
 
 | From (current row at the key) | To | Allowed when |
 | --- | --- | --- |
-| None (new provider) | `CONDITIONAL`, cause `BASELINE`, levels `FULL` | Written by a trigger on `football.providers` insert |
-| Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id` |
-| `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` whose cause is not `INTEGRITY` | Higher | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
-| `RESTRICTED` or `SUSPENDED` with cause `INTEGRITY` (or a legacy row without cause) | Anything higher | [Reinstatement](#re-enabling-versus-reinstatement) only |
+| None: a provider registered after rollout | `RESTRICTED`, cause `NEW_PROVIDER`, canonical `STAGING_ONLY`, model input `NONE` | Written by a trigger on `football.providers` insert, whichever code registers the provider |
+| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: owner approval and a completed assessment of its staged data |
+| Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id`. From PR 13, cause `INTEGRITY` needs an incident |
+| `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` with cause `BASELINE`, `LICENSING` or `OPERATIONAL` | A raise | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
+| Any with `approved_revision` set | `approved_revision` cleared or changed | A completed `TRIAL` assessment of the new revision with no `CONFIRMED` or `SUSPECTED` finding. Under an `INTEGRITY` hold it is a reinstatement |
+| `RESTRICTED` or `SUSPENDED` with cause `INTEGRITY` (or a legacy row without cause) | A raise at that key | [Reinstatement](#re-enabling-versus-reinstatement) only |
 | `ENABLED` / `DISABLED` (`INTENT`) | The other | Reason; never changes trust |
 | Any | Any | Refused when `expected_control_seq` differs from `providers.control_seq` (stale decision) |
 
 Where a transition needs evidence, it cites persisted rows (assessment, incident,
-receipt). The trigger checks that they exist and are in the required state, so
-free text cannot lift a hold.
+owner confirmation, receipt). The trigger checks that they exist and are in the
+required state, so free text cannot lift a hold.
+
+PR 4 ships these rules before assessments and incidents exist. Until PRs 5 and 13
+land, it refuses every raise that needs them: `TRUSTED`, a `NEW_PROVIDER` raise
+other than official-source activation, and any revision change. It refuses every
+lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
+so R14 never waits on R15.
 
 ### Re-enabling versus reinstatement
 
@@ -185,20 +200,60 @@ effective permission is the minimum of intent and trust.
 **Reinstatement** lifts an `INTEGRITY` hold at any scope. The trigger refuses it
 unless:
 
-- every incident linked to the hold is `RESOLVED`, which already requires
-  remediation receipts, recurrence prevention and a verification run
-  ([section 4](#4-incidents-and-alerts));
-- a `TRIAL` assessment of the approved revision ran in an isolated database and
-  found no `CONFIRMED` or `SUSPECTED` finding;
+- the hold has at least one linked incident, and every linked incident is
+  `RESOLVED`, which already requires remediation receipts, recurrence prevention
+  and a verification run ([section 4](#4-incidents-and-alerts)). A hold with no
+  linked incident cannot be lifted;
+- a controlled trial ingestion of the approved revision into an isolated
+  database, followed by a `TRIAL` assessment, found no `CONFIRMED` or `SUSPECTED`
+  finding;
 - the provider decision pins `approved_revision` when the provider is versioned
-  (`git_repository` or `file_download` source types);
+  (`git_repository` or `file_download` source types). Changing the pin is itself
+  a raise;
 - the target is `RESTRICTED` with `CONFIRMED_ONLY`, or `CONDITIONAL` with model
   input `CONFIRMED_ONLY`. `TRUSTED` comes later through the assessment rule above;
-- it comes from an owner-approved Admin action (owner session and confirmation).
-  The API refuses any other caller, and the trigger requires actor `owner`.
+- the decision cites an unused [owner confirmation](#owner-confirmations) of this
+  exact decision at the provider's current `control_seq`.
 
 The Admin lists each unmet requirement with the row that decides it. The same
 rules apply to every suspended provider.
+
+### Owner confirmations
+
+Reinstatement and physical deletion need the owner's yes on the exact change.
+`ownerApproved` is not enough for that, because it also accepts the
+`MATCHFORGE_ADMIN_CLI_TOKEN` bearer that automation holds
+(`owner_session.go:107`–`110`). PR 9 adds `football.owner_confirmations`, an
+append-only table with one row per confirmation:
+
+| Column | Holds |
+| --- | --- |
+| `confirmation_id` | Primary key |
+| `subject_kind` | `DELETION_MANIFEST` or `REINSTATEMENT` |
+| `subject_sha256` | The manifest's `manifest_sha256`, or the digest of the reinstatement decision |
+| `control_seq` | For a reinstatement, the provider's `control_seq` the owner saw |
+| `shown` | What the owner confirmed: tables, row counts, backup ID and rehearsal result; or the decision and its checklist |
+| `session_expires_at`, `confirmed_at` | From the owner session |
+
+- **Writer.** Only `POST /v1/admin/owner-confirmations` writes it, through the
+  SECURITY DEFINER routine `football.record_owner_confirmation()`, which only
+  `matchforge_api` may execute. The endpoint accepts an owner session
+  (`X-MatchForge-Owner-Session`) from the Admin origin and refuses the bearer
+  credential. `POST /v1/admin/owner-session` stops issuing sessions to requests
+  without the Admin origin, and each issuance is logged.
+- **Single use.** A reinstatement decision cites its confirmation in the
+  `UNIQUE` ledger column `owner_confirmation_id`. A deletion run claims its
+  confirmation once with a `REMEDIATION_STARTED` incident event (unique per
+  confirmation), and every `DELETED` disposition of that run cites the same
+  confirmation.
+- **Checks.** The ledger trigger and the disposition validator both check that
+  the confirmation exists, matches `subject_sha256`, and was given after the
+  rehearsal it shows. For a reinstatement it must also match `control_seq`, so any
+  later decision invalidates it. It must be unclaimed, or claimed by this run.
+- **Limit.** A session is still derived from the owner credential, so a process
+  holding that credential could mint one. Agents and release operations never
+  request owner sessions: they prepare and rehearse manifests, then wait for the
+  confirmation.
 
 ### Baseline at rollout
 
@@ -206,10 +261,23 @@ The migration appends, for each existing provider, a `MIGRATION`-origin `TRUST`
 decision (`CONDITIONAL`, cause `BASELINE`, both levels `FULL`, evidence
 `{"basis": "admitted before governed admission"}`) and an `INTENT` row
 (`ENABLED`, channel `ALL`). Behavior does not change, and nothing is labelled
-`TRUSTED` without an assessment. The OpenFootball row from PR #721 is restated
-with `previous_decision_id`: `SUSPENDED`, cause `INTEGRITY`, canonical `NONE`,
-model input `FULL` as today. PR #723's holds keep the known-bad rows out of model
-input until the first assessment's scoped restrictions take over.
+`TRUSTED` without an assessment.
+
+Providers registered later start `RESTRICTED` with cause `NEW_PROVIDER`,
+canonical `STAGING_ONLY` and model input `NONE`, whichever of the eight insert
+sites registers them (including `product/historical_backfill.py:919` and
+`product/official_results.py:625`). An `official_<publisher>` provider is raised
+by the first owner-approved activation of one of its official-source scopes, which
+records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8). The
+official-source registry still gates each scope. Any other new provider needs an
+owner-approved decision citing an assessment of its staged data.
+
+The OpenFootball row from PR #721 is restated with `previous_decision_id`:
+`SUSPENDED`, cause `INTEGRITY`, canonical `NONE`, model input `CONFIRMED_ONLY`.
+Directive section 2 requires unverified OpenFootball data to stay out of model
+input and independently verified rows to be kept. PR 3 applies that now with a
+second hold manifest for the PR #723 hold handler; PR 7 enforces the level and
+its [read fence](#where-permission-is-checked).
 
 ## 2. Enforcement
 
@@ -234,17 +302,52 @@ input until the first assessment's scoped restrictions take over.
    permission rises they are released in bounded batches; none is released while
    an `INTEGRITY` hold remains.
 
-`product_fixtures` has no provider column. Writers set
-`matchforge.source_provider` (and `matchforge.ingestion_channel`) with
-`SET LOCAL` through one Python helper. The effect journal trigger
-(`20261128091304_fixture_effect_journal.sql:28`) records it in a new
-`source_provider_code` column. The guard first records unattributed writes; once
-every writer in the inventory sets the value, it refuses unattributed changes to
-status, scores and kickoff.
+**Read fence.** Requalifying every affected history decision after a decision
+takes time. Until it finishes, `product_eligible_history_at(knowledge_time)`
+applies the provider levels in force at `knowledge_time` itself. It excludes a row
+whose scope is at `NONE`, or at `CONFIRMED_ONLY` while the row's latest decision
+predates that level. Requalification then appends decisions made under the new
+level, and confirmed rows pass the fence again. Earlier knowledge times see the
+levels in force then, so reproducing an old forecast is unchanged. Every
+model-input read goes through that function: forecast refresh
+(`product/sync_forecasts.py:386`, `:433`), the forecasting family views
+(`forecasting/family_views.py:235`, `:307`), derived standings
+(`product/derived_standings.py:31`) and statistics coverage
+(`product/statistics_coverage.py:42`). PR 7 ships the fence in the same migration
+as the model-input level, so it applies before requalification starts.
+
+Some evaluation scripts skip that function. They read the raw history table
+without decisions, quarantines or provider levels, for inputs, targets and
+labels: `scripts/run_full_coverage_v2_reevaluation.py:219`,
+`scripts/run_full_coverage_v2_replacement_holdout.py:266`,
+`scripts/run_full_coverage_v2_final.py:330`, `:729`,
+`scripts/run_context_feature_evaluation_rerun.py:245`,
+`scripts/qualify_full_coverage_v2_fresh_corpus.py:343`, `:549`, `:574`, `:604`
+and `scripts/prepare_full_coverage_v2_replacement_holdout.py:278`, `:312`, `:486`.
+PR 7 moves them onto `product_eligible_history_at()` at each run's knowledge
+time. Results they already recorded stay as evidence and are not rerun. The
+architecture check (`scripts/check_architecture_boundaries.py`) then refuses any
+read of `product_team_match_history` outside an allowlist of writers, identity
+maintenance and audits.
+
+**Attribution.** `product_fixtures` has no provider column. Writers set
+`matchforge.source_provider` and `matchforge.source_snapshot_id` with `SET LOCAL`
+through one Python helper. Any session can set those values, so the guard does
+not trust them alone. It refuses the write unless the named snapshot belongs to
+the named provider and holds the written value for this fixture, as a provider
+observation or history row from that snapshot. A forged attribution would need
+another provider to have reported the same value. The channel is never taken
+from a setting. The guard reads it from the run named by `matchforge.sync_run_id`
+(`product_sync_runs.parameters.initiator`, written by the Go runner); a write
+without a run counts as `MANUAL`, and Go dispatch remains the first intent check.
+The effect journal trigger (`20261128091304_fixture_effect_journal.sql:28`)
+records provider and snapshot in new columns. The guard first records
+unattributed writes; once every writer in the inventory sets them, it refuses
+unattributed changes to status, scores and kickoff.
 
 ### Pathway inventory
 
-"Today" is the check in place at `76e303c4`. "DB" means the PR #721 trigger
+"Today" is the check in place at `194b2c36`. "DB" means the PR #721 trigger
 (PROVIDER-scope `SUSPENDED` only).
 
 | # | Pathway | Entry | Writes | Today | Planned |
@@ -255,7 +358,7 @@ status, scores and kickoff.
 | 4 | API-Football product sync | `product/sync_storage.py:180`, `:291`, `:616`, `:770`; `product/sync_identity.py:276`, `:325`; `product/sync_responses.py:52`, `:106` | snapshots, mappings, history, `product_fixtures` | DB (not `product_fixtures`) | Attribution; canonical guard |
 | 5 | FotMob and PitchAPI operational sync | `product/operational_provider_sync.py:30`, `:51` → `product/operational_store.py:51`, `:141`, `:217`, `:338`, `:633`; `product/operational_identity.py:232`, `:365`, `:673`, `:1184`, `:1549` | snapshots, observations, mappings, history, `product_fixtures` | DB (not observations, not `product_fixtures`) | Observation and canonical guards |
 | 6 | Soccerway live, backfill and recovery | `product/cli.py:1111`, `:1147`, `:1202`; `product/soccerway_live.py:814` | observations, `product_fixtures` | Partly DB | Same as 5; Soccerway queue claim check (`soccerway_queue.go:142`) |
-| 7 | Official results | `product/official_results.py:617`, `:657`, `:712`, `:761`, `:825` (`official_<publisher>`) | snapshots, mappings, observations, history, `product_fixtures`, applications | DB (not observations, not `product_fixtures`) | Guards; official-source scope admission still applies too |
+| 7 | Official results | `product/official_results.py:617`, `:657`, `:712`, `:761`, `:825` (`official_<publisher>`) | snapshots, mappings, observations, history, `product_fixtures`, applications | DB (not observations, not `product_fixtures`) | Guards; a new publisher starts at `STAGING_ONLY` until its first owner-approved scope activation; official-source scope admission still applies too |
 | 8 | Statistics recovery | `product/statistics_recovery.py:181` → `publish_fixture_statistic_observations()` (`20261129124243`, line 49) | statistic observations | None | Guard in the routine; claim check (`:190`) |
 | 9 | Lineups and context | `product/context_ingestion.py:181`, `:350` | `product_lineup_observations` | None | Guard (`LINEUPS`) |
 | 10 | StatsBomb canonical | `ingestion/registration.py:198`; `ingestion/canonical.py:326`, `:516`, `:1503`; `ingestion/fixture_persistence.py:160` | snapshots, match and event observations | DB on snapshots only | Guards (`EVENTS`) |
@@ -270,7 +373,7 @@ status, scores and kickoff.
 | 19 | Model-input admission | `record_product_history_decisions()` (`20261127104415`, line 195) | `product_match_history_decisions` | Quarantines, identity trust | `MODEL_INPUT` level |
 | 20 | Go dispatch and schedules | `admin_sync.go:314`, `:1839`; `app.go:262`, `:314`, `:344`, `:374`, `:454`; routes `app.go:127`–`167` | Starts Python CLI jobs | None | Pre-start check, `Eligibility` reasons, stop on control events |
 | 21 | Work claims | `work/storage.py:67`; `product/history_worker.py:39` | Claims | None | `BLOCKED` with `PROVIDER_NOT_PERMITTED` |
-| 22 | Release operations | `scripts/release_operation_worker.py:1512` and other handlers | Holds, corrections, backfills | Handler checks | Holds and deletions are [exceptions](#documented-exceptions); admitting writes pass the guards |
+| 22 | Release operations | `scripts/release_operation_worker.py:1530` and other handlers | Holds, corrections, backfills | Handler checks | Holds are [exceptions](#documented-exceptions); a deletion waits for an [owner confirmation](#owner-confirmations) of its manifest; admitting writes pass the guards |
 
 Forecast publication (`product/sync_forecasts.py:200`) writes only
 `forecast_availability` on `product_fixtures`, which is not provider data and is
@@ -282,7 +385,7 @@ eligibility still passes row 19.
 
 | Write path | Scope the guard reads |
 | --- | --- |
-| `source_snapshots`, `acquired_resources` | Provider, `source_revision`, channel setting |
+| `source_snapshots`, `acquired_resources` | Provider, `source_revision`, channel from the run row named by `matchforge.sync_run_id` |
 | `match_provider_mappings` | Provider; `matches.competition_id`, `season_id` |
 | `product_team_match_history` | `source_provider_code`, `competition_id`, the fixture's season, the snapshot's revision; data types `RESULT` and `SCHEDULE` |
 | `product_fixtures` | `matchforge.source_provider`; competition and season through `matches` |
@@ -328,7 +431,7 @@ eligibility still passes row 19.
 | --- | --- | --- |
 | Identity maintenance on existing rows (team merges, competition rehoming, R08_ID corrections) | Must also apply to held rows, or a later reinstatement would revive stale identities. They never admit provider data | Eligibility is re-decided through the guarded `record_product_history_decisions()` |
 | Containment writes: quarantine holds, ineligible decisions, deletions | They only reduce admission | Attributed to an incident |
-| Investigation channel for suspended providers | Assessments and trials need upstream data | Read-only file mirrors or an isolated database; `experimental_connection()` (`storage/experimental.py:74`) refuses the operating database |
+| Investigations and trials of suspended providers | Assessments and trials need upstream data | Only read-only file mirrors or an isolated database. The operating database never accepts them: it has no investigation channel, and `experimental_connection()` (`storage/experimental.py:74`) refuses the operating target |
 | Read-only audits and assessments | They admit nothing | REPEATABLE READ READ ONLY transactions |
 | External prediction sources (`external_source_settings`) | Opinions, not football facts; never canonical data or model input; own lifecycle on the External Sources page | Listed as not applicable, with a link; settlement exposure is traced through R11 |
 | Migrations that correct provider data | Reviewed SQL under migration safety | Guards still fire; the migration sets attribution |
@@ -474,11 +577,18 @@ never tuned after seeing results.
      independent source.
 5. PR #723's holds link to findings. A hold whose finding is `REFUTED` is
    released through its incident, with a receipt.
-6. Scopes with a `CONFIRMED` systematic finding move to `CONFIRMED_ONLY` through
-   the automatic restriction policy. Unverified rows in other scopes stay in
-   model input as today: section 20.5 forbids extending a local corruption rate
-   to the whole provider without evidence, and they remain labelled
-   `UNVERIFIABLE`, never valid.
+6. Model input follows directive section 2, not a corruption rate: the restated
+   suspension keeps OpenFootball at `CONFIRMED_ONLY` for every data type, so
+   unverified rows stay out and independently verified rows stay in. PR 3 holds
+   the remaining unverified eligible rows now and skips the rows the audit
+   reported as verified. Once PR 7 enforces `CONFIRMED_ONLY`, a row stays
+   eligible only with a confirmation PR 7 can see (an official result or an
+   independent value on the same fixture) until PR 13 adds the verification
+   run's `VERIFIED` records. A reported-verified row may leave model input for
+   that interval; the error is toward exclusion. Unverified rows are counted as
+   `UNVERIFIABLE`, never as corrupt or valid, so section 20.5's rule against
+   extending a local corruption rate to the whole provider still holds for the
+   metrics.
 
 ### Recurrence
 
@@ -515,8 +625,16 @@ the event chain, which a trigger serializes per incident.
 States: `DETECTED` → `INVESTIGATING` → `CONTAINED` → `REMEDIATING` → `VERIFYING`
 → `RESOLVED`; `REOPENED` returns to `INVESTIGATING`. Events that do not change
 state: `ACKNOWLEDGED`, `ESCALATED`, `SEVERITY_RAISED`, `FINDINGS_ADDED`, `NOTE`,
-`AUTO_RESTRICTED`, `REMEDIATION_PLANNED`, `REMEDIATION_EXECUTED`,
-`RECURRENCE_DETECTED`.
+`HOLD_LINKED`, `AUTO_RESTRICTED`, `REMEDIATION_PLANNED`, `REMEDIATION_STARTED`,
+`REMEDIATION_EXECUTED`, `RECURRENCE_DETECTED`.
+
+Every `INTEGRITY` decision is linked to at least one incident through a
+`HOLD_LINKED` event naming the decision. From PR 13 the ledger trigger refuses an
+`INTEGRITY` decision without one; the Admin action opens an incident when none
+is named. PR 13 also links the restated OpenFootball suspension to the incidents
+opened from its first assessment. Reinstatement needs every linked incident
+`RESOLVED`, and a hold with no linked incident cannot be lifted, so "all linked
+incidents resolved" is never true by default.
 
 The trigger enforces:
 
@@ -536,8 +654,8 @@ The trigger enforces:
 - One open incident per dedup key. New findings append `FINDINGS_ADDED`.
 - Notifications go out only on `DETECTED`, `SEVERITY_RAISED`,
   `RECURRENCE_DETECTED`, `AUTO_RESTRICTED` and `ESCALATED`: a committed product
-  event (new entity type `provider`) drives the Admin navigation badge and the
-  overview banner; `GET /v1/admin/provider-integrity/alerts` serves agents
+  event (entity type `provider`, added by PR 4) drives the Admin navigation badge
+  and the overview banner; `GET /v1/admin/provider-integrity/alerts` serves agents
   (`mf-ops-monitor`); the release agent's status summary lists open `CRITICAL`
   incidents.
 - A `CRITICAL` incident not acknowledged within the policy window, or any
@@ -560,10 +678,20 @@ When a material failure is found, the policy evaluator:
 
 | Trigger (policy v1) | Automatic action |
 | --- | --- |
-| `CONFIRMED` systematic finding whose records are admitted | `RESTRICTED` at the narrowest scope covering the root cause (season, competition, revision or data type), with canonical and model input `CONFIRMED_ONLY`, so independently confirmed records stay; record holds for confirmed records in scopes that stay `FULL` |
+| `CONFIRMED` systematic finding whose records are admitted | `RESTRICTED` at the narrowest scope covering the root cause (season, competition or revision), only for the data types it corrupts, with canonical and model input `CONFIRMED_ONLY` so independently confirmed records stay; record holds for confirmed records in scopes that stay `FULL` |
 | Recurrence of a remediated fingerprint | `SUSPENDED` at the recurrence scope |
-| Root cause at provider level (a parser defect affecting every file, the same upstream defect across several scopes) | Provider-level `RESTRICTED`; `SUSPENDED` only where the policy says so |
+| Root cause in shared code (a parser or identity defect affecting every file) | Provider-level `RESTRICTED` for the affected data types only; `SUSPENDED` only where the policy says so |
 | `DISPUTED` | Nothing beyond the existing `PROVIDER_FINAL_DISAGREEMENT` quarantine |
+
+Restrictions are per data type. A wrong score block restricts `RESULT`; wrong
+dates, kickoffs or timezones restrict `SCHEDULE`; unstable IDs and unlinked
+teams restrict `IDENTITY`. A history row carries `RESULT` and `SCHEDULE`, so
+model input admits it at the lower of the two. `IDENTITY` restrictions govern
+mapping writes and reach model input only through identity trust. OpenFootball's
+provider-wide root cause (position-based match IDs) therefore restricts
+`IDENTITY` and does not by itself remove its history from model input. Its
+`CONFIRMED_ONLY` model-input level comes from directive section 2
+([baseline](#baseline-at-rollout)), not from this table.
 
 Every automatic restriction records the policy version and rule, its evidence
 (finding IDs and counts), its consequence (effective permission before and after,
@@ -598,27 +726,58 @@ from the plan.
 
 Remediation can start from the Admin (owner approval) or from a release
 operation. Both use the same job and write the same receipts, as Storage
-Management already does for Admin-started deletions.
+Management already does for Admin-started deletions. A release operation can
+build and rehearse a deletion manifest, but the deletion itself stays paused
+until an [owner confirmation](#owner-confirmations) of that manifest exists.
 
 ### Governed deletion
 
-The #715 ledger allows `DELETED` only after `TERMINAL_IRRECOVERABLE`. Add two
-rules:
+The #715 ledger allows `DELETED` only after `TERMINAL_IRRECOVERABLE`. Its
+validator binds each rule to a disposition
+(`20261202011526_resolution_case_dispositions.sql:78`) and each transition to a
+pair of dispositions (`:109`); it never looks at the rule that came before. Add
+two rules:
 
 | Rule | Disposition | Required evidence |
 | --- | --- | --- |
 | `CONSOLIDATED_DUPLICATE_V1` | `TERMINAL_REJECTED` | `survivor_id`, `identity_proof`, `references_migrated_sha256` |
 | `PROVIDER_INTEGRITY_DELETION_V1` | `DELETED` | `manifest_sha256`, `backup_id`, `rehearsal_receipt_sha256`, `verification_assessment_id`, `dependency_check_sha256`, `incident_id`, `standing_authorization`, `owner_manifest_confirmation` |
 
-`validate_resolution_case_disposition()` then allows `TERMINAL_REJECTED` →
-`DELETED` only under `PROVIDER_INTEGRITY_DELETION_V1`. `TERMINAL_IRRECOVERABLE` →
-`DELETED` keeps `APPROVED_DELETION_MANIFEST_V1`, and existing rows do not change.
-`standing_authorization` names section 20.11 of the master directive and
-`AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`: those decisions
+Then `validate_resolution_case_disposition()` checks the pair (previous rule,
+new rule) against a new append-only table
+`football.resolution_disposition_transitions (from_rule, to_rule)`, with an
+empty `from_rule` for a case's first disposition. Seeded pairs:
+
+| Previous rule | Allowed next rules |
+| --- | --- |
+| None (first disposition) | `REVIEWED_INVALID_RECORD_V1`, `REASSESSMENT_EXHAUSTED_V1`, `CONSOLIDATED_DUPLICATE_V1` |
+| `REVIEWED_INVALID_RECORD_V1` | `NEW_EVIDENCE_REOPEN_V1`, `PROVIDER_INTEGRITY_DELETION_V1` |
+| `CONSOLIDATED_DUPLICATE_V1` | `NEW_EVIDENCE_REOPEN_V1`, `PROVIDER_INTEGRITY_DELETION_V1` |
+| `REASSESSMENT_EXHAUSTED_V1` | `NEW_EVIDENCE_REOPEN_V1`, `APPROVED_DELETION_MANIFEST_V1` |
+| `APPROVED_DELETION_MANIFEST_V1`, `PROVIDER_INTEGRITY_DELETION_V1` | `NEW_EVIDENCE_REOPEN_V1` |
+| `NEW_EVIDENCE_REOPEN_V1` | `REVIEWED_INVALID_RECORD_V1`, `REASSESSMENT_EXHAUSTED_V1`, `CONSOLIDATED_DUPLICATE_V1` |
+
+The pairs that use only the existing rules reproduce today's disposition
+transitions, so existing chains still validate. `PROVIDER_INTEGRITY_DELETION_V1`
+can follow only a proven-invalid or consolidated-duplicate case, and
+`APPROVED_DELETION_MANIFEST_V1` still follows only an irrecoverable one. Both
+keep the existing check that a deletion carries the reconstruction receipt it
+removes. For `PROVIDER_INTEGRITY_DELETION_V1` the validator also checks that
+`owner_manifest_confirmation` names a `DELETION_MANIFEST`
+[owner confirmation](#owner-confirmations) for this `manifest_sha256`, claimed by
+this run.
+
+`standing_authorization` names sections 5 and 20.11 of the master directive and
+`AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`. Those decisions
 authorize the scope: deletion of confirmed invalid and redundant records under
-the safeguards. They do not replace per-manifest confirmation. Before each
+the safeguards, which include "applicable owner-confirmation requirements"
+(section 5B). They do not replace per-manifest confirmation. The owner's 2
+December 2026 Resolution Center clarification says the standing authorization
+covers scope, and each permanent deletion still needs the owner's yes on the
+exact manifest (tables, row counts, backup ID, rehearsal result). PR 2 records
+that clarification as owner-decision evidence next to the directive. Before each
 physical deletion the owner sees the exact manifest: tables, row counts,
-`manifest_sha256`, backup id and rehearsal result. The owner's one-time
+`manifest_sha256`, backup ID and rehearsal result. The owner's one-time
 confirmation of those specific rows is recorded as `owner_manifest_confirmation`
 next to `standing_authorization`. The backup, rehearsal and verification
 receipts remain mandatory.
@@ -637,12 +796,16 @@ Procedure:
    deleted; the manifest lists them as `RETAINED_REFERENCED`.
 3. Take a verified backup and rehearse the same manifest on a restored copy; the
    counts must match.
-4. Execute in bounded batches through the operation worker (pause and resume
-   apply). Each batch first appends an ineligible history decision (reason
-   `deleted:<disposition_id>`), so earlier knowledge cutoffs still resolve and
-   current eligibility cannot keep a deleted row.
-5. Count rows deleted per table after commit, record `DELETED` per case, and
-   append the receipt to the incident.
+4. Show the owner the manifest summary and wait for the confirmation. The run
+   claims it with a `REMEDIATION_STARTED` incident event.
+5. Execute in bounded batches through the operation worker (pause and resume
+   apply). Each batch is one transaction that, in order, records the `DELETED`
+   disposition per case, appends an ineligible history decision whose reason
+   names that disposition (`deleted:<disposition_id>`), and deletes the rows.
+   Earlier knowledge cutoffs still resolve, and current eligibility cannot keep
+   a deleted row.
+6. After each commit, count the rows deleted per table and append the receipt to
+   the incident (`REMEDIATION_EXECUTED`).
 
 Never deleted: raw bytes, `source_snapshots`, and the append-only ledgers
 (history decisions, effect journal, mapping history, quarantines, dispositions,
@@ -659,8 +822,8 @@ absence from dashboards are not physical deletion. Each has its own count;
 | Downstream object | Link | Exposed when |
 | --- | --- | --- |
 | Model input | `product_match_history_decisions`, `product_eligible_history_at(t)` | The record was eligible at time t |
-| Product forecasts | `product_forecasts` (knowledge and football cutoffs, artifact digest); `product_model_forecasts` (`input_snapshot_sha256`) | The record was eligible at the forecast's knowledge cutoff, kicked off before the forecast fixture and involves one of its teams (the `affected_forecasts()` rule) |
-| Model artifacts | `product_model_artifacts` (training window, `dataset_sha256`, manifest); `model_artifact_inputs` | Eligible at the training cutoff and inside the training window |
+| Product forecasts | `product_forecasts` (knowledge and football cutoffs, artifact digest); `product_model_forecasts` (`input_snapshot_sha256`) | The record is in `product_eligible_history_at(knowledge_cutoff)` for that forecast, kicked off before the forecast fixture's football cutoff, and involves one of its teams: the same join the forecast reads use (`forecasting/family_views.py:235`). `affected_forecasts()` (`product/integrity_audit.py:434`) answers the opposite question, results that were missing, and is not used |
+| Model artifacts | `product_model_artifacts` (training window, `dataset_sha256`, manifest); `model_artifact_inputs` | In `product_eligible_history_at(training_cutoff)` and inside the training window |
 | Ratings and form | `team_elo_history`, form inputs, `product_read_reports` (`CONTEXT`, `source_fingerprint`) | Team and window |
 | Standings | `product_standings`, derived standings | Competition season |
 | Statistics | `fixture_statistic_observations`, `fixture_statistic_decisions` | Fixture |
@@ -719,14 +882,17 @@ transactions over views, as `admin_external_sources.go` does.
 | `POST /v1/admin/providers/{code}/actions/preview` | Effective permission before and after, records leaving or entering model input, running and queued work affected |
 | `POST /v1/admin/providers/{code}/actions` | Enable or disable a channel, restrict, suspend, lift, set levels, approve a revision, reinstate, start an assessment |
 | `POST /v1/admin/provider-incidents/{id}/actions` | Acknowledge, note, investigate, plan or start remediation, request verification |
+| `POST /v1/admin/owner-confirmations` | Record the owner's yes on one deletion manifest or one reinstatement decision ([owner confirmations](#owner-confirmations)); owner session only |
 
 Every route sits behind `adminAccess`. Mutations also need `ownerApproved`
 (owner credential or session, as for external sources), explicit confirmation for
 suspend, restrict, reinstate and remediation, a reason, and `expected_control_seq`.
-Decisions are written only through `record_provider_decision()`. Actors are
-`owner` with the request ID, `policy:<version>`, or `operation:<id>`. The Next
-bridge (`web/app/admin/api/[...path]/route.ts`) adds these routes to its allowlist
-and forwards the owner session as it does for source actions.
+Reinstatement and physical deletion additionally need an unused owner
+confirmation, which the bearer credential cannot create. Decisions are written
+only through `record_provider_decision()`. Actors are `owner` with the request
+ID, `policy:<version>`, `operation:<id>` or `agent:<name>` (the CLI). The Next
+bridge (`web/app/admin/api/[...path]/route.ts`) adds these routes to its
+allowlist and forwards the owner session as it does for source actions.
 
 ### Pages
 
@@ -738,7 +904,7 @@ first, client islands only for actions and filters, state in the URL, a
 | Route | Content |
 | --- | --- |
 | `/admin/providers` | Overview: provider comparison, integrity trends, active incidents, corruption rates with denominators, conflicts, impact, remediation progress, reinstatement eligibility, recommendations; filters by provider, country, competition, season, data type, severity, revision, assessment status, period |
-| `/admin/providers/[code]` | Tabs (`tab=`): overview (states, reasons, timestamps, evidence), scope controls, health, findings, conflicts, impact, incidents, remediation, reinstatement, history |
+| `/admin/providers/[code]` | Tabs (`tab=`): overview (states, reasons, timestamps, evidence), scope controls, health, findings, conflicts, impact, incidents, remediation, reinstatement, history. PR 22 alone owns the reinstatement tab |
 | `/admin/providers/conflicts` | Side-by-side cross-provider investigation |
 | `/admin/providers/incidents` | All incidents with lifecycle, acknowledgment and escalation |
 | `/admin/providers/remediation` | Plans, receipts, physical deletion and recovery results |
@@ -773,16 +939,17 @@ recommendation's digest.
 
 No new phase. Following the precedent of
 [AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1](../evidence/owner-decision-data-integrity-programme-2026-11-29.json),
-which folded its acceptance into R15, R16 and G4, PR 2 records the directive, adds
-a `provider_integrity` authority to the graph and extends the exit evidence of
-open rows:
+which folded its acceptance into R15, R16 and G4, PR 2 records the directive and
+the owner's 2 December deletion-confirmation clarification, adds a
+`provider_integrity` authority to the graph and extends the exit evidence of open
+rows:
 
 | Row | Status | Owns here |
 | --- | --- | --- |
-| R14 | `NOT_STARTED` | Enforcement and privilege fencing: ledger, effective permission, guards on every write path, attribution, bypass closure, Go, Python and worker checks, routine-only ledger writes |
-| R15 | `NOT_STARTED` | Assessment, health, incidents, alerts, automatic restriction, conflicts, impact, OpenFootball remediation and the reinstatement workflow, with their Admin pages |
+| R14 | `NOT_STARTED` | Enforcement and privilege fencing: ledger, effective permission, guards on every write path, attribution, read fence, bypass closure, Go, Python and worker checks, routine-only ledger writes, owner confirmations |
+| R15 | `NOT_STARTED` | Containment, assessment, health, incidents, alerts, automatic restriction, recurrence guard, conflicts, impact, OpenFootball remediation and the reinstatement workflow, with their Admin pages |
 | R16 | `NOT_STARTED` | Governed deletion and its executions, continuous observation, proof that every applicable provider is integrated, including onboarding a new provider |
-| G4 | `NOT_STARTED` | Acceptance rows PIC-01 to PIC-17 below, each with production evidence |
+| G4 | `NOT_STARTED` | Acceptance rows PIC-01 to PIC-23 below, each with production evidence |
 
 Completed rows are reused, not reopened: R04 (observations, evidence authority),
 R05 (result writers), R06 (work and events), R08 (official coverage), R10 (derived
@@ -794,15 +961,16 @@ provider work can start now, but R15 cannot be `DONE` before R14.
 
 ### Acceptance matrix
 
-One row per testable requirement of section 20.14. A row passes only with its
-tests and its production evidence; designs, merged PRs and scheduled operations
-do not count.
+PIC-01 to PIC-17 follow section 20.14 one for one. PIC-18 to PIC-23 cover
+testable requirements of sections 20.2 to 20.11 that 20.14 does not name
+separately. A row passes only with its tests and its production evidence;
+designs, merged PRs and scheduled operations do not count.
 
 | ID | Requirement | Row | Verification | Production evidence |
 | --- | --- | --- | --- | --- |
 | PIC-01 | Administrators manage every applicable provider without engineering intervention | R14 | Playwright on a disposable stack: every action, every scope kind; the overview lists a provider registered during the test | An owner-session channel disable and enable, with ledger rows and effective permission before and after |
-| PIC-02 | Unauthorized changes are rejected | R14 | Go: missing Origin or token, missing owner session, wrong content type, stale `control_seq`, invalid transition; database: runtime roles cannot insert into the ledger, and the trigger rejects invalid rows from the bootstrap login | Unauthenticated POST refused with no ledger row |
-| PIC-03 | Restrictions persist and cannot be bypassed | R14 | Table-driven over the [pathway inventory](#pathway-inventory): each path refused under each scope kind, also after restarting API and workers | Rolled-back probe writes refused on each write path for OpenFootball |
+| PIC-02 | Unauthorized changes are rejected | R14 | Go: missing Origin or token, missing owner session, wrong content type, stale `control_seq`, invalid transition, an owner confirmation attempted with the bearer credential; database: runtime roles cannot insert into the ledger or `owner_confirmations`, and the triggers reject invalid rows from the bootstrap login | Unauthenticated POST refused with no ledger row |
+| PIC-03 | Restrictions persist and cannot be bypassed | R14 | Table-driven over the [pathway inventory](#pathway-inventory): each path refused under each scope kind, also after restarting API and workers; the read fence excludes restricted rows before requalification runs; the architecture check fails on a new raw history read | Rolled-back probe writes refused on each write path for OpenFootball; forecast and training reads exclude unconfirmed OpenFootball rows |
 | PIC-04 | Active, queued, retried and resumed operations respect restrictions | R14 | Concurrency tests under READ COMMITTED and REPEATABLE READ; queued work `BLOCKED`; retry and resume refused; running sync stopped | Restriction applied during a scheduled run, with the run stopped at a checkpoint |
 | PIC-05 | Known corruption patterns and conflicts are detected automatically | R15 | Engine tests reproducing all twelve audit root causes and cross-provider conflicts; a scheduled run opens incidents without manual steps | OpenFootball `FULL` and `VERIFICATION` runs; incidents opened by policy |
 | PIC-06 | Metrics, health and coverage are accurate | R15 | Outcomes sum to the population; rollups equal a recount from findings; one test per health rule; unassessed never `VERIFIED` | Rollup and recount receipt per provider |
@@ -811,12 +979,18 @@ do not count.
 | PIC-09 | Alerts, restrictions and suspensions work automatically | R15 | Dedup, acknowledgment is not resolution, escalation, narrowest scope, no automatic lifting | Policy evaluation on OpenFootball with explained restrictions |
 | PIC-10 | Valid historical data is preserved | R15, R16 | A suspension changes no row; remediation leaves `VERIFIED` rows untouched; `product_eligible_history_at()` at earlier times unchanged | Counts of `VERIFIED` rows and earlier-cutoff eligibility digests unchanged |
 | PIC-11 | Deletion, backfill and remediation metrics come from execution evidence | R16 | Metrics read only receipts; a planned but unexecuted manifest counts zero | OpenFootball remediation receipts matching a recount |
-| PIC-12 | Corrected or deleted corruption cannot silently recur | R15 | Guard refusal on fingerprint match; a `FULL` run detects upstream reintroduction; incident and automatic suspension follow | Active fingerprint count; rolled-back recurrence probe |
-| PIC-13 | Reinstatement cannot bypass safeguards | R15 | One negative test per unmet requirement; enabling cannot lift a hold; `TRUSTED` is not reachable directly | OpenFootball checklist shows its blockers; a rolled-back reinstatement attempt is refused |
+| PIC-12 | Corrected or deleted corruption cannot silently recur | R15 (PR 14) | Guard refusal on fingerprint match on every write path; a `FULL` run detects upstream reintroduction; incident and automatic suspension follow | Active fingerprint count; rolled-back recurrence probe |
+| PIC-13 | Reinstatement cannot bypass safeguards | R15 | One negative test per unmet requirement, including a hold with no linked incident, a reused or stale owner confirmation, and a revision change without a trial; enabling cannot lift a hold; `TRUSTED` is not reachable directly | OpenFootball checklist shows its blockers; a rolled-back reinstatement attempt is refused |
 | PIC-14 | Administrative actions are audited accurately | R14 | Each action writes actor, scope, previous and new state, reason, evidence, policy and effective result | History page matches ledger and event rows |
 | PIC-15 | Every applicable provider is integrated | R16 | Per provider: guards, assessment, health, incidents; onboarding test with a new provider code | Every provider has a baseline decision, an assessment and a health value |
 | PIC-16 | Migrations, deployment checks and post-deployment operations are complete | R16, G4 | `make migration-safety-check` per PR | Release ledger shows every declared operation `COMPLETED` |
 | PIC-17 | The Admin Panel and backend are verified in production | G4 | Real-configuration Playwright run against the production Admin (reads and one reversible action) | Verification receipt from a separate agent |
+| PIC-18 | Permission fails closed, and investigations never write the operating database (20.4) | R14 | Unknown provider, missing decision, unknown scope under a narrower restriction, function error, unattributed or forged attribution, and an isolated-database target pointed at the operating database are each refused | Rolled-back probes for each case refused in production |
+| PIC-19 | Action previews match the actual result (20.3) | R14 | For each action kind, the preview's records leaving or entering model input and affected work equal the counts measured after applying it on a disposable database | Preview and after-counts receipt for the production channel action in PIC-01 |
+| PIC-20 | Recommendations carry severity, scope, rationale, evidence, uncertainty and consequences, prefer narrow restrictions, and never recommend from unassessed data (20.9) | R15 | One test per recommendation rule, including a provider-wide root cause and an unassessed scope | Recommendations for OpenFootball checked against its findings |
+| PIC-21 | The Admin shows `UNAVAILABLE`, `STALE`, `UNASSESSED`, `REPORTED` and `VERIFIED` distinctly and uses no hard-coded provider list (20.2) | R15 | Vitest and Playwright for each state, including a failed source read and an assessment past its freshness window; a provider added during the test appears | Production screenshots of each state |
+| PIC-22 | The conflict page shows every 20.7 field: records, fields, each provider's value with source evidence, revision and times, authority and independence, served and model-input values, suspected or confirmed provider, status, missing evidence, remediation and Resolution Center case | R15 | API contract test for each field; dependent sources never blamed | A production conflict checked field by field |
+| PIC-23 | An incident reaches `RESOLVED` only after remediation, recurrence prevention and independent verification (20.11) | R15 | Trigger tests refusing `RESOLVED` without receipts, an active recurrence guard, or a later verification run; acknowledgment leaves the incident open | A resolved OpenFootball incident with its receipts and verification run |
 
 ## 9. PR sequence
 
@@ -826,38 +1000,43 @@ PRs that can run in parallel once their dependencies merge.
 
 | # | PR | Main files | Tests | Declaration | Depends on | Wave |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | This design | this document, `docs/README.md`, links | `make docs-check` | `NONE` | — | 0 |
-| 2 | Record the directive; extend R14, R15, R16 and G4; tracking issue under #575 | `docs/evidence/owner-decision-…json`, `config/v3-programme.json`, `docs/README.md`, `docs/status/current-state.md` | `tests/test_v3_programme.py`, `make docs-check` | `NONE` | 1 | A |
-| 3 | Control ledger, effective permission, scoped guards on the three existing tables, baseline decisions, routine-only ledger | migration, `product/provider_admission.py`, `config/v3-ownership-matrix.json` | `test_migration_<v>.py`: previous-build writes, scoped refusal, stale decision, REPEATABLE READ 40001, decision racing a writer; unit tests | `NONE` | 1 | A |
-| 4 | Assessment tables, policy v1, OpenFootball checks, CLI, Go run type | migration, `config/provider-integrity/policy-v1.json`, `product/provider_integrity/`, `product/cli.py`, `admin_sync.go` | One test per check on mirror fixtures; disposable-database integration | `provider-integrity-assessment@1`: register the policy, run OpenFootball `FULL` and `VERIFICATION` | 1 | A |
-| 5 | Guards on observations, statistics, StatsBomb, Football-Data.co.uk observations and lineups; `product_fixtures` attribution recorded | migration, write helper | Migration test | `NONE` | 3 | B |
-| 6 | Model-input level in `record_product_history_decisions()`; requalification work after a decision | migration | Migration test, including unchanged earlier knowledge times | `NONE` | 3 | B |
-| 7 | Entry, batch, claim and dispatch checks; stop on control events | `product/cli.py`, claim sites, `admin_sync.go`, `admin_sync_eligibility.go`, `soccerway_queue.go` | Unit, Go and integration tests for running, queued, retried and resumed work | `NONE` | 3 | B |
-| 8 | Close bypass paths 12–18; enforce attributed `product_fixtures` writes | the listed modules, migration | Regression test per path | `NONE` | 5, 7 | C |
-| 9 | OpenFootball `REPORTED` audit evidence and verification receipt | `docs/evidence/` | `make docs-check` | `NONE` | 4 deployed | C |
-| 10 | Incidents, events, alerts, automatic restriction, `PROVIDER_INTEGRITY_HOLD`, `provider` events, Resolution Center view | migration, `product/provider_integrity/policy.py`, Go schedule | Migration test; dedup, acknowledgment, escalation and restriction tests | `provider-integrity-policy@1`: evaluate the OpenFootball findings | 3, 4 | C |
-| 11 | Impact assessment | `product/provider_integrity/impact.py` | Synthetic lineage, including negatives | `provider-integrity-impact@1` | 4, 10 | D |
-| 12 | Deletion rules, manifest, rehearsal and executor | migration, `product/provider_integrity/deletion.py`, handler | Migration test for the new transition; rehearsal and earlier-cutoff tests | `NONE` | 10 | D |
-| 13 | Admin API reads | `admin_provider_*.go`, views | Go unit and database tests | `NONE` | 3, 4, 10 | D |
-| 14 | Admin API actions | `admin_provider_*.go` | Authorization negatives, stale 409, confirmation | `NONE` | 3, 10 | D |
-| 15 | Web: overview, provider detail, controls, history | `web/app/admin/providers/`, `web/components/providers/`, navigation, bridge | Vitest, `web/lib/admin-rendering.test.ts`, Playwright | `NONE` | 13, 14 | E |
-| 16 | Web: findings, conflicts, impact, incidents, remediation, reinstatement | same | Vitest, Playwright | `NONE` | 11, 13, 14 | E |
-| 17 | OpenFootball root-cause fixes, one small PR each: country timezones, `-full` time format, UEFA re-parse, stable match IDs, team identity links | `product/openfootball.py`, `product/historical_backfill.py` | Regression test per root cause | `NONE` | 4 | B |
-| 18 | OpenFootball remediation: recovery backfills from independent providers, duplicate consolidation, deletion batches, rebuilds | manifests, handler | Rehearsal on a restored copy | `provider-integrity-remediation@1` with backup and rehearsal checks | 6, 8, 11, 12 | E |
-| 19 | Reinstatement checks in the ledger trigger, isolated trial ingestion, Admin checklist | migration, `product/provider_integrity/trial.py`, web | One negative test per requirement | `NONE` | 10, 12, 15 | E |
-| 20 | All other providers, one PR each: Football-Data.co.uk first (position-based IDs, name-based team IDs), then API-Football, FotMob, PitchAPI, Soccerway, football-data.org, StatsBomb and official publishers; new-provider onboarding proof | `product/provider_integrity/providers/` | Per-provider fixtures and integration | `provider-integrity-assessment@1` per provider | 4, 10 | F |
-| 21 | Production verification of PIC-01 to PIC-17; lasting rules moved to [provider admission](../source-acquisition.md#provider-admission); sections 8 and 9 retired | `docs/evidence/`, docs | `make docs-check` | `NONE` | all | G |
+| 1 | This design (#724) and its review follow-up | this document, `docs/README.md`, links | `make docs-check` | `NONE` | — | 0 |
+| 2 | Record the master directive (sections 1–20) and the owner's 2 December deletion-confirmation clarification as owner-decision evidence; extend R14, R15, R16 and G4; tracking issue under #575 | `docs/evidence/owner-decision-…json`, `config/v3-programme.json`, `docs/README.md`, `docs/status/current-state.md` | `tests/test_v3_programme.py`, `make docs-check` | `NONE` | 1 | A |
+| 3 | OpenFootball containment (directive section 2): hold the remaining eligible rows the audit did not report as verified | `config/provider-integrity/`, `product/provider_integrity_holds.py` | Manifest test; disposable-database integration | `provider-integrity-holds@2` (manifest path from the declaration) | — | A |
+| 4 | Control ledger, effective permission, scoped guards on the three existing tables, baseline and new-provider decisions, `provider` event entity type, routine-only ledger and its CLI | migration, `product/provider_admission.py`, `product/cli.py`, `config/v3-ownership-matrix.json` | `test_migration_<v>.py`: previous-build writes, scoped refusal, new provider at `STAGING_ONLY`, stale decision, REPEATABLE READ 40001, decision racing a writer, raises refused until PRs 5 and 13; unit tests | `NONE` | 2 | B |
+| 5 | Assessment tables, policy v1, OpenFootball checks, `TRIAL` assessment of a raw revision, Go run type | migration, `config/provider-integrity/policy-v1.json`, `product/provider_integrity/`, `product/cli.py`, `admin_sync.go` | One test per check on mirror fixtures; disposable-database integration | `provider-integrity-assessment@1`: register the policy, run OpenFootball `FULL` and `VERIFICATION` | 2 | B |
+| 6 | Guards on observations, statistics, StatsBomb, Football-Data.co.uk observations and lineups; `product_fixtures` attribution recorded with the snapshot check | migration, write helper | Migration test, including a forged attribution | `NONE` | 4 | C |
+| 7 | Model-input level and read fence in `product_eligible_history_at()`; requalification work; evaluation scripts moved off the raw table; architecture check | migration, the listed scripts, `scripts/check_architecture_boundaries.py` | Migration test: fence active before requalification, earlier knowledge times unchanged | `NONE` | 4 | C |
+| 8 | Entry, batch, claim and dispatch checks; stop on control events; official-source activation records the `TRUST` decision | `product/cli.py`, claim sites, `admin_sync.go`, `admin_sync_eligibility.go`, `soccerway_queue.go`, `admin_official_sources.go` | Unit, Go and integration tests for running, queued, retried and resumed work | `NONE` | 4 | C |
+| 9 | Owner confirmations: table, routine, owner-session-only endpoint, session issuance limit, Admin confirmation dialog | migration, `owner_session.go`, new `admin_owner_confirmations.go`, web | Bearer refused, single use, digest and `control_seq` binding, expiry | `NONE` | 4 | C |
+| 10 | OpenFootball root-cause fixes, one small PR each: country timezones, `-full` time format, UEFA re-parse, stable match IDs, team identity links | `product/openfootball.py`, `product/historical_backfill.py` | Regression test per root cause | `NONE` | 5 | C |
+| 11 | Close bypass paths 12–18; enforce attributed `product_fixtures` writes | the listed modules, migration | Regression test per path | `NONE` | 6, 8 | D |
+| 12 | OpenFootball `REPORTED` audit evidence and verification receipt | `docs/evidence/` | `make docs-check` | `NONE` | 5 deployed | C |
+| 13 | Incidents, events, alerts, automatic restriction per data type, `PROVIDER_INTEGRITY_HOLD`, Resolution Center view; `INTEGRITY` decisions need an incident; OpenFootball hold linked; verified records count as confirmed | migration, `product/provider_integrity/policy.py`, Go schedule | Migration test; dedup, acknowledgment, escalation and restriction tests | `provider-integrity-policy@1`: evaluate the OpenFootball findings | 5, 6, 7, 8 | D |
+| 14 | Recurrence guard: fingerprints, refusal on every write path, `FULL`-run re-check (PIC-12) | migration, `product/provider_integrity/recurrence.py` | Simulated recurrence of each audit root cause | `NONE` | 6, 13 | E |
+| 15 | Impact assessment | `product/provider_integrity/impact.py` | Synthetic lineage, including negatives | `provider-integrity-impact@1` | 5, 13 | E |
+| 16 | Deletion rules with the transition table, manifest, rehearsal and executor | migration, `product/provider_integrity/deletion.py`, handler | Every allowed and refused rule pair; owner-confirmation checks; rehearsal; earlier-cutoff tests | `NONE` | 9, 13 | E |
+| 17 | Admin API reads | `admin_provider_*.go`, views | Go unit and database tests | `NONE` | 4, 5, 13, 15, 16 | F |
+| 18 | Admin API actions with previews | `admin_provider_*.go` | Authorization negatives, stale 409, confirmation, preview accuracy (PIC-19) | `NONE` | 4, 9, 13 | E |
+| 19 | Web: overview, provider detail, controls, history | `web/app/admin/providers/`, `web/components/providers/`, navigation, bridge | Vitest, `web/lib/admin-rendering.test.ts`, Playwright | `NONE` | 17, 18 | G |
+| 20 | Web: findings, conflicts, impact, incidents, remediation (not reinstatement) | same | Vitest, Playwright | `NONE` | 17, 18 | G |
+| 21 | OpenFootball remediation: recovery backfills from independent providers, duplicate consolidation, confirmed deletion batches, rebuilds | manifests, handler | Rehearsal on a restored copy | `provider-integrity-remediation@1`; each deletion waits for its owner confirmation | 7, 11, 14, 15, 16 | G |
+| 22 | Reinstatement: ledger checks, isolated trial ingestion, API and the reinstatement page (its only owner) | migration, `product/provider_integrity/trial.py`, web | One negative test per requirement | `NONE` | 9, 13, 16, 19 | H |
+| 23 | All other providers, one PR each: Football-Data.co.uk first (position-based IDs, name-based team IDs), then API-Football, FotMob, PitchAPI, Soccerway, football-data.org, StatsBomb and official publishers; new-provider onboarding proof | `product/provider_integrity/providers/` | Per-provider fixtures and integration | `provider-integrity-assessment@1` per provider | 5, 13 | E |
+| 24 | Production verification of PIC-01 to PIC-23; lasting rules moved to [provider admission](../source-acquisition.md#provider-admission); sections 8 and 9 retired | `docs/evidence/`, docs | `make docs-check` | `NONE` | all | I |
 
-OpenFootball comes first: PRs 4, 9, 10, 17, 18 and 19 complete its assessment,
-incidents, root causes, cleanup and reinstatement path. The guards in PRs 3, 5, 6
-and 8 apply to every provider from the start; PR 20 extends assessment and
-monitoring to each remaining provider. A wave only groups start times: a PR may
-start as soon as its dependencies merge, and PR 20's per-provider PRs run in
-parallel worktrees alongside waves D and E.
+OpenFootball comes first: PRs 3, 5, 10, 12, 13, 21 and 22 cover its containment,
+assessment, root causes, incidents, cleanup and reinstatement path. The guards in
+PRs 4, 6, 7 and 11 apply to every provider from the start, and PR 23 extends
+assessment and monitoring to each remaining provider. A wave only groups start
+times: a PR may start as soon as its dependencies merge, and PR 23's per-provider
+PRs run in parallel worktrees alongside waves E to G.
 
 ## Owner decisions
 
 None is needed to build this design; it works inside section 20, the standing V3
 authorization (#575) and `AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`.
-PR 2 needs the master directive's full text to record it: section 20 refers to
-execution, deletion and verification terms set elsewhere in that directive.
+Two existing owner rules shape it: directive section 2 keeps unverified
+OpenFootball data out of model input, and the 2 December clarification keeps the
+owner's yes on every physical deletion manifest. PR 2 records both, with the full
+directive.

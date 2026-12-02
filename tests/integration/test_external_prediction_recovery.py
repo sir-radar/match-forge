@@ -180,7 +180,10 @@ def _record_verified_score(connection, snapshot, home, away):
     connection.commit()
 
 
-def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(report_database):
+@pytest.mark.parametrize("replacement_score", [(0, 3), (3, 0)])
+def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(
+    report_database, replacement_score
+):
     import os
     import subprocess
 
@@ -207,9 +210,9 @@ def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(repor
             (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,home_score,
              away_score,forecast_availability,updated_at,identity_status,result_score_basis)
             SELECT %s,competition_id,home_team_id,away_team_id,kickoff_at+interval '2 hours',
-                'FINISHED',0,3,forecast_availability,updated_at,'VERIFIED','REGULATION_90'
+                'FINISHED',%s,%s,forecast_availability,updated_at,'VERIFIED','REGULATION_90'
             FROM football.product_fixtures WHERE fixture_id=%s""",
-            (replacement, FIXTURE),
+            (replacement, *replacement_score, FIXTURE),
         )
         c.execute(
             """UPDATE football.match_provider_mappings SET match_id=%s
@@ -225,6 +228,11 @@ def test_rebinding_to_a_different_fixture_cannot_change_a_final_settlement(repor
             WHERE ep.prediction_id=%s""",
             (prediction,),
         ).fetchone() == (replacement, revision, "WON")
+        assert c.execute(
+            """SELECT disposition,verification_reason FROM football.external_settlement_integrity
+            WHERE prediction_id=%s""",
+            (prediction,),
+        ).fetchone() == ("VERIFICATION_NEEDED", "SETTLEMENT_FIXTURE_CHANGED")
     result = subprocess.run(
         [
             "go",
