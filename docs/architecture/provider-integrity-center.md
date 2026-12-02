@@ -17,7 +17,7 @@ sections here (8 and 9) are retired, following the
 
 Paths below are repository-relative; Python modules are under
 `python/football/src/football/` and Go files under `go/api/internal/app/` unless a
-full path is given. Line numbers are at `76e303c4`.
+full path is given. Line numbers are at `194b2c36`.
 
 ## Starting point
 
@@ -938,16 +938,17 @@ recommendation's digest.
 
 No new phase. Following the precedent of
 [AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1](../evidence/owner-decision-data-integrity-programme-2026-11-29.json),
-which folded its acceptance into R15, R16 and G4, PR 2 records the directive, adds
-a `provider_integrity` authority to the graph and extends the exit evidence of
-open rows:
+which folded its acceptance into R15, R16 and G4, PR 2 records the directive and
+the owner's 2 December deletion-confirmation clarification, adds a
+`provider_integrity` authority to the graph and extends the exit evidence of open
+rows:
 
 | Row | Status | Owns here |
 | --- | --- | --- |
-| R14 | `NOT_STARTED` | Enforcement and privilege fencing: ledger, effective permission, guards on every write path, attribution, bypass closure, Go, Python and worker checks, routine-only ledger writes |
-| R15 | `NOT_STARTED` | Assessment, health, incidents, alerts, automatic restriction, conflicts, impact, OpenFootball remediation and the reinstatement workflow, with their Admin pages |
+| R14 | `NOT_STARTED` | Enforcement and privilege fencing: ledger, effective permission, guards on every write path, attribution, read fence, bypass closure, Go, Python and worker checks, routine-only ledger writes, owner confirmations |
+| R15 | `NOT_STARTED` | Containment, assessment, health, incidents, alerts, automatic restriction, recurrence guard, conflicts, impact, OpenFootball remediation and the reinstatement workflow, with their Admin pages |
 | R16 | `NOT_STARTED` | Governed deletion and its executions, continuous observation, proof that every applicable provider is integrated, including onboarding a new provider |
-| G4 | `NOT_STARTED` | Acceptance rows PIC-01 to PIC-17 below, each with production evidence |
+| G4 | `NOT_STARTED` | Acceptance rows PIC-01 to PIC-23 below, each with production evidence |
 
 Completed rows are reused, not reopened: R04 (observations, evidence authority),
 R05 (result writers), R06 (work and events), R08 (official coverage), R10 (derived
@@ -959,15 +960,16 @@ provider work can start now, but R15 cannot be `DONE` before R14.
 
 ### Acceptance matrix
 
-One row per testable requirement of section 20.14. A row passes only with its
-tests and its production evidence; designs, merged PRs and scheduled operations
-do not count.
+PIC-01 to PIC-17 follow section 20.14 one for one. PIC-18 to PIC-23 cover
+testable requirements of sections 20.2 to 20.11 that 20.14 does not name
+separately. A row passes only with its tests and its production evidence;
+designs, merged PRs and scheduled operations do not count.
 
 | ID | Requirement | Row | Verification | Production evidence |
 | --- | --- | --- | --- | --- |
 | PIC-01 | Administrators manage every applicable provider without engineering intervention | R14 | Playwright on a disposable stack: every action, every scope kind; the overview lists a provider registered during the test | An owner-session channel disable and enable, with ledger rows and effective permission before and after |
-| PIC-02 | Unauthorized changes are rejected | R14 | Go: missing Origin or token, missing owner session, wrong content type, stale `control_seq`, invalid transition; database: runtime roles cannot insert into the ledger, and the trigger rejects invalid rows from the bootstrap login | Unauthenticated POST refused with no ledger row |
-| PIC-03 | Restrictions persist and cannot be bypassed | R14 | Table-driven over the [pathway inventory](#pathway-inventory): each path refused under each scope kind, also after restarting API and workers | Rolled-back probe writes refused on each write path for OpenFootball |
+| PIC-02 | Unauthorized changes are rejected | R14 | Go: missing Origin or token, missing owner session, wrong content type, stale `control_seq`, invalid transition, an owner confirmation attempted with the bearer credential; database: runtime roles cannot insert into the ledger or `owner_confirmations`, and the triggers reject invalid rows from the bootstrap login | Unauthenticated POST refused with no ledger row |
+| PIC-03 | Restrictions persist and cannot be bypassed | R14 | Table-driven over the [pathway inventory](#pathway-inventory): each path refused under each scope kind, also after restarting API and workers; the read fence excludes restricted rows before requalification runs; the architecture check fails on a new raw history read | Rolled-back probe writes refused on each write path for OpenFootball; forecast and training reads exclude unconfirmed OpenFootball rows |
 | PIC-04 | Active, queued, retried and resumed operations respect restrictions | R14 | Concurrency tests under READ COMMITTED and REPEATABLE READ; queued work `BLOCKED`; retry and resume refused; running sync stopped | Restriction applied during a scheduled run, with the run stopped at a checkpoint |
 | PIC-05 | Known corruption patterns and conflicts are detected automatically | R15 | Engine tests reproducing all twelve audit root causes and cross-provider conflicts; a scheduled run opens incidents without manual steps | OpenFootball `FULL` and `VERIFICATION` runs; incidents opened by policy |
 | PIC-06 | Metrics, health and coverage are accurate | R15 | Outcomes sum to the population; rollups equal a recount from findings; one test per health rule; unassessed never `VERIFIED` | Rollup and recount receipt per provider |
@@ -976,12 +978,18 @@ do not count.
 | PIC-09 | Alerts, restrictions and suspensions work automatically | R15 | Dedup, acknowledgment is not resolution, escalation, narrowest scope, no automatic lifting | Policy evaluation on OpenFootball with explained restrictions |
 | PIC-10 | Valid historical data is preserved | R15, R16 | A suspension changes no row; remediation leaves `VERIFIED` rows untouched; `product_eligible_history_at()` at earlier times unchanged | Counts of `VERIFIED` rows and earlier-cutoff eligibility digests unchanged |
 | PIC-11 | Deletion, backfill and remediation metrics come from execution evidence | R16 | Metrics read only receipts; a planned but unexecuted manifest counts zero | OpenFootball remediation receipts matching a recount |
-| PIC-12 | Corrected or deleted corruption cannot silently recur | R15 | Guard refusal on fingerprint match; a `FULL` run detects upstream reintroduction; incident and automatic suspension follow | Active fingerprint count; rolled-back recurrence probe |
-| PIC-13 | Reinstatement cannot bypass safeguards | R15 | One negative test per unmet requirement; enabling cannot lift a hold; `TRUSTED` is not reachable directly | OpenFootball checklist shows its blockers; a rolled-back reinstatement attempt is refused |
+| PIC-12 | Corrected or deleted corruption cannot silently recur | R15 (PR 14) | Guard refusal on fingerprint match on every write path; a `FULL` run detects upstream reintroduction; incident and automatic suspension follow | Active fingerprint count; rolled-back recurrence probe |
+| PIC-13 | Reinstatement cannot bypass safeguards | R15 | One negative test per unmet requirement, including a hold with no linked incident, a reused or stale owner confirmation, and a revision change without a trial; enabling cannot lift a hold; `TRUSTED` is not reachable directly | OpenFootball checklist shows its blockers; a rolled-back reinstatement attempt is refused |
 | PIC-14 | Administrative actions are audited accurately | R14 | Each action writes actor, scope, previous and new state, reason, evidence, policy and effective result | History page matches ledger and event rows |
 | PIC-15 | Every applicable provider is integrated | R16 | Per provider: guards, assessment, health, incidents; onboarding test with a new provider code | Every provider has a baseline decision, an assessment and a health value |
 | PIC-16 | Migrations, deployment checks and post-deployment operations are complete | R16, G4 | `make migration-safety-check` per PR | Release ledger shows every declared operation `COMPLETED` |
 | PIC-17 | The Admin Panel and backend are verified in production | G4 | Real-configuration Playwright run against the production Admin (reads and one reversible action) | Verification receipt from a separate agent |
+| PIC-18 | Permission fails closed, and investigations never write the operating database (20.4) | R14 | Unknown provider, missing decision, unknown scope under a narrower restriction, function error, unattributed or forged attribution, and an isolated-database target pointed at the operating database are each refused | Rolled-back probes for each case refused in production |
+| PIC-19 | Action previews match the actual result (20.3) | R14 | For each action kind, the preview's records leaving or entering model input and affected work equal the counts measured after applying it on a disposable database | Preview and after-counts receipt for the production channel action in PIC-01 |
+| PIC-20 | Recommendations carry severity, scope, rationale, evidence, uncertainty and consequences, prefer narrow restrictions, and never recommend from unassessed data (20.9) | R15 | One test per recommendation rule, including a provider-wide root cause and an unassessed scope | Recommendations for OpenFootball checked against its findings |
+| PIC-21 | The Admin shows `UNAVAILABLE`, `STALE`, `UNASSESSED`, `REPORTED` and `VERIFIED` distinctly and uses no hard-coded provider list (20.2) | R15 | Vitest and Playwright for each state, including a failed source read and an assessment past its freshness window; a provider added during the test appears | Production screenshots of each state |
+| PIC-22 | The conflict page shows every 20.7 field: records, fields, each provider's value with source evidence, revision and times, authority and independence, served and model-input values, suspected or confirmed provider, status, missing evidence, remediation and Resolution Center case | R15 | API contract test for each field; dependent sources never blamed | A production conflict checked field by field |
+| PIC-23 | An incident reaches `RESOLVED` only after remediation, recurrence prevention and independent verification (20.11) | R15 | Trigger tests refusing `RESOLVED` without receipts, an active recurrence guard, or a later verification run; acknowledgment leaves the incident open | A resolved OpenFootball incident with its receipts and verification run |
 
 ## 9. PR sequence
 
@@ -991,38 +999,43 @@ PRs that can run in parallel once their dependencies merge.
 
 | # | PR | Main files | Tests | Declaration | Depends on | Wave |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | This design | this document, `docs/README.md`, links | `make docs-check` | `NONE` | — | 0 |
-| 2 | Record the directive; extend R14, R15, R16 and G4; tracking issue under #575 | `docs/evidence/owner-decision-…json`, `config/v3-programme.json`, `docs/README.md`, `docs/status/current-state.md` | `tests/test_v3_programme.py`, `make docs-check` | `NONE` | 1 | A |
-| 3 | Control ledger, effective permission, scoped guards on the three existing tables, baseline decisions, routine-only ledger | migration, `product/provider_admission.py`, `config/v3-ownership-matrix.json` | `test_migration_<v>.py`: previous-build writes, scoped refusal, stale decision, REPEATABLE READ 40001, decision racing a writer; unit tests | `NONE` | 1 | A |
-| 4 | Assessment tables, policy v1, OpenFootball checks, CLI, Go run type | migration, `config/provider-integrity/policy-v1.json`, `product/provider_integrity/`, `product/cli.py`, `admin_sync.go` | One test per check on mirror fixtures; disposable-database integration | `provider-integrity-assessment@1`: register the policy, run OpenFootball `FULL` and `VERIFICATION` | 1 | A |
-| 5 | Guards on observations, statistics, StatsBomb, Football-Data.co.uk observations and lineups; `product_fixtures` attribution recorded | migration, write helper | Migration test | `NONE` | 3 | B |
-| 6 | Model-input level in `record_product_history_decisions()`; requalification work after a decision | migration | Migration test, including unchanged earlier knowledge times | `NONE` | 3 | B |
-| 7 | Entry, batch, claim and dispatch checks; stop on control events | `product/cli.py`, claim sites, `admin_sync.go`, `admin_sync_eligibility.go`, `soccerway_queue.go` | Unit, Go and integration tests for running, queued, retried and resumed work | `NONE` | 3 | B |
-| 8 | Close bypass paths 12–18; enforce attributed `product_fixtures` writes | the listed modules, migration | Regression test per path | `NONE` | 5, 7 | C |
-| 9 | OpenFootball `REPORTED` audit evidence and verification receipt | `docs/evidence/` | `make docs-check` | `NONE` | 4 deployed | C |
-| 10 | Incidents, events, alerts, automatic restriction, `PROVIDER_INTEGRITY_HOLD`, `provider` events, Resolution Center view | migration, `product/provider_integrity/policy.py`, Go schedule | Migration test; dedup, acknowledgment, escalation and restriction tests | `provider-integrity-policy@1`: evaluate the OpenFootball findings | 3, 4 | C |
-| 11 | Impact assessment | `product/provider_integrity/impact.py` | Synthetic lineage, including negatives | `provider-integrity-impact@1` | 4, 10 | D |
-| 12 | Deletion rules, manifest, rehearsal and executor | migration, `product/provider_integrity/deletion.py`, handler | Migration test for the new transition; rehearsal and earlier-cutoff tests | `NONE` | 10 | D |
-| 13 | Admin API reads | `admin_provider_*.go`, views | Go unit and database tests | `NONE` | 3, 4, 10 | D |
-| 14 | Admin API actions | `admin_provider_*.go` | Authorization negatives, stale 409, confirmation | `NONE` | 3, 10 | D |
-| 15 | Web: overview, provider detail, controls, history | `web/app/admin/providers/`, `web/components/providers/`, navigation, bridge | Vitest, `web/lib/admin-rendering.test.ts`, Playwright | `NONE` | 13, 14 | E |
-| 16 | Web: findings, conflicts, impact, incidents, remediation, reinstatement | same | Vitest, Playwright | `NONE` | 11, 13, 14 | E |
-| 17 | OpenFootball root-cause fixes, one small PR each: country timezones, `-full` time format, UEFA re-parse, stable match IDs, team identity links | `product/openfootball.py`, `product/historical_backfill.py` | Regression test per root cause | `NONE` | 4 | B |
-| 18 | OpenFootball remediation: recovery backfills from independent providers, duplicate consolidation, deletion batches, rebuilds | manifests, handler | Rehearsal on a restored copy | `provider-integrity-remediation@1` with backup and rehearsal checks | 6, 8, 11, 12 | E |
-| 19 | Reinstatement checks in the ledger trigger, isolated trial ingestion, Admin checklist | migration, `product/provider_integrity/trial.py`, web | One negative test per requirement | `NONE` | 10, 12, 15 | E |
-| 20 | All other providers, one PR each: Football-Data.co.uk first (position-based IDs, name-based team IDs), then API-Football, FotMob, PitchAPI, Soccerway, football-data.org, StatsBomb and official publishers; new-provider onboarding proof | `product/provider_integrity/providers/` | Per-provider fixtures and integration | `provider-integrity-assessment@1` per provider | 4, 10 | F |
-| 21 | Production verification of PIC-01 to PIC-17; lasting rules moved to [provider admission](../source-acquisition.md#provider-admission); sections 8 and 9 retired | `docs/evidence/`, docs | `make docs-check` | `NONE` | all | G |
+| 1 | This design (#724) and its review follow-up | this document, `docs/README.md`, links | `make docs-check` | `NONE` | — | 0 |
+| 2 | Record the master directive (sections 1–20) and the owner's 2 December deletion-confirmation clarification as owner-decision evidence; extend R14, R15, R16 and G4; tracking issue under #575 | `docs/evidence/owner-decision-…json`, `config/v3-programme.json`, `docs/README.md`, `docs/status/current-state.md` | `tests/test_v3_programme.py`, `make docs-check` | `NONE` | 1 | A |
+| 3 | OpenFootball containment (directive section 2): hold the remaining eligible rows the audit did not report as verified | `config/provider-integrity/`, `product/provider_integrity_holds.py` | Manifest test; disposable-database integration | `provider-integrity-holds@2` (manifest path from the declaration) | — | A |
+| 4 | Control ledger, effective permission, scoped guards on the three existing tables, baseline and new-provider decisions, `provider` event entity type, routine-only ledger and its CLI | migration, `product/provider_admission.py`, `product/cli.py`, `config/v3-ownership-matrix.json` | `test_migration_<v>.py`: previous-build writes, scoped refusal, new provider at `STAGING_ONLY`, stale decision, REPEATABLE READ 40001, decision racing a writer, raises refused until PRs 5 and 13; unit tests | `NONE` | 2 | B |
+| 5 | Assessment tables, policy v1, OpenFootball checks, `TRIAL` assessment of a raw revision, Go run type | migration, `config/provider-integrity/policy-v1.json`, `product/provider_integrity/`, `product/cli.py`, `admin_sync.go` | One test per check on mirror fixtures; disposable-database integration | `provider-integrity-assessment@1`: register the policy, run OpenFootball `FULL` and `VERIFICATION` | 2 | B |
+| 6 | Guards on observations, statistics, StatsBomb, Football-Data.co.uk observations and lineups; `product_fixtures` attribution recorded with the snapshot check | migration, write helper | Migration test, including a forged attribution | `NONE` | 4 | C |
+| 7 | Model-input level and read fence in `product_eligible_history_at()`; requalification work; evaluation scripts moved off the raw table; architecture check | migration, the listed scripts, `scripts/check_architecture_boundaries.py` | Migration test: fence active before requalification, earlier knowledge times unchanged | `NONE` | 4 | C |
+| 8 | Entry, batch, claim and dispatch checks; stop on control events; official-source activation records the `TRUST` decision | `product/cli.py`, claim sites, `admin_sync.go`, `admin_sync_eligibility.go`, `soccerway_queue.go`, `admin_official_sources.go` | Unit, Go and integration tests for running, queued, retried and resumed work | `NONE` | 4 | C |
+| 9 | Owner confirmations: table, routine, owner-session-only endpoint, session issuance limit, Admin confirmation dialog | migration, `owner_session.go`, new `admin_owner_confirmations.go`, web | Bearer refused, single use, digest and `control_seq` binding, expiry | `NONE` | 4 | C |
+| 10 | OpenFootball root-cause fixes, one small PR each: country timezones, `-full` time format, UEFA re-parse, stable match IDs, team identity links | `product/openfootball.py`, `product/historical_backfill.py` | Regression test per root cause | `NONE` | 5 | C |
+| 11 | Close bypass paths 12–18; enforce attributed `product_fixtures` writes | the listed modules, migration | Regression test per path | `NONE` | 6, 8 | D |
+| 12 | OpenFootball `REPORTED` audit evidence and verification receipt | `docs/evidence/` | `make docs-check` | `NONE` | 5 deployed | C |
+| 13 | Incidents, events, alerts, automatic restriction per data type, `PROVIDER_INTEGRITY_HOLD`, Resolution Center view; `INTEGRITY` decisions need an incident; OpenFootball hold linked; verified records count as confirmed | migration, `product/provider_integrity/policy.py`, Go schedule | Migration test; dedup, acknowledgment, escalation and restriction tests | `provider-integrity-policy@1`: evaluate the OpenFootball findings | 5, 6, 7, 8 | D |
+| 14 | Recurrence guard: fingerprints, refusal on every write path, `FULL`-run re-check (PIC-12) | migration, `product/provider_integrity/recurrence.py` | Simulated recurrence of each audit root cause | `NONE` | 6, 13 | E |
+| 15 | Impact assessment | `product/provider_integrity/impact.py` | Synthetic lineage, including negatives | `provider-integrity-impact@1` | 5, 13 | E |
+| 16 | Deletion rules with the transition table, manifest, rehearsal and executor | migration, `product/provider_integrity/deletion.py`, handler | Every allowed and refused rule pair; owner-confirmation checks; rehearsal; earlier-cutoff tests | `NONE` | 9, 13 | E |
+| 17 | Admin API reads | `admin_provider_*.go`, views | Go unit and database tests | `NONE` | 4, 5, 13, 15, 16 | F |
+| 18 | Admin API actions with previews | `admin_provider_*.go` | Authorization negatives, stale 409, confirmation, preview accuracy (PIC-19) | `NONE` | 4, 9, 13 | E |
+| 19 | Web: overview, provider detail, controls, history | `web/app/admin/providers/`, `web/components/providers/`, navigation, bridge | Vitest, `web/lib/admin-rendering.test.ts`, Playwright | `NONE` | 17, 18 | G |
+| 20 | Web: findings, conflicts, impact, incidents, remediation (not reinstatement) | same | Vitest, Playwright | `NONE` | 17, 18 | G |
+| 21 | OpenFootball remediation: recovery backfills from independent providers, duplicate consolidation, confirmed deletion batches, rebuilds | manifests, handler | Rehearsal on a restored copy | `provider-integrity-remediation@1`; each deletion waits for its owner confirmation | 7, 11, 14, 15, 16 | G |
+| 22 | Reinstatement: ledger checks, isolated trial ingestion, API and the reinstatement page (its only owner) | migration, `product/provider_integrity/trial.py`, web | One negative test per requirement | `NONE` | 9, 13, 16, 19 | H |
+| 23 | All other providers, one PR each: Football-Data.co.uk first (position-based IDs, name-based team IDs), then API-Football, FotMob, PitchAPI, Soccerway, football-data.org, StatsBomb and official publishers; new-provider onboarding proof | `product/provider_integrity/providers/` | Per-provider fixtures and integration | `provider-integrity-assessment@1` per provider | 5, 13 | E |
+| 24 | Production verification of PIC-01 to PIC-23; lasting rules moved to [provider admission](../source-acquisition.md#provider-admission); sections 8 and 9 retired | `docs/evidence/`, docs | `make docs-check` | `NONE` | all | I |
 
-OpenFootball comes first: PRs 4, 9, 10, 17, 18 and 19 complete its assessment,
-incidents, root causes, cleanup and reinstatement path. The guards in PRs 3, 5, 6
-and 8 apply to every provider from the start; PR 20 extends assessment and
-monitoring to each remaining provider. A wave only groups start times: a PR may
-start as soon as its dependencies merge, and PR 20's per-provider PRs run in
-parallel worktrees alongside waves D and E.
+OpenFootball comes first: PRs 3, 5, 10, 12, 13, 21 and 22 cover its containment,
+assessment, root causes, incidents, cleanup and reinstatement path. The guards in
+PRs 4, 6, 7 and 11 apply to every provider from the start, and PR 23 extends
+assessment and monitoring to each remaining provider. A wave only groups start
+times: a PR may start as soon as its dependencies merge, and PR 23's per-provider
+PRs run in parallel worktrees alongside waves E to G.
 
 ## Owner decisions
 
 None is needed to build this design; it works inside section 20, the standing V3
 authorization (#575) and `AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`.
-PR 2 needs the master directive's full text to record it: section 20 refers to
-execution, deletion and verification terms set elsewhere in that directive.
+Two existing owner rules shape it: directive section 2 keeps unverified
+OpenFootball data out of model input, and the 2 December clarification keeps the
+owner's yes on every physical deletion manifest. PR 2 records both, with the full
+directive.
