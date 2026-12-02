@@ -20,10 +20,13 @@ import psycopg
 from football.product import (
     competition_redirects,
     competition_rehoming,
+    provider_integrity_holds,
     result_review,
     team_admission,
 )
+from football.product import external_fixture_reconciliation as external_fixtures
 from football.product import team_identity_reconciliation as team_identity
+from football.product.domain import sha256_json
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_recovery import (
     contextual_backfill_plan,
@@ -32,6 +35,7 @@ from football.product.external_prediction_recovery import (
 from football.product.fixture_date_audit import fixture_date_census
 
 from scripts import release_operation_reports as reports
+from scripts import release_operation_resume as resumes
 from scripts import release_operations as operations
 from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
@@ -80,6 +84,59 @@ LOCK_HOLDER_SQL = """
 
 class Prerequisite(Block):
     """A recoverable gate outside the operation's control."""
+
+
+# Statuses a step can return without an exception that are not yet progress.
+WAITING_AGAIN = {"WAITING_FOR_EXECUTOR", "WAITING_FOR_RESOURCES"}
+PAUSED_REASON = (
+    "Paused from Admin. Other operations run first; resume to continue from the saved checkpoint."
+)
+# Plain explanations of recorded failures. Only the error class and SQLSTATE are
+# kept: database messages can quote row data or connection details.
+SQLSTATE_SUMMARIES = {
+    "57014": "A database statement ran past its time limit, usually because the host was busy.",
+    "55P03": "A database lock was held by other work.",
+    "40P01": "Two database transactions deadlocked.",
+    "40001": "A concurrent change conflicted with this transaction.",
+    "57P01": "The database was shut down or restarted.",
+    "57P03": "The database was starting up and not accepting connections yet.",
+    "53100": "The database ran out of disk space.",
+    "53200": "The database ran out of memory.",
+    "53300": "The database had too many open connections.",
+    "23505": "A write would have duplicated an existing record.",
+    "23503": "A write referenced a record that does not exist.",
+    "23514": "A write broke a database check constraint.",
+}
+SQLSTATE_CLASS_SUMMARIES = {
+    "08": "The database connection failed or dropped.",
+    "53": "The database ran out of resources.",
+    "23": "A write broke a database integrity rule.",
+    "42": "A database statement was invalid for the current schema.",
+}
+
+
+def failure_summary(error: Exception, reason: str) -> str:
+    """One plain sentence for Admin; Block and Retry messages are already plain."""
+    if isinstance(error, (Block, Retry)):
+        return reason
+    if isinstance(error, psycopg.Error):
+        code = error.sqlstate or ""
+        if code in SQLSTATE_SUMMARIES:
+            return SQLSTATE_SUMMARIES[code]
+        if code[:2] in SQLSTATE_CLASS_SUMMARIES:
+            return SQLSTATE_CLASS_SUMMARIES[code[:2]]
+        if isinstance(error, psycopg.OperationalError):
+            return "The database could not be reached."
+        return "The database rejected a statement."
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "A command took too long and was stopped."
+    if isinstance(error, subprocess.SubprocessError):
+        return "A helper command failed."
+    if isinstance(error, OSError):
+        return "A local file, directory or process could not be used."
+    if isinstance(error, ValueError):
+        return "Recorded data was not in the expected form."
+    return "The operation stopped with an unexpected error."
 
 
 def operating_identity(connection: psycopg.Connection[Any]) -> dict[str, Any]:
@@ -141,10 +198,15 @@ class Worker:
 
     def cycle(self) -> None:
         with resource_lock(self.directory, "operating-operation") as acquired:
-            if acquired:
-                state = self.agent.load()
-                self.run_next(state)
-                self.publish_reports(state)
+            if not acquired:
+                return
+            # A child forked before cutover can acquire this lock after it.
+            active = (self.agent.config.releases_root / "current").resolve()
+            if Path(__file__).resolve().parents[1] != active:
+                return
+            state = self.agent.load()
+            self.run_next(state)
+            self.publish_reports(state)
 
     def publish_reports(self, state: dict[str, Any]) -> None:
         """Post each linked issue's evidence once; a failed post retries next run."""
@@ -177,6 +239,8 @@ class Worker:
         self.agent.state = state
         definitions = state.get("operations", {})
         previous = state.get("operation_progress", {})
+        # Pauses apply every cycle, even while a cutover defers the work itself.
+        self.apply_pause_requests(state)
         if self.defer_to_cutover(state):
             # Say why activated work has not started instead of a silent PENDING.
             # Started operations keep their own checkpoint status.
@@ -206,6 +270,117 @@ class Worker:
                 return
         if self.agent.config.runtime_env.is_file():
             self.audit_fixture_dates()
+
+    def pause_requests(self, definitions: dict[str, Any]) -> set[str]:
+        """Operation IDs with a valid Admin pause request; stale requests are removed."""
+        directory = self.directory / operations.PAUSE_DIRECTORY
+        requested: set[str] = set()
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            return requested
+        for path in paths:
+            key = path.stem
+            if key not in definitions or not operations.IDENTIFIER.fullmatch(key):
+                path.unlink(missing_ok=True)
+                continue
+            try:
+                form = json.loads(owner_only(path).read_text())
+            except (OSError, ValueError):
+                # Admin shows such a file as no request too; leave it for review.
+                continue
+            if isinstance(form, dict) and form.get("operation_id") == key:
+                requested.add(key)
+        return requested
+
+    def apply_pause_requests(self, state: dict[str, Any]) -> None:
+        """Pause or resume each open operation to match the owner's Admin choice.
+
+        Pausing keeps every checkpoint and only stops scheduling, so the worker
+        gives its cycles to the other operations. A detached command job is
+        stopped; its run ledger resumes at the first unfinished stage later.
+        """
+        definitions = state.get("operations", {})
+        previous = state.get("operation_progress", {})
+        requested = self.pause_requests(definitions)
+        for key, operation in definitions.items():
+            progress = operations.read_status(self.directory, key)
+            settled = (
+                previous.get(key, {}).get("status") == "COMPLETED"
+                or progress["status"] in operations.SETTLED
+            )
+            if settled:
+                if key in requested:
+                    (self.directory / operations.PAUSE_DIRECTORY / f"{key}.json").unlink(
+                        missing_ok=True
+                    )
+                continue
+            if progress.get("invalid_checkpoint"):
+                continue
+            if key in requested:
+                self.pause(operation, progress)
+            elif progress["status"] == operations.PAUSED:
+                self.resume(key, progress)
+
+    def pause(self, operation: dict[str, Any], progress: dict[str, Any]) -> None:
+        key = operation["id"]
+        handler = operations.HANDLERS.get(operation["handler"])
+        try:
+            job = self.current_job(key) if handler is not None and handler.command else None
+            alive = job is not None and self.job_alive(job)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            # The job could not be checked: pause scheduling now, report the job
+            # as still stopping and check again next cycle.
+            job, alive = None, True
+        unchecked = alive and job is None
+        if alive and job is not None:
+            # Repeated while it is alive: SIGTERM is idempotent and the job may
+            # have been between stages when the first one arrived.
+            self.stop_job(job)
+        if alive and job is not None and "stopped_job_id" not in progress:
+            progress["stopped_job_id"] = job["job_id"]
+        if alive and job is not None and progress.get("job"):
+            # The stopped job is no longer the operation's current job.
+            progress["last_job"] = progress.pop("job") | {"stopped_for_pause": True}
+        reason = PAUSED_REASON
+        if progress.get("paused_status", progress["status"]) == "WAITING_FOR_EXECUTOR":
+            reason += " Another executor holds the run ledger and keeps running."
+        if unchecked:
+            reason += (
+                " The job record could not be read, so a running job may not have been"
+                " stopped; check the operation's job directory."
+            )
+        if progress["status"] == operations.PAUSED:
+            if progress.get("job_stopping", False) != alive or progress.get("reason") != reason:
+                progress.update(job_stopping=alive, reason=reason)
+                self.save(key, progress)
+            return
+        paused = {"paused_status": progress["status"], "paused_at": iso(self.now())}
+        if progress.get("reason"):
+            paused["paused_reason"] = progress["reason"]
+        progress.update(paused, status=operations.PAUSED, reason=reason, job_stopping=alive)
+        progress.pop("resumed_at", None)
+        self.save(key, progress)
+
+    def resume(self, key: str, progress: dict[str, Any]) -> None:
+        """Restore the paused status exactly; a due retry or batch runs at once."""
+        status = progress.pop("paused_status", None)
+        reason = progress.pop("paused_reason", None)
+        if not isinstance(status, str) or status in {operations.PAUSED, *operations.SETTLED}:
+            status = "PENDING"
+        if status == "FAILED" and "stopped_job_id" in progress:
+            # A failed command whose job was still alive would have been adopted
+            # again; the pause stopped it, so continue instead of needing a retry.
+            status, reason = "RUNNING", None
+            progress.pop("retry_token", None)
+        paused_at = progress.pop("paused_at", None)
+        if isinstance(paused_at, str) and isinstance(progress.get("waiting_since"), str):
+            # Time spent paused does not count against an idle-host wait limit.
+            paused_for = self.now() - parse_time(paused_at)
+            progress["waiting_since"] = iso(parse_time(progress["waiting_since"]) + paused_for)
+        progress.update(status=status, reason=reason, resumed_at=iso(self.now()))
+        progress.pop("job_stopping", None)
+        self.save(key, progress)
 
     def audit_fixture_dates(self) -> None:
         """Keep the latest daily census using the operating worker's idle cycles."""
@@ -252,6 +427,12 @@ class Worker:
         key = operation["id"]
         if progress.get("invalid_checkpoint"):
             return False
+        if progress["status"] == operations.PAUSED:
+            # An owner disposition still settles a paused operation; anything
+            # wrong with it is reported once the operation resumes.
+            with contextlib.suppress(Block, OSError, ValueError):
+                self.reconcile_disposition(operation, activation, progress)
+            return False
         try:
             if operation["handler"] not in operations.HANDLERS:
                 # The agent refuses such a release; this covers a manual rollback.
@@ -271,14 +452,12 @@ class Worker:
                 and parse_time(progress["next_attempt_at"]) > self.now()
             ):
                 return False
-            if any(
-                operations.read_status(self.directory, dep)["status"] != "COMPLETED"
-                for dep in operation["depends_on"]
-            ):
-                raise Prerequisite("Waiting for successful verification of operation dependencies.")
+            self.require_dependencies(operation)
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
-            return self.execute(operation, activation, progress, running)
+            done = self.execute(operation, activation, progress, running)
+            self.clear_recovered(key, progress)
+            return done
         except (
             Block,
             Retry,
@@ -289,6 +468,39 @@ class Worker:
         ) as error:
             self.record_failure(key, progress, error)
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
+
+    def require_dependencies(self, operation: dict[str, Any]) -> None:
+        """Name each unfinished dependency and its status, a paused one included."""
+        waiting = {
+            dep: status
+            for dep in operation["depends_on"]
+            if (status := operations.read_status(self.directory, dep)["status"]) != "COMPLETED"
+        }
+        if waiting:
+            named = ", ".join(
+                f"{dep} ({status.lower().replace('_', ' ')})"
+                for dep, status in sorted(waiting.items())
+            )
+            raise Prerequisite(f"Waiting for dependency {named} to complete and verify.")
+
+    def clear_recovered(self, key: str, progress: dict[str, Any]) -> None:
+        """A step that ran without an error clears the last problem and attempt count."""
+        changed = False
+        if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
+            changed = progress.pop("failure", None) is not None
+        if "retry_attempts" in progress and progress["status"] not in {
+            "RETRY_SCHEDULED",
+            "FAILED",
+        }:
+            # Attempts count consecutive transient failures. A step that
+            # succeeds clears them; otherwise lock timeouts hours apart, each
+            # followed by progress, added up to a FAILED operation that needed
+            # the owner (V3 R08_ID, 1 December 2026).
+            progress.pop("retry_attempts")
+            progress.pop("max_attempts", None)
+            changed = True
+        if changed:
+            self.save(key, progress)
 
     def check_release(
         self,
@@ -306,8 +518,49 @@ class Worker:
                 )
                 progress["following_sha"] = running["sha"]
             return
-        if not self.compatible(operation, activation, running):
-            raise Block("The serving release changed this handler's code or schema dependency.")
+        if self.compatible(operation, activation, running):
+            progress.pop("resume_review", None)
+            return
+        progress["declaration_sha256"] = declaration_digest(operation, activation)
+        self.refresh_resume(operation, activation, progress, running)
+
+    def refresh_resume(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> None:
+        key = operation["id"]
+        conflicts = self.resume_conflicts(operation, activation, running["sha"])
+        review = resumes.compare(
+            self.agent, key, activation["serving_sha"], running["sha"], conflicts, progress
+        )
+        progress["resume_review"] = review
+        if review["missing_migrations"] or review["unexpected_migrations"]:
+            raise Block("Stale resume record. The live Goose ledger requires review.")
+        self.require_reviewed_target(running, operation)
+        with self.connect() as db:
+            identity = operating_identity(db)
+        if backup := progress.get("backup_evidence"):
+            if not isinstance(self.agent.backups, ResticBackups):
+                raise Block("A verified operation backup is required.")
+            with resource_lock(self.directory, "release-backups") as acquired:
+                if not acquired:
+                    raise Prerequisite("Waiting to verify the retained operation backup.")
+                self.retained_backup(self.agent.backups, backup, identity)
+        if self.agent.load().get("running") != running or (
+            self.agent.release_dir(running["sha"])
+            != (self.agent.config.releases_root / "current").resolve()
+        ):
+            raise Prerequisite("The serving release changed during resume review.")
+        if set(self.agent.database.applied()) != set(review["applied_migrations"]):
+            raise Prerequisite("The Goose ledger changed during resume review.")
+        if not resumes.authorize(self.directory, key, review, progress, identity, self.now()):
+            raise Block("Stale resume record. Review the changes and approve the saved checkpoint.")
+        if review.get("state") == "READY_TO_RESUME":
+            self.save(key, progress)
+        progress.pop("resume_review", None)
 
     def resume_reviewed_operation(
         self, operation: dict[str, Any], progress: dict[str, Any]
@@ -360,7 +613,8 @@ class Worker:
                 raise Block("The operation disposition needs a registered successor.")
             progress["superseded_by"] = newer
         progress.update(status=status, reason=reference, disposed_at=iso(self.now()))
-        progress.pop("retry_token", None)
+        for field in ("retry_token", "paused_status", "paused_reason", "paused_at", "job_stopping"):
+            progress.pop(field, None)
         self.save(operation["id"], progress)
         return True
 
@@ -427,15 +681,74 @@ class Worker:
         base, live = activation["serving_sha"], running["sha"]
         if base == live or not handler.conflict_paths:
             return True
-        return not self.agent.git.run(
-            "diff",
-            "--name-only",
-            base,
-            live,
-            "--",
-            "infrastructure/migrations",
-            *handler.conflict_paths,
+        conflicts = self.resume_conflicts(operation, activation, live)
+        if not conflicts:
+            return True
+        return self.reviewed_resume(operation, activation, live, conflicts)
+
+    def resume_conflicts(
+        self, operation: dict[str, Any], activation: dict[str, Any], live: str
+    ) -> set[str]:
+        handler = operations.HANDLERS[operation["handler"]]
+        paths = self.agent.git.run(
+            "diff", "--name-only", "--no-renames", "-z", activation["serving_sha"], live
+        ).split("\0")
+        return {
+            path
+            for path in paths
+            if path.startswith(
+                (
+                    "infrastructure/migrations/",
+                    operations.RESUME_REVIEW_PATH,
+                    *handler.conflict_paths,
+                )
+            )
+        }
+
+    def reviewed_resume(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        live: str,
+        conflicts: set[str],
+    ) -> bool:
+        path = f"infrastructure/release/operation-resumes/{operation['id']}.json"
+        raw = self.agent.git.show(live, path)
+        if raw is None:
+            return False
+        try:
+            record = json.loads(raw, object_pairs_hook=operations.unique_object)
+        except ValueError:
+            return False
+        if (
+            not isinstance(record, dict)
+            or set(record) != {"version", "declaration_sha256", "paths", "applied_only_migrations"}
+            or type(record["version"]) is not int
+            or record["version"] != 1
+            or record["declaration_sha256"] != declaration_digest(operation, activation)
+        ):
+            return False
+        paths = record["paths"]
+        applied_only = record["applied_only_migrations"]
+        if not isinstance(paths, dict) or conflicts.difference(paths):
+            return False
+        if not isinstance(applied_only, list) or any(
+            type(version) is not int for version in applied_only
+        ):
+            return False
+        entries = self.agent.git.run(
+            "--literal-pathspecs", "ls-tree", "--full-tree", "-z", live, "--", *sorted(paths)
         )
+        reviewed = dict.fromkeys(paths)
+        for entry in entries.split("\0"):
+            if entry:
+                metadata, filename = entry.split("\t", 1)
+                mode, _, blob = metadata.split()
+                reviewed[filename] = f"{mode} {blob}"
+        if reviewed != paths:
+            return False
+        expected = set(migration_blobs(self.agent.git.mirror, live)) | set(applied_only)
+        return set(self.agent.database.applied()) == expected
 
     def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
@@ -455,11 +768,33 @@ class Worker:
             # shows Retry only for a token); without one the operation stayed FAILED
             # for good (V3 R08_ID, 30 November 2026).
             progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
+        if not isinstance(error, Prerequisite):
+            progress["failure"] = self.failure_record(error, reason, progress)
         self.save(key, progress)
+
+    def failure_record(
+        self, error: Exception, reason: str, progress: dict[str, Any]
+    ) -> dict[str, Any]:
+        """What Admin shows first: when, a plain summary, the raw reason and the stage."""
+        record: dict[str, Any] = {
+            "at": iso(self.now()),
+            "summary": failure_summary(error, reason),
+            "error": reason,
+        }
+        failed = [
+            name
+            for name, stage in (progress.get("stages") or {}).items()
+            if isinstance(stage, dict) and stage.get("status") == "FAILED"
+        ]
+        if failed:
+            record["stage"] = failed[-1]
+        return record
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
         attempts = progress.get("retry_attempts", 0) + 1
-        progress.update(retry_attempts=attempts, reason=reason)
+        progress.update(
+            retry_attempts=attempts, max_attempts=self.agent.config.max_attempts, reason=reason
+        )
         if attempts >= self.agent.config.max_attempts:
             progress.update(
                 status="FAILED", next_attempt_at=None, retry_token=secrets.token_hex(16)
@@ -603,7 +938,245 @@ class Worker:
                 return self.verify_migration_ledger(
                     operation, activation, operating_identity(db), progress, running
                 )
+        if handler == operations.EXTERNAL_FIXTURE_HANDLER:
+            return self.reconcile_external_fixtures(operation, activation, progress, running)
+        if handler == operations.PROVIDER_HOLD_HANDLER:
+            return self.apply_provider_holds(operation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def reconcile_external_fixtures(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        key = operation["id"]
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        before_path = audit / "before.json"
+        discovered_path = audit / "discovered.json"
+        cutoff = parse_time(activation["cutoff"])
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            identity = operating_identity(db)
+            check_v4_protections(db)
+            if before_path.exists():
+                before = json.loads(before_path.read_text())
+            else:
+                before = external_fixtures.inventory(db, external_fixtures.open_cases(db, cutoff))
+                before.update(
+                    database=identity, cutoff=cutoff.isoformat(), serving_sha=running["sha"]
+                )
+                write_private(before_path, before)
+            if before["database"] != identity:
+                raise Block("Operating database differs from the external fixture baseline.")
+            original = before["cases"]
+            discovered = json.loads(discovered_path.read_text()) if discovered_path.exists() else []
+            before["cases"] = [*original, *discovered]
+            before["original_total"] = len(original)
+            predictions = [UUID(row["prediction_id"]) for row in before["cases"]]
+            offset = progress.get("next_prediction", 0)
+            progress.update(
+                processed=min(offset, len(predictions)), remaining=max(0, len(predictions) - offset)
+            )
+            limit = operations.HANDLERS[operation["handler"]].batch_limit
+            selected = predictions[offset : offset + limit]
+            if not selected:
+                return self.verify_external_fixtures(
+                    db, key, before, predictions, progress, running, cutoff, limit
+                )
+            terminal = external_fixtures.replay_terminal_dispositions(db, selected)
+            preview = external_fixtures.plan(
+                db, [pick for pick in selected if str(pick) not in terminal]
+            )
+            if terminal:
+                preview.pop("evidence_sha256")
+                preview["terminal_dispositions"] = terminal
+                preview["evidence_sha256"] = sha256_json(preview)
+        pass_number = progress.get("pass", 1)
+        path = audit / f"pass-{pass_number}-{offset}.json"
+        receipt: dict[str, Any] = (
+            json.loads(path.read_text()) if path.exists() else {"preview": preview}
+        )
+        if "applied" not in receipt:
+            candidate_previews: list[dict[str, Any]] = receipt.setdefault("attempted_previews", [])
+            if not candidate_previews or candidate_previews[-1] != preview:
+                candidate_previews.append(preview)
+            write_private(path, receipt)
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                # Session locks survive the settlement writer's per-prediction commits.
+                db.autocommit = True
+                with db.transaction():
+                    if operating_identity(db) != identity:
+                        raise Block("Operating database changed after external fixture preview.")
+                    check_v4_protections(db)
+                if external_fixtures.lock_replay_cases(db, selected) != terminal:
+                    raise Retry("A case disposition changed after the external fixture preview.")
+                result = external_fixtures.apply_batch(db, self.now(), preview)
+                result["confirmed_duplicate_members"] = (
+                    external_fixtures.confirmed_duplicate_members(db, candidate_previews, cutoff)
+                )
+            receipt.update(applied=result, rechecked_evidence=preview["evidence_sha256"])
+            write_private(path, receipt)
+        members = set(progress.get("confirmed_duplicate_members", []))
+        members.update(receipt["applied"]["confirmed_duplicate_members"])
+        progress["confirmed_duplicate_members"] = sorted(members)
+        progress["duplicate_resolutions"] = len(members)
+        next_prediction = offset + len(selected)
+        progress["next_prediction"] = next_prediction
+        progress.update(
+            status="PENDING",
+            processed=next_prediction,
+            remaining=len(predictions) - next_prediction,
+            reason=f"Reviewed predictions {offset + 1}–{next_prediction} of {len(predictions)}.",
+        )
+        self.save(key, progress)
+        return True
+
+    def verify_external_fixtures(
+        self,
+        db: psycopg.Connection[Any],
+        key: str,
+        before: dict[str, Any],
+        predictions: list[UUID],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+        cutoff: datetime,
+        limit: int,
+    ) -> bool:
+        audit = self.directory / "operation-evidence" / key
+        external_fixtures.verify_preservation(db, before)
+        timestamp = db.execute("SELECT transaction_timestamp()").fetchone()
+        assert timestamp is not None
+        verified_through = timestamp[0]
+        remaining = external_fixtures.open_cases(db, verified_through)
+        discovered = sorted(set(remaining).difference(predictions))
+        after = external_fixtures.inventory(db, [*predictions, *discovered])
+        after["terminal_dispositions"] = external_fixtures.replay_terminal_dispositions(
+            db, predictions
+        )
+        days, queued = external_fixtures.pending_work(
+            db, verified_through, [*predictions, *discovered]
+        )
+        if days or queued:
+            raise Prerequisite(
+                f"Waiting for {len(days)} external context days and {len(queued)}"
+                " prediction refresh generations."
+            )
+
+        if discovered:
+            supplemental = before["cases"][before["original_total"] :]
+            ids = {str(pick) for pick in discovered}
+            supplemental.extend(row for row in after["cases"] if row["prediction_id"] in ids)
+            write_private(audit / "discovered.json", supplemental)
+            # The saved batch cursor already points to the first appended case.
+            progress.update(
+                status="PENDING",
+                reason=f"Found {len(discovered)} newly opened external prediction cases.",
+            )
+            self.save(key, progress)
+            return True
+
+        evidence = self.external_fixture_verification_page(
+            db, audit, after, remaining, progress, limit
+        )
+        if evidence is None:
+            self.save(key, progress)
+            return True
+        cases, duplicates, actionable = external_fixtures.reconciliation_findings(evidence)
+        sizes = {
+            "before": before["original_total"],
+            "remaining": len(remaining),
+            "safely_resolvable": len(actionable),
+            "newly_opened": len(predictions) - before["original_total"],
+            "duplicate_resolutions": progress.get("duplicate_resolutions", 0),
+        }
+        original = {"cases": before["cases"][: before["original_total"]]}
+        supplemental = {"cases": before["cases"][before["original_total"] :]}
+        name = "after.json"
+        write_private(
+            audit / name,
+            after
+            | {
+                "database": before["database"],
+                "cutoff": cutoff.isoformat(),
+                "verified_through": verified_through.isoformat(),
+                "serving_sha": running["sha"],
+                "open_cases": cases,
+                "duplicate_clusters": duplicates,
+                "actionable": actionable,
+                "pending_days": days,
+                "queued": queued,
+                "preserved": True,
+                "measurements": sizes,
+                "dispositions": external_fixtures.dispositions(original, after, remaining),
+                "newly_opened_dispositions": external_fixtures.dispositions(
+                    supplemental, after, remaining
+                ),
+            },
+        )
+        progress.update(checkpoint=f"{key}/{name}", measurements=sizes)
+        if actionable:
+            actionable_digest = sha256_json(actionable)
+            return self.repeat_external_fixtures(key, progress, actionable_digest)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Reviewed {len(predictions)} predictions. No safely resolvable cases or queued"
+            f" refreshes remain. Evidence retained for all {len(remaining)} open cases."
+            " Verified original picks and accepted settlement revisions by digest.",
+        )
+
+    @staticmethod
+    def external_fixture_verification_page(
+        db: psycopg.Connection[Any],
+        audit: Path,
+        after: dict[str, Any],
+        remaining: list[UUID],
+        progress: dict[str, Any],
+        limit: int,
+    ) -> list[dict[str, Any]] | None:
+        snapshot = sha256_json([after, [str(pick) for pick in remaining]])
+        cursor = progress.get("verify_at", 0) if progress.get("verify_snapshot") == snapshot else 0
+        if cursor < len(remaining):
+            preview = external_fixtures.plan(db, remaining[cursor : cursor + limit])
+            write_private(
+                audit / f"verify-{cursor}.json", {"snapshot": snapshot, "preview": preview}
+            )
+            progress.update(
+                status="PENDING",
+                reason=f"Verified {min(cursor + limit, len(remaining))} remaining predictions.",
+                verify_snapshot=snapshot,
+                verify_at=cursor + limit,
+            )
+            return None
+        pages = [
+            json.loads((audit / f"verify-{offset}.json").read_text())
+            for offset in range(0, len(remaining), limit)
+        ]
+        if any(page["snapshot"] != snapshot for page in pages):
+            raise Block("External fixture verification checkpoint differs from the current census.")
+        return [page["preview"] for page in pages]
+
+    def repeat_external_fixtures(
+        self, key: str, progress: dict[str, Any], actionable_digest: str | None
+    ) -> bool:
+        if actionable_digest is not None and progress.get("recheck_sha256") == actionable_digest:
+            raise Block("External fixture opportunities remain after reprocessing. See after.json.")
+        progress.update(
+            status="PENDING",
+            reason="Rechecking external prediction dependencies from the start of the cohort.",
+            next_prediction=0,
+            recheck_sha256=actionable_digest,
+            verify_at=0,
+            **{"pass": progress.get("pass", 1) + 1},
+        )
+        self.save(key, progress)
+        return True
 
     def execute_v4(
         self,
@@ -802,6 +1375,7 @@ class Worker:
                 "closed_contradictions": sum(
                     row.get("closed_contradictions", 0) for row in applied
                 ),
+                "lock_waits": result.get("lock_waits", 0),
             }
         )
         write_private(directory / f"team-identity-batch-{len(batches)}.json", result)
@@ -947,6 +1521,38 @@ class Worker:
         write_private(directory / "result-review-seeds.json", preview)
         return self.complete(
             key, progress, running, f"Verified {len(preview)} registered result review documents."
+        )
+
+    def apply_provider_holds(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        key = operation["id"]
+        manifest = provider_integrity_holds.load_manifest(
+            self.reviewed_input(operation, running, provider_integrity_holds.MANIFEST)
+        )
+        with self.connect() as db:
+            identity = operating_identity(db)
+            before = provider_integrity_holds.preview(db, manifest)
+        if before["held"] < before["with_history"]:
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            with self.connect(read_only=False) as db:
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed after the hold preview.")
+                provider_integrity_holds.apply(db, manifest, "agent:release-operation")
+        with self.connect() as db:
+            operating_identity(db)
+            after = provider_integrity_holds.preview(db, manifest)
+        if after["held"] < after["with_history"] or after["eligible"]:
+            raise Block(f"Provider holds incomplete after apply: {after}.")
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(directory / "provider-holds.json", {"before": before, "after": after})
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Held {after['held']} fixtures out of model input; none remain eligible.",
         )
 
     # -- detached command jobs ------------------------------------------------
@@ -1127,8 +1733,13 @@ class Worker:
             self.follow_job(key, handler, kind, job, progress)
             return False
         ended = None
+        paused_stop = False
         if job is not None:
             ended = job | self.job_outcome(job)
+            # A job stopped for an Admin pause ended on request, not by failing.
+            paused_stop = ended["job_id"] == progress.pop("stopped_job_id", None)
+            if paused_stop:
+                ended["stopped_for_pause"] = True
             progress["last_job"] = ended
             progress.pop("job", None)
             (self.job_directory(key) / "job.json").unlink(missing_ok=True)
@@ -1150,7 +1761,7 @@ class Worker:
             self.save(key, progress)
             return False
         progress.pop("executor", None)
-        if ended is not None and ended["exit_code"] != 0:
+        if ended is not None and ended["exit_code"] != 0 and not paused_stop:
             error = (run or {}).get("error") or "no ledger error recorded"
             code = "no exit record" if ended["exit_code"] is None else f"exit {ended['exit_code']}"
             raise Retry(f"The job ended ({code}): {error}"[:500])
@@ -1533,7 +2144,16 @@ class Worker:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    config = Config.load(parser.parse_args().config)
+    parser.add_argument("--review-resume", metavar="OPERATION")
+    parser.add_argument("--approve-resume", metavar="REVIEW_ID")
+    parser.add_argument("--reason")
+    args = parser.parse_args()
+    config = Config.load(args.config)
+    if args.review_resume:
+        resumes.cli(config.state_dir, args.review_resume, args.approve_resume, args.reason)
+        return
+    if args.approve_resume or args.reason:
+        parser.error("--approve-resume and --reason require --review-resume")
     signal.signal(signal.SIGTERM, terminate)
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)

@@ -149,6 +149,10 @@ func writeReleaseRequest(path string, record any) error {
 	if err := os.Link(temporary.Name(), path); err != nil {
 		return err
 	}
+	return syncReleaseRequestDirectory(path)
+}
+
+func syncReleaseRequestDirectory(path string) error {
 	directory, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err

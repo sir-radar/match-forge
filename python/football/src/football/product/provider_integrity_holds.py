@@ -1,0 +1,102 @@
+"""Hold reviewed provider-integrity findings out of model input.
+
+A reviewed manifest names fixtures whose history row must not feed ratings, form or
+forecasts: contradicted by independent providers, dated impossibly, or a second copy
+of a match already in model input. Each one receives an OPERATOR_HOLD result
+quarantine; the existing quarantine trigger appends an ineligible history decision.
+Nothing is deleted or rewritten, earlier knowledge cutoffs keep what they saw, and an
+operator release restores eligibility.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from psycopg import Connection
+from psycopg.types.json import Jsonb
+
+HOLD_REASON = "OPERATOR_HOLD"
+MANIFEST = "config/provider-integrity/openfootball-model-input-holds-v1.json"
+_BATCH = 500
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    manifest = dict(json.loads(path.read_text()))
+    columns = manifest["hold_columns"]
+    if columns[:3] != ["fixture_id", "categories", "evidence_fixture"]:
+        raise ValueError("unexpected hold manifest columns")
+    holds = [dict(zip(columns, row, strict=True)) for row in manifest["holds"]]
+    if len({hold["fixture_id"] for hold in holds}) != len(holds):
+        raise ValueError("hold manifest repeats a fixture")
+    known = set(manifest["categories"])
+    for hold in holds:
+        if not set(hold["categories"].split("+")) <= known:
+            raise ValueError(f"unknown hold category for {hold['fixture_id']}")
+    manifest["holds"] = holds
+    return manifest
+
+
+def preview(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str, int]:
+    """Count manifest fixtures by their current hold and eligibility state."""
+    ids = [hold["fixture_id"] for hold in manifest["holds"]]
+    row = connection.execute(
+        """
+        WITH target AS (SELECT unnest(%s::uuid[]) AS fixture_id)
+        SELECT count(*),
+               count(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM football.product_team_match_history h
+                   WHERE h.fixture_id = t.fixture_id)),
+               count(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM football.product_result_quarantines q
+                   WHERE q.fixture_id = t.fixture_id AND q.reason = %s
+                     AND q.released_at IS NULL)),
+               count(*) FILTER (WHERE EXISTS (
+                   SELECT 1 FROM football.product_eligible_match_history e
+                   WHERE e.fixture_id = t.fixture_id))
+        FROM target t
+        """,
+        (ids, HOLD_REASON),
+    ).fetchone()
+    assert row is not None
+    return {"fixtures": row[0], "with_history": row[1], "held": row[2], "eligible": row[3]}
+
+
+def apply(connection: Connection[Any], manifest: dict[str, Any], actor: str) -> int:
+    """Open a hold for every manifest fixture without one; returns holds opened."""
+    opened = 0
+    holds = manifest["holds"]
+    for start in range(0, len(holds), _BATCH):
+        batch = holds[start : start + _BATCH]
+        with connection.transaction():
+            cursor = connection.execute(
+                """
+                INSERT INTO football.product_result_quarantines (fixture_id, reason, evidence)
+                SELECT (item ->> 'fixture_id')::uuid, %s, item
+                FROM jsonb_array_elements(%s) item
+                WHERE EXISTS (SELECT 1 FROM football.matches m
+                              WHERE m.id = (item ->> 'fixture_id')::uuid)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.product_result_quarantines q
+                      WHERE q.fixture_id = (item ->> 'fixture_id')::uuid
+                        AND q.reason = %s AND q.released_at IS NULL)
+                """,
+                (
+                    HOLD_REASON,
+                    Jsonb(
+                        [
+                            {
+                                **hold,
+                                "manifest": manifest["name"],
+                                "owner_directive": manifest["owner_directive"],
+                                "actor": actor,
+                            }
+                            for hold in batch
+                        ]
+                    ),
+                    HOLD_REASON,
+                ),
+            )
+            opened += cursor.rowcount
+    return opened

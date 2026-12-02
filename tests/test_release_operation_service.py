@@ -14,7 +14,8 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -509,6 +510,17 @@ def test_evidence_is_posted_once_per_outcome_and_survives_a_lost_checkpoint() ->
     assert "issue_report_error" not in failed and len(api.comments[486]) == 2
 
 
+def test_reports_render_flat_count_measurements() -> None:
+    operation = operations.bind_origin(history(), "a" * 40, 488)
+    progress = {
+        "status": "COMPLETED",
+        "verification": "Done.",
+        "measurements": {"remaining": 376, "gap": {"before": 3, "after": 1}},
+    }
+    text = reports.body(operation, progress, "COMPLETED-x")
+    assert "| `remaining` | 376 |" in text and "| `gap` | 3 | 1 |" in text
+
+
 def test_the_worker_publishes_reports_after_its_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -559,4 +571,40 @@ def test_a_ledger_read_failure_never_fails_a_live_job(
         "soccerway-recovery-492", {"status": "FAILED", "reason": "x", "retry_token": "t"}
     )
     run(jobs)
+    assert jobs.status()["status"] == "FAILED"
+
+
+def test_transient_failures_between_successful_steps_never_add_up_to_failed(
+    jobs: Jobs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """1 December 2026: three lock timeouts hours apart, each followed by progress,
+    made V3 R08_ID FAILED and needed the owner. Attempts count consecutive failures."""
+    import psycopg
+
+    outcomes: list[bool] = []
+
+    def execute(operation: Any, activation: Any, progress: dict[str, Any], running: Any) -> bool:
+        if outcomes.pop(0):
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+        progress.update(status="RUNNING", reason="step done")
+        jobs.worker.save(operation["id"], progress)
+        return False
+
+    def at(hours: int) -> datetime:
+        return NOW + timedelta(hours=hours)
+
+    monkeypatch.setattr(jobs.worker, "execute", execute)
+    for minutes, fails in enumerate([True, False, True, False, True, False], start=1):
+        outcomes.append(fails)
+        monkeypatch.setattr(jobs.worker, "now", partial(at, minutes))
+        run(jobs)
+        status = jobs.status()
+        if fails:
+            assert status["status"] == "RETRY_SCHEDULED" and status["retry_attempts"] == 1
+        else:
+            assert status["status"] == "RUNNING" and "retry_attempts" not in status
+    outcomes.extend([True, True, True])
+    for minutes in (10, 20, 30):
+        monkeypatch.setattr(jobs.worker, "now", partial(at, minutes))
+        run(jobs)
     assert jobs.status()["status"] == "FAILED"

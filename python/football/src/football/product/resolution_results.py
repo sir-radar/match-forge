@@ -15,6 +15,7 @@ from typing import Any
 
 from psycopg import Connection
 
+from football.product.resolution_dispositions import not_terminal, with_dispositions
 from football.product.result_recovery import (
     _EXACT_MAPPING,
     EXHAUSTED_WINDOW_DETAIL,
@@ -44,7 +45,8 @@ CLASSIFICATION = """CASE
     WHEN 'PROVIDER_UNAVAILABLE'=ANY(s.outcomes) THEN 'REQUEST_FAILED_RETRYING'
     ELSE 'RECHECK_DUE' END"""
 
-RESULT_CASES = f"""
+RESULT_CASES = (
+    f"""
 WITH c AS (SELECT * FROM football.product_result_recovery_candidates),
 running AS MATERIALIZED (
     SELECT r.parameters->>'fixture_id' AS fixture_key,r.run_id
@@ -91,8 +93,12 @@ running AS MATERIALIZED (
     SELECT * FROM cases WHERE (%(provider)s='' OR %(provider)s=ANY(providers))
       AND (%(status)s='' OR status=%(status)s) AND (open OR %(status)s<>'')
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||competition))>0)
+      AND """
+    + not_terminal("cases")
+    + """
 )
 """
+)
 
 
 def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str, Any]:
@@ -100,7 +106,7 @@ def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str
     page, size = query.get("page", 1), query.get("page_size", 20)
     params.update(limit=size, offset=(page - 1) * size, recovery_providers=list(RECOVERY_PROVIDERS))
     rows = connection.execute(
-        RESULT_CASES
+        with_dispositions(connection, RESULT_CASES)
         + """, counted AS (SELECT status,count(*) AS n FROM filtered GROUP BY status)
         SELECT (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM counted),
                (SELECT coalesce(jsonb_agg(to_jsonb(p)),'[]') FROM (
