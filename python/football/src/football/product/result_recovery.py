@@ -698,6 +698,7 @@ class _Acquisition:
 
 
 OUTSIDE_WINDOW = "OUTSIDE_PROVIDER_DATE_WINDOW"
+EXHAUSTED_WINDOW_DETAIL = f"PROVIDER_UNAVAILABLE: {OUTSIDE_WINDOW}"
 API_FOOTBALL_LIVE_RESERVE = "API_FOOTBALL_LIVE_RESERVE"
 # A past date never re-enters a recent-date window; recheck rarely, in case newly
 # retained evidence or a changed plan makes it recoverable.

@@ -442,3 +442,37 @@ func TestServingDatabaseFixtureLifecycleAndScoreAvailability(t *testing.T) {
 		}
 	}
 }
+
+func TestServingDatabaseFixtureKeepsExhaustedProviderWindowReason(t *testing.T) {
+	pool := servingDatabasePool(t)
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Expired provider window")
+	kickoff := time.Now().UTC().Truncate(time.Minute).Add(-15 * 24 * time.Hour)
+	fixtureID := seedFixtureForSeason(t, pool, competition, home, away, season, kickoff)
+	mustExec(t, pool, `UPDATE football.product_fixtures SET identity_status='VERIFIED',status='LIVE' WHERE fixture_id=$1`, fixtureID)
+	provider := queryString(t, pool, `INSERT INTO football.providers(code,name,source_type)
+		VALUES ('api_football','API-Football','http_api')
+		ON CONFLICT(code) DO UPDATE SET name=EXCLUDED.name RETURNING id::text`)
+	snapshot := queryString(t, pool, `INSERT INTO football.source_snapshots(
+		provider_id,source_identity,source_revision,acquired_at,manifest_path,manifest_sha256,status)
+		VALUES ($1,$2,'1',now(),'window-fixture.json',repeat('a',64),'validated') RETURNING id::text`, provider, fixtureID)
+	seedFixtureRepairMapping(t, pool, provider, snapshot, fixtureID, fixtureID)
+	mustExec(t, pool, `INSERT INTO football.product_result_recovery_state(
+		fixture_id,provider_code,purpose,outcome,first_checked_at,last_checked_at,next_check_at,detail)
+		VALUES ($1,'api_football','RECOVERY','RESULT_UNAVAILABLE',now(),now(),'infinity',
+		'PROVIDER_UNAVAILABLE: OUTSIDE_PROVIDER_DATE_WINDOW')`, fixtureID)
+
+	store := NewPostgresProductStore(pool)
+	groups, err := store.Fixtures(context.Background(), FixtureFilters{
+		Start: kickoff.Add(-time.Minute), End: kickoff.Add(time.Minute), CompetitionID: competition,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || len(groups[0].Fixtures) != 1 {
+		t.Fatalf("unexpected fixture result: %+v", groups)
+	}
+	fixture := groups[0].Fixtures[0]
+	if fixture.LifecycleState != "RECOVERY_BLOCKED" || fixture.RecoveryBlocker != "PROVIDER_RESTRICTED" {
+		t.Errorf("got %q/%q, want RECOVERY_BLOCKED/PROVIDER_RESTRICTED", fixture.LifecycleState, fixture.RecoveryBlocker)
+	}
+}
