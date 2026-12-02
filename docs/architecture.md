@@ -1818,9 +1818,12 @@ runs. PostgreSQL retains accepted `WON`, `LOST` and `VOID` revisions across refr
 and requires verified canonical evidence and a changed market outcome before
 any subsequent terminal revision. Score-only corrections remain in canonical
 history. Evidence conflicts and terminal transitions without an approved result
-stay under verification and preserve the accepted settlement. New ingestion wakes
-the durable settlement queue after commit. The scheduler also checks it on
-startup and periodically for retries or missed notifications.
+stay under verification and preserve the accepted settlement. A changed fixture
+association needs verification even when the new fixture yields the same market
+outcome. The worker, correction guard and performance reads use the retained
+fixture evidence to check that association. New ingestion wakes the durable
+settlement queue after commit. The scheduler also checks it on startup and
+periodically for retries or missed notifications.
 
 Historical views read persisted rows and comparison reports. The first usable
 comparison keeps its pre-kickoff forecast identity, input hash and stored report
