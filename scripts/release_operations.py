@@ -145,6 +145,8 @@ HANDLERS = {
         (
             "python/football/src/football/product/external_",
             "python/football/src/football/product/fixture_same_event.py",
+            "python/football/src/football/product/resolution_dispositions.py",
+            "python/football/src/football/product/resolution_external.py",
             "scripts/release_operation_worker.py",
             "scripts/release_operations.py",
         ),

@@ -526,113 +526,106 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     else:
         assert executed == [] and progress["status"] == "BLOCKED"
         assert "changed this handler" in progress["reason"]
+        assert len(progress["declaration_sha256"]) == 64
 
 
 @pytest.mark.parametrize(
     ("change", "compatible"),
     [
-        ("reviewed repair", True),
-        ("reviewed query repair", True),
-        ("different query", False),
-        ("query repair with changed worker", False),
-        ("query repair with later schema", False),
-        ("query repair without review", False),
-        ("different worker", False),
+        ("reviewed", True),
+        ("unrelated change", True),
         ("missing review", False),
-        ("reintroduced review", False),
-        ("new migration", False),
-        ("new applied-only migration", False),
-        ("missing activation migration", False),
-        ("changed fixture logic", False),
-        ("changed registry", False),
-        ("different operation", False),
-        ("different source PR", False),
-        ("different merge", False),
-        ("different activation", False),
+        ("invalid review", False),
+        ("other activation", False),
+        ("other operation", False),
+        ("unreviewed dependency", False),
+        ("changed blob", False),
+        ("changed mode", False),
+        ("changed extra dependency", False),
+        ("later migration", False),
+        ("unexpected applied version", False),
+        ("missing applied version", False),
     ],
 )
-def test_external_replay_repair_only_resumes_the_original_checkpoint(
+def test_reviewed_resume_is_bound_to_activation_code_and_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, compatible: bool
 ) -> None:
     from scripts import release_operation_worker as module
 
-    origin = "7ace1d1430caca879265e83653950a545faa64e4"
-    live = "b" * 40
-    repair_blob = "c" * 40
-    review_merge = "d" * 40
-    worker_path = "scripts/release_operation_worker.py"
-    query_path = "python/football/src/football/product/external_fixture_reconciliation.py"
-    query_blob = "e" * 40
-    has_query_repair = "query" in change
-    operation = ledger_operation(
-        id="other" if change == "different operation" else "v3-external-fixture-resolution",
-        handler=operations.EXTERNAL_FIXTURE_HANDLER,
-        merge_sha=live if change == "different merge" else origin,
-        source_pr=709 if change == "different source PR" else 705,
-    )
+    operation = ledger_operation(id="example", handler=operations.EXTERNAL_FIXTURE_HANDLER)
     worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
-    base = "a" * 40 if change == "different activation" else origin
-    extra_paths = {
-        "new migration": [
-            "infrastructure/migrations/20261201080701_external_alias_schedule_refresh.sql"
-        ],
-        "changed fixture logic": ["python/football/src/football/product/fixture_same_event.py"],
-        "changed registry": ["scripts/release_operations.py"],
+    base, live = "a" * 40, "b" * 40
+    activation = {"serving_sha": base}
+    path = "scripts/release_operation_worker.py"
+    migration = "infrastructure/migrations/20261202011526_resolution_case_dispositions.sql"
+    extra = "python/football/src/football/product/resolution_dispositions.py"
+    entries = {
+        path: "100644 " + "c" * 40,
+        migration: "100644 " + "d" * 40,
+        extra: "100644 " + "e" * 40,
+    }
+    review = {
+        "version": 1,
+        "declaration_sha256": module.declaration_digest(operation, activation),
+        "paths": entries.copy(),
+        "applied_only_migrations": [202610220100],
+    }
+    record_path = "infrastructure/release/operation-resumes/example.json"
+    if change == "other activation":
+        activation = {"serving_sha": "f" * 40}
+    if change == "other operation":
+        operation = {**operation, "id": "other"}
+    addition = {
+        "unrelated change": ["docs/README.md"],
+        "unreviewed dependency": ["scripts/release_operations.py"],
+        "later migration": ["infrastructure/migrations/20261203000000_other.sql"],
     }.get(change, [])
-    paths = [worker_path, "tests/test_release_operations.py", *extra_paths]
-    if has_query_repair:
-        paths.append(query_path)
+    paths = [path, migration, extra, *addition]
+    entries.update(
+        {
+            "changed blob": {path: "100644 " + "f" * 40},
+            "changed mode": {path: "100755 " + "c" * 40},
+            "changed extra dependency": {extra: "100644 " + "f" * 40},
+        }.get(change, {})
+    )
 
     def git(*args: str) -> str:
-        evidence = (
-            "infrastructure/release/v3-external-replay-query-repair.txt"
-            if has_query_repair
-            else "infrastructure/release/v3-external-replay-repair-worker.txt"
-        )
-        if args == ("diff", "--name-only", "--no-renames", "-z", base, live):
+        if args == ("diff", "--name-only", "--no-renames", "-z", activation["serving_sha"], live):
             return "\0".join(paths)
-        if args == (
-            "log",
-            "--first-parent",
-            "--diff-merges=first-parent",
-            "--no-patch",
-            "--no-renames",
-            "--diff-filter=A",
-            "--format=%H",
-            f"{base}..{live}",
+        assert args == (
+            "--literal-pathspecs",
+            "ls-tree",
+            "--full-tree",
+            "-z",
+            live,
             "--",
-            evidence,
-        ):
-            return {
-                "missing review": "",
-                "query repair without review": "",
-                "reintroduced review": f"{live}\n{review_merge}",
-            }.get(change, review_merge)
-        if args == ("show", f"{review_merge}:{evidence}"):
-            return f"{query_blob}\n{repair_blob}" if has_query_repair else repair_blob
-        reviewed_paths = sorted((query_path, worker_path)) if has_query_repair else [worker_path]
-        assert args == ("rev-parse", *(f"{live}:{path}" for path in reviewed_paths))
-        worker_blob = (
-            live
-            if change in {"different worker", "query repair with changed worker"}
-            else repair_blob
+            *sorted(entries),
         )
-        if has_query_repair:
-            return f"{live if change == 'different query' else query_blob}\n{worker_blob}"
-        return worker_blob
+        return "\0".join(
+            f"{mode} blob {blob}\t{filename}"
+            for filename, value in entries.items()
+            for mode, blob in [value.split()]
+        )
+
+    def show(commit: str, filename: str) -> str | None:
+        assert commit == live
+        if filename != record_path or change == "missing review":
+            return None
+        return "{}" if change == "invalid review" else json.dumps(review)
 
     applied = {
-        "new applied-only migration": [202610220100, 20261201015741, 20261201080701],
-        "query repair with later schema": [202610220100, 20261201015741, 20261201080701],
-        "missing activation migration": [202610220100],
-    }.get(change, [202610220100, 20261201015741])
+        "unexpected applied version": [202610220100, 20261202011526, 20261203000000],
+        "missing applied version": [202610220100],
+    }.get(change, [202610220100, 20261202011526])
     mirror = tmp_path / "mirror"
-    monkeypatch.setattr(worker.agent, "git", SimpleNamespace(run=git, mirror=mirror), raising=False)
+    monkeypatch.setattr(
+        worker.agent, "git", SimpleNamespace(run=git, show=show, mirror=mirror), raising=False
+    )
     monkeypatch.setattr(
         worker.agent, "database", SimpleNamespace(applied=lambda: applied), raising=False
     )
-    monkeypatch.setattr(module, "migration_blobs", lambda *args: {20261201015741: "blob"})
-    assert worker.compatible(operation, {"serving_sha": base}, {"sha": live}) == compatible
+    monkeypatch.setattr(module, "migration_blobs", lambda *args: {20261202011526: "blob"})
+    assert worker.compatible(operation, activation, {"sha": live}) == compatible
 
 
 def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> None:
@@ -715,6 +708,8 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     monkeypatch.setattr(external_fixtures, "inventory", inventory)
     monkeypatch.setattr(external_fixtures, "plan", plan)
     monkeypatch.setattr(external_fixtures, "apply_batch", apply)
+    monkeypatch.setattr(external_fixtures, "lock_replay_cases", lambda *args: {})
+    monkeypatch.setattr(external_fixtures, "replay_terminal_dispositions", lambda *args: {})
     monkeypatch.setattr(
         worker,
         "verify_external_fixtures",
@@ -761,6 +756,67 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     ]
 
 
+def test_external_replay_skips_cases_terminalized_after_the_frozen_census(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="v3-external-fixture-resolution")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    prediction = UUID(int=1)
+    key = str(prediction)
+    terminal = {key: "TERMINAL_REJECTED"}
+    frozen = {"prediction_id": key}
+    audit = worker.directory / "operation-evidence" / operation["id"]
+    audit.mkdir(parents=True)
+    write_private(audit / "before.json", {"cases": [frozen], "database": {"database": "football"}})
+
+    class Database(FakeConnection):
+        def execute(self, sql: str) -> None:
+            assert sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+
+        def transaction(self):
+            return nullcontext()
+
+    def plan(db, picks):
+        assert picks == []
+        return {"cases": [], "duplicates": [], "evidence_sha256": "e" * 64}
+
+    def apply(db, at, preview):
+        assert preview["cases"] == [] and preview["duplicates"] == []
+        assert preview["terminal_dispositions"] == terminal
+        return {"outcomes": {}}
+
+    monkeypatch.setattr(worker, "connect", lambda **_: Database())
+    monkeypatch.setattr(worker, "backup", lambda *args: None)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda *args: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
+    monkeypatch.setattr(external_fixtures, "replay_terminal_dispositions", lambda *args: terminal)
+    monkeypatch.setattr(external_fixtures, "plan", plan)
+    monkeypatch.setattr(external_fixtures, "apply_batch", apply)
+    progress = {"status": "PENDING"}
+    activation = {"cutoff": NOW.isoformat()}
+    monkeypatch.setattr(external_fixtures, "lock_replay_cases", lambda *args: {})
+    with pytest.raises(module.Retry, match="disposition changed"):
+        worker.reconcile_external_fixtures(operation, activation, progress, state["running"])
+    assert "next_prediction" not in progress
+    monkeypatch.setattr(external_fixtures, "lock_replay_cases", lambda *args: terminal)
+    assert worker.reconcile_external_fixtures(operation, activation, progress, state["running"])
+    assert progress["next_prediction"] == 1
+    row = frozen | {
+        "source_code": "test",
+        "competition_text": "Test League",
+        "effective_match_status": "UNMATCHED",
+        "reason": "MULTIPLE_CANDIDATES",
+    }
+    dispositions = external_fixtures.dispositions(
+        {"cases": [row]}, {"cases": [row], "terminal_dispositions": terminal}, []
+    )
+    assert dispositions[0]["disposition"] == "TERMINAL_REJECTED"
+
+
 def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -784,6 +840,7 @@ def test_external_fixture_verification_requires_a_fresh_policy_fixpoint(
     audit.mkdir(parents=True)
     monkeypatch.setattr(external_fixtures, "open_cases", lambda db, cutoff: [prediction])
     monkeypatch.setattr(external_fixtures, "verify_preservation", lambda *args: None)
+    monkeypatch.setattr(external_fixtures, "replay_terminal_dispositions", lambda *args: {})
     monkeypatch.setattr(
         external_fixtures, "inventory", lambda db, picks: {"cases": [row], "counts": []}
     )
