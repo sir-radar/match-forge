@@ -1023,7 +1023,17 @@
       "kind": "operational",
       "writer": "matchforge_worker"
     },
+    "resolution_case_dispositions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "resolution_decisions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
+    "resolution_disposition_rules": {
       "domain": "identity",
       "kind": "identity_decision",
       "writer": "matchforge_worker"

@@ -38,6 +38,7 @@ from football.product.fixture_same_event import (
     resolve_new_fixtures,
     same_event_edges,
 )
+from football.product.resolution_dispositions import with_dispositions
 from football.product.resolution_external import EXTERNAL_CASES
 
 _CASE_PARAMS = {"provider": "", "status": "", "kind": "", "q": "", "closed": False}
@@ -52,7 +53,12 @@ _OPEN_CASES = (
 
 def open_cases(connection: Connection[Any], cutoff: datetime) -> list[UUID]:
     """Same population as Resolution Center, frozen before an operating replay."""
-    return [row[0] for row in connection.execute(_OPEN_CASES, {**_CASE_PARAMS, "cutoff": cutoff})]
+    return [
+        row[0]
+        for row in connection.execute(
+            with_dispositions(connection, _OPEN_CASES), {**_CASE_PARAMS, "cutoff": cutoff}
+        )
+    ]
 
 
 def inventory(connection: Connection[Any], predictions: Sequence[UUID]) -> dict[str, Any]:

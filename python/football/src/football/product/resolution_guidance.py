@@ -190,6 +190,7 @@ def item_summary(view: str, item: dict[str, Any]) -> dict[str, str]:
             "product_provider_mapping_decisions": "Provider fixture decision",
             "resolution_review_events": "Owner decision",
             "product_result_review_revisions": "Result evidence",
+            "resolution_case_dispositions": "Terminal disposition",
         }.get(str(item.get("source")), "Fixture resolution")
         provider = f" · {item['provider']}" if item.get("provider") else ""
         return {

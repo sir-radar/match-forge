@@ -1971,6 +1971,36 @@ detection and seed registration (`config/result-review-seeds.json`) and rolls
 them back; `--apply` writes them and needs owner authorization on the operating
 database.
 
+Every open Resolution Center case is actionable quarantine. Its category's
+reconciler reassesses it automatically (fixture requalification, duplicate and
+same-event resolution, team identity reconciliation, result recovery) until
+evidence resolves it. A case leaves quarantine without being resolved only through a
+terminal disposition (`football.resolution_case_dispositions`). Each disposition
+cites a registered rule in `football.resolution_disposition_rules`, and the database
+refuses it unless the rule's required evidence keys are present:
+
+| Rule | Disposition | Meaning |
+| --- | --- | --- |
+| `REVIEWED_INVALID_RECORD_V1` | `TERMINAL_REJECTED` | A retained authoritative source proves the record is not a real event or entity, and every candidate was checked. Nothing is deleted. |
+| `REASSESSMENT_EXHAUSTED_V1` | `TERMINAL_IRRECOVERABLE` | Reassessment ran, every recovery path was tried, and the missing evidence is named and unobtainable. |
+| `APPROVED_DELETION_MANIFEST_V1` | `DELETED` | An owner-confirmed manifest, rehearsed on a restored copy after a verified backup, removed the subject. |
+| `NEW_EVIDENCE_REOPEN_V1` | `REOPENED` | New evidence returns the case to quarantine. |
+
+Each case's dispositions form one append-only chain. The first is terminal, and the
+database allows only these moves: rejected or deleted to reopened, irrecoverable to
+deleted or reopened, and reopened to rejected or irrecoverable. Only an irrecoverable
+case can enter a deletion manifest, so a rejected record is never deleted. Every
+terminal row carries a reconstruction receipt that names the subject rows and their
+provenance; for fixtures it is
+`resolution_dispositions.fixture_reconstruction`, and a deletion keeps the receipt
+of the irrecoverable row it supersedes. Dispositions apply to identity, fixture, external prediction and result
+cases; missing-data and migration cases (`resource:`, `dataset:`, `parity:`,
+`stage:`) keep their own review dispositions and the table refuses their keys.
+Terminal cases leave those open lists and counts, including status-filtered lists,
+refuse owner actions until reopened, and are counted in the overview's "Closed
+by terminal disposition" category and listed in History. The ledger never deletes
+data itself; deletion stays a separate, manifest-governed operation.
+
 Resolution Center parity rechecks use shared `READ_MODEL_PROJECTION` work and an
 immutable verification history. Current source/identity/dataset diagnostics run in
 a repeatable-read read-only transaction before fenced report publication. Retained

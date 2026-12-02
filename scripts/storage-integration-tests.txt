@@ -169,3 +169,4 @@ identity tests/integration/test_v3_competition_redirects.py
 critical tests/integration/test_migration_20261130114345.py
 identity tests/integration/test_v3_competition_rehoming.py
 critical tests/integration/test_migration_20261201015741.py
+critical tests/integration/test_migration_20261202011526.py
