@@ -121,7 +121,7 @@ def resolve(
     """
     spec: Json = policy["runtimes"][runtime]
     supported: list[str] | None = None
-    if model and model.lower() not in ("inherit", "opus", "sonnet", "haiku", "fable"):
+    if model and model.lower() not in ("inherit", "opus", "sonnet", "haiku"):
         lowered = model.lower()
         for key, levels in spec["models"].items():
             if key in lowered:
