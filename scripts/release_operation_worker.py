@@ -61,6 +61,7 @@ from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
+HOLD_BATCH_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
@@ -1536,10 +1537,28 @@ class Worker:
         if before["held"] < before["with_history"]:
             self.backup(key, identity, progress)
             self.require_reviewed_target(running, operation)
+            left = self.timeout - (time.monotonic() - self.started) - 600
+            budget = min(HOLD_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
             with self.connect(read_only=False) as db:
                 if operating_identity(db) != identity:
                     raise Block("The operating database changed after the hold preview.")
-                provider_integrity_holds.apply(db, manifest, "agent:release-operation")
+                # Each hold batch commits on its own (provider_integrity_holds.apply).
+                db.commit()
+                run = provider_integrity_holds.apply(
+                    db,
+                    manifest,
+                    "agent:release-operation",
+                    deadline=time.monotonic() + budget.total_seconds(),
+                )
+            progress.setdefault("hold_runs", []).append({"at": iso(self.now()), **run.record()})
+            if not run.complete:
+                # Committed batches stay; the next worker run opens only the rest.
+                progress.update(
+                    status="RUNNING",
+                    reason=f"Opened {run.opened} holds in this run; the next run continues.",
+                )
+                self.save(key, progress)
+                return False
         with self.connect() as db:
             operating_identity(db)
             after = provider_integrity_holds.preview(db, manifest)
