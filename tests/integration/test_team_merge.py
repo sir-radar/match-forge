@@ -316,6 +316,34 @@ def test_preview_refuses_conflicts_meetings_shared_providers_and_thin_seasons(
     connection.rollback()
 
 
+def test_preview_ignores_unpaired_history_after_eligibility_is_revoked(
+    connection: psycopg.Connection[Any],
+) -> None:
+    historical = _fixture_id("historical", 3)
+    operational = _fixture_id("operational", 3)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (operational,),
+    )
+    failures = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["failures"]
+    assert failures == sorted(
+        [f"UNPAIRED_SAME_DATE:{historical}", f"UNPAIRED_SAME_DATE:{operational}"]
+    )
+
+    connection.execute(
+        "UPDATE football.product_fixtures SET status='AWARDED' WHERE fixture_id=%s",
+        (historical,),
+    )
+    _record_history(connection)
+    assert connection.execute(
+        "SELECT eligible FROM football.product_match_history_decisions "
+        "WHERE fixture_id=%s ORDER BY decided_at DESC,decision_id DESC LIMIT 1",
+        (historical,),
+    ).fetchone() == (False,)
+    assert preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["passed"]
+
+
 def test_census_counts_consistent_duplicates_and_ignores_coincidences(
     connection: psycopg.Connection[Any],
 ) -> None:

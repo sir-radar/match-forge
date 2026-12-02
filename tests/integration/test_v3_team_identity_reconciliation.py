@@ -17,6 +17,7 @@ import psycopg
 import pytest
 from football.product import team_identity_reconciliation as reconciliation
 from football.product.domain import sha256_json
+from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_identity_correction import isolated_database
 
@@ -268,7 +269,11 @@ def test_one_provider_alone_never_merges(database: str) -> None:
         evaluation = _evaluation(c)
         assert "CONTINUITY_NO_INDEPENDENT_CORROBORATION" in evaluation.reasons
         assert not evaluation.eligible
-        assert reconciliation.run_batch(c, [evaluation], 3) == {"applied": [], "stopped": None}
+        assert reconciliation.run_batch(c, [evaluation], 3) == {
+            "applied": [],
+            "stopped": None,
+            "lock_waits": 0,
+        }
         assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
 
 
@@ -324,3 +329,165 @@ def test_a_contradiction_involving_a_third_team_is_not_explained(database: str) 
             "SELECT football.native_contradiction_explained_by('cont_a','a-late-1',%s,%s)",
             (EARLY, LATE),
         ).fetchone() == (True,)
+
+
+def test_a_duplicate_slot_the_survivor_already_held_does_not_reverse_the_merge(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Production 2026-11-30: General Caballero already held two matches on one date
+    # in one competition (a 00:00 placeholder kickoff); the merge did not create it.
+    held = {(COMPETITION, (LATE_KICKOFF + timedelta(days=60)).date())}
+    new = {(COMPETITION, LATE_KICKOFF.date())}
+    merged = {"done": False}
+    real_apply = reconciliation._apply_unit
+
+    def apply(connection: Any, unit: Any) -> Any:
+        merged["done"] = True
+        return real_apply(connection, unit)
+
+    def slots(_connection: Any, team: UUID) -> set[Any]:
+        return set(held) if team == LATE else set()
+
+    monkeypatch.setattr(reconciliation, "_apply_unit", apply)
+    monkeypatch.setattr(reconciliation, "duplicate_dates", slots)
+    with _seeded(database) as c:
+        evaluation = _evaluation(c)
+        result = reconciliation.run_batch(c, [evaluation], 3)
+        assert merged["done"]
+        assert result["stopped"] is None
+        assert result["applied"][0]["apply"]["status"] == "APPLIED"
+        # Without the pre-merge slots the same state fails; a new slot always fails.
+        before = reconciliation.snapshot(c)
+        assert reconciliation.verify(c, LATE, EARLY, before) == ["SURVIVOR_MATCH_TWICE:1"]
+        assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == []
+        monkeypatch.setattr(reconciliation, "duplicate_dates", lambda _c, _t: held | new)
+        assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == [
+            "SURVIVOR_MATCH_TWICE:1"
+        ]
+
+
+def test_merged_pairs_are_restated_between_merge_roots(database: str) -> None:
+    with _seeded(database) as c:
+        reconciliation.run_batch(c, [_evaluation(c)], 3)
+        third = UUID("00000000-0000-4000-8000-0000000000f3")
+        _team(c, third, "Southampton Town")
+        pair = tuple(sorted((EARLY, LATE)))
+        census = {"candidates": [{"teams": [str(t) for t in pair]}]}
+        # The census still finds the stored pair; it is already merged, so it is settled.
+        assert reconciliation.discover(c, census) == {}
+        # A candidate naming the absorbed team is evaluated against its survivor.
+        absorbed = tuple(sorted((EARLY, third)))
+        assert reconciliation.discover(c, {"candidates": []}, [absorbed]) == {
+            tuple(sorted((LATE, third))): 0
+        }
+
+
+THIRD = UUID(int=9704)  # a later candidate for the club EARLY was merged into
+FOURTH = UUID(int=9705)
+
+
+def _merged(c: psycopg.Connection[Any], third_name: str = "Southampton") -> str:
+    """EARLY merged into LATE, and a third team with no merge history."""
+    reconciliation.run_batch(c, [_evaluation(c)], 3)
+    _team(c, THIRD, third_name)
+    row = c.execute(
+        "SELECT decision_id::text FROM football.product_team_merge_decisions"
+    ).fetchone()
+    assert row is not None
+    return str(row[0])
+
+
+def test_a_clean_lineage_root_may_survive_a_later_merge(database: str) -> None:
+    with _seeded(database) as c:
+        decision = _merged(c)
+        assert reconciliation.merge_lineage(c, LATE) == [(decision, EARLY)]
+        assert reconciliation.merge_lineage(c, EARLY) is None  # absorbed
+        assert reconciliation.merge_lineage(c, THIRD) == []
+        pair = (LATE, THIRD)
+        # The earlier merge no longer blocks the pair categorically.
+        assert reconciliation.merge_lineage_holds(c, pair, LATE) == ([], (decision,))
+        # The lineage root survives: existing redirects are never re-pointed.
+        assert reconciliation._survivor(c, pair) == (LATE, [])
+        assert reconciliation.merge_lineage_holds(c, pair, THIRD)[0] == [
+            f"LINEAGE_ROOT_NOT_SURVIVOR:{LATE}"
+        ]
+        # A team that was absorbed still holds as an earlier merge decision.
+        assert reconciliation.merge_lineage_holds(c, (EARLY, THIRD), THIRD)[0] == [
+            f"EARLIER_MERGE_DECISION:{EARLY}"
+        ]
+
+
+def test_a_later_merge_is_checked_against_every_absorbed_member(database: str) -> None:
+    with _seeded(database) as c:
+        _merged(c)
+        early = EARLY_KICKOFF + timedelta(hours=1)
+        # THIRD holds a copy of a match only the absorbed EARLY holds: the root's
+        # gate would not pair it, so the merged club would hold the match twice.
+        _fixture(c, _fixture_id(THIRD, 0), THIRD, OPPONENTS[0], early)
+        holds, _ = reconciliation.merge_lineage_holds(c, (LATE, THIRD), LATE)
+        assert holds == [f"LINEAGE_UNPAIRED_MEMBER_MATCH:{EARLY}:1"]
+        # Two teams that played each other are never one club.
+        _fixture(c, _fixture_id(THIRD, 1), THIRD, EARLY, early + timedelta(days=60))
+        holds, _ = reconciliation.merge_lineage_holds(c, (LATE, THIRD), LATE)
+        assert f"LINEAGE_MEMBERS_MEET:{EARLY}:{THIRD}" in holds
+    with isolated_database() as url, _seeded(url) as c:
+        _merged(c, "Southampton Women")
+        holds, _ = reconciliation.merge_lineage_holds(c, (LATE, THIRD), LATE)
+        assert holds == [f"LINEAGE_CATEGORY_MARKERS_DIFFER:{EARLY}"]
+
+
+def test_reversed_and_competing_lineages_stay_held(database: str) -> None:
+    with _seeded(database) as c:
+        _merged(c)
+        _team(c, FOURTH, "Southampton")
+        # A second clean root: joining two lineages would re-point a redirect.
+        c.execute(
+            """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+                   absorbed_team_id,evidence,evidence_sha256,approval_reference)
+               VALUES ('MERGED',%s,%s,%s,%s,'test')""",
+            (
+                THIRD,
+                FOURTH,
+                Jsonb(
+                    {"contract": "ProductTeamMergeV1", "gate": {"passed": True}, "thresholds": {}}
+                ),
+                "e" * 64,
+            ),
+        )
+        assert reconciliation.merge_lineage_holds(c, (LATE, THIRD), LATE)[0] == [
+            "MULTIPLE_LINEAGE_ROOTS"
+        ]
+        assert reconciliation._survivor(c, (LATE, THIRD)) == (None, ["MULTIPLE_LINEAGE_ROOTS"])
+        # A reversed merge keeps both of its teams held.
+        reconciliation.team_merge.reverse_merge(c, EARLY, "test reversal", confirm=True)
+        holds, lineage = reconciliation.merge_lineage_holds(c, (EARLY, LATE), LATE)
+        assert holds == [f"EARLIER_MERGE_DECISION:{EARLY}", f"EARLIER_MERGE_DECISION:{LATE}"]
+        assert lineage == ()
+
+
+def test_apply_revalidates_the_lineage_under_the_fence(database: str) -> None:
+    with _seeded(database) as c:
+        decision = _merged(c)
+        pair = (LATE, THIRD)
+        evaluation = reconciliation.PairEvaluation(
+            pair,
+            contract=reconciliation.SHARED_POLICY,
+            status="ELIGIBLE",
+            survivor=LATE,
+            absorbed=THIRD,
+            evidence_sha256="f" * 64,
+            lineage=(decision,),
+        )
+        assert reconciliation._approval(evaluation).startswith(
+            f"{reconciliation.LINEAGE_DECISION}:"
+        )
+        assert reconciliation.PairEvaluation.from_record(evaluation.record()) == evaluation
+        # The lineage the plan saw is gone: the merge is refused, nothing is written.
+        reconciliation.team_merge.reverse_merge(c, EARLY, "test reversal", confirm=True)
+        result = reconciliation.apply(c, evaluation)
+        assert result["status"] == "REFUSED_LINEAGE_CHANGED" and not result["applied"]
+        assert c.execute(
+            """SELECT count(*) FROM football.product_team_merge_decisions
+               WHERE absorbed_team_id=%s""",
+            (THIRD,),
+        ).fetchone() == (0,)

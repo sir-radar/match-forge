@@ -24,7 +24,12 @@ from football.product.domain import (
 from football.product.external_prediction_association import refresh_contextual_association
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_sources import ParserBrokenError, source_prediction_date
-from football.product.external_predictions import ImportedPrediction, verified_r2bet_mapping
+from football.product.external_predictions import (
+    ImportedPrediction,
+    canonical_native_mapping,
+    verified_native_mappings,
+    verified_r2bet_mapping,
+)
 
 SETTLEMENT_BATCH_LIMIT = 128
 SETTLEABLE_ASSOCIATIONS = frozenset(
@@ -70,45 +75,16 @@ def _refresh_native_binding(
     identity: dict[str, Any],
 ) -> None:
     prediction_id = prediction["prediction_id"]
-    matches = cursor.execute(
-        """SELECT mapping.id,fixture.fixture_id,
-            mapping.source_snapshot_id,mapping.mapping_method,
-            coalesce(mapping.valid_from>fixture.kickoff_at,false) AS retrospective
-        FROM football.match_provider_mappings mapping
-        JOIN football.providers provider ON provider.id=mapping.provider_id
-        JOIN football.product_fixtures fixture ON fixture.fixture_id=mapping.match_id
-        LEFT JOIN football.source_snapshots snapshot ON snapshot.id=mapping.source_snapshot_id
-            AND snapshot.provider_id=provider.id AND snapshot.status='validated'
-        WHERE ((%s::text IS NOT NULL AND provider.code=%s AND mapping.provider_match_id=%s)
-            OR (%s::text IS NULL AND mapping.id=%s))
-            AND mapping.mapping_confidence=1
-            AND (%s OR snapshot.id IS NOT NULL)
-            AND mapping.mapping_method IN ('explicit_crosswalk','manual','deterministic')
-            AND fixture.identity_status='VERIFIED'
-            AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions resolution
-                WHERE resolution.member_fixture_id=fixture.fixture_id AND resolution.active
-                AND (resolution.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
-                     OR resolution.representative_fixture_id<>fixture.fixture_id))
-            AND (
-                ((mapping.valid_from IS NULL OR mapping.valid_from<=fixture.kickoff_at)
-                 AND (mapping.valid_to IS NULL OR mapping.valid_to>fixture.kickoff_at))
-                OR EXISTS (SELECT 1 FROM football.external_reviewed_fixture_mappings r
-                    WHERE r.mapping_id=mapping.id)
-            )
-            AND mapping.first_seen_at<=statement_timestamp()
-            AND (%s::timestamptz IS NULL OR fixture.kickoff_at=%s)""",
-        (
-            identity["provider_code"],
-            identity["provider_code"],
-            identity["provider_fixture_id"],
-            identity["provider_code"],
-            previous["mapping_id"] if previous else None,
-            prediction["provider_code"] is not None,
-            identity["kickoff_at"],
-            identity["kickoff_at"],
-        ),
-    ).fetchall()
-    target = matches[0] if len(matches) == 1 else None
+    matches = verified_native_mappings(
+        connection,
+        identity["provider_code"],
+        identity["provider_fixture_id"],
+        identity["kickoff_at"],
+        previous_mapping_id=previous["mapping_id"] if previous else None,
+        require_snapshot=prediction["provider_code"] is None,
+        allow_reviewed_replacement=True,
+    )
+    target = canonical_native_mapping(matches)
     if target is None and previous is None and prediction["fixture_id"] is None:
         return
     fixture, mapping = (target["fixture_id"], target["id"]) if target else (None, None)
@@ -143,6 +119,7 @@ def _refresh_native_binding(
                     "candidate_count": len(matches),
                     "source_snapshot_id": str(target["source_snapshot_id"]) if target else None,
                     "mapping_method": target["mapping_method"] if target else None,
+                    "effective_fixture_id": str(target["effective_fixture_id"]) if target else None,
                     "reason": "verified mapping"
                     if target
                     else "mapping unavailable or not verified",
@@ -158,8 +135,24 @@ def _recover_r2bet_binding(
     cursor: Cursor[dict[str, Any]],
     prediction: dict[str, Any],
 ) -> None:
+    if retained := retained_r2bet_binding(connection, cursor, prediction):
+        mapping, reference = retained
+        bind_reviewed_prediction(
+            connection,
+            prediction["prediction_id"],
+            mapping,
+            reason=f"Verified R2Bet fixture evidence: {reference}",
+        )
+
+
+def retained_r2bet_binding(
+    connection: Connection[Any],
+    cursor: Cursor[dict[str, Any]],
+    prediction: dict[str, Any],
+) -> tuple[UUID, str] | None:
+    """Verify the same retained R2Bet evidence for a dry run or a binding write."""
     if prediction["source_code"] != "r2bet":
-        return
+        return None
     provenance = prediction["mapping_provenance"]
     prediction_id = prediction["prediction_id"]
     evidence = cursor.execute(
@@ -188,14 +181,8 @@ def _recover_r2bet_binding(
             source_kickoff_text=item["source_kickoff_text"],
         )
         if mapping := verified_r2bet_mapping(connection, candidate):
-            reference = item.get("evidence_sha256", candidate.fixture_reference_url)
-            bind_reviewed_prediction(
-                connection,
-                prediction_id,
-                mapping,
-                reason=f"Verified R2Bet fixture evidence: {reference}",
-            )
-            return
+            return mapping, str(item.get("evidence_sha256", candidate.fixture_reference_url))
+    return None
 
 
 def bind_reviewed_prediction(
@@ -585,6 +572,13 @@ def backfill_contextual_associations(
 LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
 
 
+def reconcile_pending_prediction(
+    connection: Connection[Any], prediction_id: UUID, requested_at: datetime
+) -> tuple[str, int, str]:
+    """Run the normal fenced worker against one retained historical case."""
+    return _process_with_lock_retry(connection, prediction_id, requested_at)
+
+
 def _process_with_lock_retry(
     connection: Connection[Any],
     prediction_id: UUID,
@@ -784,6 +778,7 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
                     IS DISTINCT FROM (fixture.home_score,fixture.away_score)
             ))) OR coalesce(native.result_conflict,false) AS result_conflict,
             (identity.conflicting AND ep.match_status<>'AMBIGUOUS')
+            OR native_state.state IS NOT DISTINCT FROM 'CONTRADICTED'
             OR EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
                 WHERE r.active AND r.member_fixture_id=fixture.fixture_id
                     AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
@@ -791,6 +786,9 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
                 OR coalesce(native.identity_conflict,false) AS identity_conflict
         FROM football.external_prediction_effective ep
         JOIN football.external_prediction_fixture_identity identity USING (prediction_id)
+        LEFT JOIN football.native_identity_states native_state
+            ON native_state.provider_code=identity.provider_code
+            AND native_state.provider_match_id=identity.provider_fixture_id
         LEFT JOIN football.external_prediction_date_reviews review USING (prediction_id)
         LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
         LEFT JOIN football.external_prediction_context_current context
@@ -810,10 +808,10 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
                            earlier.provider_away_team_id) IS DISTINCT FROM
                           (current.provider_competition_id,current.provider_home_team_id,
                            current.provider_away_team_id))
-                OR EXISTS (SELECT 1 FROM football.product_provider_mapping_decisions decision
-                    WHERE decision.provider_code=current.provider_code
-                      AND decision.provider_match_id=current.provider_match_id
-                      AND decision.disposition='CONTRADICTORY') AS identity_conflict,
+                OR EXISTS (SELECT 1 FROM football.native_identity_states state
+                    WHERE state.provider_code=current.provider_code
+                      AND state.provider_match_id=current.provider_match_id
+                      AND state.state='CONTRADICTED') AS identity_conflict,
                 EXISTS (SELECT 1 FROM evidence other
                     WHERE other.canonical_status='FINISHED'
                       AND other.result_score_basis='REGULATION_90'

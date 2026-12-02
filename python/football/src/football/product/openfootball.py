@@ -24,6 +24,7 @@ from football.product.historical_backfill import (
 )
 from football.product.historical_manifest import publish_manifest
 from football.product.identity_admission import admit_provider_mappings
+from football.product.provider_admission import require_provider_admitted
 from football.storage.transactions import require_idle_connection
 
 PROVIDER_CODE = "openfootball"
@@ -219,6 +220,9 @@ def run_backfill(
     update: bool = True,
 ) -> dict[str, object]:
     require_idle_connection(connection, "OpenFootball backfill")
+    # Refuse before fetching anything; the database triggers enforce the same decision.
+    require_provider_admitted(connection, PROVIDER_CODE)
+    connection.commit()
     revision = update_mirror(mirror) if update else _local_revision(mirror)
     catalog = discover_catalog(mirror, revision)
     selected = [

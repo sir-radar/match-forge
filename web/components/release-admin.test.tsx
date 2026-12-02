@@ -25,6 +25,37 @@ function fakeSource() {
 describe("release Admin", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("changes deployment control only after confirmation and accepts later live updates", async () => {
+    const { source, emit } = fakeSource();
+    const pausedAt = "2026-11-17T10:10:00Z";
+    const initial: ReleaseView = { ...view(), deployment_pause: { paused: false },
+      queue: { target: blocked, blocked_on: null, pending: 2, last_failure: null } };
+    const request = vi.fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({ paused: true, paused_at: pausedAt }))
+      .mockResolvedValueOnce(Response.json({ paused: false }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={initial} createSource={() => source} />);
+    const pause = screen.getByRole("button", { name: "Pause deployments" });
+    fireEvent.click(pause);
+    expect(pause).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The change could not be confirmed");
+    expect(pause).toBeEnabled();
+
+    fireEvent.click(pause);
+    expect(await screen.findByText("Deployments paused")).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith("/admin/api/releases/deployment-pause", expect.objectContaining({ body: '{"paused":true}' }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume deployments" }));
+    expect(await screen.findByText("Automatic deployments enabled")).toBeVisible();
+    expect(request).toHaveBeenLastCalledWith("/admin/api/releases/deployment-pause", expect.objectContaining({ body: '{"paused":false}' }));
+
+    act(() => emit({ ...initial, deployment_pause: { paused: true, paused_at: pausedAt } }));
+    expect(screen.getByRole("button", { name: "Resume deployments" })).toBeVisible();
+    act(() => emit({ ...initial, deployment_pause: { paused: true } }));
+    expect(screen.getByRole("alert")).toHaveTextContent("incompatible");
+    expect(screen.getByText("Deployments paused")).toBeVisible();
+  });
+
   it("queues one retry and follows the deployment over the existing release stream", async () => {
     const token = "a".repeat(32);
     const candidate = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null,
@@ -337,10 +368,76 @@ it("shows a command operation's job, ledger stages, before/after gaps and issue 
   const { source } = fakeSource();
   render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [operation] })} createSource={() => source} />);
   expect(screen.getByText(/Finish the comprehensive historical recovery · Following another executor/)).toBeVisible();
-  expect(screen.getByText("PLAN COMPLETED · RESULT_RECOVERY RUNNING")).toBeInTheDocument();
+  expect(screen.getByText("1 of 2 stages done · result recovery running")).toBeVisible();
+  expect(screen.getByText("PLAN").closest("li")).toHaveTextContent("PLAN · done");
+  expect(screen.getByText("RESULT_RECOVERY").closest("li")).toHaveTextContent("RESULT_RECOVERY · running");
   expect(screen.getByText(/Database backend 746601/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "#486" })).toHaveAttribute("href", "https://github.com/o/r/issues/486#c1");
   expect(screen.getByText(/#471 \(not posted yet\)/)).toBeInTheDocument();
   expect(() => parseReleaseView({ ...view(), active_operations: [{ ...operation, measurements: { x: { before: "1", after: 2 } } }] }))
     .toThrow("Invalid release operations");
+});
+
+const pausable = {
+  id: "team-identity", handler: "team-identity-reconciliation@1", classification: "AUTOMATIC",
+  purpose: "Merge duplicate teams", environment: "operating", database: "football",
+  source_pr: 600, merge_sha: next, depends_on: [], status: "PENDING", pause_action: "PAUSE",
+};
+
+it("pauses a pending operation, shows the unapplied request and resumes it", async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce(Response.json({ operation_id: "team-identity", paused: true, status: "PENDING", pause_request: "PAUSE_REQUESTED" }))
+    .mockResolvedValueOnce(Response.json({ error: "Could not save the pause choice. Try again." }, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ operation_id: "team-identity", paused: false, status: "PAUSED", pause_request: "RESUME_REQUESTED" }));
+  vi.stubGlobal("fetch", request);
+  const { source, emit } = fakeSource();
+  const initial = { ...view(), active_operations: [pausable] };
+  render(<ReleaseAdmin initial={parseReleaseView(initial)} createSource={() => source} />);
+  fireEvent.click(screen.getByRole("button", { name: "Pause operation team-identity" }));
+  expect(await screen.findByText("The worker pauses it after its current step.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pause requested operation team-identity" })).toBeDisabled();
+  expect(request).toHaveBeenLastCalledWith("/admin/api/releases/operations/pause",
+    expect.objectContaining({ body: '{"operation_id":"team-identity","paused":true}' }));
+
+  act(() => emit({ ...initial, active_operations: [{ ...pausable, pause_action: "RESUME", pause_request: "PAUSE_REQUESTED" }] }));
+  expect(screen.getByText(/Merge duplicate teams · Pending \(pausing\)/)).toBeVisible();
+  expect(screen.getByText(/Pause requested; the operation worker applies it after its current step/)).toBeVisible();
+
+  const paused = { ...pausable, status: "PAUSED", pause_action: "RESUME", paused_status: "RUNNING", paused_at: "2026-11-17T10:05:00Z",
+    job_stopping: true, reason: "Paused from Admin. Other operations run first; resume to continue from the saved checkpoint." };
+  act(() => emit({ ...initial, active_operations: [paused] }));
+  expect(screen.getByText(/Paused .*; resumes as running · the stopped job is still exiting/)).toBeVisible();
+  expect(screen.getByText(/Other operations run first\. Resume it to continue/)).toBeVisible();
+  const resume = screen.getByRole("button", { name: "Resume operation team-identity" });
+  fireEvent.click(resume);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not save the pause choice");
+  expect(resume).toBeEnabled();
+  fireEvent.click(resume);
+  expect(await screen.findByRole("button", { name: "Resume requested operation team-identity" })).toBeDisabled();
+});
+
+it("leads a failed operation with a plain problem, its stage, progress and the next step", () => {
+  const failed = {
+    ...pausable, status: "FAILED", retry_token: "a".repeat(32), retry_attempts: 3, max_attempts: 3,
+    processed: 750, remaining: 250, reason: "QueryCanceled (57014)", updated_at: "2026-11-17T10:06:00Z",
+    failure: { at: "2026-11-17T10:06:00Z", summary: "A database statement ran past its time limit, usually because the host was busy.",
+      error: "QueryCanceled (57014)", stage: "SETTLE" },
+  };
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [failed] })} createSource={() => source} />);
+  expect(screen.getByText("750 processed · 250 remaining (75%) · attempt 3 of 3 failed")).toBeVisible();
+  expect(screen.getByText(/A database statement ran past its time limit/)).toBeVisible();
+  expect(screen.getByText(/· stage SETTLE/)).toBeVisible();
+  expect(screen.getByText(/Review the problem, then select Retry/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry operation team-identity" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Pause operation team-identity" })).toBeVisible();
+  expect(() => parseReleaseView({ ...view(), active_operations: [{ ...failed, failure: { at: "t" } }] })).toThrow("Invalid release operations");
+  expect(() => parseReleaseView({ ...view(), active_operations: [{ ...failed, pause_action: "STOP" }] })).toThrow("Invalid release operations");
+});
+
+it("offers no pause control for finished operations or release history", () => {
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [{ ...pausable, status: "CANCELLED", pause_action: undefined, reason: "Owner decision" }] })} createSource={() => source} />);
+  expect(screen.queryByRole("button", { name: /Pause operation/ })).toBeNull();
+  expect(screen.getByText("Decision")).toBeInTheDocument();
 });
