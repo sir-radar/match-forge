@@ -289,25 +289,12 @@ def accepted_fixture_agrees(
 ) -> bool:
     """A finalized pick can regain its association only for its accepted occurrence."""
     row = cursor.execute(
-        """SELECT coalesce(accepted.evidence->>'result_fixture_id', context.fixture_id::text,
-                           recorded_binding.fixture_id::text, previous.fixture_id::text,
-                           ep.fixture_id::text) AS fixture
+        """SELECT football.external_settlement_accepted_fixture(
+                   accepted.prediction_id,accepted.evidence,accepted.settled_at,ep.fixture_id
+               ) AS fixture
            FROM football.external_prediction_accepted_results accepted
            JOIN football.external_predictions ep USING (prediction_id)
-           LEFT JOIN football.external_prediction_context_matches context ON
-               context.prediction_id=accepted.prediction_id
-               AND context.context_match_id::text=accepted.evidence->>'context_match_id'
-           LEFT JOIN football.external_prediction_bindings recorded_binding ON
-               recorded_binding.prediction_id=accepted.prediction_id
-               AND recorded_binding.binding_id::text=accepted.evidence->>'binding_id'
-           LEFT JOIN LATERAL (
-               SELECT binding.fixture_id FROM football.external_prediction_bindings binding
-               WHERE binding.prediction_id=accepted.prediction_id
-                 AND binding.decided_at<=accepted.settled_at
-               ORDER BY binding.decided_at DESC,binding.binding_id DESC LIMIT 1
-           ) previous ON true
            WHERE accepted.prediction_id=%s
-             AND accepted.evidence->>'fixture_association' IS DISTINCT FROM 'VERIFIED_PROVIDER_ONLY'
            """,
         (prediction_id,),
     ).fetchone()
