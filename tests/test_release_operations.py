@@ -532,6 +532,11 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     ("change", "compatible"),
     [
         ("reviewed repair", True),
+        ("reviewed query repair", True),
+        ("different query", False),
+        ("query repair with changed worker", False),
+        ("query repair with later schema", False),
+        ("query repair without review", False),
         ("different worker", False),
         ("missing review", False),
         ("reintroduced review", False),
@@ -556,6 +561,9 @@ def test_external_replay_repair_only_resumes_the_original_checkpoint(
     repair_blob = "c" * 40
     review_merge = "d" * 40
     worker_path = "scripts/release_operation_worker.py"
+    query_path = "python/football/src/football/product/external_fixture_reconciliation.py"
+    query_blob = "e" * 40
+    has_query_repair = "query" in change
     operation = ledger_operation(
         id="other" if change == "different operation" else "v3-external-fixture-resolution",
         handler=operations.EXTERNAL_FIXTURE_HANDLER,
@@ -572,9 +580,15 @@ def test_external_replay_repair_only_resumes_the_original_checkpoint(
         "changed registry": ["scripts/release_operations.py"],
     }.get(change, [])
     paths = [worker_path, "tests/test_release_operations.py", *extra_paths]
+    if has_query_repair:
+        paths.append(query_path)
 
     def git(*args: str) -> str:
-        evidence = "infrastructure/release/v3-external-replay-repair-worker.txt"
+        evidence = (
+            "infrastructure/release/v3-external-replay-query-repair.txt"
+            if has_query_repair
+            else "infrastructure/release/v3-external-replay-repair-worker.txt"
+        )
         if args == ("diff", "--name-only", "--no-renames", "-z", base, live):
             return "\0".join(paths)
         if args == (
@@ -589,16 +603,27 @@ def test_external_replay_repair_only_resumes_the_original_checkpoint(
             "--",
             evidence,
         ):
-            return {"missing review": "", "reintroduced review": f"{live}\n{review_merge}"}.get(
-                change, review_merge
-            )
+            return {
+                "missing review": "",
+                "query repair without review": "",
+                "reintroduced review": f"{live}\n{review_merge}",
+            }.get(change, review_merge)
         if args == ("show", f"{review_merge}:{evidence}"):
-            return repair_blob
-        assert args == ("rev-parse", f"{live}:{worker_path}")
-        return live if change == "different worker" else repair_blob
+            return f"{query_blob}\n{repair_blob}" if has_query_repair else repair_blob
+        reviewed_paths = sorted((query_path, worker_path)) if has_query_repair else [worker_path]
+        assert args == ("rev-parse", *(f"{live}:{path}" for path in reviewed_paths))
+        worker_blob = (
+            live
+            if change in {"different worker", "query repair with changed worker"}
+            else repair_blob
+        )
+        if has_query_repair:
+            return f"{live if change == 'different query' else query_blob}\n{worker_blob}"
+        return worker_blob
 
     applied = {
         "new applied-only migration": [202610220100, 20261201015741, 20261201080701],
+        "query repair with later schema": [202610220100, 20261201015741, 20261201080701],
         "missing activation migration": [202610220100],
     }.get(change, [202610220100, 20261201015741])
     mirror = tmp_path / "mirror"

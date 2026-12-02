@@ -460,20 +460,25 @@ class Worker:
     def compatible_external_replay_repair(
         self, operation: dict[str, Any], base: str, live: str, conflicts: set[str]
     ) -> bool:
-        # PR #705 stopped after a committed batch and before its receipt. Allow
-        # its original checkpoint to resume only on the exact reviewed worker.
+        # PR #705 stopped before a batch receipt, then failed its pending-work
+        # query. Resume that checkpoint only with the exact reviewed repairs.
         origin = "7ace1d1430caca879265e83653950a545faa64e4"
         worker = "scripts/release_operation_worker.py"
+        query = "python/football/src/football/product/external_fixture_reconciliation.py"
+        evidence_name = {
+            frozenset({worker}): "v3-external-replay-repair-worker.txt",
+            frozenset({worker, query}): "v3-external-replay-query-repair.txt",
+        }.get(frozenset(conflicts))
         if (
             operation["handler"] != operations.EXTERNAL_FIXTURE_HANDLER
             or operation["id"] != "v3-external-fixture-resolution"
             or operation.get("source_pr") != 705
             or operation.get("merge_sha") != origin
             or base != origin
-            or conflicts != {worker}
+            or evidence_name is None
         ):
             return False
-        evidence = "infrastructure/release/v3-external-replay-repair-worker.txt"
+        evidence = f"infrastructure/release/{evidence_name}"
         sources = self.agent.git.run(
             "log",
             "--first-parent",
@@ -488,10 +493,13 @@ class Worker:
         ).splitlines()
         if len(sources) != 1:
             return False
-        # Read the evidence from its introducing merge so a later worker and
-        # evidence edit cannot authorize one another.
+        # The introducing merge pins the blobs in path order. Later code and
+        # evidence edits cannot authorize one another.
         reviewed = self.agent.git.run("show", f"{sources[0]}:{evidence}")
-        if self.agent.git.run("rev-parse", f"{live}:{worker}") != reviewed:
+        if (
+            self.agent.git.run("rev-parse", *(f"{live}:{path}" for path in sorted(conflicts)))
+            != reviewed
+        ):
             return False
         # A failed release can leave compatible migrations applied. The
         # activation ledger includes the recovered, applied-only 22 October row.
