@@ -1,13 +1,7 @@
 {
   "version": 1,
   "description": "Single owner of the MatchForge agent reasoning-effort policy. Read by scripts/agent_effort.py (Claude Code hooks, Codex launcher, report) and validated by tests/test_agent_effort.py. Guide: docs/engineering/model-routing.md#reasoning-effort.",
-  "levels": [
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max"
-  ],
+  "levels": ["low", "medium", "high", "xhigh", "max"],
   "default_level": "medium",
   "classes": {
     "routine_ops": {
@@ -132,11 +126,7 @@
     {
       "name": "schema",
       "level": "high",
-      "paths": [
-        "migrations/",
-        ".sql",
-        "schemas/"
-      ],
+      "paths": ["migrations/", ".sql", "schemas/"],
       "reason": "Schema and migration changes are hard to reverse."
     },
     {
@@ -203,91 +193,33 @@
       "control": "Agent tool input `effort` (set by the PreToolUse hook), subagent frontmatter `effort`, session `--effort` / `/effort`, desktop `set_session_effort` for sessions this session started.",
       "evidence": "Transcript records of type api-request-blob carry message.output_config.effort, the effort sent to the API.",
       "models": {
-        "opus-4-6": [
-          "low",
-          "medium",
-          "high",
-          "max"
-        ],
-        "sonnet-4-6": [
-          "low",
-          "medium",
-          "high",
-          "max"
-        ],
-        "opus": [
-          "low",
-          "medium",
-          "high",
-          "xhigh",
-          "max"
-        ],
-        "fable": [
-          "low",
-          "medium",
-          "high",
-          "xhigh",
-          "max"
-        ],
-        "sonnet": [
-          "low",
-          "medium",
-          "high",
-          "xhigh",
-          "max"
-        ],
-        "haiku-5": [
-          "low",
-          "medium",
-          "high",
-          "xhigh",
-          "max"
-        ],
+        "opus-4-6": ["low", "medium", "high", "max"],
+        "sonnet-4-6": ["low", "medium", "high", "max"],
+        "opus": ["low", "medium", "high", "xhigh", "max"],
+        // "fable": [
+        //   "low",
+        //   "medium",
+        //   "high",
+        //   "xhigh",
+        //   "max"
+        // ],
+        "sonnet": ["low", "medium", "high", "xhigh", "max"],
+        "haiku-5": ["low", "medium", "high", "xhigh", "max"],
         "haiku": []
       },
-      "unknown_model": [
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max"
-      ],
+      "unknown_model": ["low", "medium", "high", "xhigh", "max"],
       "note": "unknown_model applies when the model cannot be read (inherited); the runtime itself falls back to the highest supported level at or below the request. A known model missing from this map takes no effort parameter."
     },
     "codex": {
       "control": "`-c model_reasoning_effort=<level>` per invocation; project default in .codex/config.toml.",
       "evidence": "Codex session rollout turn_context.effort under ~/.codex/sessions.",
       "models": {
-        "gpt-5.6-luna": [
-          "low",
-          "medium",
-          "high",
-          "xhigh"
-        ],
-        "gpt-5.6-terra": [
-          "low",
-          "medium",
-          "high",
-          "xhigh"
-        ],
-        "gpt-5.6-sol": [
-          "low",
-          "medium",
-          "high",
-          "xhigh"
-        ],
-        "gpt-6.2-sol": [
-          "low",
-          "medium",
-          "high",
-          "xhigh"
-        ]
+        "gpt-5.6-luna": ["low", "medium", "high", "xhigh"],
+        "gpt-5.6-terra": ["low", "medium", "high", "xhigh"],
+        "gpt-5.6-sol": ["low", "medium", "high", "xhigh"],
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh"]
       },
-      "unknown_model": [
-        "low",
-        "medium",
-        "high"
-      ],
+      "unknown_model": ["low", "medium", "high"],
       "note": "Codex CLI 0.137 accepts none, minimal, low, medium, high and xhigh; it rejects max, so max falls back to xhigh."
     }
   },
@@ -313,24 +245,17 @@
     "mf-reviewer": {
       "level": "high",
       "class": "complex",
-      "roles": [
-        "code review"
-      ]
+      "roles": ["code review"]
     },
     "mf-debugger": {
       "level": "high",
       "class": "complex",
-      "roles": [
-        "complex debugging",
-        "failed validation investigation"
-      ]
+      "roles": ["complex debugging", "failed validation investigation"]
     },
     "mf-architect": {
       "level": "xhigh",
       "class": "critical",
-      "roles": [
-        "architecture"
-      ]
+      "roles": ["architecture"]
     },
     "mf-identity-reconciler": {
       "level": "xhigh",
