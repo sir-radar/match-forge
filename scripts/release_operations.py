@@ -30,6 +30,11 @@ SUCCESS = {"COMPLETED"}
 TERMINAL = SUCCESS | {"FAILED", "CANCELLED", "SUPERSEDED"}
 # Finished for good: a FAILED operation can still be retried, so it stays open.
 SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
+# Admin pause requests: one owner-only ``<operation id>.json`` per paused
+# operation under the agent state directory. The file's presence is the desired
+# state, so the last pause or resume the owner chose wins.
+PAUSE_DIRECTORY = "operation-pauses"
+PAUSED = "PAUSED"
 
 LEDGER_HANDLER = "verify-migration-ledger@1"
 FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
