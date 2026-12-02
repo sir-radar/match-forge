@@ -608,16 +608,20 @@ rules:
 | Rule | Disposition | Required evidence |
 | --- | --- | --- |
 | `CONSOLIDATED_DUPLICATE_V1` | `TERMINAL_REJECTED` | `survivor_id`, `identity_proof`, `references_migrated_sha256` |
-| `PROVIDER_INTEGRITY_DELETION_V1` | `DELETED` | `manifest_sha256`, `backup_id`, `rehearsal_receipt_sha256`, `verification_assessment_id`, `dependency_check_sha256`, `incident_id`, `standing_authorization` |
+| `PROVIDER_INTEGRITY_DELETION_V1` | `DELETED` | `manifest_sha256`, `backup_id`, `rehearsal_receipt_sha256`, `verification_assessment_id`, `dependency_check_sha256`, `incident_id`, `standing_authorization`, `owner_manifest_confirmation` |
 
 `validate_resolution_case_disposition()` then allows `TERMINAL_REJECTED` →
 `DELETED` only under `PROVIDER_INTEGRITY_DELETION_V1`. `TERMINAL_IRRECOVERABLE` →
 `DELETED` keeps `APPROVED_DELETION_MANIFEST_V1`, and existing rows do not change.
 `standing_authorization` names section 20.11 of the master directive and
 `AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1`: those decisions
-authorize deletion of confirmed invalid and redundant records under the
-safeguards, so they replace per-manifest owner confirmation. The backup,
-rehearsal and verification receipts remain mandatory.
+authorize the scope: deletion of confirmed invalid and redundant records under
+the safeguards. They do not replace per-manifest confirmation. Before each
+physical deletion the owner sees the exact manifest: tables, row counts,
+`manifest_sha256`, backup id and rehearsal result. The owner's one-time
+confirmation of those specific rows is recorded as `owner_manifest_confirmation`
+next to `standing_authorization`. The backup, rehearsal and verification
+receipts remain mandatory.
 
 Procedure:
 
