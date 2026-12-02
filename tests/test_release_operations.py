@@ -13,6 +13,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import external_fixture_reconciliation as external_fixtures
+from football.product import provider_integrity_holds as provider_holds
 
 from scripts import release_operations as operations
 from scripts.release_agent import Block, write_private
@@ -325,6 +326,92 @@ def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
     with pytest.raises(ValueError, match="cannot verify manual work"):
         operations.validate_new_declaration(operation)
     operations.validate_new_declaration(ledger_operation())
+
+
+HOLD_MIGRATION = "20261202122241"
+
+
+def hold_operation(handler: str) -> dict[str, Any]:
+    return ledger_operation(id="holds-v2", handler=handler, migrations=[HOLD_MIGRATION])
+
+
+def test_declared_hold_manifest_must_ship_with_its_declaration() -> None:
+    declaration = f"{operations.DECLARATIONS}/holds-v2.json"
+    trees = {
+        "infrastructure/migrations": f"infrastructure/migrations/{HOLD_MIGRATION}_admission.sql",
+        operations.DECLARATIONS: declaration,
+    }
+    shipped: set[str] = set()
+
+    def git(*args: str) -> str:
+        if args[0] == "diff":
+            return f"A\t{declaration}"
+        if args[0] == "show":
+            return manifest(hold_operation(operations.DECLARED_PROVIDER_HOLD_HANDLER))
+        if args[:3] == ("ls-tree", "-r", "--name-only"):
+            return trees[args[-1]]
+        return args[-1] if args[-1] in shipped else ""
+
+    with pytest.raises(ValueError, match="needs config/provider-integrity/holds-v2.json"):
+        operations.check_pr(git, "base", "head")
+    shipped.add("config/provider-integrity/holds-v2.json")
+    operations.check_pr(git, "base", "head")
+
+
+@pytest.mark.parametrize(
+    ("handler", "relative"),
+    [
+        (operations.PROVIDER_HOLD_HANDLER, provider_holds.MANIFEST),
+        (operations.DECLARED_PROVIDER_HOLD_HANDLER, "config/provider-integrity/holds-v2.json"),
+    ],
+)
+def test_provider_holds_read_the_manifest_their_handler_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str, relative: str
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = hold_operation(handler)
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    read: list[str] = []
+
+    def reviewed_input(op: dict[str, Any], running: dict[str, Any], path: str) -> Path:
+        read.append(path)
+        reviewed = tmp_path / "holds.json"
+        reviewed.write_text(
+            json.dumps(
+                {
+                    "name": "holds-v2",
+                    "owner_directive": "TEST",
+                    "categories": {"UNCORROBORATED": "test"},
+                    "hold_columns": ["fixture_id", "categories", "evidence_fixture"],
+                    "holds": [[str(UUID(int=1)), "UNCORROBORATED", None]],
+                }
+            )
+        )
+        return reviewed
+
+    previews = iter(
+        [
+            {"fixtures": 1, "with_history": 1, "held": 0, "eligible": 1},
+            {"fixtures": 1, "with_history": 1, "held": 1, "eligible": 0},
+        ]
+    )
+    applied: list[str] = []
+    monkeypatch.setattr(worker, "reviewed_input", reviewed_input)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeConnection())
+    monkeypatch.setattr(worker, "backup", lambda key, identity, progress: {})
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(provider_holds, "preview", lambda db, manifest: next(previews))
+    monkeypatch.setattr(
+        provider_holds, "apply", lambda db, manifest, actor: applied.append(manifest["name"]) or 1
+    )
+    progress: dict[str, Any] = {}
+    assert worker.apply_provider_holds(operation, progress, state["running"])
+    assert read == [relative]
+    assert applied == ["holds-v2"]
+    assert progress["status"] == "COMPLETED"
 
 
 @pytest.mark.parametrize("origin", operations.REVIEWED_LEGACY_OPERATIONS)
