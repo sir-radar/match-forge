@@ -39,6 +39,17 @@ type ReleaseOperationJob struct {
 	Log        string `json:"log,omitempty"`
 	ExitCode   *int   `json:"exit_code,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`
+	// StoppedForPause marks a job the worker stopped for an Admin pause.
+	StoppedForPause bool `json:"stopped_for_pause,omitempty"`
+}
+
+// ReleaseOperationFailure is the worker's last recorded problem: when, a plain
+// summary, the raw reason and the failed ledger stage, if any.
+type ReleaseOperationFailure struct {
+	At      string `json:"at"`
+	Summary string `json:"summary"`
+	Error   string `json:"error,omitempty"`
+	Stage   string `json:"stage,omitempty"`
 }
 
 // ReleaseOperationStage is one run-ledger stage; summaries stay in the evidence file.
@@ -80,12 +91,22 @@ type ReleaseOperationProgress struct {
 	Remaining         *int   `json:"remaining,omitempty"`
 	Reason            string `json:"reason,omitempty"`
 	RetryAttempts     *int   `json:"retry_attempts,omitempty"`
+	MaxAttempts       *int   `json:"max_attempts,omitempty"`
 	RetryToken        string `json:"retry_token,omitempty"`
 	LastRetry         string `json:"last_retry,omitempty"`
 	NextAttemptAt     string `json:"next_attempt_at,omitempty"`
 	Approval          string `json:"approval_reference,omitempty"`
 	DeclarationHash   string `json:"declaration_sha256,omitempty"`
 	Verification      string `json:"verification,omitempty"`
+	UpdatedAt         string `json:"updated_at,omitempty"`
+	// Admin pause: the status the operation resumes to and whether a stopped
+	// command job is still exiting.
+	PausedAt          string                   `json:"paused_at,omitempty"`
+	PausedStatus      string                   `json:"paused_status,omitempty"`
+	ResumedAt         string                   `json:"resumed_at,omitempty"`
+	JobStopping       bool                     `json:"job_stopping,omitempty"`
+	Failure           *ReleaseOperationFailure `json:"failure,omitempty"`
+	InvalidCheckpoint bool                     `json:"invalid_checkpoint,omitempty"`
 	// Command handlers: the ledger run they complete and the job that drives it.
 	LedgerKind       string                                 `json:"ledger_kind,omitempty"`
 	Job              *ReleaseOperationJob                   `json:"job,omitempty"`
@@ -109,6 +130,10 @@ type ReleaseOperationProgress struct {
 type ReleaseOperation struct {
 	ReleaseOperationDefinition
 	ReleaseOperationProgress
+	// PauseAction is the Admin control offered now (PAUSE or RESUME), and
+	// PauseRequest a choice the worker has not applied yet.
+	PauseAction  string `json:"pause_action,omitempty"`
+	PauseRequest string `json:"pause_request,omitempty"`
 }
 
 func (state *releaseState) operation(id string) ReleaseOperation {
@@ -116,7 +141,7 @@ func (state *releaseState) operation(id string) ReleaseOperation {
 	if !ok {
 		progress.Status = "PENDING"
 	}
-	return ReleaseOperation{state.Operations[id], progress}
+	return ReleaseOperation{ReleaseOperationDefinition: state.Operations[id], ReleaseOperationProgress: progress}
 }
 
 func (state *releaseState) projectOperations() []ReleaseOperation {
