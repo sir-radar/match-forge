@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "declaration_sha256": "41994a4e44c1a7cf594bd409158f367148f6e2efe161745c76a06538f519e958",
+  "paths": {
+    "infrastructure/migrations/20261202172513_external_alias_schedule_refresh.sql": "100644 53871286d61233ab1fee7b6809786e8dc5103e33",
+    "infrastructure/migrations/20261202230949_external_settlement_accepted_fixture.sql": "100644 47e8406bbf46a0e562307f2c8fcbe96c57f4b7f2",
+    "infrastructure/migrations/20261202232536_result_quarantine_statement_history.sql": "100644 23d20deb6fb877e7f15c2761a4ca4b6dc5765099",
+    "python/football/src/football/product/provider_integrity_holds.py": "100644 ce1270c39124e147ddc39aaff70c4b26b187c408"
+  },
+  "applied_only_migrations": [
+    202610220100,
+    20261129155636,
+    20261129155700,
+    20261129155821
+  ]
+}

@@ -20,6 +20,10 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 KICKOFF_REASSESSMENT_BATCH = 500
 
 
+class FixtureNeighborhoodLimitError(ValueError):
+    """The complete neighborhood exceeds the scoped reconciliation limit."""
+
+
 def reconcile_product_fixtures(
     connection: Connection[Any], *, fixture_ids: tuple[UUID, ...] | None = None
 ) -> int:
@@ -248,6 +252,10 @@ def fixture_neighborhood(
            ORDER BY f.fixture_id LIMIT 101""",
         (list(fixture_ids),),
     ).fetchall()
-    if not rows or len(rows) > 100:
-        raise ValueError("fixture neighborhood requires separate bounded review (maximum 100)")
+    if len(rows) > 100:
+        raise FixtureNeighborhoodLimitError(
+            "fixture neighborhood requires separate bounded review (maximum 100)"
+        )
+    if not rows:
+        raise ValueError("fixture neighborhood contains no fixtures")
     return tuple(row[0] for row in rows)
