@@ -453,7 +453,14 @@ def test_owner_review_is_durable_and_retry_reapplies_policy(database):
     assert decisions(database, prediction)[-1]["basis"] == "POLICY"
 
 
-def test_verified_binding_is_never_replaced(database):
+@pytest.mark.parametrize(
+    ("classification", "reason", "fixture"),
+    [
+        ("UNMATCHED", "NO_CORRESPONDING_FIXTURE", None),
+        ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY", FIXTURE),
+    ],
+)
+def test_verified_binding_is_never_replaced(database, classification, reason, fixture):
     with psycopg.connect(database) as c:
         c.execute(
             """INSERT INTO football.external_predictions
@@ -476,14 +483,17 @@ def test_verified_binding_is_never_replaced(database):
         c.execute("SELECT football.authorize_worker_publication()")
         c.execute(
             """INSERT INTO football.external_prediction_context_matches
-            (prediction_id,policy_version,basis,classification,reason,candidate_fixture_ids,
-             evidence,evidence_sha256)
-            VALUES(%s,'V','POLICY','UNMATCHED','NO_CORRESPONDING_FIXTURE','{}','{}',%s)""",
-            (prediction, "d" * 64),
+            (prediction_id,policy_version,basis,classification,reason,fixture_id,
+             candidate_fixture_ids,evidence,evidence_sha256)
+            VALUES(%s,'V','POLICY',%s,%s,%s,'{}','{}',%s)""",
+            (prediction, classification, reason, fixture, "d" * 64),
         )
     with psycopg.connect(database) as c:
-        assert case_page(c, "external", {"status": "UNMATCHED"})["total"] == 0
-    assert decisions(database, prediction)[0]["classification"] == "UNMATCHED"
+        assert case_page(c, "external", {"status": classification})["total"] == 0
+        c.execute("SELECT football.enqueue_external_prediction_refresh(%s)", (prediction,))
+        _, queued = pending_work(c, KICKOFF, [])
+        assert [row["prediction_id"] for row in queued] == [str(prediction)]
+    assert decisions(database, prediction)[0]["classification"] == classification
 
 
 def test_contextual_match_cannot_name_a_quarantined_fixture(database):

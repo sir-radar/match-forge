@@ -1777,9 +1777,17 @@ Decisions are appended to `football.external_prediction_context_matches`
 with the candidate set and reasons (`NEEDS_REVIEW` and `UNMATCHED` included)
 and the [evidence contract](../schemas/contracts/external-prediction-contextual-match-v1.schema.json).
 Fixture, alias, competition and resolution changes reopen affected open picks
-through the existing settlement queue. The release replay records the frozen
-open cohort, separately records newly opened cases, and checks the queue and
-all residual cases before recording an after count. An owner review in the
+through the existing settlement queue. A changed team alias also wakes original
+kickoff days retained for its verified fixtures when a provider-native identity
+is accepted. The matching policy still checks observed schedule changes before
+associating the pick.
+
+The release replay keeps the original open cohort and records newly opened
+cases with their own preservation digests. It resumes from the first appended
+case. The after receipt identifies the final database snapshot time and reports
+original and newly opened case dispositions separately. The receipt covers
+open Resolution Center cases visible to that snapshot after their pending
+refreshes have drained. An owner review in the
 Resolution Center holds until a REVALIDATE. A reviewed rejection rejects the
 association and keeps the pick available for later evidence. A revoked or superseded association keeps
 open picks pending and preserves any terminal result in settlement history.
