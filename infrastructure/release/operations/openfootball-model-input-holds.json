@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "openfootball-model-input-holds",
+      "handler": "provider-integrity-holds@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Hold reviewed contradicted, impossibly dated and duplicate OpenFootball fixtures out of model input with OPERATOR_HOLD result quarantines.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261202122241"],
+      "depends_on": [],
+      "issues": [575]
+    }
+  ]
+}

@@ -123,7 +123,7 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
     id: "contextual-v4", handler: "external-contextual-backfill@1", classification: "APPROVAL_REQUIRED",
     purpose: "Historical V4 backfill", environment: "operating", database: "football",
     source_pr: 369, merge_sha: initial.latest_merged.sha, depends_on: [], status: "WAITING_FOR_APPROVAL",
-    processed: 25, remaining: 133,
+    processed: 25, remaining: 133, pause_action: "PAUSE",
   };
   const record = {
     ...initial.latest_merged, service_deployed_at: initial.updated_at, rollout_state: "SERVICE_DEPLOYED",
@@ -149,5 +149,76 @@ test("keeps a healthy deployment distinct from an unfinished historical backfill
   await expect(queue.getByText("Required before mutation")).toBeVisible();
   await expect(queue.getByText("133", { exact: true })).toBeVisible();
   await expect(queue.getByRole("button", { name: /Retry operation/ })).toHaveCount(0);
+  await expect(queue.getByText("25 processed · 133 remaining (15%)")).toBeVisible();
+  const pause = queue.getByRole("button", { name: "Pause operation contextual-v4" });
+  await pause.focus();
+  await pause.press("Enter");
+  await expect(queue.getByText("The worker pauses it after its current step.")).toBeVisible();
+  await expect(queue.getByRole("button", { name: "Pause requested operation contextual-v4" })).toBeDisabled();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+});
+
+test("pauses and resumes deployments from the queue by keyboard", async ({ page }) => {
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.abort());
+  await page.goto("/admin/releases");
+  const queue = page.getByRole("region", { name: "Deployment queue" });
+  const pause = queue.getByRole("button", { name: "Pause deployments" });
+  await pause.focus();
+  await pause.press("Enter");
+  await expect(queue.getByRole("status")).toContainText("Deployments paused");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  const resume = queue.getByRole("button", { name: "Resume deployments" });
+  await resume.focus();
+  await resume.press("Enter");
+  await expect(queue.getByRole("status")).toContainText("Automatic deployments enabled");
+});
+
+test("reviews and approves a stale resume by keyboard", async ({ page, request }) => {
+  const api = `http://127.0.0.1:${process.env.MOCK_ADMIN_PORT ?? "58097"}`;
+  const snapshot = await request.get(`${api}/v1/admin/releases?page=1`, {
+    headers: { Origin: `http://127.0.0.1:${process.env.PLAYWRIGHT_WEB_PORT ?? "3009"}` },
+  });
+  expect(snapshot.ok()).toBeTruthy();
+  const initial = await snapshot.json();
+  const reviewID = "f".repeat(64);
+  const operation = {
+    id: "demo-replay", handler: "external-fixture-reconciliation@1", classification: "AUTOMATIC",
+    purpose: "Review the saved replay", environment: "operating", database: "football",
+    source_pr: 705, merge_sha: initial.latest_merged.sha, depends_on: [], status: "BLOCKED",
+    processed: 325, remaining: 59,
+    resume_review: { state: "REVIEW_REQUIRED", serving_sha: initial.running.sha, review_id: reviewID,
+      changes: [{ path: "scripts/release_operation_worker.py", before: "100644 old", after: "100644 new" }],
+      missing_migrations: [], unexpected_migrations: [] },
+  };
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.fulfill({
+    contentType: "text/event-stream",
+    headers: { "Access-Control-Allow-Origin": "*" },
+    body: `event: release\ndata: ${JSON.stringify({ ...initial, active_operations: [operation] })}\n\n`,
+  }));
+  await page.route("**/admin/api/owner-session", (route) => route.fulfill({
+    json: { expires_at: new Date(Date.now() + 600_000).toISOString() },
+  }));
+  await page.route("**/admin/api/releases/operations/resume-review", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      operation_id: operation.id, review_id: reviewID, reason: "Verified the reviewed worker diff",
+    });
+    await route.fulfill({ status: 202, json: { review_id: reviewID } });
+  });
+  await page.goto("/admin/releases");
+  const queue = page.getByRole("region", { name: "Outstanding post-deployment operations" });
+  const review = queue.getByText("Review required", { exact: true });
+  await review.focus();
+  await review.press("Enter");
+  await expect(queue.getByText("scripts/release_operation_worker.py")).toBeVisible();
+  await expect(queue.getByText(/325 processed · 59 remaining/)).toBeVisible();
+  await queue.getByLabel("Compatibility evidence").fill("Verified the reviewed worker diff");
+  const action = queue.getByRole("button", { name: "Review & Refresh Resume" });
+  await action.focus();
+  await action.press("Enter");
+  await queue.getByLabel("Owner credential").fill("test-credential");
+  page.once("dialog", (dialog) => dialog.accept());
+  await queue.getByRole("button", { name: "Unlock & Review & Refresh Resume" }).press("Enter");
+  await expect(queue.getByText("Approval recorded. The worker will recheck it before resuming.")).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });

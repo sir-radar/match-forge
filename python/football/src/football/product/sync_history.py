@@ -628,6 +628,12 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                      AND history.away_team_id = pf.away_team_id
                      AND history.kickoff_at::date = pf.kickoff_at::date
                     WHERE pf.kickoff_at::date BETWEEN %s AND %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM football.provider_admission_current suspended
+                          WHERE suspended.provider_code = history.source_provider_code
+                            AND suspended.scope_kind = 'PROVIDER'
+                            AND suspended.state = 'SUSPENDED'
+                      )
                     GROUP BY pf.fixture_id
                     HAVING COUNT(DISTINCT (history.home_goals, history.away_goals)) = 1
                 )
@@ -660,6 +666,12 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                        'NOT_ENOUGH_HISTORY', %s
                 FROM football.product_eligible_match_history history
                 WHERE history.kickoff_at::date BETWEEN %s AND %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.provider_admission_current suspended
+                      WHERE suspended.provider_code = history.source_provider_code
+                        AND suspended.scope_kind = 'PROVIDER'
+                        AND suspended.state = 'SUSPENDED'
+                  )
                   AND NOT EXISTS (
                       SELECT 1
                       FROM football.product_fixtures fixture

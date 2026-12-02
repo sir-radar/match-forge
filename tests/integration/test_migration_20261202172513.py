@@ -19,8 +19,8 @@ from tests.integration.test_migration_20261130080741 import _merge
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-BEFORE = "20261201015741"
-VERSION = "20261201080701"
+BEFORE = "20261202122241"
+VERSION = "20261202172513"
 
 
 @pytest.mark.parametrize(

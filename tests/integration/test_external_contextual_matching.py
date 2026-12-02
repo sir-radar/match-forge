@@ -838,6 +838,16 @@ def test_pending_replay_applies_duplicate_once_and_preserves_the_original_pick(d
     assert last["fixture_id"] == FIXTURE
 
 
+def test_pending_work_reads_unsettled_generations_through_the_effective_view(database):
+    prediction = imported(database, pick(), datetime.now(UTC))
+    with psycopg.connect(database) as db:
+        _, queued = pending_work(db, datetime.now(UTC), [prediction])
+        assert [row["prediction_id"] for row in queued] == [str(prediction)]
+    settle(database)
+    with psycopg.connect(database) as db:
+        assert pending_work(db, datetime.now(UTC), [prediction])[1] == []
+
+
 def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database):
     prediction = imported(database, pick(), datetime.now(UTC))
     finish(database, 2, 1)

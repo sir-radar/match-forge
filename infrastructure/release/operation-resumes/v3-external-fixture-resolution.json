@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "declaration_sha256": "a126d12de4368d7c48bc67b4791c9ae23040e0035f18823afccb3c7e8976e200",
+  "paths": {
+    "infrastructure/migrations/20261202011526_resolution_case_dispositions.sql": "100644 2c9f5607a91e33f9191aaa7604873fad11fbac78",
+    "python/football/src/football/product/external_fixture_reconciliation.py": "100644 7045b0c47c209a7321cbdeaedff18cdd77bf0edb",
+    "python/football/src/football/product/resolution_dispositions.py": "100644 c78baeef94c8d850ed79d815636e3e1c944e319e",
+    "python/football/src/football/product/resolution_external.py": "100644 8a5497f3702d1a4044425e525475a97f80135e72",
+    "scripts/release_operation_resume.py": "100644 9d8c3d9ea1ef0cf1455e8b7d0044652195a1cea0",
+    "scripts/release_operation_worker.py": "100644 aadba9c86b4eede1f39aaab562efd7cd69209193",
+    "scripts/release_operations.py": "100644 3fe8277055a8193cf6043f3b1a0c83a4107bd90a"
+  },
+  "applied_only_migrations": [
+    202610220100
+  ]
+}

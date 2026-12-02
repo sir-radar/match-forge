@@ -17,13 +17,15 @@ from football.product.external_prediction_association import (
     refresh_contextual_association,
     review_contextual_association,
 )
+from football.product.resolution_dispositions import not_terminal
 from football.product.resolution_errors import case_not_found
 from football.product.resolution_external_bulk import candidate_ids, disputed_fixtures
 
 KIND = "external_prediction"
 ACTIONS = frozenset({"APPROVE", "REJECT", "REVALIDATE"})
 
-EXTERNAL_CASES = """
+EXTERNAL_CASES = (
+    """
 WITH cases AS (
     SELECT 'external_prediction:'||c.prediction_id AS case_key,'external_prediction' AS kind,
            ep.source_code AS provider,
@@ -43,8 +45,12 @@ WITH cases AS (
       AND (%(status)s='' OR status=%(status)s) AND (%(kind)s='' OR kind=%(kind)s)
       AND (%(q)s='' OR position(lower(%(q)s) IN lower(name||' '||reason||' '||case_key))>0)
       AND (%(status)s<>'' OR %(closed)s OR status IN ('NEEDS_REVIEW','UNMATCHED'))
+      AND """
+    + not_terminal("cases")
+    + """
 )
 """
+)
 
 
 def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:

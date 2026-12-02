@@ -30,12 +30,19 @@ SUCCESS = {"COMPLETED"}
 TERMINAL = SUCCESS | {"FAILED", "CANCELLED", "SUPERSEDED"}
 # Finished for good: a FAILED operation can still be retried, so it stays open.
 SETTLED = SUCCESS | {"CANCELLED", "SUPERSEDED"}
+# Admin pause requests: one owner-only ``<operation id>.json`` per paused
+# operation under the agent state directory. The file's presence is the desired
+# state, so the last pause or resume the owner chose wins.
+PAUSE_DIRECTORY = "operation-pauses"
+RESUME_REVIEW_PATH = "scripts/release_operation_resume.py"
+PAUSED = "PAUSED"
 
 LEDGER_HANDLER = "verify-migration-ledger@1"
 FIXTURE_KICKOFF_HANDLER = "reviewed-fixture-kickoffs@1"
 RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
 TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
+PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -145,12 +152,31 @@ HANDLERS = {
         (
             "python/football/src/football/product/external_",
             "python/football/src/football/product/fixture_same_event.py",
+            "python/football/src/football/product/resolution_dispositions.py",
+            "python/football/src/football/product/resolution_external.py",
             "scripts/release_operation_worker.py",
             "scripts/release_operations.py",
         ),
         25,
         "Recheck the frozen Resolution Center cohort and verify retained picks and settlements.",
         "Keep committed evidence. Resume the same checkpoint after identity or backup checks pass.",
+    ),
+    # Opens OPERATOR_HOLD result quarantines for a reviewed provider-integrity
+    # manifest, after a verified backup; the quarantine trigger appends the
+    # ineligible history decisions. Rerunning opens only missing holds.
+    PROVIDER_HOLD_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261202122241",),
+        "football",
+        (
+            "config/provider-integrity/",
+            "python/football/src/football/product/provider_integrity_holds.py",
+        ),
+        1,
+        "Every manifest fixture with history has an open OPERATOR_HOLD and is absent"
+        " from product_eligible_match_history.",
+        "Holds already opened stay open. Investigate the reported fixtures, then retry;"
+        " a retry opens only the missing holds.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
@@ -467,7 +493,9 @@ def merge_definitions(known: dict[str, Any], entries: list[dict[str, Any]]) -> d
 
 def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
     return bool(added_migrations) or any(
-        path.startswith(handler.conflict_paths) for handler in HANDLERS.values() for path in paths
+        path.startswith((RESUME_REVIEW_PATH, *handler.conflict_paths))
+        for handler in HANDLERS.values()
+        for path in paths
     )
 
 
