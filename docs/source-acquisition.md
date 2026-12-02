@@ -627,6 +627,8 @@ availability and scoped sample capability do not enable production collection.
 
 OpenFootball is `SUSPENDED` since 2 December 2026 under owner directive `AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1`, until its integrity remediation and reinstatement requirements are met. Its existing rows are unchanged by the suspension.
 
+The [Data Provider Control and Integrity Center design](architecture/provider-integrity-center.md) extends this ledger to administrative intent, scoped restrictions, automated restrictions and reinstatement, and adds integrity assessments, incidents and remediation receipts. Until its PRs ship, the rules above are what runs.
+
 ### Provider-wide execution and access register
 
 The standing decision above applies to each row below and to future adapters.
