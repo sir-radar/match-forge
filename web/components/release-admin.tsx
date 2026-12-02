@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { ActionButton, SourceActionError } from "@/components/external-sources/owner-actions";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
@@ -146,6 +147,7 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
       {operation.depends_on.length > 0 && <><dt>Dependencies</dt><dd>{operation.depends_on.join(", ")}</dd></>}
       {operation.classification === "APPROVAL_REQUIRED" && <><dt>Owner approval</dt><dd>{operation.approval_reference ?? "Required before mutation"}</dd></>}
       {operation.declaration_sha256 && <><dt>Declaration checksum</dt><dd><code>{operation.declaration_sha256}</code></dd></>}
+      {operation.resume_review_id && <><dt>Accepted resume review</dt><dd><code>{operation.resume_review_id}</code></dd></>}
       {operation.cutoff && <><dt>Cohort cutoff</dt><dd>{date(operation.cutoff)}</dd></>}
       {operation.processed !== undefined && <><dt>Processed</dt><dd>{operation.processed}</dd></>}
       {operation.changed !== undefined && <><dt>Decisions appended</dt><dd>{operation.changed}</dd></>}
@@ -162,12 +164,57 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
     </dl>
     </details>
     <OperationOverview operation={operation} />
+    {operation.resume_review && <ResumeReview key={operation.resume_review.review_id ?? operation.resume_review.serving_sha} operation={operation} controls={controls} />}
     {controls && <div className="mt-2 flex flex-wrap items-start gap-2">
       {operation.pause_action && <OperationPauseControl key={`${operation.pause_action}-${operation.pause_request ?? ""}`} operation={operation} action={operation.pause_action} />}
       {token && operation.status === "FAILED" && <RetryAction key={token} target={`operation ${operation.id}`}
         request={(signal) => requestOperationRetry(operation.id, token, signal)} />}
     </div>}
   </div>;
+}
+
+function ResumeReview({ operation, controls }: { operation: ReleaseOperation; controls: boolean }) {
+  const [reason, setReason] = useState("");
+  const [requested, setRequested] = useState(false);
+  const review = operation.resume_review;
+  if (!review) return null;
+  const { review_id: reviewID, state } = review;
+  const canApprove = controls && operation.status === "BLOCKED" && state === "REVIEW_REQUIRED" && !!reviewID;
+  async function approve() {
+    const response = await fetch("/admin/api/releases/operations/resume-review", {
+      method: "POST", cache: "no-store", signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation_id: operation.id, review_id: reviewID, reason }),
+    });
+    if (response.status !== 202) {
+      const body = await response.json().catch(() => ({}));
+      throw new SourceActionError(body.error ?? "The resume approval could not be recorded.", body.code);
+    }
+    return { status: "approved" };
+  }
+
+  return <details className="mt-2 break-words">
+    <summary className="cursor-pointer font-semibold">
+      {state === "READY_TO_RESUME" ? "Ready to resume" : state === "REVIEW_REQUIRED" ? "Review required" : "Blocked — stale resume record"}
+    </summary>
+    <p>Serving commit <code>{review.serving_sha}</code></p>
+    {review.changes.length > 0 && <ul className="list-disc ps-5">
+      {review.changes.map(({ path, before, after }) => <li key={path}>
+        <code>{path}</code> <span>{before ?? "No previous pin"} → {after ?? "Removed"}</span>
+      </li>)}
+    </ul>}
+    {review.missing_migrations.length > 0 && <p>Missing Goose versions {review.missing_migrations.join(", ")}</p>}
+    {review.unexpected_migrations.length > 0 && <p>Unexpected Goose versions {review.unexpected_migrations.join(", ")}</p>}
+    {canApprove && <div className="mt-2 grid justify-items-start gap-2">
+      <p>The worker checked readiness, database identity, the migration ledger and the saved checkpoint. Review the dependency changes and record why they are safe for this checkpoint.</p>
+      <label className="grid gap-1">Compatibility evidence
+        <textarea className="rounded border border-[var(--highest)] bg-[var(--lowest)] p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
+      </label>
+      <ActionButton label="Review & Refresh Resume" owner perform={approve} disabled={requested || !reason.trim()}
+        confirm="Approve these dependency changes for this saved operation checkpoint?" onResult={() => setRequested(true)} />
+      {requested && <p role="status">Approval recorded. The worker will recheck it before resuming.</p>}
+    </div>}
+  </details>;
 }
 
 // Pause lets another operation run first; it is offered in every open status, PENDING included.

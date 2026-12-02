@@ -34,6 +34,7 @@ from football.product.external_prediction_recovery import (
 from football.product.fixture_date_audit import fixture_date_census
 
 from scripts import release_operation_reports as reports
+from scripts import release_operation_resume as resumes
 from scripts import release_operations as operations
 from scripts import release_performance_validation as performance
 from scripts.backup_recovery import _SELF_AUTHORITATIVE_SQL, require_compose_database
@@ -516,12 +517,49 @@ class Worker:
                 )
                 progress["following_sha"] = running["sha"]
             return
-        if not self.compatible(operation, activation, running):
-            progress.setdefault("declaration_sha256", declaration_digest(operation, activation))
-            raise Block(
-                "The serving release changed this handler's code or schema dependency. "
-                "A matching reviewed operation resume record is required."
-            )
+        if self.compatible(operation, activation, running):
+            progress.pop("resume_review", None)
+            return
+        progress["declaration_sha256"] = declaration_digest(operation, activation)
+        self.refresh_resume(operation, activation, progress, running)
+
+    def refresh_resume(
+        self,
+        operation: dict[str, Any],
+        activation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> None:
+        key = operation["id"]
+        conflicts = self.resume_conflicts(operation, activation, running["sha"])
+        review = resumes.compare(
+            self.agent, key, activation["serving_sha"], running["sha"], conflicts, progress
+        )
+        progress["resume_review"] = review
+        if review["missing_migrations"] or review["unexpected_migrations"]:
+            raise Block("Stale resume record. The live Goose ledger requires review.")
+        self.require_reviewed_target(running, operation)
+        with self.connect() as db:
+            identity = operating_identity(db)
+        if backup := progress.get("backup_evidence"):
+            if not isinstance(self.agent.backups, ResticBackups):
+                raise Block("A verified operation backup is required.")
+            with resource_lock(self.directory, "release-backups") as acquired:
+                if not acquired:
+                    raise Prerequisite("Waiting to verify the retained operation backup.")
+                self.retained_backup(self.agent.backups, backup, identity)
+        if self.agent.load().get("running") != running or (
+            self.agent.release_dir(running["sha"])
+            != (self.agent.config.releases_root / "current").resolve()
+        ):
+            raise Prerequisite("The serving release changed during resume review.")
+        if set(self.agent.database.applied()) != set(review["applied_migrations"]):
+            raise Prerequisite("The Goose ledger changed during resume review.")
+        if not resumes.authorize(self.directory, key, review, progress, identity, self.now()):
+            raise Block("Stale resume record. Review the changes and approve the saved checkpoint.")
+        if review.get("state") == "READY_TO_RESUME":
+            self.save(key, progress)
+        progress.pop("resume_review", None)
 
     def resume_reviewed_operation(
         self, operation: dict[str, Any], progress: dict[str, Any]
@@ -642,17 +680,29 @@ class Worker:
         base, live = activation["serving_sha"], running["sha"]
         if base == live or not handler.conflict_paths:
             return True
-        paths = self.agent.git.run("diff", "--name-only", "--no-renames", "-z", base, live).split(
-            "\0"
-        )
-        conflicts = {
-            path
-            for path in paths
-            if path.startswith(("infrastructure/migrations/", *handler.conflict_paths))
-        }
+        conflicts = self.resume_conflicts(operation, activation, live)
         if not conflicts:
             return True
         return self.reviewed_resume(operation, activation, live, conflicts)
+
+    def resume_conflicts(
+        self, operation: dict[str, Any], activation: dict[str, Any], live: str
+    ) -> set[str]:
+        handler = operations.HANDLERS[operation["handler"]]
+        paths = self.agent.git.run(
+            "diff", "--name-only", "--no-renames", "-z", activation["serving_sha"], live
+        ).split("\0")
+        return {
+            path
+            for path in paths
+            if path.startswith(
+                (
+                    "infrastructure/migrations/",
+                    operations.RESUME_REVIEW_PATH,
+                    *handler.conflict_paths,
+                )
+            )
+        }
 
     def reviewed_resume(
         self,
@@ -924,6 +974,9 @@ class Worker:
             before["original_total"] = len(original)
             predictions = [UUID(row["prediction_id"]) for row in before["cases"]]
             offset = progress.get("next_prediction", 0)
+            progress.update(
+                processed=min(offset, len(predictions)), remaining=max(0, len(predictions) - offset)
+            )
             limit = operations.HANDLERS[operation["handler"]].batch_limit
             selected = predictions[offset : offset + limit]
             if not selected:
@@ -973,6 +1026,8 @@ class Worker:
         progress["next_prediction"] = next_prediction
         progress.update(
             status="PENDING",
+            processed=next_prediction,
+            remaining=len(predictions) - next_prediction,
             reason=f"Reviewed predictions {offset + 1}–{next_prediction} of {len(predictions)}.",
         )
         self.save(key, progress)
@@ -2036,7 +2091,16 @@ class Worker:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    config = Config.load(parser.parse_args().config)
+    parser.add_argument("--review-resume", metavar="OPERATION")
+    parser.add_argument("--approve-resume", metavar="REVIEW_ID")
+    parser.add_argument("--reason")
+    args = parser.parse_args()
+    config = Config.load(args.config)
+    if args.review_resume:
+        resumes.cli(config.state_dir, args.review_resume, args.approve_resume, args.reason)
+        return
+    if args.approve_resume or args.reason:
+        parser.error("--approve-resume and --reason require --review-resume")
     signal.signal(signal.SIGTERM, terminate)
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)

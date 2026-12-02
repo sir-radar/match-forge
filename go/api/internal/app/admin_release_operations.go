@@ -101,12 +101,14 @@ type ReleaseOperationProgress struct {
 	UpdatedAt         string `json:"updated_at,omitempty"`
 	// Admin pause: the status the operation resumes to and whether a stopped
 	// command job is still exiting.
-	PausedAt          string                   `json:"paused_at,omitempty"`
-	PausedStatus      string                   `json:"paused_status,omitempty"`
-	ResumedAt         string                   `json:"resumed_at,omitempty"`
-	JobStopping       bool                     `json:"job_stopping,omitempty"`
-	Failure           *ReleaseOperationFailure `json:"failure,omitempty"`
-	InvalidCheckpoint bool                     `json:"invalid_checkpoint,omitempty"`
+	PausedAt          string                        `json:"paused_at,omitempty"`
+	PausedStatus      string                        `json:"paused_status,omitempty"`
+	ResumedAt         string                        `json:"resumed_at,omitempty"`
+	JobStopping       bool                          `json:"job_stopping,omitempty"`
+	Failure           *ReleaseOperationFailure      `json:"failure,omitempty"`
+	ResumeReviewID    string                        `json:"resume_review_id,omitempty"`
+	ResumeReview      *releaseOperationResumeReview `json:"resume_review,omitempty"`
+	InvalidCheckpoint bool                          `json:"invalid_checkpoint,omitempty"`
 	// Command handlers: the ledger run they complete and the job that drives it.
 	LedgerKind       string                                 `json:"ledger_kind,omitempty"`
 	Job              *ReleaseOperationJob                   `json:"job,omitempty"`

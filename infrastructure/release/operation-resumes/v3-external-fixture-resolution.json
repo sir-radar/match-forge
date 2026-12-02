@@ -6,8 +6,9 @@
     "python/football/src/football/product/external_fixture_reconciliation.py": "100644 7045b0c47c209a7321cbdeaedff18cdd77bf0edb",
     "python/football/src/football/product/resolution_dispositions.py": "100644 c78baeef94c8d850ed79d815636e3e1c944e319e",
     "python/football/src/football/product/resolution_external.py": "100644 8a5497f3702d1a4044425e525475a97f80135e72",
-    "scripts/release_operation_worker.py": "100644 95225d3f6bbc5cecb28037289c9e157bd59ea57a",
-    "scripts/release_operations.py": "100644 6e7c72aabe1998397a91733c7e26c4d705df60a0"
+    "scripts/release_operation_resume.py": "100644 9d8c3d9ea1ef0cf1455e8b7d0044652195a1cea0",
+    "scripts/release_operation_worker.py": "100644 aadba9c86b4eede1f39aaab562efd7cd69209193",
+    "scripts/release_operations.py": "100644 3fe8277055a8193cf6043f3b1a0c83a4107bd90a"
   },
   "applied_only_migrations": [
     202610220100

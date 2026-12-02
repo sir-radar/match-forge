@@ -48,6 +48,7 @@ export type ReleaseOperation = {
   reason?: string; retry_attempts?: number; max_attempts?: number; retry_token?: string; next_attempt_at?: string;
   updated_at?: string; paused_at?: string; paused_status?: string; resumed_at?: string; job_stopping?: boolean;
   invalid_checkpoint?: boolean; failure?: OperationFailure;
+  resume_review?: OperationResumeReview; resume_review_id?: string;
   pause_action?: "PAUSE" | "RESUME"; pause_request?: "PAUSE_REQUESTED" | "RESUME_REQUESTED";
   approval_reference?: string; declaration_sha256?: string; verification?: string;
   backup_evidence?: { snapshot_id: string; sha256: string; verified_at: string; restore: string };
@@ -57,6 +58,12 @@ export type ReleaseOperation = {
   stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
   measurements?: Record<string, { before: number | null; after: number | null }>;
   issue_reports?: Record<string, { report: string; url?: string }>;
+};
+export type OperationResumeReview = {
+  state: "STALE_RESUME_RECORD" | "REVIEW_REQUIRED" | "READY_TO_RESUME";
+  serving_sha: string; review_id?: string;
+  changes: { path: string; before: string | null; after: string | null }[];
+  missing_migrations: number[]; unexpected_migrations: number[];
 };
 type OperationJob = {
   job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
@@ -279,7 +286,7 @@ function isReleaseOperation(value: unknown): boolean {
   const definition = ["id", "handler", "purpose", "environment", "database", "merge_sha"];
   const progress = ["started_at", "completed_at", "executing_sha", "verified_sha", "cutoff", "checkpoint",
     "reason", "retry_token", "next_attempt_at", "approval_reference", "declaration_sha256", "verification",
-    "verification_requirement", "recovery_instructions", "superseded_by", "updated_at", "paused_at", "paused_status", "resumed_at"];
+    "verification_requirement", "recovery_instructions", "resume_review_id", "superseded_by", "updated_at", "paused_at", "paused_status", "resumed_at"];
   return definition.every((field) => typeof value[field] === "string" && value[field] !== "") &&
     progress.every((field) => isOptionalString(value[field])) &&
     ["AUTOMATIC", "APPROVAL_REQUIRED", "MANUAL"].some((item) => item === value.classification) &&
@@ -287,6 +294,7 @@ function isReleaseOperation(value: unknown): boolean {
     positiveNumber(value.source_pr) && Array.isArray(value.depends_on) &&
     value.depends_on.every((dependency) => typeof dependency === "string") &&
     ["job_stopping", "invalid_checkpoint"].every((field) => value[field] === undefined || typeof value[field] === "boolean") &&
+    (value.resume_review === undefined || validResumeReview(value.resume_review)) &&
     (value.pause_action === undefined || value.pause_action === "PAUSE" || value.pause_action === "RESUME") &&
     (value.pause_request === undefined || value.pause_request === "PAUSE_REQUESTED" || value.pause_request === "RESUME_REQUESTED") &&
     (value.failure === undefined || isObject(value.failure) && typeof value.failure.at === "string" &&
@@ -295,6 +303,16 @@ function isReleaseOperation(value: unknown): boolean {
       value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
     (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
     validCommandEvidence(value);
+}
+
+function validResumeReview(value: unknown): boolean {
+  return isObject(value) && typeof value.serving_sha === "string" && isOptionalString(value.review_id) &&
+    ["STALE_RESUME_RECORD", "REVIEW_REQUIRED", "READY_TO_RESUME"].some((state) => value.state === state) &&
+    Array.isArray(value.changes) && value.changes.every((change) => isObject(change) &&
+      typeof change.path === "string" && (change.before === null || typeof change.before === "string") &&
+      (change.after === null || typeof change.after === "string")) &&
+    [value.missing_migrations, value.unexpected_migrations].every((versions) =>
+      Array.isArray(versions) && versions.every((version) => Number.isSafeInteger(version)));
 }
 
 const nullableCount = (value: unknown) => value === null || typeof value === "number" && Number.isSafeInteger(value);

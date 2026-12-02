@@ -849,28 +849,41 @@ a job stopped for a pause as a failed attempt.
 
 #### Resume after a dependency change
 
-When a serving release changes dependencies watched by an unfinished operation,
-review how the new code and schema will use its saved checkpoint. Rehearse the
-resume and check that the operation can still respect the original eligibility,
-audit and backup requirements. Ship the review through a normal PR under
-`infrastructure/release/operation-resumes/<operation-id>.json` with these fields:
+When a verified release changes dependencies watched by an unfinished operation,
+the worker compares the serving tree and Goose ledger against the existing review.
+**Admin → Releases** displays changed paths and unexpected or missing migration
+versions. Exact matches to a tracked review resume automatically. Unexplained
+migration versions block approval until the ledger is reconciled through the
+existing migration safety process.
 
-- `version` set to `1`.
-- `declaration_sha256` copied from the operation's status. It binds both the
-  registered declaration and the original activation.
-- `paths` mapping every watched file changed since activation to its reviewed
-  Git mode and blob, in the format `100644 <blob>` from `git ls-tree` or
-  `git ls-files --stage`. Use `null` for a reviewed deletion. Include any
-  additional files that the review relies on.
-- `applied_only_migrations` listing verified, applied Goose versions that lack a
-  migration file in the reviewed serving source.
+For a compatible change, review the dependency diff and rehearse the saved
+checkpoint when needed. In **Review & Refresh Resume**, give the evidence and
+approve with the owner session. On the operating host, the equivalent commands
+use the same review and approval contract. Run from the serving release:
 
-The worker checks the record against the serving commit and the live Goose
-ledger each time. The existing operation resumes automatically from its
-checkpoint when the record matches. A later change to a reviewed path, a new
-watched change, or a different ledger needs a new review. Inspect the operation
-status and receipt after deployment. The operation's normal approval, readiness,
-backup, and integrity checks still apply.
+```bash
+.venv/bin/python -m scripts.release_operation_worker ~/.config/matchforge/release-agent.json \
+  --review-resume OPERATION_ID
+.venv/bin/python -m scripts.release_operation_worker ~/.config/matchforge/release-agent.json \
+  --review-resume OPERATION_ID --approve-resume REVIEW_ID --reason "Review evidence"
+```
+
+An approval binds the declaration, original activation, reviewed serving SHA,
+exact dependency modes and blobs, full applied ledger, database identity and
+the saved checkpoint. The next eligible worker cycle verifies the binding,
+readiness and retained recovery point (when present) under the existing
+operation lock. It stores the accepted record under the operation's evidence
+directory and resumes the same checkpoint. Later releases may reuse that review
+when the dependency blobs, migration ledger and database identity still match.
+Handler-level approval, backup, writer protections and completion checks still apply. The final operation
+status and receipt record execution and verification.
+
+A tracked review can still ship at
+`infrastructure/release/operation-resumes/<operation-id>.json`.
+Its version is `1`. It records `declaration_sha256`, `paths` (Git mode plus
+blob or `null` for a reviewed deletion), and `applied_only_migrations`.
+Keep every changed watched dependency in `paths`. Inspect the operation
+status and receipt after deployment.
 
 #### The operations service
 

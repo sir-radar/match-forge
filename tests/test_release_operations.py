@@ -511,6 +511,11 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     running = {"sha": "b" * 40, "release_id": "r2", "verified": True}
     executed: list[str] = []
     monkeypatch.setattr(worker, "compatible", lambda op, activation, live: False)
+    monkeypatch.setattr(worker, "resume_conflicts", lambda *_: {"worker.py"})
+    monkeypatch.setattr(
+        "scripts.release_operation_resume.compare",
+        lambda *_: {"missing_migrations": [1], "unexpected_migrations": []},
+    )
     monkeypatch.setattr(worker, "reconcile_disposition", lambda op, activation, progress: False)
     for name in ("resume_reviewed_operation", "resume_live_job"):
         monkeypatch.setattr(worker, name, lambda op, progress: None)
@@ -525,7 +530,7 @@ def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
         assert [entry["sha"] for entry in progress["followed_releases"]] == ["b" * 40]
     else:
         assert executed == [] and progress["status"] == "BLOCKED"
-        assert "changed this handler" in progress["reason"]
+        assert "live Goose ledger requires review" in progress["reason"]
         assert len(progress["declaration_sha256"]) == 64
 
 

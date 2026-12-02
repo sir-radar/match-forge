@@ -879,6 +879,39 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Retry eligibility changed }
+  /v1/admin/releases/operations/resume-review:
+    post:
+      operationId: approvePostDeploymentResumeReview
+      summary: Approve a post-deployment operation resume review
+      description: >-
+        Requires an unlocked owner session. Records a review of the current serving
+        dependencies and saved checkpoint. The worker verifies both again before resuming.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, review_id, reason]
+              properties:
+                operation_id: { type: string, pattern: '^[a-z][a-z0-9-]{0,79}$' }
+                review_id: { type: string, pattern: '^[0-9a-f]{64}$' }
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        '202':
+          description: Approval recorded for worker revalidation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review_id]
+                properties:
+                  review_id: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Review changed or a conflicting approval exists }
   /v1/admin/releases/operations/pause:
     post:
       operationId: pausePostDeploymentOperation
@@ -1742,6 +1775,25 @@ components:
             exit_code: { type: [integer, "null"] }
             finished_at: { type: string, format: date-time }
             stopped_for_pause: { type: boolean, description: The worker stopped this job for an Admin pause; its exit is not a failure. }
+        resume_review_id: { type: string, description: The accepted review used by the worker. }
+        resume_review:
+          type: object
+          required: [state, serving_sha, changes, missing_migrations, unexpected_migrations]
+          properties:
+            state: { enum: [STALE_RESUME_RECORD, REVIEW_REQUIRED, READY_TO_RESUME] }
+            serving_sha: { type: string }
+            review_id: { type: string }
+            changes:
+              type: array
+              items:
+                type: object
+                required: [path, before, after]
+                properties:
+                  path: { type: string }
+                  before: { type: [string, "null"] }
+                  after: { type: [string, "null"] }
+            missing_migrations: { type: array, items: { type: integer } }
+            unexpected_migrations: { type: array, items: { type: integer } }
         pause_action: { enum: [PAUSE, RESUME], description: The pause control Admin offers now. Absent for finished operations and unreadable checkpoints. }
         pause_request: { enum: [PAUSE_REQUESTED, RESUME_REQUESTED], description: A pause choice the operation worker has not applied yet. }
         failure:
