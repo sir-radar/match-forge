@@ -12,6 +12,7 @@ from football.product.resolution_cases import case_page
 from football.product.resolution_dispositions import (
     fixture_reconstruction,
     record_disposition,
+    require_not_terminal,
     terminal_counts,
 )
 from psycopg import Connection
@@ -57,10 +58,18 @@ def connection() -> Any:
         yield c
 
 
-def test_chain_moves_only_through_registered_transitions(connection: Connection[Any]) -> None:
-    with connection.transaction():
-        first = _record(connection, "REASSESSMENT_EXHAUSTED_V1", EXHAUSTED, reconstruction=RECEIPT)
+def test_chain_moves_only_through_registered_transitions() -> None:
+    # The terminal view reads as of the transaction start, so each step commits.
+    with isolated_database() as url, psycopg.connect(url, autocommit=True) as connection:
+        _chain(connection)
+
+
+def _chain(connection: Connection[Any]) -> None:
+    first = _record(connection, "REASSESSMENT_EXHAUSTED_V1", EXHAUSTED, reconstruction=RECEIPT)
     assert _terminal(connection) == ("TERMINAL_IRRECOVERABLE",)
+    with pytest.raises(ValueError, match="reopen it"):
+        require_not_terminal(connection, "fixture_record:test")
+    require_not_terminal(connection, "fixture_record:other")
 
     deleted = _record(connection, "APPROVED_DELETION_MANIFEST_V1", DELETION)
     receipts = connection.execute(
@@ -79,13 +88,22 @@ def test_chain_moves_only_through_registered_transitions(connection: Connection[
 
 
 @pytest.mark.parametrize(
-    ("rule", "evidence", "reconstruction", "message"),
+    ("rule", "evidence", "reconstruction", "key", "message"),
     [
-        ("REVIEWED_INVALID_RECORD_V1", {"checked_alternatives": []}, RECEIPT, "requires evidence"),
-        ("REVIEWED_INVALID_RECORD_V1", INVALID, None, "check constraint"),
-        ("REVIEWED_INVALID_RECORD_V1", INVALID, {"subjects": []}, "check constraint"),
-        ("APPROVED_DELETION_MANIFEST_V1", DELETION, RECEIPT, "must be terminal"),
-        ("NEW_EVIDENCE_REOPEN_V1", {"new_evidence": "x"}, None, "must be terminal"),
+        (
+            "REVIEWED_INVALID_RECORD_V1",
+            {"checked_alternatives": []},
+            RECEIPT,
+            None,
+            "requires evidence",
+        ),
+        ("REVIEWED_INVALID_RECORD_V1", INVALID, None, None, "check constraint"),
+        ("REVIEWED_INVALID_RECORD_V1", INVALID, {"subjects": []}, None, "check constraint"),
+        ("APPROVED_DELETION_MANIFEST_V1", DELETION, RECEIPT, None, "must be terminal"),
+        ("NEW_EVIDENCE_REOPEN_V1", {"new_evidence": "x"}, None, None, "must be terminal"),
+        # Missing-data and migration cases keep their own review dispositions.
+        ("REVIEWED_INVALID_RECORD_V1", INVALID, RECEIPT, "resource:x", "check constraint"),
+        ("REVIEWED_INVALID_RECORD_V1", INVALID, RECEIPT, "stage:x", "check constraint"),
     ],
 )
 def test_first_disposition_needs_terminal_rule_evidence_and_receipt(
@@ -93,10 +111,17 @@ def test_first_disposition_needs_terminal_rule_evidence_and_receipt(
     rule: str,
     evidence: dict[str, Any],
     reconstruction: dict[str, Any] | None,
+    key: str | None,
     message: str,
 ) -> None:
     with pytest.raises(psycopg.errors.CheckViolation, match=message):
-        _record(connection, rule, evidence, reconstruction=reconstruction)
+        _record(
+            connection,
+            rule,
+            evidence,
+            reconstruction=reconstruction,
+            case_key=key or "fixture_record:test",
+        )
 
 
 def test_invalid_moves_forks_and_rewrites_are_refused(connection: Connection[Any]) -> None:
@@ -137,6 +162,43 @@ def test_invalid_moves_forks_and_rewrites_are_refused(connection: Connection[Any
     connection.execute(reopen, ("fixture_record:test", rejected))
     with pytest.raises(psycopg.errors.UniqueViolation), connection.transaction():
         connection.execute(reopen, ("fixture_record:test", rejected))
+    # A row cannot supersede itself or a row inserted later in the same statement;
+    # either would skip the transition, same-case and receipt checks.
+    forged = {"subjects": [{"kind": "forged"}]}
+    with (
+        pytest.raises(psycopg.errors.CheckViolation, match="existing disposition"),
+        connection.transaction(),
+    ):
+        connection.execute(
+            """INSERT INTO football.resolution_case_dispositions (disposition_id,case_key,
+                   disposition,rule,actor,reason,evidence,evidence_sha256,reconstruction,
+                   supersedes)
+               VALUES ('00000000-0000-7000-8000-000000000001','fixture_record:self','DELETED',
+                       'APPROVED_DELETION_MANIFEST_V1','t','t',%s,repeat('0',64),%s,
+                       '00000000-0000-7000-8000-000000000001')""",
+            (Jsonb(DELETION), Jsonb(forged)),
+        )
+    with (
+        pytest.raises(psycopg.errors.CheckViolation, match="existing disposition"),
+        connection.transaction(),
+    ):
+        connection.execute(
+            """INSERT INTO football.resolution_case_dispositions (disposition_id,case_key,
+                   disposition,rule,actor,reason,evidence,evidence_sha256,reconstruction,
+                   supersedes)
+               VALUES (uuidv7(),'fixture_record:fwd','DELETED','APPROVED_DELETION_MANIFEST_V1',
+                       't','t',%(deletion)s,repeat('0',64),%(forged)s,
+                       '00000000-0000-7000-8000-000000000002'),
+                      ('00000000-0000-7000-8000-000000000002','fixture_record:fwd',
+                       'TERMINAL_REJECTED','REVIEWED_INVALID_RECORD_V1','t','t',%(invalid)s,
+                       repeat('0',64),%(receipt)s,NULL)""",
+            {
+                "deletion": Jsonb(DELETION),
+                "forged": Jsonb(forged),
+                "invalid": Jsonb(INVALID),
+                "receipt": Jsonb(RECEIPT),
+            },
+        )
     for statement in (
         "UPDATE football.resolution_case_dispositions SET reason='x'",
         "DELETE FROM football.resolution_case_dispositions",

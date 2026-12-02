@@ -1988,13 +1988,16 @@ refuses it unless the rule's required evidence keys are present:
 
 Each case's dispositions form one append-only chain. The first is terminal, and the
 database allows only these moves: rejected or deleted to reopened, irrecoverable to
-deleted or reopened, and reopened to a terminal disposition. Only an irrecoverable
+deleted or reopened, and reopened to rejected or irrecoverable. Only an irrecoverable
 case can enter a deletion manifest, so a rejected record is never deleted. Every
 terminal row carries a reconstruction receipt that names the subject rows and their
 provenance; for fixtures it is
 `resolution_dispositions.fixture_reconstruction`, and a deletion keeps the receipt
-of the irrecoverable row it supersedes. Terminal cases leave every open list and
-count, including status-filtered lists, and are counted in the overview's "Closed
+of the irrecoverable row it supersedes. Dispositions apply to identity, fixture, external prediction and result
+cases; missing-data and migration cases (`resource:`, `dataset:`, `parity:`,
+`stage:`) keep their own review dispositions and the table refuses their keys.
+Terminal cases leave those open lists and counts, including status-filtered lists,
+refuse owner actions until reopened, and are counted in the overview's "Closed
 by terminal disposition" category and listed in History. The ledger never deletes
 data itself; deletion stays a separate, manifest-governed operation.
 

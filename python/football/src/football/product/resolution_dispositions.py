@@ -12,7 +12,10 @@ evidence resolves it. A case leaves quarantine only through a registered rule
 
 Every terminal row carries a reconstruction receipt naming the subject rows and their
 provenance. The database enforces the transitions and the evidence keys; this module
-reads the current chain under the same per-case lock and appends to it.
+reads the current chain under the same per-case lock and appends to it. Owner
+actions refuse terminal cases (``require_not_terminal``). Missing-data and migration
+cases (``resource:``, ``dataset:``, ``parity:``, ``stage:``) have their own review
+dispositions and are not accepted here.
 """
 
 from __future__ import annotations
@@ -25,8 +28,6 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.product.domain import sha256_json
-
-TERMINAL = ("TERMINAL_REJECTED", "TERMINAL_IRRECOVERABLE", "DELETED")
 
 
 def not_terminal(cases: str) -> str:
@@ -57,6 +58,31 @@ def with_dispositions(connection: Connection[Any], sql: str) -> str:
     return sql if dispositions_ready(connection) else _NOT_TERMINAL.sub("true", sql)
 
 
+def _lock_case(connection: Connection[Any], case_key: str) -> None:
+    connection.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("resolution-case:" + case_key,)
+    )
+
+
+def require_not_terminal(connection: Connection[Any], case_key: str) -> None:
+    """Refuse an owner action on a terminal case; it must be reopened with new evidence first.
+
+    Call inside the action's transaction: the per-case lock keeps a disposition from
+    landing between this check and the action.
+    """
+    if not dispositions_ready(connection):
+        return
+    _lock_case(connection, case_key)
+    row = connection.execute(
+        "SELECT disposition FROM football.resolution_terminal_cases WHERE case_key=%s",
+        (case_key,),
+    ).fetchone()
+    if row is not None:
+        raise ValueError(
+            f"case {case_key} is {row[0]}; reopen it with NEW_EVIDENCE_REOPEN_V1 before acting"
+        )
+
+
 def record_disposition(
     connection: Connection[Any],
     *,
@@ -73,14 +99,14 @@ def record_disposition(
     dispositions and omitted for ``REOPENED``; ``DELETED`` reuses the irrecoverable
     receipt it removes.
     """
+    # Lock before the first read so a REPEATABLE READ snapshot also starts after any
+    # concurrent writer of this case has committed.
+    _lock_case(connection, case_key)
     rule_row = connection.execute(
         "SELECT disposition FROM football.resolution_disposition_rules WHERE rule=%s", (rule,)
     ).fetchone()
     if rule_row is None:
         raise ValueError(f"unknown disposition rule {rule}")
-    connection.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("resolution-case:" + case_key,)
-    )
     latest = connection.execute(
         """SELECT d.disposition_id,d.reconstruction FROM football.resolution_case_dispositions d
            WHERE d.case_key=%s AND NOT EXISTS (

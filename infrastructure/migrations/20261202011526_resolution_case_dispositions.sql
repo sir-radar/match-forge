@@ -37,8 +37,10 @@ VALUES
 
 CREATE TABLE football.resolution_case_dispositions (
     disposition_id uuid PRIMARY KEY DEFAULT uuidv7(),
+    -- Missing-data and migration cases keep their own review dispositions.
     case_key text NOT NULL CHECK (length(case_key) BETWEEN 3 AND 256
-                                  AND case_key ~ '^[a-z_]+:.'),
+                                  AND case_key ~ '^[a-z_]+:.'
+                                  AND case_key !~ '^(resource|dataset|parity|stage):'),
     disposition text NOT NULL CHECK (disposition IN (
         'TERMINAL_REJECTED', 'TERMINAL_IRRECOVERABLE', 'DELETED', 'REOPENED')),
     rule text NOT NULL REFERENCES football.resolution_disposition_rules (rule),
@@ -90,8 +92,14 @@ BEGIN
         END IF;
         RETURN NEW;
     END IF;
+    -- The superseded row must already exist: a row cannot supersede itself or a row
+    -- inserted later in the same statement, which would skip every check below.
     SELECT * INTO previous FROM football.resolution_case_dispositions
     WHERE disposition_id = NEW.supersedes;
+    IF NOT FOUND OR NEW.supersedes = NEW.disposition_id THEN
+        RAISE EXCEPTION 'disposition % does not supersede an existing disposition',
+            NEW.supersedes USING ERRCODE = 'check_violation';
+    END IF;
     IF previous.case_key <> NEW.case_key THEN
         RAISE EXCEPTION 'disposition % belongs to another case', NEW.supersedes
             USING ERRCODE = 'check_violation';
@@ -132,13 +140,16 @@ CREATE TRIGGER resolution_disposition_rules_no_truncate BEFORE TRUNCATE
     ON football.resolution_disposition_rules FOR EACH STATEMENT
     EXECUTE FUNCTION football.reject_dependency_lineage_mutation();
 
--- Cases whose latest disposition is terminal; they leave the open Resolution Center lists.
+-- Cases whose latest disposition, as of the reading transaction, is terminal; they
+-- leave the open Resolution Center lists. The time bound matches History.
 CREATE VIEW football.resolution_terminal_cases AS
 SELECT d.case_key, d.disposition, d.rule, d.reason, d.disposition_id, d.recorded_at
 FROM football.resolution_case_dispositions d
 WHERE d.disposition <> 'REOPENED'
+  AND d.recorded_at <= transaction_timestamp()
   AND NOT EXISTS (SELECT 1 FROM football.resolution_case_dispositions n
-                  WHERE n.supersedes = d.disposition_id);
+                  WHERE n.supersedes = d.disposition_id
+                    AND n.recorded_at <= transaction_timestamp());
 
 -- +goose Down
 
