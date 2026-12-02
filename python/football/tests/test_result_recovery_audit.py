@@ -138,6 +138,10 @@ def state(
             "NO_RECOVERY_ROUTE",
         ),
         ({"states": [state("PROVIDER_UNAVAILABLE", OUTSIDE)]}, "PROVIDER_WINDOW_EXPIRED"),
+        (
+            {"states": [state("RESULT_UNAVAILABLE", f"PROVIDER_UNAVAILABLE: {OUTSIDE}")]},
+            "PROVIDER_WINDOW_EXPIRED",
+        ),
         # A transient failure is still active recovery, not a provider restriction.
         (
             {"states": [state("PROVIDER_UNAVAILABLE", "PROVIDER_REQUEST_FAILED")]},
