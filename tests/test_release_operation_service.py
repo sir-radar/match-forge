@@ -510,6 +510,17 @@ def test_evidence_is_posted_once_per_outcome_and_survives_a_lost_checkpoint() ->
     assert "issue_report_error" not in failed and len(api.comments[486]) == 2
 
 
+def test_reports_render_flat_count_measurements() -> None:
+    operation = operations.bind_origin(history(), "a" * 40, 488)
+    progress = {
+        "status": "COMPLETED",
+        "verification": "Done.",
+        "measurements": {"remaining": 376, "gap": {"before": 3, "after": 1}},
+    }
+    text = reports.body(operation, progress, "COMPLETED-x")
+    assert "| `remaining` | 376 |" in text and "| `gap` | 3 | 1 |" in text
+
+
 def test_the_worker_publishes_reports_after_its_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
