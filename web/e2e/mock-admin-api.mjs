@@ -390,6 +390,11 @@ createServer(async (request, response) => {
     if (typeof paused !== "boolean") return fail(response, 400, "invalid_request", "Invalid pause state.");
     return send(response, 200, paused ? { paused, paused_at: releaseDate } : { paused });
   }
+  if (request.method === "POST" && url.pathname === "/v1/admin/releases/operations/pause") {
+    const { operation_id: operation, paused } = await body(request);
+    if (typeof paused !== "boolean" || typeof operation !== "string") return fail(response, 400, "invalid_request", "Supply the operation and the desired pause state.");
+    return send(response, 200, { operation_id: operation, paused, status: "WAITING_FOR_APPROVAL", pause_request: paused ? "PAUSE_REQUESTED" : undefined });
+  }
   if (request.method === "POST" && url.pathname === "/v1/admin/releases/retry") {
     const retry = await body(request);
     if (retry.request_id !== retryToken || retry.sha !== failedRelease.sha || retry.release_id !== failedRelease.release_id) {
