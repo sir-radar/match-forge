@@ -5,7 +5,7 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -1485,6 +1485,84 @@ def _repair_split_fixture(
     assert prepared["schedule_move"]["representative_fixture_id"] == str(target)
     sync.apply_reviewed_mapping(native, target, source_snapshot_id=snapshot)
     sync.apply_reviewed_mapping(native, target, source_snapshot_id=snapshot)
+
+
+def test_schedule_observations_retain_new_kickoff_and_deduplicate_replay(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+    observed = datetime(2026, 10, 1, tzinfo=UTC)
+    kickoff = observed + timedelta(days=1)
+    original = PitchApiFixture(
+        provider_match_id="m_KickoffRevision",
+        provider_competition_id="l_KickoffRevision",
+        provider_home_team_id="t_KickoffHome",
+        provider_away_team_id="t_KickoffAway",
+        home_team_name="Kickoff Home",
+        away_team_name="Kickoff Away",
+        kickoff_at=kickoff,
+        status="SCHEDULED",
+        provider_status="scheduled",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=observed,
+        observed_at=observed,
+    )
+
+    def snapshot(row: PitchApiFixture) -> UUID:
+        payload = {"kickoff_at": row.kickoff_at.isoformat()}
+        raw = json.dumps(payload).encode()
+        return sync._record_response(
+            "test-kickoff-revision",
+            PitchApiResponse(
+                "/test", row.observed_at, hashlib.sha256(raw).hexdigest(), raw, payload
+            ),
+        )
+
+    def ingest(row: PitchApiFixture, source_snapshot: UUID) -> int:
+        counts = SyncCounts()
+        assert sync._ingest_observations([row], source_snapshot, counts, create_missing=False) == [
+            (row, None)
+        ], counts.to_dict()
+        return counts.inserted
+
+    first_snapshot = snapshot(original)
+    assert ingest(original, first_snapshot) == 1
+    # A previous build uses this exact key and will deduplicate against the row.
+    assert connection.execute(
+        "SELECT semantic_sha256 FROM football.product_provider_fixture_observations "
+        "WHERE source_snapshot_id=%s",
+        (first_snapshot,),
+    ).fetchone() == ("284525a75e87228232a970465809520301a84c2780fa4d6a52fcb5600f3d4b90",)
+    assert ingest(original, first_snapshot) == 0
+
+    revised = replace(
+        original,
+        kickoff_at=kickoff + timedelta(hours=4),
+        observed_at=observed + timedelta(hours=1),
+    )
+    revised_snapshot = snapshot(revised)
+    assert ingest(revised, revised_snapshot) == 1
+    replay = replace(
+        revised,
+        kickoff_at=revised.kickoff_at.astimezone(timezone(timedelta(hours=1))),
+        observed_at=revised.observed_at + timedelta(minutes=1),
+    )
+    replay_snapshot = snapshot(replay)
+    assert replay_snapshot != revised_snapshot
+    assert ingest(replay, replay_snapshot) == 0
+    assert connection.execute(
+        """SELECT kickoff_at,source_snapshot_id,observed_at,last_fetched_at
+             FROM football.product_provider_fixture_observations
+            WHERE provider_code='pitchapi' AND provider_match_id=%s ORDER BY kickoff_at""",
+        (original.provider_match_id,),
+    ).fetchall() == [
+        (original.kickoff_at, first_snapshot, original.observed_at, original.observed_at),
+        (revised.kickoff_at, revised_snapshot, revised.observed_at, replay.observed_at),
+    ]
 
 
 @pytest.mark.parametrize("fotmob_final", [(1, 2), (2, 2)])

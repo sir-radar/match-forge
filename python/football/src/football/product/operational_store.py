@@ -32,7 +32,7 @@ from football.product.operational_support import (
     DetailCounts,
     FixtureObservation,
     OperationalProviderSyncBase,
-    _fixture_observation_sha256,
+    _fixture_observation_digests,
     _valid_transition,
 )
 from football.product.result_supersession import supersede_provider_finals
@@ -142,77 +142,80 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         self, row: FixtureObservation, snapshot_id: UUID, fixture_id: UUID | None
     ) -> bool:
         provider_status = row.provider_status or None
-        semantic = _fixture_observation_sha256(self.provider_code, row, fixture_id)
+        semantic, legacy = _fixture_observation_digests(self.provider_code, row, fixture_id)
         cache_expires = getattr(row, "cache_expires_at", None)
         stale_after = max(
             row.observed_at + self.stale_after,
             cache_expires or row.observed_at,
         )
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO football.product_provider_fixture_observations (
-                    semantic_sha256, provider_code, provider_match_id,
-                    provider_competition_id, provider_competition_name,
-                    provider_home_team_id, provider_home_team_name,
-                    provider_away_team_id, provider_away_team_name,
-                    canonical_fixture_id, source_snapshot_id,
-                    kickoff_at, canonical_status, provider_status, home_score, away_score,
-                    match_minute, added_time, period, source_updated_at, observed_at,
-                    cache_expires_at, stale_after, last_fetched_at, result_score_basis
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                          %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (semantic_sha256) DO UPDATE SET
-                    provider_competition_name = COALESCE(
-                        football.product_provider_fixture_observations.provider_competition_name,
-                        EXCLUDED.provider_competition_name
-                    ),
-                    provider_home_team_name = COALESCE(
-                        football.product_provider_fixture_observations.provider_home_team_name,
-                        EXCLUDED.provider_home_team_name
-                    ),
-                    provider_away_team_name = COALESCE(
-                        football.product_provider_fixture_observations.provider_away_team_name,
-                        EXCLUDED.provider_away_team_name
-                    ),
-                    last_fetched_at = GREATEST(
-                        football.product_provider_fixture_observations.last_fetched_at,
-                        EXCLUDED.last_fetched_at
-                    ),
-                    cache_expires_at = EXCLUDED.cache_expires_at,
-                    stale_after = EXCLUDED.stale_after
-                RETURNING xmax = 0
-                """,
-                (
-                    semantic,
-                    self.provider_code,
-                    row.provider_match_id,
-                    row.provider_competition_id,
-                    row.provider_competition_name,
-                    row.provider_home_team_id,
-                    row.home_team_name,
-                    row.provider_away_team_id,
-                    row.away_team_name,
-                    fixture_id,
-                    snapshot_id,
-                    row.kickoff_at,
-                    row.status,
-                    provider_status,
-                    row.home_score,
-                    row.away_score,
-                    row.minute,
-                    row.added_time,
-                    row.period,
-                    row.source_updated_at,
-                    row.observed_at,
-                    cache_expires,
-                    stale_after,
-                    row.observed_at,
-                    row.result_score_basis,
+        upsert = """
+            INSERT INTO football.product_provider_fixture_observations (
+                semantic_sha256, provider_code, provider_match_id,
+                provider_competition_id, provider_competition_name,
+                provider_home_team_id, provider_home_team_name,
+                provider_away_team_id, provider_away_team_name,
+                canonical_fixture_id, source_snapshot_id,
+                kickoff_at, canonical_status, provider_status, home_score, away_score,
+                match_minute, added_time, period, source_updated_at, observed_at,
+                cache_expires_at, stale_after, last_fetched_at, result_score_basis
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (semantic_sha256) DO UPDATE SET
+                provider_competition_name = COALESCE(
+                    football.product_provider_fixture_observations.provider_competition_name,
+                    EXCLUDED.provider_competition_name
                 ),
-            )
-            result = cursor.fetchone()
-            return bool(result and result[0])
+                provider_home_team_name = COALESCE(
+                    football.product_provider_fixture_observations.provider_home_team_name,
+                    EXCLUDED.provider_home_team_name
+                ),
+                provider_away_team_name = COALESCE(
+                    football.product_provider_fixture_observations.provider_away_team_name,
+                    EXCLUDED.provider_away_team_name
+                ),
+                last_fetched_at = GREATEST(
+                    football.product_provider_fixture_observations.last_fetched_at,
+                    EXCLUDED.last_fetched_at
+                ),
+                cache_expires_at = EXCLUDED.cache_expires_at,
+                stale_after = EXCLUDED.stale_after
+            WHERE football.product_provider_fixture_observations.kickoff_at = EXCLUDED.kickoff_at
+            RETURNING xmax = 0
+        """
+        fields = (
+            self.provider_code,
+            row.provider_match_id,
+            row.provider_competition_id,
+            row.provider_competition_name,
+            row.provider_home_team_id,
+            row.home_team_name,
+            row.provider_away_team_id,
+            row.away_team_name,
+            fixture_id,
+            snapshot_id,
+            row.kickoff_at,
+            row.status,
+            provider_status,
+            row.home_score,
+            row.away_score,
+            row.minute,
+            row.added_time,
+            row.period,
+            row.source_updated_at,
+            row.observed_at,
+            cache_expires,
+            stale_after,
+            row.observed_at,
+            row.result_score_basis,
+        )
+        # The first kickoff keeps the key used by older builds. The conflict
+        # predicate declines that key atomically for each different kickoff.
+        with self.connection.cursor() as cursor:
+            for digest in (legacy, semantic):
+                result = cursor.execute(upsert, (digest, *fields)).fetchone()
+                if result is not None:
+                    return bool(result[0])
+        raise RuntimeError("fixture observation digest conflicts with a different kickoff")
 
     def _update_canonical_fixture(
         self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID
@@ -269,11 +272,12 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
     def _live_update_evidence(
         self, row: FixtureObservation, fixture_id: UUID, current: tuple[Any, ...]
     ) -> tuple[LiveUpdate, LiveUpdate]:
-        semantic = _fixture_observation_sha256(self.provider_code, row, fixture_id)
+        semantic, legacy = _fixture_observation_digests(self.provider_code, row, fixture_id)
         incoming_known = self.connection.execute(
             "SELECT observed_at FROM football.product_provider_fixture_observations "
-            "WHERE semantic_sha256=%s",
-            (semantic,),
+            "WHERE semantic_sha256 IN (%s,%s) AND kickoff_at=%s "
+            "ORDER BY observed_at LIMIT 1",
+            (semantic, legacy, row.kickoff_at),
         ).fetchone()
         source = self.connection.execute(
             """SELECT provider_code,canonical_status,
@@ -283,7 +287,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             WHERE (canonical_fixture_id=%s OR (provider_code=%s AND provider_match_id=%s))
                 AND kickoff_at=%s
                 AND canonical_status=%s AND home_score IS NOT DISTINCT FROM %s
-                AND away_score IS NOT DISTINCT FROM %s AND semantic_sha256<>%s
+                AND away_score IS NOT DISTINCT FROM %s AND semantic_sha256 NOT IN (%s,%s)
             ORDER BY match_minute DESC NULLS LAST,added_time DESC NULLS LAST,
                 CASE WHEN provider_code=%s THEN 0 ELSE 1 END,
                 CASE WHEN source_updated_at<=observed_at THEN source_updated_at END
@@ -297,6 +301,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 current[2],
                 current[3],
                 semantic,
+                legacy,
                 self.provider_code,
             ),
         ).fetchone()
