@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import type { Competition, Fixture, FixtureGroup, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
@@ -25,7 +25,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
   const setFilters = useCallback((next: typeof filters) => { setBaseFilters(next); setRivalry(next.rivalry); }, [setRivalry]);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<ExpandedRow | null>(null);
   const competitionLoad = useCallback((signal: AbortSignal) => api.competitions(new URLSearchParams(), signal), []);
   const competitions = useResource("competitions", competitionLoad);
   // Per-fixture counters of invalidated detail resources; the expanded panel reloads on change.
@@ -35,7 +35,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   }, []);
   const onSnapshotRecovery = useCallback(() => {
     if (expanded === null) return;
-    setChanges((current) => ({ ...current, [expanded]: countChanges(current[expanded], ["live", "context", "interpretation"]) }));
+    setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
   const now = useMinuteClock();
@@ -67,6 +67,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   );
 }
 
+type ExpandedRow = { rowKey: string; fixtureId: string };
 type FixtureDayState = ReturnType<typeof useFixtureDay>;
 export type FixtureChanges = Partial<Record<ProductEventInvalidation, number>>;
 
@@ -109,29 +110,38 @@ function StatusFilters({ groups, value, onChange }: { groups: FixtureGroup[]; va
   return <div className="status-filters" aria-label="Fixture status">{STATUS_FILTERS.map(([key, label]) => <button key={key} aria-pressed={value === key} onClick={() => onChange(key)}>{label} <b>{fixtures.filter((item) => matchesStatus(item, key)).length}</b></button>)}</div>;
 }
 
-function FixtureResults({ state, expanded, setExpanded, groups, changes, now }: { state: FixtureDayState; expanded: string | null; setExpanded: (id: string | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number }) {
+function FixtureResults({ state, expanded, setExpanded, groups, changes, now }: { state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number }) {
   if (state.loading) return <ResourceLoading label="Loading fixtures" />;
   if (state.error && state.data === null) return <ResourceError message={state.error} retry={state.retry} />;
   const refreshError = state.error && <ResourceError message={`Showing previously loaded fixtures. Refresh failed: ${state.error}`} retry={state.retry} />;
   if (!groups.length) return <>{refreshError}<EmptyState title="No fixtures found" detail="No fixtures match the selected date and filters. Lower the minimum probability, change the result or use Reset Filters." /></>;
   return <>
     {refreshError}
-    {groups.map((group) => <FixtureGroupView key={group.competition.id} group={group} expanded={expanded} setExpanded={setExpanded} changes={changes} now={now} />)}
+    {groups.map((group, index) => <FixtureGroupView key={JSON.stringify([group.competition.id, index])} group={group} groupIndex={index} expanded={expanded} setExpanded={setExpanded} changes={changes} now={now} />)}
   </>;
 }
 
-function FixtureGroupView({ group, expanded, setExpanded, changes, now }: { group: FixtureGroup; expanded: string | null; setExpanded: (id: string | null) => void; changes: Record<string, FixtureChanges>; now: number }) {
-  return <section className="fixture-group" aria-labelledby={`competition-${group.competition.id}`}>
-    <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={`competition-${group.competition.id}`}>{metadataLabel(group.competition.country, "Country")} — {group.competition.name}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
+function FixtureGroupView({ group, groupIndex, expanded, setExpanded, changes, now }: { group: FixtureGroup; groupIndex: number; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; changes: Record<string, FixtureChanges>; now: number }) {
+  const headingId = useId();
+  const occurrences = new Map<string, number>();
+  return <section className="fixture-group" aria-labelledby={headingId}>
+    <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{metadataLabel(group.competition.country, "Country")} — {group.competition.name}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
     <div className="fixture-columns" aria-hidden="true"><span>Status / time</span><span>Fixture identity</span><span>Score</span><span>Probabilistic 3-way</span><span>Poisson model xG</span><span>Inspect</span></div>
-    {group.fixtures.map((fixture) => <FixtureRow key={fixture.id} fixture={fixture} competition={group.competition} expanded={expanded === fixture.id} toggle={() => setExpanded(expanded === fixture.id ? null : fixture.id)} changes={changes[fixture.id]} now={now} />)}
+    {group.fixtures.map((fixture) => {
+      const occurrence = occurrences.get(fixture.id) ?? 0;
+      occurrences.set(fixture.id, occurrence + 1);
+      const rowKey = JSON.stringify([group.competition.id, groupIndex, fixture.id, occurrence]);
+      const isExpanded = expanded?.rowKey === rowKey;
+      return <FixtureRow key={rowKey} fixture={fixture} competition={group.competition} expanded={isExpanded} toggle={() => setExpanded(isExpanded ? null : { rowKey, fixtureId: fixture.id })} changes={changes[fixture.id]} now={now} />;
+    })}
   </section>;
 }
 
 function FixtureRow({ fixture, competition, expanded, toggle, changes, now }: { fixture: Fixture; competition: Competition; expanded: boolean; toggle: () => void; changes?: FixtureChanges; now: number }) {
   const forecast = fixture.forecast;
-  return <article className={`fixture ${expanded ? "expanded" : ""}`}>
-    <button className="fixture-summary" aria-expanded={expanded} aria-controls={`fixture-panel-${fixture.id}`} onClick={toggle}>
+  const panelId = useId();
+  return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
+    <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
       <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}</span>
       <span className="score">{fixtureScore(fixture)}</span>
@@ -139,7 +149,7 @@ function FixtureRow({ fixture, competition, expanded, toggle, changes, now }: { 
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
       <Icon name={expanded ? "chevron-up" : "chevron-down"} className="chevron" />
     </button>
-    {expanded && <div id={`fixture-panel-${fixture.id}`}><ExpandedFixture fixture={fixture} competition={competition} changes={changes} /></div>}
+    {expanded && <div id={panelId}><ExpandedFixture fixture={fixture} competition={competition} changes={changes} /></div>}
   </article>;
 }
 
@@ -201,7 +211,7 @@ function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" })
     const minute = event.minute === null ? "" : `${event.minute}${event.added_time ? `+${event.added_time}` : ""}′`;
     const label = `${minute}${event.penalty ? " pen" : ""}${event.own_goal ? " OG" : ""}`.trim();
     const values = grouped.get(event.player_name!) ?? [];
-    if (label && !values.includes(label)) values.push(label);
+    if (label) values.push(label);
     grouped.set(event.player_name!, values);
   }
   if (!grouped.size) return null;

@@ -148,7 +148,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		       COALESCE(recovery.exhausted, false),
 		       coverage.identity_status, coverage.live_provider_bound,
 		       COALESCE(event_version.version, 0), observation.stale_after
-		FROM football.product_serving_fixtures pf
+		FROM football.product_visible_fixtures pf
 		JOIN football.product_competitions pc ON pc.competition_id = pf.competition_id
 		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
 		JOIN football.product_teams at ON at.team_id = pf.away_team_id
@@ -207,7 +207,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		WHERE pf.kickoff_at >= $1 AND pf.kickoff_at < $2
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
-	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
+	query = strings.Replace(query, "FROM football.product_visible_fixtures pf", "FROM "+relation+" pf", 1)
 	args := []any{filters.Start, filters.End}
 	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)

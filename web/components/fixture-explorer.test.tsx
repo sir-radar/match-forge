@@ -705,7 +705,7 @@ describe("FixtureExplorer", () => {
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       expect(screen.getAllByRole("heading", { name: `England — ${name}` })).toHaveLength(1);
       expect(screen.getByRole("button", { name: "All 2" })).toBeInTheDocument();
-      expect(document.querySelector('[aria-controls="fixture-panel-provisional"]')).toBeNull();
+      expect(document.querySelector('[data-fixture-id="provisional"]')).toBeNull();
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Next day" })); });
       expect(screen.getAllByRole("button", { name: /Arsenal.*Chelsea/s })).toHaveLength(2);
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Previous day" })); });

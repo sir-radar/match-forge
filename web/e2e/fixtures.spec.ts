@@ -34,7 +34,7 @@ for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
     await expect(rows).toHaveCount(2);
     await page.clock.runFor(1_000);
     await expect(page.getByText("1–0", { exact: true })).toBeVisible();
-    await expect(page.locator('[aria-controls="fixture-panel-provisional"]')).toHaveCount(0);
+    await expect(page.locator('[data-fixture-id="provisional"]')).toHaveCount(0);
     await expect(rows).toHaveCount(2);
     // One full day plus one targeted reload; nothing on a timer.
     const afterChange = fixtureRequests;
@@ -47,7 +47,7 @@ for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
     await page.reload();
     await expect(rows).toHaveCount(2);
     await expect(page.getByRole("heading", { name: `England — ${name}` })).toHaveCount(1);
-    await expect(page.locator('[aria-controls="fixture-panel-separate-cup-leg"]')).toHaveCount(1);
+    await expect(page.locator('[data-fixture-id="separate-cup-leg"]')).toHaveCount(1);
   });
 }
 
@@ -62,6 +62,26 @@ test.beforeEach(async ({ page }) => {
       : { predictions: [], consensus: [], pagination: {page:1,page_size:20,total_items:0,total_pages:0} };
     await route.fulfill({ json: payload });
   });
+});
+
+test("repeated fixture rows render and expand independently", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({
+    json: { groups: [{ competition, fixtures: [fixture, fixture] }, { competition, fixtures: [fixture] }] },
+  }));
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /Arsenal.*Chelsea/ });
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "All 3" })).toBeVisible();
+  const controls = await rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-controls")));
+  expect(new Set(controls).size).toBe(3);
+  await rows.nth(1).click();
+  await expect(rows.nth(0)).toHaveAttribute("aria-expanded", "false");
+  await expect(rows.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect(rows.nth(2)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("tab", { name: "Markets" })).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test("fixture expands inline", async ({ page }) => {
