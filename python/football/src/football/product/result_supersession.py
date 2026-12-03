@@ -10,7 +10,7 @@ The later final replaces the earlier one only when all of these hold:
 * both come from the same provider and the same provider match, and that
   provider last reported the earlier final before it first reported the later
   one (and, when both carry a provider clock, the later one is newer);
-* the later final is the provider's latest regulation-time final for the fixture;
+* the later final is the provider's latest scored regulation-time final for the fixture;
 * no independent provider's latest final differs from it, so cross-provider
   disagreements stay quarantined for review;
 * no result review decision or registered evidence holds the fixture, and no
@@ -48,6 +48,7 @@ SELECT fixture.fixture_id, fixture.home_score, fixture.away_score,
          FROM football.product_provider_fixture_observations o
         WHERE o.canonical_fixture_id = fixture.fixture_id AND o.provider_code = %(provider)s
           AND o.canonical_status = 'FINISHED' AND o.result_score_basis = 'REGULATION_90'
+          AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
         ORDER BY o.provider_code, o.last_fetched_at DESC, o.observed_at DESC,
                  o.observation_id DESC
  ) latest
@@ -84,6 +85,7 @@ SELECT fixture.fixture_id, fixture.home_score, fixture.away_score,
              FROM football.product_provider_fixture_observations o
             WHERE o.canonical_fixture_id = fixture.fixture_id
               AND o.canonical_status = 'FINISHED' AND o.provider_code <> ALL(%(family)s)
+              AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
             ORDER BY o.provider_code, o.last_fetched_at DESC, o.observed_at DESC,
                      o.observation_id DESC
        ) independent

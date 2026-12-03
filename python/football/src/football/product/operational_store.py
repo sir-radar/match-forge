@@ -611,6 +611,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     WHERE canonical_fixture_id = %s AND provider_code <> ALL(%s)
                       AND canonical_status = 'FINISHED'
                       AND result_score_basis = 'REGULATION_90'
+                      AND home_score IS NOT NULL AND away_score IS NOT NULL
                     ORDER BY provider_code, last_fetched_at DESC, observed_at DESC,
                              observation_id DESC""",
                 (
