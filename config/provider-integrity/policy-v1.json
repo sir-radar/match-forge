@@ -1,0 +1,211 @@
+{
+  "contract": "ProviderIntegrityPolicyV1",
+  "version": 1,
+  "design": "docs/architecture/provider-integrity-center.md#3-integrity-assessment",
+  "owner_directive": "AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1",
+  "fixed_before_first_use": "Every parameter below was set before any run of this policy and is never tuned after seeing results; a change is policy version 2.",
+  "same_event": {
+    "identity": "Oriented MatchForge teams from the latest history decision (accepted identity). Names never prove identity.",
+    "date_tolerance_days": 1
+  },
+  "kickoff": {
+    "offset_tolerance_minutes": 15,
+    "basis": "Both kickoffs have EXACT precision and describe the same event."
+  },
+  "season_span": {
+    "split_season": "A YYYY-YY season runs from 1 July of its first year to 31 August of the next, which covers the 2020 restart.",
+    "calendar_season": "A YYYY season runs from 1 January to 31 December.",
+    "margin_days": 14
+  },
+  "date_shift": {
+    "max_days": 400,
+    "rule": "No same-event record, and exactly one record of the same oriented pairing by one independent provider inside the season span plus margin, while the provider holds that pairing once in the same file and season."
+  },
+  "windows": {
+    "assessment_freshness_days": 7,
+    "dispute_review_days": 14,
+    "source_staleness_days": 30
+  },
+  "outcome_precedence": [
+    "CONFIRMED_INVALID",
+    "SUSPECTED_INVALID",
+    "DISPUTED",
+    "DUPLICATE",
+    "VERIFIED",
+    "UNVERIFIABLE",
+    "NOT_ASSESSED"
+  ],
+  "status_rules": {
+    "CONFIRMED": "Only a VERIFICATION run confirms. It needs a contradicting value re-derived from retained raw bytes of a provider the independence register lists as INDEPENDENT of the flagged provider, or an accepted official result, and no independent value that disputes it; or a structural impossibility re-derived from the flagged provider's own retained bytes.",
+    "DUPLICATE": "A duplicate that fixture identity resolution already recorded as DUPLICATE_RESOLVED is CONFIRMED in any run. Duplicate findings set the DUPLICATE outcome and never count as invalid.",
+    "SUSPECTED": "Every other FULL and TRIAL finding, and a VERIFICATION finding that could not be re-derived or has only dependent or UNKNOWN support.",
+    "DISPUTED": "Independent values disagree with each other. No provider is blamed.",
+    "REFUTED": "Re-derivation shows the stored value is right, or the raw entry carries an extra-time, penalty or awarded basis."
+  },
+  "health_rules": [
+    {
+      "health": "CRITICAL",
+      "rule": "CONFIRMED_SYSTEMATIC_ADMITTED",
+      "when": "An open CONFIRMED finding under a systematic root cause shared by two or more records, at least one of which is still in model input; a recurrence; or confirmed downstream damage."
+    },
+    {
+      "health": "WARNING",
+      "rule": "CONFIRMED_ISOLATED_OR_SUSPECTED_SYSTEMATIC_OR_STALE_DISPUTE",
+      "when": "An open CONFIRMED isolated finding; a SUSPECTED finding under a systematic root cause shared by two or more records; or a DISPUTED finding first seen more than dispute_review_days ago."
+    },
+    {
+      "health": "DEGRADED",
+      "rule": "OPERATIONAL_FAILURE",
+      "when": "No open integrity finding, but failed resource parses or no acquisition within source_staleness_days."
+    },
+    {
+      "health": "HEALTHY",
+      "rule": "FULL_COVERAGE_ALL_CORROBORATED",
+      "when": "The run covers the whole acquired population of the scope, every assessed record is VERIFIED or DUPLICATE, and no CONFIRMED, SUSPECTED or DISPUTED finding is open."
+    },
+    {
+      "health": "INSUFFICIENT_EVIDENCE",
+      "rule": "PARTIAL_COVERAGE_OR_UNCORROBORATED",
+      "when": "Anything else: partial coverage, records without an independent value, or a run that is not fresh."
+    }
+  ],
+  "independence": [
+    {
+      "providers": ["openfootball", "football_data_uk"],
+      "relation": "INDEPENDENT",
+      "evidence": "Separately published (football.json community repository versus Football-Data.co.uk CSV archive) and acquired by separate MatchForge pipelines; the 2 December 2026 audit found the 2025-26 en.3/en.4 result block contradicted by Football-Data.co.uk while Soccerway agreed with Football-Data.co.uk, so Football-Data.co.uk does not copy football.json."
+    },
+    {
+      "providers": ["openfootball", "soccerway"],
+      "relation": "INDEPENDENT",
+      "evidence": "Separately published live-results site acquired by its own MatchForge pipeline; the same 2 December 2026 audit block disagreed with football.json."
+    },
+    {
+      "providers": ["openfootball", "fotmob"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence about FotMob's upstream for historical results; counts as dependent."
+    },
+    {
+      "providers": ["openfootball", "api_football"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence about API-Football's upstream for historical results; counts as dependent."
+    },
+    {
+      "providers": ["openfootball", "football_data_org"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence about football-data.org's upstream for historical results; counts as dependent."
+    },
+    {
+      "providers": ["openfootball", "pitchapi"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence about PitchAPI's upstream for historical results; counts as dependent."
+    },
+    {
+      "providers": ["football_data_uk", "soccerway"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence that the two publishers collect separately; their agreement never counts as two votes."
+    }
+  ],
+  "official_results": {
+    "accepted_outcomes": ["CONFIRMED", "CORRECT", "RECOVER"],
+    "basis": "Accepted official result decisions (V3 R04, R08) are adjudicated from retained official snapshots and confirm or refute without another provider."
+  },
+  "root_causes": [
+    {
+      "key": "UPSTREAM_2025_26_EN3_EN4_RESULT_BLOCK",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["SCORE_CONTRADICTION"],
+      "files": ["2025-26/en.3.json", "2025-26/en.4.json"],
+      "description": "Results from about 6 November to 29 December 2025 disagree with independent providers; the importer copied the file faithfully."
+    },
+    {
+      "key": "UPSTREAM_2019_20_RESTART_DATED_WRONG_YEAR",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["ROUND_ORDER", "DATE_SHIFT", "OUT_OF_SEASON"],
+      "seasons": ["2019-20"],
+      "description": "Matches played after the 2020 restart are dated in 2019, before matchday 1."
+    },
+    {
+      "key": "UPSTREAM_2025_26_IT2_NOMINAL_ROUND_DATES",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["DATE_SHIFT"],
+      "files": ["2025-26/it.2.json"],
+      "description": "Date-only entries carry the round date instead of the match date."
+    },
+    {
+      "key": "UPSTREAM_2025_26_LOCAL_MINUS_ONE_HOUR_TIMES",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["KICKOFF_OFFSET"],
+      "files": [
+        "2025-26/be.1.json", "2025-26/de.2.json", "2025-26/en.3.json", "2025-26/en.4.json",
+        "2025-26/es.2.json", "2025-26/fr.2.json", "2025-26/gr.1.json", "2025-26/it.2.json",
+        "2025-26/sco.1.json", "2025-26/tr.1.json"
+      ],
+      "description": "Every 2025-26 kickoff in these files is one hour before local time."
+    },
+    {
+      "key": "UPSTREAM_2019_20_RU2_IS_COPY_OF_RU1",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["INTERNAL_DUPLICATE"],
+      "files": ["2019-20/ru.1.json", "2019-20/ru.2.json"],
+      "description": "ru.2.json repeats every ru.1.json entry."
+    },
+    {
+      "key": "UPSTREAM_FULL_FILES_DUPLICATE_BASE_FILES",
+      "layer": "UPSTREAM",
+      "systematic": true,
+      "checks": ["INTERNAL_DUPLICATE"],
+      "file_pattern": "-full\\.json$",
+      "description": "The -full files repeat the base files with other team spellings and an unparsed HH:MM UTC+N time."
+    },
+    {
+      "key": "PARSER_V1_UEFA_KICKOFFS_NOT_REPARSED",
+      "layer": "PARSER",
+      "systematic": true,
+      "checks": ["RAW_DIVERGENCE"],
+      "file_pattern": "/uefa\\.cl\\.json$",
+      "description": "Stored uefa.cl kickoffs were parsed as UTC by parser v1 and never re-parsed."
+    },
+    {
+      "key": "PARSER_MISSING_COUNTRY_TIMEZONE",
+      "layer": "PARSER",
+      "systematic": true,
+      "checks": ["KICKOFF_OFFSET"],
+      "file_pattern": "/(ar\\.1|au\\.1|cn\\.1|co\\.1|copa\\.l|dz\\.1|eg\\.1|hu\\.1|ma\\.1|mls)\\.json$",
+      "description": "File prefixes without a country read local times as UTC."
+    },
+    {
+      "key": "IDENTITY_ORPHANED_TEAM_IDS_AFTER_CROSSWALK_CHANGE",
+      "layer": "IDENTITY",
+      "systematic": true,
+      "checks": ["TEAM_IDENTITY"],
+      "description": "History rows reference team IDs that no current provider team mapping points to."
+    },
+    {
+      "key": "IDENTITY_NAME_BASED_TEAM_IDS_UNMERGED",
+      "layer": "IDENTITY",
+      "systematic": true,
+      "checks": ["IDENTITY_QUARANTINE", "ORIENTATION_REVERSED"],
+      "description": "Name-based provider team IDs left unmerged with the same club's independent identity."
+    },
+    {
+      "key": "POSITION_BASED_PROVIDER_MATCH_ID",
+      "layer": "PARSER",
+      "systematic": true,
+      "checks": ["PROVIDER_ID_UNSTABLE"],
+      "description": "Provider match IDs are entry positions, so an upstream insertion moves them."
+    },
+    {
+      "key": "SINGLE_PROVIDER_RESULT_CONTRADICTIONS",
+      "layer": "UPSTREAM",
+      "systematic": false,
+      "checks": ["SCORE_CONTRADICTION"],
+      "description": "Isolated score disagreements outside the systematic blocks; they stay SUSPECTED until a second independent source."
+    }
+  ]
+}
