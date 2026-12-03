@@ -42,6 +42,12 @@ function releasePage(number) {
     deployment_pause: { paused: false },
     queue: { target: null, blocked_on: null, pending: 0, last_failure: null },
     running: { sha: latestRelease.sha, release_id: latestRelease.release_id, verified: true, migration_version: 202611200600, deployed_at: releaseDate },
+    active_operations: [{
+      id: "fixture-integrity-check", handler: "fixture-integrity@1", classification: "APPROVAL_REQUIRED",
+      purpose: "Verify fixture integrity", environment: "operating", database: "football",
+      source_pr: 400, merge_sha: latestRelease.sha, depends_on: [], status: "WAITING_FOR_APPROVAL",
+      reason: "Waiting for confirmation of the reviewed scope.", processed: 8, remaining: 12,
+    }],
     previous: null, latest_merged: latestRelease, releases: releaseHistory.slice((page - 1) * 20, page * 20),
     pagination: { page, page_size: 20, total_items: 21, total_pages: 2 },
     agent: { last_cycle_at: releaseDate, remote: "AVAILABLE", message: "", health: "CURRENT" },
