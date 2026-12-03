@@ -22,7 +22,7 @@ test("renders the overview and cases in the server response", async ({ request }
   const response = await request.get(`/admin/resolution?provider=api_football&kind=${marker}`);
   expect(response.headers()["cache-control"]).toContain("no-store");
   const html = await response.text();
-  for (const text of ["What needs attention", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
+  for (const text of ["What needs attention", "Verify fixture integrity", "Waiting for owner approval", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
   expect(html).not.toContain("Club 2<");
   expect(html).not.toContain("mock-owner");
   expect(html).not.toContain("58097");
@@ -44,6 +44,20 @@ test("hydration makes no further Admin data requests and the page is accessible"
   await page.waitForLoadState("networkidle");
   expect(after).toEqual([]);
   await axe(page);
+});
+
+test("hands off outstanding Release operations to their owner by keyboard", async ({ page }) => {
+  await page.route(/\/v1\/admin\/releases\/events\?/, (route) => route.abort());
+  await page.goto("/admin/resolution");
+  const coordination = page.getByRole("region", { name: "Release operations", exact: true });
+  await expect(coordination.getByRole("listitem")).toContainText("8 processed · 12 remaining (40%)");
+  await expect(coordination.getByText("Waiting for confirmation of the reviewed scope.")).toBeVisible();
+  await expect(coordination.getByRole("button")).toHaveCount(0);
+  const releases = coordination.getByRole("link", { name: "Open Releases" });
+  await releases.focus();
+  await releases.press("Enter");
+  await expect(page).toHaveURL(/\/admin\/releases#active-release-operations$/);
+  await expect(page.getByRole("region", { name: "Outstanding post-deployment operations" })).toContainText("Verify fixture integrity");
 });
 
 test("filters, pagination and the open case live in the URL with back and forward", async ({ page }) => {
