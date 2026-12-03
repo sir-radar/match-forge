@@ -535,18 +535,9 @@ export function parseFixtureDay(value: unknown): FixtureDay {
 
 export function parseFixtureGroups(value: unknown): FixtureGroup[] {
   const envelope = object(value, "fixtures response");
-  const competitionIds = new Set<string>(), fixtureIds = new Set<string>();
   return array(envelope.groups, "groups").map((item) => {
     const group = object(item, "fixture group");
-    const competition = parseCompetition(group.competition);
-    if (competitionIds.has(competition.id)) throw new Error("duplicate competition identity");
-    competitionIds.add(competition.id);
-    const fixtures = array(group.fixtures, "fixtures").map(parseFixture);
-    for (const fixture of fixtures) {
-      if (fixtureIds.has(fixture.id)) throw new Error("duplicate fixture identity");
-      fixtureIds.add(fixture.id);
-    }
-    return { competition, fixtures };
+    return { competition: parseCompetition(group.competition), fixtures: array(group.fixtures, "fixtures").map(parseFixture) };
   });
 }
 

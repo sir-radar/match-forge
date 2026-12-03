@@ -8,13 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestServingDatabaseFixtureRepresentatives(t *testing.T) {
+func TestServingDatabaseShowsDuplicateFixtures(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
 	for _, scenario := range []struct{ name, date string }{
@@ -27,15 +28,18 @@ func TestServingDatabaseFixtureRepresentatives(t *testing.T) {
 			start, ids := seedServingFixtureRepresentatives(t, pool, competition, home, away, season, scenario.date)
 			store := NewPostgresProductStore(pool)
 			filters := FixtureFilters{Start: start, End: start.Add(24 * time.Hour), CompetitionID: competition}
-			for range 2 {
-				assertServingRepresentatives(t, store, filters, ids[1:4])
-			}
-			// Live updates never make an old immutable reference a list representative again.
+			want := slices.Clone(ids[:4])
+			slices.Sort(want[:2])
+			assertVisibleFixtures(t, store, filters, want)
+			targeted := filters
+			targeted.FixtureIDs = ids[:2]
+			assertVisibleFixtures(t, store, targeted, want[:2])
+			// A live update keeps both rows visible.
 			_, err := pool.Exec(ctx, `UPDATE football.product_fixtures SET status='LIVE' WHERE fixture_id=$1`, ids[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertServingRepresentatives(t, store, filters, ids[1:4])
+			assertVisibleFixtures(t, store, filters, want)
 			if _, err := store.LiveFixture(ctx, ids[0]); err != nil {
 				t.Fatalf("historical detail lost: %v", err)
 			}
@@ -362,18 +366,18 @@ func seedServingFixtureRepresentatives(t *testing.T, pool *pgxpool.Pool, competi
 	return start, ids
 }
 
-func assertServingRepresentatives(t *testing.T, store *PostgresProductStore, filters FixtureFilters, ids []string) {
+func assertVisibleFixtures(t *testing.T, store *PostgresProductStore, filters FixtureFilters, ids []string) {
 	t.Helper()
 	groups, err := store.Fixtures(context.Background(), filters)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(groups) != 1 || len(groups[0].Fixtures) != len(ids) {
-		t.Fatalf("expected one group with %d representatives, got %+v", len(ids), groups)
+		t.Fatalf("expected one group with %d fixtures, got %+v", len(ids), groups)
 	}
 	for index, fixture := range groups[0].Fixtures {
 		if fixture.ID != ids[index] {
-			t.Fatalf("unstable representative ordering: %s", fixture.ID)
+			t.Fatalf("unexpected fixture ordering: %s", fixture.ID)
 		}
 	}
 }
@@ -381,11 +385,11 @@ func assertServingRepresentatives(t *testing.T, store *PostgresProductStore, fil
 func TestServingDatabaseRequiresFixtureServingView(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `ALTER VIEW football.product_serving_fixtures RENAME TO unavailable_fixture_serving`); err != nil {
+	if _, err := pool.Exec(ctx, `ALTER VIEW football.product_visible_fixtures RENAME TO unavailable_fixture_serving`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `ALTER VIEW football.unavailable_fixture_serving RENAME TO product_serving_fixtures`); err != nil {
+		if _, err := pool.Exec(ctx, `ALTER VIEW football.unavailable_fixture_serving RENAME TO product_visible_fixtures`); err != nil {
 			t.Fatal(err)
 		}
 	})

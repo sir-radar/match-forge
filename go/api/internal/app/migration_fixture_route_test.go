@@ -3,7 +3,7 @@ package app
 import "testing"
 
 func TestFixtureMigrationRoutesAreClosed(t *testing.T) {
-	for route, relation := range map[string]string{"LEGACY": "football.product_serving_fixtures", "V2": "football.fixture_read_model"} {
+	for route, relation := range map[string]string{"LEGACY": "football.product_visible_fixtures", "V2": "football.fixture_read_model"} {
 		got, err := fixtureRouteRelation(route)
 		if err != nil || got != relation {
 			t.Fatal("wrong stage-backed serving relation")

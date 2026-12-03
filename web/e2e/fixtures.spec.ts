@@ -14,40 +14,50 @@ function eventStream(scope: string, changes: object[]) {
 }
 
 for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
-  test(`${name} preserves canonical representatives through committed changes, navigation and reload`, async ({ page }) => {
+  test(`${name} keeps duplicate fixtures through committed changes, navigation and reload`, async ({ page }) => {
     let fixtureRequests = 0;
+    let committed = false;
     await page.clock.install();
     await page.route("http://127.0.0.1:8080/v1/fixtures?**", async (route) => {
       fixtureRequests++;
-      const targeted = new URL(route.request().url()).searchParams.has("fixtures");
-      const current = targeted ? { ...fixture, id: "admitted-representative", version: 2, status: "LIVE", home_score: 1, away_score: 0 } : { ...fixture, id: "provisional", version: 1 };
-      await route.fulfill({ json: { checkpoint: `v1;fixtures:${new URL(route.request().url()).searchParams.get("date")}=1`, groups: [{ competition: { ...competition, name }, fixtures: [current, { ...fixture, id: "separate-cup-leg", version: 1 }] }] } });
+      const params = new URL(route.request().url()).searchParams;
+      const requested = params.get("fixtures")?.split(",");
+      const duplicate = committed
+        ? { ...fixture, id: "duplicate-member", version: 2, status: "LIVE", home_score: 1, away_score: 0 }
+        : { ...fixture, id: "duplicate-member", version: 1 };
+      const fixtures = [duplicate, { ...fixture, id: "representative", version: 1 }, { ...fixture, id: "separate-cup-leg", version: 1 }];
+      await route.fulfill({ json: {
+        checkpoint: `v1;fixtures:${params.get("date")}=${committed ? 2 : 1}`,
+        groups: [{ competition: { ...competition, name }, fixtures: requested ? fixtures.filter((row) => requested.includes(row.id)) : fixtures }],
+      } });
     });
-    let streams = 0;
     await page.route("**/api/events?**", async (route) => {
       const scope = new URL(route.request().url()).searchParams.get("scopes")!;
-      const change = (offset: number, id: string) => ({ schema_version: 1, change_id: `c-${offset}`, scope, offset, entity_type: "fixture", entity_id: id, version: 2, previous_version: 1, changes: ["identity"], invalidates: ["fixture"], payload: {}, published_at: "2026-09-29T15:30:00Z" });
-      await route.fulfill(eventStream(scope, streams++ === 0 ? [change(2, "provisional"), change(3, "admitted-representative")] : []));
+      if (committed) {
+        await route.fulfill(eventStream(scope, []));
+        return;
+      }
+      committed = true;
+      const frame = eventStream(scope, [{ schema_version: 1, change_id: "c-2", scope, offset: 2, entity_type: "fixture", entity_id: "duplicate-member", version: 2, previous_version: 1, changes: ["score"], invalidates: ["fixture"], payload: {}, published_at: "2026-09-29T15:30:00Z" }]);
+      await route.fulfill(frame);
     });
     await page.goto("/");
     const rows = page.getByRole("button", { name: /Arsenal.*Chelsea/ });
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await page.clock.runFor(1_000);
-    await expect(page.getByText("1–0", { exact: true })).toBeVisible();
-    await expect(page.locator('[aria-controls="fixture-panel-provisional"]')).toHaveCount(0);
-    await expect(rows).toHaveCount(2);
-    // One full day plus one targeted reload; nothing on a timer.
+    await expect(page.locator('[data-fixture-id="duplicate-member"]').getByText("1–0", { exact: true })).toBeVisible();
+    await expect(rows).toHaveCount(3);
     const afterChange = fixtureRequests;
-    await page.clock.runFor(10 * 60_000);
+    await page.clock.runFor(10_000);
     expect(fixtureRequests).toBe(afterChange);
     await page.getByRole("button", { name: "Next day" }).click();
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await page.getByRole("button", { name: "Previous day" }).click();
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await page.reload();
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(page.getByRole("heading", { name: `England — ${name}` })).toHaveCount(1);
-    await expect(page.locator('[aria-controls="fixture-panel-separate-cup-leg"]')).toHaveCount(1);
+    await expect(page.locator('[data-fixture-id="separate-cup-leg"]')).toHaveCount(1);
   });
 }
 
@@ -62,6 +72,26 @@ test.beforeEach(async ({ page }) => {
       : { predictions: [], consensus: [], pagination: {page:1,page_size:20,total_items:0,total_pages:0} };
     await route.fulfill({ json: payload });
   });
+});
+
+test("repeated fixture rows render and expand independently", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+  await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({
+    json: { groups: [{ competition, fixtures: [fixture, fixture] }, { competition, fixtures: [fixture] }] },
+  }));
+  await page.goto("/");
+  const rows = page.getByRole("button", { name: /Arsenal.*Chelsea/ });
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "All 3" })).toBeVisible();
+  const controls = await rows.evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-controls")));
+  expect(new Set(controls).size).toBe(3);
+  await rows.nth(1).click();
+  await expect(rows.nth(0)).toHaveAttribute("aria-expanded", "false");
+  await expect(rows.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect(rows.nth(2)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("tab", { name: "Markets" })).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test("fixture expands inline", async ({ page }) => {

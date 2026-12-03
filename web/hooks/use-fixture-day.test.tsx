@@ -59,6 +59,20 @@ describe("useFixtureDay", () => {
     expect(source.closed).toBe(true);
   });
 
+  it("keeps every returned occurrence after a live refresh", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1), fixture("f2", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    fixtureDay.mockResolvedValueOnce(day([
+      fixture("f1", 2, { home_score: 1 }),
+      fixture("f1", 2, { home_score: 2 }),
+    ]));
+    FakeSource.instances.at(-1)!.emit("change", change(5, 2));
+    await flush(300);
+    expect(result.current.data![0].fixtures.map(({ id, home_score }) => [id, home_score]))
+      .toEqual([["f1", 1], ["f1", 2], ["f2", 0]]);
+  });
+
   it("never lets an older response replace a newer event version", async () => {
     fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
     const { result } = renderHook(() => useFixtureDay("2026-11-15"));
