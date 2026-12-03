@@ -352,10 +352,10 @@ func overdueState(recovery *RecoverySignal) (string, string) {
 		return lifecycleRecoveryBlocked, "IDENTITY_BLOCKED"
 	case recovery.Conflict:
 		return lifecycleRecoveryBlocked, "CONFLICTING_EVIDENCE"
-	case recovery.Exhausted:
-		return lifecycleRecoveryBlocked, "RESULT_UNAVAILABLE"
 	case recovery.Window:
 		return lifecycleRecoveryBlocked, "PROVIDER_RESTRICTED"
+	case recovery.Exhausted:
+		return lifecycleRecoveryBlocked, "RESULT_UNAVAILABLE"
 	case recovery.Checks > 0:
 		return lifecycleRecoveryBlocked, "EVIDENCE_UNQUALIFIED"
 	}
