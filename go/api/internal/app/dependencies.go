@@ -66,6 +66,7 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
 	SyncStatisticsRecovery:  "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261129072913 AND is_applied)",
 	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
+	SyncProviderIntegrity:   "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261202232552 AND is_applied)",
 	SyncSoccerwayLive:       soccerwaySyncProbe,
 	SyncSoccerwayBackfill:   soccerwaySyncProbe,
 }
