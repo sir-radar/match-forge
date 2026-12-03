@@ -37,7 +37,11 @@ from psycopg import Error
 from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
-from football.product.fixture_schedule import SCHEDULE_REVISION, conflicts_with_official_kickoff
+from football.product.fixture_schedule import (
+    SCHEDULE_REVISION,
+    conflicts_with_official_kickoff,
+    record_fixture_mapping_decision,
+)
 from football.product.identity_admission import SCHEDULE_CORROBORATION, admit_provider_mappings
 from football.product.live_resources import SAME_FEED
 from football.product.operational_identity import REISSUED_STATUSES, REVISED_KICKOFF_WINDOW
@@ -61,7 +65,7 @@ MAX_CONFLICT_SHARE = 0.2
 # before any request, so live acquisition keeps its cadence.
 REPAIR_LIMIT = 25
 REPAIR_BUDGET = timedelta(seconds=60)
-REPAIR_VERSION = "RetainedMappingRepairV2"
+REPAIR_VERSION = "RetainedMappingRepairV3"
 _WOMEN = re.compile(r"\b(w|women|womens|ladies|feminin[oa]?|femenin[oa]?|frauen|damen|dames)\b")
 _YOUTH = re.compile(r"\bu ?(1[3-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
 _RESERVE = re.compile(r"\b(b|c|ii|iii|reserves?|jong)\b")
@@ -387,7 +391,93 @@ def corroborate_competition(
         )
     if alignment.competition_id is None:
         return {"reason": alignment.reason, "applied": 0, **alignment.evidence}
-    return _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
+    outcome = _apply_alignment(sync, observed, rows, alignment, trusted, counts, bounds=bounds)
+    if alignment.reason == "ALIGNED":
+        outcome["crosswalk_readmitted"] = _readmit_aligned_crosswalk(
+            sync, provider_competition_id, alignment
+        )
+    return outcome
+
+
+def _readmit_aligned_crosswalk(
+    sync: OperationalProviderSync, provider_competition_id: str, alignment: Alignment
+) -> bool:
+    """Let admission cite the alignment for a crosswalk whose fixtures are already bound.
+
+    Admission trusts an unregistered competition crosswalk only through a corroboration
+    decision recorded on the mapping's own source snapshot. ``_apply`` records one only
+    when it binds a new fixture, so a crosswalk demoted by a stricter re-qualification
+    stayed untrusted once every aligned fixture was bound. Anchor the decision on an
+    aligned native seen in that snapshot and still bound to its aligned fixture.
+    """
+    assert alignment.competition_id is not None
+    connection = sync.connection
+    aligned = {row.match: fixture.fixture_id for row, fixture in alignment.fixtures}
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+        mapping = connection.execute(
+            """SELECT m.source_snapshot_id FROM football.competition_provider_mappings m
+               JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+               WHERE m.provider_competition_id=%s AND m.provider_competition_scope=''
+                 AND m.valid_to IS NULL AND m.competition_id=%s
+                 AND m.mapping_method='explicit_crosswalk' AND m.mapping_confidence=1
+                 AND NOT football.product_mapping_trusted('competition',m.id,m.competition_id)""",
+            (sync.provider_code, provider_competition_id, alignment.competition_id),
+        ).fetchone()
+        if mapping is None:
+            return False
+        anchor = connection.execute(
+            """SELECT o.provider_match_id,o.observed_at,b.match_id
+               FROM football.product_provider_fixture_observations o
+               JOIN football.providers p ON p.code=o.provider_code
+               JOIN football.match_provider_mappings b ON b.provider_id=p.id
+                AND b.provider_match_id=o.provider_match_id AND b.valid_to IS NULL
+               JOIN football.product_fixtures f ON f.fixture_id=b.match_id
+                AND f.competition_id=%(competition)s AND f.identity_status='VERIFIED'
+               WHERE o.provider_code=%(provider)s AND o.source_snapshot_id=%(snapshot)s
+                 AND o.provider_competition_id=%(native)s
+                 AND (o.provider_match_id,b.match_id) IN (
+                     SELECT * FROM unnest(%(matches)s::text[],%(fixtures)s::uuid[]))
+               ORDER BY o.provider_match_id,o.observed_at,o.observation_id LIMIT 1""",
+            {
+                "competition": alignment.competition_id,
+                "provider": sync.provider_code,
+                "snapshot": mapping[0],
+                "native": provider_competition_id,
+                "matches": list(aligned),
+                "fixtures": list(aligned.values()),
+            },
+        ).fetchone()
+        if anchor is None:
+            return False
+        native, observed_at, fixture = anchor
+        record_fixture_mapping_decision(
+            connection,
+            sync.provider_code,
+            native,
+            observed_at,
+            mapping[0],
+            fixture,
+            "AUTO_ACCEPTED",
+            "schedule-corroborated cross-provider identity",
+            {
+                **alignment.evidence,
+                "reviewed_fixture_id": str(fixture),
+                "anchor": "EXISTING_ALIGNED_BINDING",
+            },
+        )
+        decisions = admit_provider_mappings(
+            connection,
+            sync.data_root,
+            sync.provider_code,
+            mapping[0],
+            entity_types=("competition",),
+        )
+    return any(
+        decision["provider_id"] == provider_competition_id
+        and decision["disposition"] == "CROSSWALK"
+        for decision in decisions
+    )
 
 
 def repair_retained_mappings(
