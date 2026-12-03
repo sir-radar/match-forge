@@ -84,10 +84,10 @@ test("fixture expands inline", async ({ page }) => {
   await page.screenshot({ path: `test-results/${test.info().project.name}-expanded.png`, fullPage: true });
 });
 
-test("unverified live coverage has the same accessible explanation in the row and live tab", async ({ page }) => {
-  const coverageUnverified = { ...fixture, status: "LIVE", lifecycle_state: "LIVE", score_availability: "SOURCE_NOT_COVERED" };
+test("FRO is visible in the fixture row and live tab with an expanded accessible name", async ({ page }) => {
+  const finalResultOnly = { ...fixture, status: "LIVE", lifecycle_state: "LIVE", score_availability: "SOURCE_NOT_COVERED" };
   await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({
-    json: { groups: [{ competition, fixtures: [coverageUnverified] }] },
+    json: { groups: [{ competition, fixtures: [finalResultOnly] }] },
   }));
   await page.route(`http://127.0.0.1:8080/v1/fixtures/${fixture.id}/live`, (route) => route.fulfill({
     json: {
@@ -98,11 +98,11 @@ test("unverified live coverage has the same accessible explanation in the row an
     },
   }));
   await page.goto("/");
-  const row = page.getByRole("button", { name: /Arsenal.*Chelsea.*Coverage unverified/ });
-  await expect(row.getByText("Coverage unverified", { exact: true })).toBeVisible();
+  const row = page.getByRole("button", { name: /Arsenal.*Chelsea.*Final result only/ });
+  await expect(row.getByText("FRO", { exact: true })).toBeVisible();
   await row.press("Enter");
   const liveTab = page.getByRole("tabpanel", { name: "Live Match" });
-  await expect(liveTab.getByText("Coverage unverified", { exact: true })).toBeVisible();
+  await expect(liveTab.getByText("FRO", { exact: true })).toBeVisible();
   const accessibility = await new AxeBuilder({ page }).analyze();
   expect(accessibility.violations).toEqual([]);
 });

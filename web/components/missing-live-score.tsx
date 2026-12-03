@@ -1,11 +1,4 @@
-import type { Fixture, ScoreAvailability } from "@/lib/contracts";
-
-const missingScoreLabels: Partial<Record<ScoreAvailability, string>> = {
-  AWAITING_PROVIDER_UPDATE: "Awaiting score",
-  IDENTITY_REVIEW_REQUIRED: "Score held for identity review",
-  SOURCE_FRESHNESS_UNKNOWN: "Update unconfirmed",
-  SOURCE_NOT_COVERED: "Coverage unverified",
-};
+import type { Fixture } from "@/lib/contracts";
 
 export function MissingLiveScore({ fixture, status = fixture.status, fallback = null }: {
   fixture: Fixture;
@@ -17,8 +10,10 @@ export function MissingLiveScore({ fixture, status = fixture.status, fallback = 
     && (status === "SUSPENDED" || status === "INTERRUPTED")
     && fixture.score_availability !== undefined;
   if (!inPlay && !paused) return fallback;
-  const availability = fixture.score_availability;
-  const label = availability ? missingScoreLabels[availability] : undefined;
+  if (fixture.score_availability === "IDENTITY_REVIEW_REQUIRED") return "Score held for identity review";
 
-  return <span className="inline-block max-w-full text-[10px] leading-tight font-medium">{label ?? "Score unavailable"}</span>;
+  return <>
+    <abbr aria-hidden="true" title="Final result only">FRO</abbr>
+    <span className="sr-only">Final result only</span>
+  </>;
 }
