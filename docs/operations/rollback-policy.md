@@ -788,7 +788,13 @@ reads the list from the candidate it deploys, so adding an entry ships with the
 next merge and needs no new agent code or bootstrap re-pin (#441). An entry
 whose PR number differs from the merged PR, or an invalid list, blocks the
 release. Entries: PR #451 (`8dc1d354`), PR #453 (`a9c607d6`), PR #449
-(`e3108fb5`), PR #473 (`6f3269b3`) and PR #632 (`81a14f9b`).
+(`e3108fb5`), PR #473 (`6f3269b3`), PR #632 (`81a14f9b`) and PR #731
+(`13df4f97`). PR #731 declared `provider-integrity-holds@2` in the merge that
+introduced it, which the serving agent cannot validate. Its unchanged operation
+is in `infrastructure/release/adopted-operations.json` and activates once the
+release carrying the handler serves; CI counts an adoption identical to a
+declaration in the tree as one operation. PR #737 (`638491ea`) is GitHub's
+revert of PR #736, which never deployed, and adds no declaration.
 
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an

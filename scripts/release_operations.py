@@ -538,10 +538,14 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
                             raise ValueError(f"Operation {entry['id']} needs {manifest}.")
             operations.extend(entries)
     if ADOPTED_PATH in run("ls-tree", "--name-only", head, "--", ADOPTED_PATH).splitlines():
-        operations.extend(
-            {key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"}
-            for op in parse_adopted(run("show", f"{head}:{ADOPTED_PATH}"), migrations)
-        )
+        for op in parse_adopted(run("show", f"{head}:{ADOPTED_PATH}"), migrations):
+            adopted = {
+                key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"
+            }
+            # An exempted merge's declaration (one that named a handler it introduced
+            # itself) is adopted unchanged from a later release; it is one operation.
+            if adopted not in operations:
+                operations.append(adopted)
     validate_graph(operations)
 
 

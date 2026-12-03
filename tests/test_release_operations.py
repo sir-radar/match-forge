@@ -358,6 +358,34 @@ def test_declared_hold_manifest_must_ship_with_its_declaration() -> None:
     operations.check_pr(git, "base", "head")
 
 
+def test_adoption_of_an_exempted_declaration_is_one_operation() -> None:
+    declared = f"{operations.DECLARATIONS}/holds-v2.json"
+    added = f"{operations.DECLARATIONS}/adopt-holds-v2.json"
+    operation = hold_operation(operations.DECLARED_PROVIDER_HOLD_HANDLER) | {"issues": [575]}
+    adoption = {"merge_sha": "a" * 40, "pull_request": 731, "reason": "Exempted merge."}
+    adopted = [operation]
+
+    def git(*args: str) -> str:
+        if args[0] == "diff":
+            return f"A\t{added}"
+        if args[:3] == ("ls-tree", "-r", "--name-only"):
+            if args[-1] == operations.DECLARATIONS:
+                return f"{added}\n{declared}"
+            return f"infrastructure/migrations/{HOLD_MIGRATION}_admission.sql"
+        if args[0] == "ls-tree":
+            return args[-1]
+        path = args[-1].partition(":")[2]
+        if path == operations.ADOPTED_PATH:
+            body = [adoption | {"operation": entry} for entry in adopted]
+            return json.dumps({"version": 1, "operations": body})
+        return manifest(operation) if path == declared else manifest()
+
+    operations.check_pr(git, "base", "head")
+    adopted[0] = operation | {"purpose": "A different operation under the same ID."}
+    with pytest.raises(ValueError, match="Duplicate operation ID"):
+        operations.check_pr(git, "base", "head")
+
+
 @pytest.mark.parametrize(
     ("handler", "relative"),
     [
