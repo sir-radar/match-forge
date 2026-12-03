@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import type { Fixture, FixtureDay, FixtureGroup, ProductEvent } from "@/lib/contracts";
+import type { FixtureDay, FixtureGroup, ProductEvent } from "@/lib/contracts";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { useLiveScope, useLiveStatus } from "@/hooks/use-live-events";
 import { checkpointOffset } from "@/lib/live-events";
@@ -24,23 +24,30 @@ function fixtureDayScope(date: string): string | null {
   return DISPLAY_TIME_ZONE === "Africa/Lagos" ? `fixtures:${date}` : null;
 }
 
-/** Applies a reload of the requested fixtures; a requested fixture absent from it left this day. */
+function latestFixtureVersions(groups: FixtureGroup[]): Map<string, number> {
+  const versions = new Map<string, number>();
+  for (const { fixtures } of groups) {
+    for (const { id, version } of fixtures) versions.set(id, Math.max(version, versions.get(id) ?? 0));
+  }
+  return versions;
+}
+
+/** Replaces older occurrences of a fixture with every occurrence in the response. */
 export function mergeFixtures(groups: FixtureGroup[], incoming: FixtureGroup[], requested: Set<string>): FixtureGroup[] {
-  const replacements = new Map<string, { fixture: Fixture; group: FixtureGroup }>();
-  for (const group of incoming) for (const fixture of group.fixtures) replacements.set(fixture.id, { fixture, group });
-  const current = new Map<string, Fixture>();
-  for (const group of groups) for (const fixture of group.fixtures) current.set(fixture.id, fixture);
-  const keep = (fixture: Fixture) => {
-    const replacement = replacements.get(fixture.id)?.fixture;
-    if (replacement) return replacement.version >= fixture.version ? replacement : fixture;
-    return requested.has(fixture.id) ? null : fixture;
-  };
-  const result = groups.map((group) => ({ ...group, fixtures: group.fixtures.map(keep).filter((item): item is Fixture => item !== null) }));
-  for (const { fixture, group } of replacements.values()) {
-    if (current.has(fixture.id)) continue;
+  const current = latestFixtureVersions(groups);
+  const received = latestFixtureVersions(incoming);
+  const result = groups.map((group) => ({
+    ...group,
+    fixtures: group.fixtures.filter((fixture) => {
+      const version = received.get(fixture.id);
+      return version === undefined ? !requested.has(fixture.id) : version < (current.get(fixture.id) ?? fixture.version);
+    }),
+  }));
+  for (const group of incoming) {
+    const fixtures = group.fixtures.filter(({ id, version }) => (received.get(id) ?? version) >= (current.get(id) ?? 0));
     const target = result.find((item) => item.competition.id === group.competition.id);
-    if (target) target.fixtures = [...target.fixtures, fixture].sort((left, right) => left.kickoff_at.localeCompare(right.kickoff_at) || left.id.localeCompare(right.id));
-    else result.push({ ...group, fixtures: [fixture] });
+    if (target) target.fixtures = [...target.fixtures, ...fixtures].sort((left, right) => left.kickoff_at.localeCompare(right.kickoff_at) || left.id.localeCompare(right.id));
+    else result.push({ ...group, fixtures });
   }
   return result.filter((group) => group.fixtures.length > 0);
 }
@@ -153,7 +160,7 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
       .then((day) => {
         if (controller.signal.aborted) return;
         const offset = checkpointOffset(day.checkpoint, fixtureDayScope(date) ?? "");
-        const fetched = new Map(day.groups.flatMap((group) => group.fixtures.map((fixture) => [fixture.id, fixture.version])));
+        const fetched = latestFixtureVersions(day.groups);
         const confirmed = new Set<string>();
         for (const id of ids) {
           const version = fetched.get(id);
