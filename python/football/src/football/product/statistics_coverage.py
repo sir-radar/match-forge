@@ -3,7 +3,7 @@
 Two denominators, never mixed:
 
 - ``VERIFIED_FIXTURES``: eligible qualified history (`product_eligible_history_at`)
-  per competition and season;
+  per competition and canonical season ID, with dates shown when available;
 - ``OFFICIAL_ORGANIZER_SCHEDULE`` (R08): the official results of an enabled official
   scope (`official_coverage`), with statistics counted over the fixtures those
   results matched. A competition without an enabled official schedule has an
@@ -45,7 +45,7 @@ WITH h AS (
     SELECT fixture_id, metric, disposition
     FROM football.fixture_statistic_facts_at(%(now)s) WHERE period = 'FULL_MATCH'
 )
-SELECT h.competition_id, coalesce(c.name, h.competition_id::text),
+SELECT h.competition_id, coalesce(c.name, h.competition_id::text), h.season_id,
        coalesce(to_char(s.start_date, 'YYYY') || CASE
                   WHEN extract(year FROM s.start_date) = extract(year FROM s.end_date) THEN ''
                   ELSE '/' || to_char(s.end_date, 'YY') END, 'UNKNOWN'),
@@ -55,7 +55,7 @@ CROSS JOIN unnest(%(resources)s::text[]) AS r(metric)
 LEFT JOIN d ON d.fixture_id = h.fixture_id AND d.metric = r.metric
 LEFT JOIN football.seasons s ON s.id = h.season_id
 LEFT JOIN football.product_competitions c ON c.competition_id = h.competition_id
-GROUP BY 1, 2, 3, 4, 5
+GROUP BY 1, 2, 3, 4, 5, 6
 """
 
 OFFICIAL_FIXTURES_SQL = """
@@ -92,21 +92,23 @@ def _row(counts: Mapping[str, int], denominator: int | None) -> dict[str, Any]:
 
 
 def summarize_verified(rows: Iterable[tuple[Any, ...]]) -> dict[str, Any]:
-    """Group (competition, name, season, resource, class, n) rows into the report shape."""
-    scopes: dict[tuple[str, str, str], dict[str, dict[str, int]]] = defaultdict(
+    """Group coverage rows by competition and canonical season."""
+    scopes: dict[tuple[str, str, str, str], dict[str, dict[str, int]]] = defaultdict(
         lambda: defaultdict(dict)
     )
     totals: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    for competition, name, season, metric, klass, count in rows:
-        scopes[(str(competition), str(name), str(season))][metric][klass] = int(count)
+    for competition, name, season_id, season, metric, klass, count in rows:
+        scope = (str(name), str(competition), str(season), str(season_id))
+        scopes[scope][metric][klass] = int(count)
         totals[metric][klass] += int(count)
     out = []
-    for (competition, name, season), metrics in sorted(scopes.items(), key=lambda kv: kv[0][1:]):
+    for (name, competition, season, season_id), metrics in sorted(scopes.items()):
         fixtures = sum(next(iter(metrics.values())).values())
         out.append(
             {
                 "competition_id": competition,
                 "competition": name,
+                "season_id": season_id,
                 "season": season,
                 "verified_fixtures": fixtures,
                 "resources": {m: _row(metrics.get(m, {}), fixtures) for m in RESOURCES},

@@ -113,7 +113,14 @@ def test_pending_day_outside_the_window_queues_nothing(database):  # noqa: F811
 
 def test_identity_change_records_old_and_new_days_only(database):  # noqa: F811
     _insert_fixture(database, EXTRA_FIXTURES[0], KICKOFF)
+    # Use a third day so an incorrect score update would leave distinct queued work.
+    score_fixture = EXTRA_FIXTURES[1]
+    _insert_fixture(database, score_fixture, KICKOFF + timedelta(days=20))
     with psycopg.connect(database) as c:
+        c.execute(
+            "UPDATE football.product_fixtures SET status='LIVE' WHERE fixture_id=%s",
+            (score_fixture,),
+        )
         expand_context_pending_days(c)
         c.execute(
             "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '10 days' "
@@ -123,7 +130,7 @@ def test_identity_change_records_old_and_new_days_only(database):  # noqa: F811
         # A score-only write changes nothing the contextual matcher reads.
         c.execute(
             "UPDATE football.product_fixtures SET home_score=1,away_score=0 WHERE fixture_id=%s",
-            (FIXTURE,),
+            (score_fixture,),
         )
     assert _pending_days(database) == [KICKOFF.date(), (KICKOFF + timedelta(days=10)).date()]
 
