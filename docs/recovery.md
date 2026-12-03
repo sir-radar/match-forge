@@ -878,7 +878,13 @@ report refresh, and affected external comparison and settlement work. A
 changed identity or competing occurrence needs a new Resolution Center
 preview. A governed duplicate decision with the reviewed representative
 kickoff, both identity events and completed recovery can satisfy the case.
-Earlier recorded decisions are safe to replay. Apply later official
+The FotMob schedule-move proof behind that decision still qualifies after
+the match is played. The stale copy must be untouched and scheduled. FotMob's
+own retained final must report the representative's kickoff and exact score.
+Daily listings without a season, calendar-year seasons and round labels that
+differ only by the word "Round" are accepted. The FotMob competition and
+team mappings must still be trusted. Earlier recorded decisions are safe to
+replay. Apply later official
 reschedules as a new reviewed decision.
 
 When idle, the operating worker records a daily read-only census in
