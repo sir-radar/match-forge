@@ -941,7 +941,7 @@ class Worker:
                 )
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
-        if handler == operations.PROVIDER_HOLD_HANDLER:
+        if handler in (operations.PROVIDER_HOLD_HANDLER, operations.DECLARED_PROVIDER_HOLD_HANDLER):
             return self.apply_provider_holds(operation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
 
@@ -1528,8 +1528,13 @@ class Worker:
         self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
         key = operation["id"]
+        relative = (
+            provider_integrity_holds.MANIFEST
+            if operation["handler"] == operations.PROVIDER_HOLD_HANDLER
+            else operations.provider_hold_manifest(operation)
+        )
         manifest = provider_integrity_holds.load_manifest(
-            self.reviewed_input(operation, running, provider_integrity_holds.MANIFEST)
+            self.reviewed_input(operation, running, relative)
         )
         with self.connect() as db:
             identity = operating_identity(db)
