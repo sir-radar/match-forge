@@ -57,6 +57,31 @@ def test_a_large_batch_is_reconciled_in_bounded_chunks(monkeypatch: pytest.Monke
     assert totals["retired"] == 1
 
 
+def test_deadline_defers_reconciliation_after_committing_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    moved = [str(uuid4()), str(uuid4())]
+    connection = _Connection(moved)
+    started = datetime(2026, 11, 30, tzinfo=UTC)
+    budget = timedelta(seconds=5)
+    expired = started + budget
+    clock_values = iter((started, started, expired))
+
+    def unexpected_reconcile(_connection: Any, **_kwargs: Any) -> int:
+        pytest.fail("reconciliation started after the operation deadline")
+
+    monkeypatch.setattr(competition_rehoming, "reconcile_product_fixtures", unexpected_reconcile)
+    totals = competition_rehoming.run(
+        connection,  # type: ignore[arg-type]
+        budget,
+        clock=lambda: next(clock_values, expired),
+    )
+    assert totals["fixtures"] == len(moved)
+    assert totals["deferred"] == len(moved)
+    assert totals["resolved"] == 0
+    assert totals["remaining_copies"] == 1
+
+
 def test_an_oversized_slot_defers_only_its_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     moved = [str(uuid4()) for _ in range(40)]
     oversized = {moved[3], moved[35]}
@@ -65,12 +90,12 @@ def test_an_oversized_slot_defers_only_its_fixtures(monkeypatch: pytest.MonkeyPa
     def reconcile(_connection: Any, *, fixture_ids: tuple[Any, ...]) -> int:
         calls.append(len(fixture_ids))
         if oversized & {str(key) for key in fixture_ids}:
-            raise ValueError("fixture neighborhood requires separate bounded review (maximum 100)")
+            raise competition_rehoming.FixtureNeighborhoodLimitError("oversized test neighborhood")
         return len(fixture_ids)
 
     monkeypatch.setattr(competition_rehoming, "reconcile_product_fixtures", reconcile)
     totals = competition_rehoming.run(_Connection(moved), timedelta(minutes=1))  # type: ignore[arg-type]
-    assert calls == [32] + [1] * 32 + [8] + [1] * 8
+    assert calls == [32, 16, 8, 4, 2, 2, 1, 1, 4, 8, 16, 8, 4, 2, 2, 1, 1, 4]
     assert totals["deferred"] == 2
     assert totals["resolved"] == 38
     assert totals["fixtures"] == 40

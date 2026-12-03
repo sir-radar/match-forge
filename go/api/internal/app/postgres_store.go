@@ -27,8 +27,8 @@ const liveObservationOrder = `live.match_minute DESC NULLS LAST,
 // whether an exact mapping exists for a recovery provider (the Python
 // RECOVERY_PROVIDERS and _EXACT_MAPPING), and the per-provider outcomes in
 // football.product_result_recovery_state. A date outside a provider's plan window
-// is recorded as PROVIDER_UNAVAILABLE with an OUTSIDE_PROVIDER_DATE_WINDOW detail;
-// RESULT_UNAVAILABLE marks a provider that reached the recovery horizon without a final.
+// is recorded as PROVIDER_UNAVAILABLE with an OUTSIDE_PROVIDER_DATE_WINDOW detail.
+// At the recovery horizon, RESULT_UNAVAILABLE keeps the provider's refusal in detail.
 const recoverySignalSQL = `
 	SELECT pf.fixture_id,
 	       EXISTS (SELECT 1 FROM football.match_provider_mappings m
@@ -43,8 +43,9 @@ const recoverySignalSQL = `
 	               AND COALESCE(s.detail, '') NOT LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%'))::int AS active,
 	       COALESCE(bool_or(s.outcome = 'RESULT_CONFLICT'), false) AS conflict,
 	       COALESCE(bool_or(s.outcome = 'IDENTITY_UNRESOLVED'), false) AS identity,
-	       COALESCE(bool_or(s.outcome = 'PROVIDER_UNAVAILABLE'
-	           AND s.detail LIKE 'OUTSIDE_PROVIDER_DATE_WINDOW%'), false) AS window_expired,
+	       COALESCE(bool_and(s.outcome IN ('PROVIDER_UNAVAILABLE', 'RESULT_UNAVAILABLE')
+	           AND (starts_with(COALESCE(s.detail, ''), 'OUTSIDE_PROVIDER_DATE_WINDOW')
+	                OR starts_with(COALESCE(s.detail, ''), 'PROVIDER_UNAVAILABLE: OUTSIDE_PROVIDER_DATE_WINDOW'))), false) AS window_expired,
 	       COALESCE(bool_and(s.outcome = 'RESULT_UNAVAILABLE'), false) AS exhausted
 	FROM football.product_result_recovery_state s WHERE s.fixture_id = pf.fixture_id`
 
