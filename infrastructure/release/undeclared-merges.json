@@ -25,6 +25,16 @@
       "sha": "81a14f9be952ec785e3e1a5b40c750e855991114",
       "pull_request": 632,
       "reason": "Reviewed code-only parser fix for the optional FreeSuperTips Odds column. It requires no migration, backfill or post-deployment operation. PR #632 omitted its NONE declaration."
+    },
+    {
+      "sha": "13df4f970f8cbc0b6ebdc8c3eacebccac5b11e90",
+      "pull_request": 731,
+      "reason": "PR #731 introduced the provider-integrity-holds@2 handler and declared it in the same merge, so the serving agent cannot validate it. Its unchanged operation is adopted in adopted-operations.json and activates once the release carrying the handler serves."
+    },
+    {
+      "sha": "638491ea71abf7bfbdd58841294eefffb8aa5e2c",
+      "pull_request": 737,
+      "reason": "GitHub revert of PR #736, which never deployed: it removes #736's declaration and its unapplied migration 20261203073517 and adds none. No migration, data change or post-deployment operation."
     }
   ]
 }
