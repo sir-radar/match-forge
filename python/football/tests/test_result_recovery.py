@@ -115,6 +115,15 @@ def test_correction_outcomes() -> None:
     assert classify("CORRECTION", FINAL, corrected, same, True) == "CORRECTED"
     assert classify("CORRECTION", FINAL, FINAL, same, True) == "VERIFIED_UNCHANGED"
     assert classify("CORRECTION", FINAL, FINAL, None, True) == "NOT_RETURNED"
+    assert classify("CORRECTION", FINAL, FINAL, None, False) == "NOT_YET_PUBLISHED"
+    scheduled = ReturnedResult("SCHEDULED", None, None, "UNKNOWN")
+    assert classify("CORRECTION", FINAL, FINAL, scheduled, True) == "NOT_YET_PUBLISHED"
+    incomplete = ReturnedResult("FINISHED", 2, None, "REGULATION_90")
+    assert classify("CORRECTION", FINAL, FINAL, incomplete, True) == "NOT_YET_PUBLISHED"
+    unknown_basis = ReturnedResult("FINISHED", 2, 1, "UNKNOWN")
+    assert classify("CORRECTION", FINAL, FINAL, unknown_basis, True) == "SCORE_BASIS_UNAVAILABLE"
+    extra_time = ReturnedResult("FINISHED", 2, 1, "EXTRA_TIME")
+    assert classify("CORRECTION", FINAL, FINAL, extra_time, True) == "SCORE_BASIS_UNAVAILABLE"
     # A differing provider score the source-ordering rules rejected stays visible.
     differs = ReturnedResult("FINISHED", 0, 0, "REGULATION_90")
     assert classify("CORRECTION", FINAL, FINAL, differs, True) == "RESULT_CONFLICT"

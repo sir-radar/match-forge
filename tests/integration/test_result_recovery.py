@@ -895,6 +895,36 @@ def test_autonomous_correction_discovery_is_bounded_and_keeps_history(
     assert len(world.calls) == 3
 
 
+def test_failed_correction_fetch_cannot_confirm_an_existing_final(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {803: (OLD, "NS")})
+    fixture = world.fixture(803)
+    world.finish(803, 1, 0)
+    assert world.run(fixture_id=fixture)["outcomes"] == {"RECOVERED": 1}
+    world.failures.append(ApiFootballError("provider temporarily unavailable"))
+
+    failed = world.run(fixture_id=fixture)
+
+    assert failed["outcomes"] == {"PROVIDER_UNAVAILABLE": 1}
+    assert failed["attempted_requests"] == 1
+    assert failed["verified_unchanged"] == 0
+    assert world.state(803)[:2] == ("PROVIDER_UNAVAILABLE", "CORRECTION")
+    assert recovery_connection.execute(
+        """SELECT status,home_score,away_score,result_score_basis
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchone() == ("FINISHED", 1, 0, "REGULATION_90")
+    assert recovery_connection.execute(
+        """SELECT home_goals,away_goals
+           FROM football.product_match_history_decisions WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchall() == [(1, 0)]
+    recovery_connection.commit()
+
+    assert world.run(fixture_id=fixture)["outcomes"] == {"VERIFIED_UNCHANGED": 1}
+
+
 def test_correction_after_the_schedule_is_reingested_by_a_targeted_request(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
