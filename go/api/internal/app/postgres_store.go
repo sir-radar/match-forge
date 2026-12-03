@@ -189,13 +189,9 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		LEFT JOIN LATERAL (
 			-- Score diagnostics only for in-play fixtures still missing a score.
 			SELECT canonical.identity_status, EXISTS (
-				SELECT 1
-				FROM football.match_provider_mappings binding
-				JOIN football.providers provider ON provider.id = binding.provider_id
-				WHERE binding.match_id = pf.fixture_id
-				  AND binding.valid_to IS NULL AND binding.mapping_confidence = 1
-				  AND provider.code IN ('soccerway','fotmob','pitchapi')
-				GROUP BY binding.provider_id HAVING count(*) = 1
+				SELECT 1 FROM football.product_provider_fixture_observations bound
+				WHERE bound.canonical_fixture_id = pf.fixture_id
+				  AND bound.provider_code IN ('fotmob','pitchapi')
 			) AS live_provider_bound
 			FROM football.product_fixtures canonical
 			WHERE canonical.fixture_id = pf.fixture_id
