@@ -19,6 +19,7 @@ import pytest
 from psycopg.conninfo import make_conninfo
 
 from scripts import v3_roles
+from tests.integration.historical_role_matrix import historical_role_matrix
 from tests.integration.test_migration_20261129155821 import BEFORE, _goose, seed_v1_history
 from tests.integration.test_team_identity_correction import isolated_database
 
@@ -28,13 +29,13 @@ HIDDEN = "SELECT backend_start IS NULL FROM pg_stat_activity WHERE pid = pg_back
 
 
 def test_owner_role_session_updates_history(tmp_path: Path) -> None:
-    matrix = v3_roles.load_matrix()
-    passwords = {n: secrets.token_hex(16) for n, s in matrix["roles"].items() if s["login"]}
     owner = f"{PREFIX}matchforge_owner"
     with isolated_database(BEFORE) as url:
         with psycopg.connect(url) as c:
             seed_v1_history(c, tmp_path)
         with psycopg.connect(url, autocommit=True) as admin:
+            matrix = historical_role_matrix(admin)
+            passwords = {n: secrets.token_hex(16) for n, s in matrix["roles"].items() if s["login"]}
             bootstrap = str(admin.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
             v3_roles.run(admin, v3_roles.provision_statements(matrix, PREFIX, bootstrap, passwords))
         migrate = make_conninfo(
