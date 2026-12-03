@@ -44,3 +44,27 @@ def test_completed_rows_cite_evidence_and_verification_and_wait_for_inputs() -> 
                 assert (ROOT / path).exists(), f"{row_id}: {path}"
             for upstream in row["inputs"]:
                 assert ROWS[upstream]["status"] in {"DONE", "PASS", "PASS_WITH_WARNINGS"}, row_id
+
+
+def test_reconciliation_slices_use_existing_owners_and_acyclic_dependencies() -> None:
+    register = PROGRAMME["reconciliation_delivery"]
+    slices = register["slices"]
+    assert set(slices) == {f"F{number:02}" for number in range(1, 21)} | {
+        "F02A",
+        "F02B",
+        "F02C",
+    }
+    for slice_id, row in slices.items():
+        assert row["owners"] and set(row["owners"]) <= set(ROWS), slice_id
+        assert row["source_line"] > 0 and row["source_section"], slice_id
+        assert row["operation"] and row["verification"], slice_id
+
+    pending = {slice_id: set(row["depends_on"]) for slice_id, row in slices.items()}
+    while pending:
+        ready = {slice_id for slice_id, dependencies in pending.items() if not dependencies}
+        assert ready, f"Cyclic or unknown reconciliation dependencies: {pending}"
+        pending = {
+            slice_id: dependencies - ready
+            for slice_id, dependencies in pending.items()
+            if slice_id not in ready
+        }
