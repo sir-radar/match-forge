@@ -57,7 +57,8 @@ def test_reconciliation_slices_use_existing_owners_and_acyclic_dependencies() ->
     for slice_id, row in slices.items():
         assert row["owners"] and set(row["owners"]) <= set(ROWS), slice_id
         assert row["source_line"] > 0 and row["source_section"], slice_id
-        assert row["operation"] and row["verification"], slice_id
+        assert row["source_last_line"] >= row["source_line"], slice_id
+        assert row["operation"] and row["verification"] and row["acceptance_checks"], slice_id
 
     pending = {slice_id: set(row["depends_on"]) for slice_id, row in slices.items()}
     while pending:

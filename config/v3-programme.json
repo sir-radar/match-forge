@@ -111,7 +111,16 @@
         "verification": "Reconcile #510, #575 and #730 requirements against this register and record current release and operation receipts.",
         "source_section": "Unified requirement integration and execution traceability",
         "source_line": 197,
-        "operation": "Maintain the shared checkpoint and verify release and operation receipts."
+        "operation": "Maintain the shared checkpoint and verify release and operation receipts.",
+        "prs": [
+          741
+        ],
+        "source_last_line": 230,
+        "acceptance_checks": [
+          "Reconcile obligations from both directive identifiers and the owner amendments with #557 and #575. Record existing and remaining work, responsible worktrees, dependencies, conditions for operation, and independent evidence.",
+          "Audit #510 ownership against the recorded Release page supersession. Carry forward the Egypt fixture and alias regression and all remaining closure conditions.",
+          "Check current serving SHA, migrations, read-only v1/v2 cohorts and suspension. Match active or completed operations before initiating any retries. Preserve production, scientific and audit evidence during cleanup."
+        ]
       },
       "F02": {
         "owners": [
@@ -125,7 +134,13 @@
         "verification": "Freeze and reproduce read-only defect cohorts across history, current and upcoming dates. Verify independent occurrence denominators where available and restored-copy query and resource baselines. Measure Awaiting Results, blocked recovery, identity review, reschedules, scored, upcoming and quarantined cohorts. Separate provider observations, candidates, canonical occurrences and actual served excess.",
         "source_section": "Production census and reconciliation performance foundations",
         "source_line": 347,
-        "operation": "Read-only operating census and restored-copy benchmark."
+        "operation": "Read-only operating census and restored-copy benchmark.",
+        "source_last_line": 405,
+        "acceptance_checks": [
+          "Reconcile frozen and moving counts and independently enumerate official occurrences where evidence permits. Read all date ranges and lifecycle categories, including later evidence on already resolved groups.",
+          "Classify duplicate and team splits, mappings, old-date schedules, timezone, missing or contradictory scores, serving joins, stale projections, recovery and quarantine gaps separately.",
+          "Measure restored-copy plans and production-safe scoped reads. Report candidate completeness limits, relevant indexes, rows read, plan, lock waits and runtime."
+        ]
       },
       "F02A": {
         "owners": [
@@ -141,7 +156,12 @@
         "source_section": "Universal structured semantic normalization contracts",
         "source_line": 1768,
         "scoped_dependencies": "Relevant F02 baseline and established R03/R05 domain contracts.",
-        "operation": "Retained-evidence replay and regression proof before adoption."
+        "operation": "Retained-evidence replay and regression proof before adoption.",
+        "source_last_line": 2008,
+        "acceptance_checks": [
+          "Verify deterministic normalized descriptors for all listed round, stage, group, knockout, leg and season forms with original raw data, rule version, time, source and uncertainty.",
+          "Distinguish unknown from inferred, verified and inapplicable. Test Apertura/Clausura, different editions, full versus split season, tier, jurisdiction, team categories and genuine repeats without unsupported equivalence."
+        ]
       },
       "F02B": {
         "owners": [
@@ -158,7 +178,13 @@
         "verification": "Exercise each authorized adapter, replay, resolver and qualification path with scoped, reversible rules. Verify targeted reassessment, Resolution Center feedback, PIC drift findings and unchanged admission safeguards.",
         "source_section": "Provider integration, reusable rules and resolver adoption",
         "source_line": 2009,
-        "operation": "Replay affected evidence and verify adoption through authorized provider pathways."
+        "operation": "Replay affected evidence and verify adoption through authorized provider pathways.",
+        "source_last_line": 2160,
+        "acceptance_checks": [
+          "Verify all relevant ingestion, official-source, matching, recovery, qualification and retained evidence paths use shared interpretation. Verify no authority change or PIC bypass.",
+          "Exercise scoped rule admission, contradiction, cycles, supersession, reversal, targeted reprocessing and actionable Resolution Center escalation. Test resolver whole-group evidence and verify the actual FotMob/#496 case before claiming repair.",
+          "Verify PIC distinguishes harmless variation from unknown terminology, drift and material faults. Check logical activation under applicable downstream and rehearsal prerequisites."
+        ]
       },
       "F02C": {
         "owners": [
@@ -172,7 +198,13 @@
         "verification": "Publish historical census, independent regression labels, precision and recall measures, and eligible manifests. Verify corrections in F17–F20.",
         "source_section": "Historical normalization audit and recovery preparation",
         "source_line": 2161,
-        "operation": "Audit history read-only and prepare manifests for eligible execution in F17."
+        "operation": "Audit history read-only and prepare manifests for eligible execution in F17.",
+        "source_last_line": 2265,
+        "acceptance_checks": [
+          "Freeze comparable historical, current and upcoming cohorts. Separate cosmetic differences from proven canonical defects and keep retained raw evidence.",
+          "Independently label multilingual and hard-case examples including actual FotMob/Paraguay evidence where available. Measure normalization and candidates separately from final identity, schedule, result and downstream accuracy.",
+          "Rehearse reversal and prepare scoped manifests for eligible R15 execution. Check rule revisions, technical replay, provider suspension and immutable point-in-time behavior."
+        ]
       },
       "F03": {
         "owners": [
@@ -187,7 +219,12 @@
         "verification": "Under existing identity authority verify time-valid aliases, crosswalks, team merges and reversals, genuine category distinctions and affected-fixture reassessment.",
         "source_section": "Team identity, alias and provider crosswalk remediation",
         "source_line": 406,
-        "operation": "Use current R08_ID writer and scoped identity operations."
+        "operation": "Use current R08_ID writer and scoped identity operations.",
+        "source_last_line": 446,
+        "acceptance_checks": [
+          "Verify aliases across languages, spellings, names and effective dates, with scoped provider IDs and reversible provenance.",
+          "Test sparse-history and own-copy paths alongside youth, senior, reserve, gender, same-name, jurisdiction and continuity counterexamples. Prove no unsupported team merge and wake affected fixture cases."
+        ]
       },
       "F04": {
         "owners": [
@@ -203,7 +240,12 @@
         "verification": "Prove whole-group consistency, genuine rematch separation, stable canonical reads and redirects, late-evidence handling and no double counting.",
         "source_section": "Permanent fixture duplicate and occurrence resolution",
         "source_line": 447,
-        "operation": "Use the authorized fixture identity resolver."
+        "operation": "Use the authorized fixture identity resolver.",
+        "source_last_line": 491,
+        "acceptance_checks": [
+          "Test pairs, triples, larger groups, same-provider natives, orientation, dates, competition changes, scored and unscored copies and late evidence. Prove whole-group compatibility against rematches, legs, replays and doubleheaders.",
+          "Verify one stable representative and serving occurrence, retained mappings, native evidence and score basis, redirects and no double model input or settlement."
+        ]
       },
       "F05": {
         "owners": [
@@ -217,7 +259,12 @@
         "verification": "Verify revisions and obsolete-date removal, independent qualified result recovery, distinct lifecycle and recovery states, and retained point-in-time evidence.",
         "source_section": "Rescheduling, lifecycle and genuine result recovery",
         "source_line": 492,
-        "operation": "Use R05 schedule and result writers and R08 recovery."
+        "operation": "Use R05 schedule and result writers and R08 recovery.",
+        "source_last_line": 543,
+        "acceptance_checks": [
+          "Verify same/native-ID reissue, repeated date and timezone moves, played reschedules and unknown replacement dates against qualified evidence.",
+          "Distinguish genuine missing finals from postponed, cancelled, abandoned, suspended and awarded outcomes. Exercise alternate eligible sources and regulation, extra time and penalty bases."
+        ]
       },
       "F06": {
         "owners": [
@@ -233,7 +280,12 @@
         "verification": "Re-ingest and replay changed evidence after revisions, restart and reversal. Verify targeted systemic correction without unchanged-evidence churn or recurrence. Cover provider ingestion, backfill, retry, concurrent arrival, permissions, newly qualified results and later policy revision.",
         "source_section": "System-wide root-cause propagation and recurrence prevention",
         "source_line": 544,
-        "operation": "Publish and consume targeted dependency work through R06."
+        "operation": "Publish and consume targeted dependency work through R06.",
+        "source_last_line": 586,
+        "acceptance_checks": [
+          "Measure affected historical and future cases before and after alias, mapping, merge, split, schedule, result, permission and evidence events. Check that unchanged evidence does not churn.",
+          "Re-ingest and replay through affected pathways after concurrency, restart and deployment. Verify durable rules and targeted repair under current authority."
+        ]
       },
       "F07": {
         "owners": [
@@ -247,7 +299,12 @@
         "verification": "Register a reviewed release handler and verify initial eligible execution, durable blocked scopes, distinct requests and attempts, safe resume and reuse across releases.",
         "source_section": "Reusable post-deployment reconciliation operation",
         "source_line": 589,
-        "operation": "Activate and reuse the registered release operation under approved claims."
+        "operation": "Activate and reuse the registered release operation under approved claims.",
+        "source_last_line": 629,
+        "acceptance_checks": [
+          "Verify reviewed handler, version, scope, writer, configuration and claim identity. Compare immutable request metadata, attempts, checkpoints, committed effects and independent receipts.",
+          "Prove initial operation, durable protected-scope block, subsequent manual operation without deployment, interrupted resume and idempotent replay. Use the supervised operation service."
+        ]
       },
       "F08": {
         "owners": [
@@ -260,7 +317,12 @@
         "verification": "Observe a scheduled 01:00 Africa/Lagos run, missed-run catch-up, deduplication and bounded, fair recent and historical backlog processing. Verify the configurable recent window defaults to 30 days, includes the approved upcoming lookahead, and processes outstanding result and identity cases regardless of age.",
         "source_section": "Daily scheduling and automatic historical backlog processing",
         "source_line": 630,
-        "operation": "Run the registered operation on its durable schedule with catch-up."
+        "operation": "Run the registered operation on its durable schedule with catch-up.",
+        "source_last_line": 671,
+        "acceptance_checks": [
+          "Observe actual 01:00 Africa/Lagos execution, configured time and zone changes, disable/enable and sleep/restart catch-up. Verify schedule deduplication and coalescing with equivalent coverage.",
+          "Verify 30-day default plus approved lookahead, unresolved cases regardless of age and fair historical progress within measured resource limits. Compare before and after durable backlog states."
+        ]
       },
       "F09": {
         "owners": [
@@ -274,7 +336,13 @@
         "verification": "Exercise authorized Release controls, half-open UTC scope conversion, cross-boundary evidence and audit, read-only scans, checkpoint history and cancellation. Exercise every date preset, custom range, explicit full history and outstanding case scope. Verify manual operation when scheduling is disabled, pause, resume, retry, and wider same-occurrence evidence without unrelated writes.",
         "source_section": "Admin Release page operation management",
         "source_line": 672,
-        "operation": "Execute scoped scans and eligible repairs through Admin Releases."
+        "operation": "Execute scoped scans and eligible repairs through Admin Releases.",
+        "source_last_line": 737,
+        "acceptance_checks": [
+          "Exercise Today, Yesterday, Last 7 days, Last 30 days, custom range, full history, outstanding result, identity, schedule and owner-request scopes.",
+          "Verify half-open UTC conversion, retained original scope, same-occurrence cross-boundary disclosure, scan immutability, run, pause, resume, retry and cancellation. Check manual execution with schedule disabled.",
+          "Compare state, timestamps, current handler and checkpoint, evidence links, history and verification reports with backend state. Check that Data Sync retains acquisition and recovery responsibilities."
+        ]
       },
       "F10": {
         "owners": [
@@ -291,7 +359,12 @@
         "verification": "Reject stale, unauthorized and contradictory submissions. Verify replay-safe owner requests, immediate scoped execution, evidence requirements and root-cause propagation.",
         "source_section": "Authenticated duplicate submission contract and immediate execution",
         "source_line": 740,
-        "operation": "Enqueue eligible targeted work for accepted owner submissions."
+        "operation": "Enqueue eligible targeted work for accepted owner submissions.",
+        "source_last_line": 797,
+        "acceptance_checks": [
+          "Verify owner authentication, request identity, actor and time, selected revisions, reason, optional preference, stale handling and replay protection.",
+          "Trace immediate shared enqueue, complete group investigation, contradictory evidence and policy refusal, targeted correction, root-cause recheck, independently verified outcome and reversible lineage."
+        ]
       },
       "F11": {
         "owners": [
@@ -303,7 +376,12 @@
         "verification": "Test owner-only cross-date multi-selection in fixture detail and daily listings, durable outcome feedback, surviving fixture and governed reversal. Verify search by team or alias, competition, dates and identifiers; comparison evidence, explicit same-occurrence confirmation and a preferred survivor subject to policy.",
         "source_section": "Mark as Duplicate on fixture pages and daily listings",
         "source_line": 798,
-        "operation": "Observe a governed cross-date submission through the fixture UI."
+        "operation": "Observe a governed cross-date submission through the fixture UI.",
+        "source_last_line": 864,
+        "acceptance_checks": [
+          "Verify owner-only search and cross-date selection of pairs, triples and larger groups. Compare score basis, lifecycle, mappings, aliases, decisions and contradictions before explicit confirmation.",
+          "Check queued through verified, already-resolved, superseded and blocked states. Show survivor, affected records, lineage and verified results only after independent checks."
+        ]
       },
       "F12": {
         "owners": [
@@ -315,7 +393,12 @@
         "verification": "Use authoritative case, incident, recovery and operation APIs. Verify actual state, blockers and handoffs, with unavailable data shown accurately.",
         "source_section": "Unified Resolution Center coordination experience",
         "source_line": 867,
-        "operation": "Read authoritative operation and case states in Resolution Center."
+        "operation": "Read authoritative operation and case states in Resolution Center.",
+        "source_last_line": 903,
+        "acceptance_checks": [
+          "Cross-check cases, provider restrictions, workstreams, checkpoints, blockers, required decisions and model-input impact against their authoritative APIs. Show exact unavailable states.",
+          "Verify evidence and recommendations, priorities, recurrence and links to the owning actions while retaining existing case review."
+        ]
       },
       "F13": {
         "owners": [
@@ -331,7 +414,12 @@
         "verification": "Exercise cross-page handoffs, PIC actions, exact confirmations, actionable normalization exceptions, receipt counts and failure isolation under load. Verify delegated Admin controls, retained provider routes, receipt-backed before/after counts, digest expiry and single-use confirmations.",
         "source_section": "Administrative integration, evidence and approval coordination",
         "source_line": 904,
-        "operation": "Verify cross-page operations against actual API, worker and release receipts."
+        "operation": "Verify cross-page operations against actual API, worker and release receipts.",
+        "source_last_line": 975,
+        "acceptance_checks": [
+          "Exercise each existing Admin owner, provider route, contextual action and shared case handoff. Verify exact governed confirmation scope, expiry, digest and reuse refusal.",
+          "Check reported examined, candidate, verified, corrected, held, deleted and recovered counts against execution evidence. Verify responsive SSR, SSE, accessibility, bounded reads and independent failure handling."
+        ]
       },
       "F14": {
         "owners": [
@@ -348,7 +436,12 @@
         "verification": "Apply and reverse scoped corrections. Compare authoritative and derived reads, history, ratings, forecasts, external predictions and settlements, reports, caches and SSE. Verify immutable provenance and earlier cutoffs.",
         "source_section": "Complete downstream reconciliation and reversibility coverage",
         "source_line": 978,
-        "operation": "Rehearse and verify scoped apply and reversal."
+        "operation": "Rehearse and verify scoped apply and reversal.",
+        "source_last_line": 1028,
+        "acceptance_checks": [
+          "Compare serving lists, detail, live, team histories, form, H2H, standings, ratings and qualified analytical inputs before apply, after apply and after reversal.",
+          "Check immutable as-issued terms and cutoffs, logical settlement idempotence, market-specific reschedule and outcome handling, transactional effects, redirect cycles and stale cache/SSE publication."
+        ]
       },
       "F15": {
         "owners": [
@@ -364,7 +457,12 @@
         "verification": "Rehearse on restored production-sized data. Measure per-batch throughput, locks, CPU, memory, I/O, WAL and live impact. Exercise fencing, retry, rollback and handler compatibility.",
         "source_section": "Bulk remediation optimization and production-scale rehearsal",
         "source_line": 1029,
-        "operation": "Rehearse concurrent workloads on a restored copy."
+        "operation": "Rehearse concurrent workloads on a restored copy.",
+        "source_last_line": 1077,
+        "acceptance_checks": [
+          "Use restored production-scale rehearsal to measure query plan, wall time, resource use, lock waits, WAL, throughput and live-service impact.",
+          "Prove safe claim and transaction fencing, stable lock order, bounded progress, crash resume, duplicate requests, migration/backup coexistence and no locks held during provider requests."
+        ]
       },
       "F16": {
         "owners": [
@@ -380,7 +478,12 @@
         "source_section": "Governed bulk remediation manifests and recovery preparation",
         "source_line": 1078,
         "scoped_dependencies": "F02C for normalization-dependent cohorts. Each cohort needs applicable PIC enforcement and manifest capabilities.",
-        "operation": "Prepare and rehearse manifests and obtain exact confirmation for each physical deletion."
+        "operation": "Prepare and rehearse manifests and obtain exact confirmation for each physical deletion.",
+        "source_last_line": 1124,
+        "acceptance_checks": [
+          "Map remediation cohorts by verified root cause, dependencies, revision, scope and survivor. Reuse existing verified correction and #486 records.",
+          "For each physical deletion, verify exact tables, rows, digest, backup, rehearsal, downstream effects, retention and recurrence controls before applying exact owner confirmation."
+        ]
       },
       "F17": {
         "owners": [
@@ -395,7 +498,12 @@
         "verification": "Use verified scoped handoff and provider safeguards. Recount committed corrections and remaining eligible work against comparable denominators. Preserve blocked cases and legitimate records.",
         "source_section": "Eligible operating reconstruction and convergence execution",
         "source_line": 1162,
-        "operation": "Run eligible R15 reconstruction to verified convergence."
+        "operation": "Run eligible R15 reconstruction to verified convergence.",
+        "source_last_line": 1199,
+        "acceptance_checks": [
+          "Verify R14 scoped handoff, R08_ID and R09_STATS authority, R15 protection and PIC prerequisites before reconstruction. Record each verified committed cohort and independent downstream comparison.",
+          "Continue eligible work across batches until convergence. Distinguish exhausted evidence and external blockers from unprocessed eligible work. Verify retention and provider protections."
+        ]
       },
       "F18": {
         "owners": [
@@ -419,7 +527,12 @@
         "verification": "Independently exercise production activation, manual and actual daily runs, owner submissions, recovery, reschedules, reversal, restart and later ingestion. Measure precision, recall, false merges and false splits. Verify missed-run catch-up, coexistence with live operations, correct cross-date listings, downstream behavior and reapplication after reversal.",
         "source_section": "End-to-end autonomous reconciliation verification",
         "source_line": 1200,
-        "operation": "Observe deployed manual, daily, recovery and reversal workflows."
+        "operation": "Observe deployed manual, daily, recovery and reversal workflows.",
+        "source_last_line": 1238,
+        "acceptance_checks": [
+          "Independently reproduce all eighteen production workflow checks in the source section, including actual scheduled and manual operation, owner correction, later ingestion, restart, reversal and reapplication.",
+          "Publish independently labelled hard-case evidence and current denominators for duplicate precision/recall, false equivalence and false distinction, recovery, schedule and downstream consistency under frozen thresholds."
+        ]
       },
       "F19": {
         "owners": [
@@ -431,7 +544,12 @@
         "verification": "Verify durable maintenance, monitoring, restores and release compatibility using applicable PIC component receipts. Retire redundant work only after observation, migration and rollback proof. Final G4 verification follows R16.",
         "source_section": "Permanent maintenance handoff and eligible retirement",
         "source_line": 1251,
-        "operation": "Observe the recurring operation before retirement."
+        "operation": "Observe the recurring operation before retirement.",
+        "source_last_line": 1277,
+        "acceptance_checks": [
+          "Verify the permanent schedule, manual run, rules, event-triggered reassessment, provider guards and restore across upgrades.",
+          "Observe before retiring duplicate infrastructure. Reconcile active requests, compatibility, rollback and R16 evidence."
+        ]
       },
       "F20": {
         "owners": [
@@ -446,7 +564,12 @@
         "source_section": "Final integrated verification and issue reconciliation",
         "source_line": 1278,
         "scoped_dependencies": "Verified R15 and R16 receipts and applicable final PIC operating evidence. Claim G4 only with M17 and the existing G4 dependencies.",
-        "operation": "Verify final receipts and reconcile open obligations."
+        "operation": "Verify final receipts and reconcile open obligations.",
+        "source_last_line": 1299,
+        "acceptance_checks": [
+          "Reconcile every acceptance requirement with independently measured operating evidence or an explicitly authorized residual disposition. Preserve open blocked issues and keep R15, R16, PIC and G4 receipts distinct.",
+          "Verify zero proven duplicates, stranded verified reschedules and safely resolvable indefinitely stranded cases within processed scope. Check scientific custody, settlement, qualified inputs, provider gates, workload and one writer."
+        ]
       }
     },
     "activation_rules": [
@@ -473,7 +596,13 @@
       "Unified directive sections 5–11": "Activation rules, F06–F17 and existing PIC sequence",
       "Unified directive sections 12–14": "F18–F20 outcome evidence and residual disposition",
       "Normalization directive sections 1–5": "F02A–F02C",
-      "Normalization directive sections 6–11": "F07–F14 and F17–F20"
+      "Normalization directive sections 6–11": "F07–F14 and F17–F20",
+      "Unified directive, OpenFootball containment and local cleanup": "PIC PRs 1–3 and F01. Verify manifest and current resource preservation before cleanup.",
+      "Unified directive, R14 handoff and R08_ID/R09_STATS completion": "F17 and existing phase exit evidence. Keep scoped handoff separate from R15 convergence.",
+      "Unified directive, PIC PR 24": "PIC acceptance matrix and F20. Verify every PIC-01 through PIC-23 row against its operating receipt.",
+      "Normalization directive, permanent operation and owner assistance": "F07–F11. Compare rule-aware reports, targeted correction and rechecks without a parallel scheduler or global rule from a fixture assertion.",
+      "Normalization directive, administration and downstream": "F12–F14. Verify raw and normalized fields, rule versions, findings, uncertainty, correction counts and preserved point-in-time eligibility.",
+      "Normalization directive, prevention and final acceptance": "F17–F20. Verify provider replay, persistence across restarts and rule changes, evidence protection and independent outcomes."
     }
   },
   "rows": [
