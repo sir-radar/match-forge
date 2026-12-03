@@ -414,17 +414,32 @@ func TestServingDatabaseFixtureLifecycleAndScoreAvailability(t *testing.T) {
 	}{
 		{"live with a score", 30 * time.Minute, `status='LIVE',home_score=1,away_score=0`, "LIVE", "", ScoreAvailable},
 		{"live missing its score", 40 * time.Minute, `status='HALF_TIME'`, "LIVE", "", ScoreSourceNotCovered},
+		{"live with an exact Soccerway binding before the first score", 45 * time.Minute, `status='LIVE'`, "LIVE", "", ScoreSourceFreshnessUnknown},
+		{"live with an ambiguous Soccerway binding", 50 * time.Minute, `status='LIVE'`, "LIVE", "", ScoreSourceNotCovered},
 		{"suspended missing its score", time.Hour, `status='SUSPENDED'`, "AWAITING_RESULT", "", ScoreSourceNotCovered},
 		{"overdue LIVE", 6 * time.Hour, `status='LIVE'`, "RECOVERY_BLOCKED", "SOURCE_UNAVAILABLE", ""},
 		{"finished", 2 * time.Hour, `status='FINISHED',home_score=2,away_score=2,result_score_basis='REGULATION_90'`, "FINISHED", "", ""},
 		{"recovered", 30 * time.Hour, `status='FINISHED',home_score=3,away_score=1,result_score_basis='REGULATION_90'`, "FINISHED", "", ""},
 		{"upcoming", -2 * time.Hour, `status='SCHEDULED'`, "UPCOMING", "", ""},
 	}
+	provider := queryString(t, pool, `INSERT INTO football.providers(code,name,source_type)
+		VALUES ('soccerway','Soccerway','http_api')
+		ON CONFLICT(code) DO UPDATE SET name=EXCLUDED.name RETURNING id::text`)
 	ids := map[string]int{}
 	for index, item := range cases {
 		fixtureID := seedFixtureForSeason(t, pool, competition, home, away, season, now.Add(-item.after))
 		mustExec(t, pool, `UPDATE football.product_fixtures SET identity_status='VERIFIED',`+item.update+` WHERE fixture_id=$1`, fixtureID)
 		ids[fixtureID] = index
+		switch item.after {
+		case 45 * time.Minute, 50 * time.Minute:
+			snapshot := queryString(t, pool, `INSERT INTO football.source_snapshots(
+				provider_id,source_identity,source_revision,acquired_at,manifest_path,manifest_sha256,status)
+				VALUES ($1,$2,'1',now(),'live-coverage.json',repeat('a',64),'validated') RETURNING id::text`, provider, fixtureID)
+			seedFixtureRepairMapping(t, pool, provider, snapshot, fixtureID, fixtureID)
+			if item.after == 50*time.Minute {
+				seedFixtureRepairMapping(t, pool, provider, snapshot, fixtureID+"-other", fixtureID)
+			}
+		}
 	}
 	store := NewPostgresProductStore(pool)
 	groups, err := store.Fixtures(context.Background(), FixtureFilters{Start: now.Add(-31 * time.Hour), End: now.Add(3 * time.Hour), CompetitionID: competition})
