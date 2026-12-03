@@ -69,6 +69,7 @@ class RetainedBytes:
         self.data_root = data_root
         self.files = ImmutableFileStore(data_root)
         self._cache: dict[tuple[str, str], Retained] = {}
+        self._rows: dict[tuple[str, str], dict[str, Any]] = {}
 
     def read(
         self,
@@ -86,6 +87,30 @@ class RetainedBytes:
                 provider, manifest_path, source_identity, registered_revision, provider_path
             )
         return self._cache[key]
+
+    def football_data_uk_row(
+        self, manifest: str | None, identity: str | None, registered: str | None, native: str
+    ) -> Any:
+        """The Football-Data.co.uk row behind a native ID, re-parsed from retained bytes.
+
+        Archive members are not re-read.
+        """
+        provider_path = native.split("#", 1)[0]
+        if "!" in provider_path:
+            return None
+        key = (manifest or "", provider_path)
+        if key not in self._rows:
+            bytes_ = self.read(FOOTBALL_DATA_UK, manifest, identity, registered, provider_path)
+            try:
+                matches = (
+                    parse_csv_resource(bytes_.payload, source_path=provider_path, season=None)
+                    if bytes_.payload is not None
+                    else []
+                )
+            except _RAW_ERRORS:
+                matches = []
+            self._rows[key] = {match.provider_match_id: match for match in matches}
+        return self._rows[key].get(native)
 
     def _read(
         self, provider: str, manifest_path: str, identity: str, registered: str, provider_path: str
@@ -269,6 +294,29 @@ SELECT DISTINCT target FROM (
  WHERE target IS NOT NULL
 """
 
+_EFFECTIVE_TEAM = """LEFT JOIN LATERAL (
+        SELECT coalesce(
+                   football.product_team_merge_at(
+                       coalesce(football.product_team_identity_at(m.id, statement_timestamp()),
+                                m.team_id), statement_timestamp()),
+                   football.product_team_identity_at(m.id, statement_timestamp()),
+                   m.team_id) AS team
+          FROM football.team_provider_mappings m
+          JOIN football.providers p ON p.id = m.provider_id AND p.code = c.provider_code
+         WHERE m.provider_team_id = c.incoming_facts ->> '{side}_provider_team_id'
+           AND m.valid_to IS NULL
+         ORDER BY m.valid_from DESC NULLS LAST LIMIT 1) {side} ON true"""
+
+_INGESTION_CONFLICTS = f"""
+SELECT c.existing_fixture_ids, c.provider_code, c.provider_match_id, c.incoming_facts,
+       s.manifest_path, s.source_identity, s.source_revision, home.team, away.team
+  FROM football.fixture_identity_ingestion_conflicts c
+  JOIN football.source_snapshots s ON s.id = c.source_snapshot_id
+  {_EFFECTIVE_TEAM.format(side="home")}
+  {_EFFECTIVE_TEAM.format(side="away")}
+ WHERE c.existing_fixture_ids && %s::uuid[] AND c.provider_code <> %s
+"""
+
 _OPERATIONAL = """
 SELECT count(r.id) FILTER (WHERE r.parse_status = 'failed'), max(s.acquired_at)
   FROM football.source_snapshots s
@@ -379,6 +427,7 @@ def _load(
     _attach_conflicts(connection, records, fixtures, provider)
     _attach_official(connection, records, fixtures, policy)
     _attach_football_data_uk(connection, records, retained)
+    _attach_ingestion_conflicts(connection, records, retained, provider)
     _attach_team_identity(connection, records, provider)
     failed, latest = connection.execute(_OPERATIONAL, (provider,)).fetchone() or (0, None)
     return Population(
@@ -555,34 +604,77 @@ def _attach_football_data_uk(
 def _football_data_uk_rows(
     connection: Connection[Any], retained: RetainedBytes, fixtures: list[UUID]
 ) -> list[tuple[UUID, str, Any]]:
-    """(fixture, native ID, parsed row) for current mappings whose CSV bytes are retained.
-
-    Archive members are not re-read.
-    """
+    """(fixture, native ID, parsed row) for current mappings whose CSV bytes are retained."""
     if not fixtures:
         return []
-    rows = connection.execute(_RAW_MAPPINGS, (FOOTBALL_DATA_UK, fixtures)).fetchall()
-    parsed: dict[tuple[str, str], dict[str, Any]] = {}
     found = []
-    for fixture, native, manifest, identity, registered in rows:
-        provider_path = native.split("#", 1)[0]
-        if "!" in provider_path:
-            continue
-        key = (manifest, provider_path)
-        if key not in parsed:
-            bytes_ = retained.read(FOOTBALL_DATA_UK, manifest, identity, registered, provider_path)
-            try:
-                matches = (
-                    parse_csv_resource(bytes_.payload, source_path=provider_path, season=None)
-                    if bytes_.payload is not None
-                    else []
-                )
-            except _RAW_ERRORS:
-                matches = []
-            parsed[key] = {match.provider_match_id: match for match in matches}
-        if (match := parsed[key].get(native)) is not None:
+    for fixture, native, manifest, identity, registered in connection.execute(
+        _RAW_MAPPINGS, (FOOTBALL_DATA_UK, fixtures)
+    ):
+        match = retained.football_data_uk_row(manifest, identity, registered, native)
+        if match is not None:
             found.append((fixture, native, match))
     return found
+
+
+def _attach_ingestion_conflicts(
+    connection: Connection[Any], records: list[Record], retained: RetainedBytes, provider: str
+) -> None:
+    """Records another provider offered for this fixture and identity admission refused.
+
+    Orientation comes from the incoming provider's team mappings (accepted identity),
+    never from names; a record whose teams do not resolve to this pairing is skipped.
+    Football-Data.co.uk records are also re-derived from their retained CSV bytes.
+    """
+    grouped = _by_fixture(records)
+    fixtures = list(grouped)
+    if not fixtures:
+        return
+    for (
+        existing,
+        other,
+        native,
+        facts,
+        manifest,
+        identity,
+        registered,
+        home,
+        away,
+    ) in connection.execute(_INGESTION_CONFLICTS, (fixtures, provider)):
+        if not isinstance(facts.get("home_goals"), int) or not isinstance(
+            facts.get("away_goals"), int
+        ):
+            continue
+        raw = (
+            retained.football_data_uk_row(manifest, identity, registered, native)
+            if other == FOOTBALL_DATA_UK
+            else None
+        )
+        for fixture in existing:
+            for record in grouped.get(fixture, ()):
+                if {home, away} != {record.home_team, record.away_team} or home == away:
+                    continue
+                reversed_ = home != record.home_team
+                kickoff = datetime.fromisoformat(facts["kickoff_at"])
+                values = [(DATABASE, kickoff, "UNKNOWN", facts["home_goals"], facts["away_goals"])]
+                if raw is not None:
+                    values.append(
+                        (RAW, raw.kickoff_at, raw.kickoff_precision, raw.home_goals, raw.away_goals)
+                    )
+                for derivation, at, precision, home_goals, away_goals in values:
+                    record.independent.append(
+                        IndependentValue(
+                            provider=other,
+                            reference=native,
+                            relation=SAME_FIXTURE,
+                            derivation=derivation,
+                            kickoff_at=at,
+                            precision=precision,
+                            home_goals=away_goals if reversed_ else home_goals,
+                            away_goals=home_goals if reversed_ else away_goals,
+                            reversed=reversed_,
+                        )
+                    )
 
 
 def _attach_team_identity(
