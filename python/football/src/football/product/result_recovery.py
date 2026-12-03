@@ -463,6 +463,7 @@ def _final_differs(returned: ReturnedResult | None, canonical: CanonicalResult) 
         returned is not None
         and returned.status == "FINISHED"
         and returned.home is not None
+        and returned.away is not None
         and (returned.home, returned.away) != (canonical.home, canonical.away)
     )
 
@@ -506,9 +507,13 @@ def classify(
     ):
         return "CORRECTED"
     if returned is None:
-        return "NOT_RETURNED" if fetched else "VERIFIED_UNCHANGED"
+        return "NOT_RETURNED" if fetched else "NOT_YET_PUBLISHED"
+    if returned.status != "FINISHED" or None in (returned.home, returned.away):
+        return "NOT_YET_PUBLISHED"
     if _final_differs(returned, after):
         return "RESULT_CONFLICT"
+    if returned.basis == "UNKNOWN" or returned.basis != after.basis:
+        return "SCORE_BASIS_UNAVAILABLE"
     return "VERIFIED_UNCHANGED"
 
 

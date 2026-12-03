@@ -72,7 +72,10 @@ shortcut in MVP sync and is outside the result recovery path. The scheduled
 result recovery run can recheck an exactly mapped FotMob or PitchAPI fixture
 before its retry deadline when a newer validated final observation has a known
 score basis. Replay uses the original snapshot and still passes the existing
-identity and history checks before anything is published.
+identity and history checks before anything is published. A correction check
+confirms an unchanged final only when the provider returns a complete final in
+the accepted score basis. Access refusals, deferred fetches and missing evidence
+remain visible as recovery outcomes alongside the accepted result.
 
 The [pre-P03 provider audit](evidence/pre-p03-acquisition-audit-2026-11-13.md)
 records the retained registrations and observed access. The
