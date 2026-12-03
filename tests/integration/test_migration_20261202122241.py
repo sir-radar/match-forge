@@ -1,4 +1,8 @@
-"""Provider admission: a suspended provider cannot admit rows by any write path."""
+"""Provider admission: a suspended provider cannot admit rows by any write path.
+
+Since 20261202232930 decisions go through football.record_provider_decision() and its
+transition rules; test_migration_20261202232930.py covers those rules.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +21,8 @@ from football.product.provider_admission import (
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from tests.integration.provider_control import admit_provider
+
 NOW = datetime(2026, 12, 2, tzinfo=UTC)
 
 
@@ -29,20 +35,41 @@ def connection() -> Any:
         yield c
 
 
+LEVELS = {"SUSPENDED": ("NONE", "NONE"), "CONDITIONAL": ("FULL", "FULL")}
+
+
 def _provider(connection: Connection[Any]) -> str:
     code = f"provider_{uuid4().hex}"
-    connection.execute(
-        "INSERT INTO football.providers(code,name,source_type) VALUES (%s,%s,'git_repository')",
-        (code, code),
-    )
+    admit_provider(connection, code, source_type="git_repository")
     return code
 
 
-def _decide(connection: Connection[Any], code: str, state: str) -> None:
+def _decide(
+    connection: Connection[Any], code: str, state: str, evidence: dict[str, Any] | None = None
+) -> None:
+    canonical, model_input = LEVELS[state]
+    seq = connection.execute(
+        "SELECT control_seq FROM football.providers WHERE code=%s", (code,)
+    ).fetchone()
+    assert seq is not None
     connection.execute(
-        "INSERT INTO football.provider_admission_decisions"
-        "(provider_code,state,actor,reason,evidence) VALUES (%s,%s,'test','test',%s)",
-        (code, state, Jsonb({"test": True})),
+        "SELECT * FROM football.record_provider_decision(%s)",
+        (
+            Jsonb(
+                {
+                    "provider_code": code,
+                    "state": state,
+                    "canonical_level": canonical,
+                    "model_input_level": model_input,
+                    "cause": "OPERATIONAL",
+                    "origin": "OPERATION",
+                    "actor": "agent:test",
+                    "reason": "test",
+                    "evidence": {"test": True} if evidence is None else evidence,
+                    "expected_control_seq": seq[0],
+                }
+            ),
+        ),
     )
 
 
@@ -71,11 +98,15 @@ def test_suspended_provider_is_refused_and_reinstatement_is_a_new_decision(
     _snapshot(connection, other)
     require_provider_admitted(connection, other)
 
+    # Lifting an operational suspension is a new decision (an integrity hold needs
+    # reinstatement instead; see test_migration_20261202232930.py).
     _decide(connection, code, "CONDITIONAL")
     _snapshot(connection, code)
     require_provider_admitted(connection, code)
     state = connection.execute(
-        "SELECT state FROM football.provider_admission_current WHERE provider_code=%s", (code,)
+        "SELECT state FROM football.provider_admission_current "
+        "WHERE provider_code=%s AND kind='TRUST'",
+        (code,),
     ).fetchone()
     assert state == ("CONDITIONAL",)
 
@@ -94,8 +125,4 @@ def test_decisions_are_append_only_and_need_evidence(connection: Connection[Any]
             "DELETE FROM football.provider_admission_decisions WHERE provider_code=%s", (code,)
         )
     with pytest.raises(psycopg.errors.CheckViolation), connection.transaction():
-        connection.execute(
-            "INSERT INTO football.provider_admission_decisions"
-            "(provider_code,state,actor,reason,evidence) VALUES (%s,'TRUSTED','t','t','{}')",
-            (code,),
-        )
+        _decide(connection, code, "SUSPENDED", evidence={})

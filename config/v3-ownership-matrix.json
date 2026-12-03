@@ -942,9 +942,11 @@
       "writer": "matchforge_worker"
     },
     "provider_admission_decisions": {
+      "direct_writes": false,
       "domain": "evidence",
       "kind": "evidence",
-      "writer": "matchforge_worker"
+      "routine_writes": true,
+      "writer": "routine"
     },
     "provider_mapping_history": {
       "domain": "identity",
