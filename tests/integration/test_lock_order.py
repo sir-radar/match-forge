@@ -12,6 +12,8 @@ import pytest
 from football.storage.locks import LockClass, LockOrderError, LockRequest, acquire_locks
 from psycopg import Connection
 
+from tests.integration.test_team_identity_correction import isolated_database
+
 
 @pytest.fixture
 def locks() -> Iterator[Connection[Any]]:
@@ -219,47 +221,17 @@ def test_fixture_scope_cannot_be_acquired_after_work_row(locks: Connection[Any])
 
 
 @contextmanager
-def committed_product_fixture() -> Iterator[tuple[Connection[Any], Any, Any]]:
-    with psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as owner:
+def committed_product_fixture() -> Iterator[tuple[str, Connection[Any], Any, Any]]:
+    with isolated_database() as url, psycopg.connect(url, autocommit=True) as owner:
         competition, fixture = product_fixture(owner)
-        season, home, away = owner.execute(
-            """SELECT m.season_id,f.home_team_id,f.away_team_id
-            FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
-            WHERE f.fixture_id=%s""",
-            (fixture,),
-        ).fetchone()
-        try:
-            yield owner, competition, fixture
-        finally:
-            with owner.transaction():
-                owner.execute(
-                    "DELETE FROM football.product_forecast_refresh_work WHERE fixture_id=%s",
-                    (fixture,),
-                )
-                owner.execute(
-                    "DELETE FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
-                )
-                owner.execute("DELETE FROM football.matches WHERE id=%s", (fixture,))
-                owner.execute(
-                    "DELETE FROM football.product_teams WHERE team_id=ANY(%s)", ([home, away],)
-                )
-                owner.execute("DELETE FROM football.teams WHERE id=ANY(%s)", ([home, away],))
-                owner.execute(
-                    "DELETE FROM football.product_competitions WHERE competition_id=%s",
-                    (competition,),
-                )
-                owner.execute(
-                    "DELETE FROM football.seasons WHERE id=%s OR competition_id=%s",
-                    (season, competition),
-                )
-                owner.execute("DELETE FROM football.competitions WHERE id=%s", (competition,))
+        yield url, owner, competition, fixture
 
 
 @pytest.mark.parametrize("busy_kind", ["row", "advisory"])
 def test_busy_scope_defers_without_leaving_partial_locks(busy_kind: str) -> None:
     from football.storage.locks import lock_fixtures
 
-    with committed_product_fixture() as (owner, competition, fixture), owner.transaction():
+    with committed_product_fixture() as (url, owner, competition, fixture), owner.transaction():
         if busy_kind == "row":
             owner.execute(
                 "SELECT 1 FROM football.product_competitions WHERE competition_id=%s FOR UPDATE",
@@ -270,7 +242,7 @@ def test_busy_scope_defers_without_leaving_partial_locks(busy_kind: str) -> None
                 owner, (LockRequest(LockClass.COMPETITION, f"competition:{competition}"),)
             )
         with (
-            psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as candidate,
+            psycopg.connect(url, autocommit=True) as candidate,
             candidate.transaction(),
         ):
             candidate.execute("SET LOCAL statement_timeout='2s'")
@@ -289,9 +261,9 @@ def test_operational_mutation_waits_for_identity_before_locking_fixture(tmp_path
     from football.storage.locks import lock_fixtures
 
     with (
-        committed_product_fixture() as (owner, _, fixture),
-        psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as worker,
-        psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as observer,
+        committed_product_fixture() as (url, owner, _, fixture),
+        psycopg.connect(url, autocommit=True) as worker,
+        psycopg.connect(url, autocommit=True) as observer,
     ):
         kickoff, now = owner.execute(
             "SELECT kickoff_at,clock_timestamp() "
@@ -419,9 +391,9 @@ def test_bulk_fixture_ingestion_waits_for_identity_before_team_updates(tmp_path:
     from football.product.sync import ProductSync
 
     with (
-        committed_product_fixture() as (owner, competition, fixture),
-        psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as worker,
-        psycopg.connect(os.environ["TEST_DATABASE_URL"], autocommit=True) as observer,
+        committed_product_fixture() as (url, owner, competition, fixture),
+        psycopg.connect(url, autocommit=True) as worker,
+        psycopg.connect(url, autocommit=True) as observer,
     ):
         home, away, kickoff, now = owner.execute(
             "SELECT home_team_id,away_team_id,kickoff_at,clock_timestamp() "
@@ -693,8 +665,6 @@ def qualification_history(tmp_path: Path) -> Iterator[tuple[str, tuple[UUID, ...
     from football.product.historical_backfill import HistoricalBackfillStore
     from football.product.historical_manifest import publish_manifest
     from football.product.identity_admission import admit_provider_mappings
-
-    from tests.integration.test_team_identity_correction import isolated_database
 
     raw = (
         b"Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG\n"

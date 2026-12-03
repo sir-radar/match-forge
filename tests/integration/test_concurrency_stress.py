@@ -118,7 +118,7 @@ def test_history_qualification_overlaps_real_forecast_preparation(
     original = module.forecast_from_history
     with psycopg.connect(stress_database) as setup:
         history, home, away = _history(setup, tmp_path)
-    with _forecast_fixture(stress_database, cleanup=False) as (_, _, _, fixture):
+    with _forecast_fixture(stress_database) as (_, _, _, fixture):
         _use_teams(stress_database, fixture, home, away)
 
         def predict(**kwargs: Any) -> Any:
@@ -202,7 +202,7 @@ def test_provider_observation_changes_target_during_forecast_preparation(
     original = module.forecast_from_history
     with psycopg.connect(stress_database) as setup:
         _, home, away = _history(setup, tmp_path)
-    with _forecast_fixture(stress_database, cleanup=False) as (_, _, _, fixture):
+    with _forecast_fixture(stress_database) as (_, _, _, fixture):
         _use_teams(stress_database, fixture, home, away)
 
         def predict(**kwargs: Any) -> Any:
@@ -271,7 +271,7 @@ def test_many_generation_increments_while_worker_publishes_are_not_lost(
     original = ProductSync._publish_prepared_forecast
     with psycopg.connect(stress_database) as setup:
         _, home, away = _history(setup, tmp_path)
-    with _forecast_fixture(stress_database, cleanup=False) as (_, _, _, fixture):
+    with _forecast_fixture(stress_database) as (_, _, _, fixture):
         _use_teams(stress_database, fixture, home, away)
 
         def publish(self: ProductSync, *args: Any, **kwargs: Any) -> int:
@@ -524,7 +524,7 @@ def test_six_independent_fixture_publications_proceed_in_parallel(
     monkeypatch.setattr(ProductSync, "_publish_prepared_forecast", publish)
     with ExitStack() as stack:
         for _ in range(6):
-            stack.enter_context(_forecast_fixture(stress_database, cleanup=False))
+            stack.enter_context(_forecast_fixture(stress_database))
         with ThreadPoolExecutor(max_workers=6) as executor:
             results = list(executor.map(lambda _: refresh(), range(6)))
         assert sum(result["fixtures_processed"] for result in results) == 6
