@@ -634,6 +634,54 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert progress["next_attempt_at"]
 
 
+@pytest.mark.parametrize("prior_counted", [False, True])
+def test_team_identity_receipt_failure_keeps_replay_count_unsaved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_counted: bool
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    identity = {"database": "football"}
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: identity)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    directory.mkdir(parents=True)
+    module.write_private(directory / "team-identity-plan.json", {"evaluations": []})
+    progress = {
+        "team_cycle": {"planned_at": NOW.isoformat(), "eligible": 2, "identity": identity},
+        "backup_evidence": {"snapshot_id": "s1"},
+    }
+    result = {
+        "applied": [{"apply": {"status": "ALREADY_APPLIED", "applied": False}}] * 2,
+        "stopped": None,
+    }
+    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args: result)
+
+    def unwritable_receipt(path: Path, payload: object) -> None:
+        raise OSError("cannot write batch receipt")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(module, "write_private", unwritable_receipt)
+        with pytest.raises(OSError, match="cannot write batch receipt"):
+            worker.reconcile_team_identities(operation, progress, state["running"])
+    assert progress["team_cycle"] and progress["backup_evidence"]
+    assert "merged" not in progress and "batches" not in progress
+    if prior_counted:
+        progress.update(merged=2, batches=[{"backup": "s1", "applied": 2}])
+        with pytest.raises(Block, match="already has counts for its backup"):
+            worker.reconcile_team_identities(operation, progress, state["running"])
+        assert progress["merged"] == 2 and progress["team_cycle"]
+        return
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert "team_cycle" not in progress and "backup_evidence" not in progress
+    assert progress["merged"] == 2
+    batch = progress["batches"][-1]
+    assert (batch["applied"], batch["replayed"], batch["refused"]) == (0, 2, 0)
+
+
 @pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])
 def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str
