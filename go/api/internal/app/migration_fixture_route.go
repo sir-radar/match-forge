@@ -29,7 +29,7 @@ func fixtureServingRelation(ctx context.Context, querier productQuerier) (string
 func fixtureRouteRelation(route string) (string, error) {
 	switch route {
 	case "LEGACY":
-		return "football.product_visible_fixtures", nil
+		return "football.product_serving_fixtures", nil
 	case "V2":
 		return "football.fixture_read_model", nil
 	default:

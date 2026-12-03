@@ -269,11 +269,12 @@ become visible in the cache only after another explicit refresh. Refresh perform
 only database work, with no provider or file I/O. Scheduled refresh publication
 must join the authoritative work engine before production cutover.
 
-`product_visible_fixtures` serves the production fixture list. It includes
-each eligible stored row, including members of confirmed duplicate groups.
-`product_serving_fixtures` supplies representative fixtures to internal readers
-and the isolated V2 projection. Detail references and historical reconstruction
-continue using the original fixture IDs and dated contracts.
+`product_serving_fixtures` remains the production fixture-list baseline until
+parity is proven and controlled cutover is authorized. Detail references and
+historical reconstruction continue using the original fixture IDs and dated
+contracts. A proven duplicate can be absent from the list projection while both
+its member and representative IDs remain available in the original tables.
+Discarding or rebuilding the projection cannot delete those identifiers.
 
 ### Shared work orchestration
 
