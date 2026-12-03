@@ -96,6 +96,15 @@ With `scripts/toolchain.sh` loaded, `uv run --locked python -m football.observat
 
 An explicit `football_cutoff` restricts history to observations with a reported `event_time` strictly before it, excluding simultaneous, future and unknown event times. A requested `valid_at` requires a reported validity start and applies `[valid_from, valid_to)`; a null end is open. Without these filters, the query describes source facts known at the cutoff, including known future schedules or announcements. Returned IDs can be loaded separately through `ObservationArtifactStore`; they do not establish canonical identity, model-history eligibility or a sealed forecast context. The existing modelling and serving paths remain active during shadow migration.
 
+Competition, season, stage, round, group, zone and leg descriptions use the provider-neutral
+`football.product.competition_structure` contract. It keeps the original labels, resource
+references and observation times. Structured labels describe observed terminology. The
+existing competition, fixture and team identity rules establish equivalence and authority.
+A bare round number leaves the stage unknown. An unrecognized or contradictory label stays
+available with its original text. Verified competition or edition metadata carries its
+evidence reference and effective period. Normalized season descriptions leave the raw
+provider acquisition key intact.
+
 ### Provider-native mapping metadata
 
 StatsBomb canonical ingestion allocates database UUIDv7 identities and records new
