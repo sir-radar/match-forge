@@ -17,6 +17,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import official_sources
+from football.product.competition_structure import RoundStructure
 from football.product.external_predictions import ImportedPrediction, import_predictions
 from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
@@ -218,6 +219,7 @@ def test_both_sides_split_resolves_once_supersedes_unique_and_reverses(
 
     held = case_detail(connection, tmp_path, f"fixture_record:{split}")["same_event"]
     assert (held["status"], held["representative_fixture_id"]) == ("AUTO_ELIGIBLE", str(verified))
+    assert held["round_structure_rule_version"] == RoundStructure.rule_version
 
     with connection.transaction():
         assert resolve_new_fixtures(connection, [split]) == 1
@@ -225,10 +227,11 @@ def test_both_sides_split_resolves_once_supersedes_unique_and_reverses(
     resolved = case_detail(connection, tmp_path, f"fixture_record:{split}")["same_event"]
     assert resolved["status"] == "AUTO_RESOLVED" and "--reverse" in resolved["reversal"]
     assert connection.execute(
-        """SELECT representative_fixture_id,resolution_version FROM
+        """SELECT representative_fixture_id,resolution_version,
+                  evidence_json->>'round_structure_rule_version' FROM
            football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
         (split,),
-    ).fetchone() == (verified, RESOLUTION_VERSION)
+    ).fetchone() == (verified, RESOLUTION_VERSION, RoundStructure.rule_version)
 
     # Replays, the scoped pass and the full census write nothing more.
     with connection.transaction():
@@ -247,6 +250,42 @@ def test_both_sides_split_resolves_once_supersedes_unique_and_reverses(
     with connection.transaction():
         assert resolve_new_fixtures(connection, [split]) == 0
     assert _served(connection) == 2
+
+
+def test_round_stage_conflict_blocks_write_and_agreement_records_rule(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    verified, split = _tottenham_ipswich(connection)
+    connection.execute(
+        "UPDATE football.product_fixtures SET round_name='Clausura - 21' WHERE fixture_id=%s",
+        (verified,),
+    )
+    connection.execute(
+        "UPDATE football.product_fixtures SET round_name='Apertura - 21' WHERE fixture_id=%s",
+        (split,),
+    )
+    connection.commit()
+
+    conflict = case_detail(connection, tmp_path, f"fixture_record:{split}")["same_event"]
+    assert conflict["status"] == "CONFLICT"
+    assert conflict["reasons"] == ["ROUND_CONFLICT"]
+    assert conflict["round_structure_rule_version"] == RoundStructure.rule_version
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [split]) == 0
+
+    with connection.transaction():
+        connection.execute(
+            "UPDATE football.product_fixtures SET round_name=%s WHERE fixture_id=%s",
+            ("Clausura - Round 21", split),
+        )
+        assert resolve_new_fixtures(connection, [split]) == 1
+    assert connection.execute(
+        """SELECT representative_fixture_id, resolution_version,
+                  evidence_json->>'round_structure_rule_version'
+           FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (split,),
+    ).fetchone() == (verified, RESOLUTION_VERSION, RoundStructure.rule_version)
 
 
 def test_resolved_member_leaves_eligible_history_once(connection: Connection[Any]) -> None:
