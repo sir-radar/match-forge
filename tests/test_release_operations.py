@@ -398,15 +398,33 @@ def test_provider_holds_read_the_manifest_their_handler_names(
         ]
     )
     applied: list[str] = []
+    writes: list[str] = []
+
+    class HoldConnection(FakeConnection):
+        def commit(self) -> None:
+            writes.append("commit")
+
+    def apply(
+        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float
+    ) -> provider_holds.HoldRun:
+        assert isinstance(db, HoldConnection)
+        assert writes == ["commit"]
+        assert actor == "agent:release-operation"
+        assert deadline > module.time.monotonic()
+        applied.append(manifest["name"])
+        return provider_holds.HoldRun(1, 1, True, 0, provider_holds.BATCH)
+
     monkeypatch.setattr(worker, "reviewed_input", reviewed_input)
-    monkeypatch.setattr(worker, "connect", lambda **_: FakeConnection())
+    monkeypatch.setattr(
+        worker,
+        "connect",
+        lambda *, read_only=True: FakeConnection() if read_only else HoldConnection(),
+    )
     monkeypatch.setattr(worker, "backup", lambda key, identity, progress: {})
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
     monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
     monkeypatch.setattr(provider_holds, "preview", lambda db, manifest: next(previews))
-    monkeypatch.setattr(
-        provider_holds, "apply", lambda db, manifest, actor: applied.append(manifest["name"]) or 1
-    )
+    monkeypatch.setattr(provider_holds, "apply", apply)
     progress: dict[str, Any] = {}
     assert worker.apply_provider_holds(operation, progress, state["running"])
     assert read == [relative]
