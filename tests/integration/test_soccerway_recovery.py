@@ -310,6 +310,57 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
     )
 
 
+def test_archive_selection_uses_retained_alias_at_inclusive_kickoff_boundary(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product.schedule_corroboration import PAIR_WINDOW
+    from football.product.soccerway_recovery import _targets, register_soccerway_routes
+    from football.providers.soccerway import normalize_soccerway_matches
+
+    now = datetime.now(UTC)
+    target = _seed(connection, tmp_path, now)[-1]
+    home, away, kickoff, x, y = _schedule(now)[-1]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    connection.execute(
+        """INSERT INTO football.product_team_aliases (
+               provider_code,provider_team_id,normalized_name,team_id)
+           SELECT 'test','away-alias','alias athletic',away_team_id
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (target,),
+    )
+    for native, route, offset in (
+        ("TstLg001", ROUTE, PAIR_WINDOW),
+        ("TstLg002", "testland/another-cup", PAIR_WINDOW + timedelta(seconds=1)),
+    ):
+        feed = _feed([("Sw000012", home, away, kickoff + offset, x, y)])
+        feed = feed.replace("TstLg001", native).replace(ROUTE, route)
+        feed = feed.replace(f"AE÷{SOCCERWAY_NAMES[home]}", "AE÷Different Team")
+        feed = feed.replace(f"AF÷{SOCCERWAY_NAMES[away]}", "AF÷Álias Athlétic FC")
+        response = _response(route, feed)
+        register_soccerway_routes(sync, response)
+        snapshot = sync._record_response(route, response)
+        sync._store_observation(normalize_soccerway_matches(response)[0], snapshot, None)
+    connection.commit()
+
+    assert [item.route for item in _targets(sync, None)] == [ROUTE]
+    connection.execute(
+        """INSERT INTO football.product_provider_refresh_state (
+               provider_code,resource_name,last_attempt_at,next_attempt_at)
+           VALUES ('soccerway',%s,clock_timestamp(),clock_timestamp()+interval '1 hour')""",
+        (f"competition-results:{ROUTE}",),
+    )
+    connection.commit()
+    assert _targets(sync, None) == []
+    assert [item.route for item in _targets(sync, target)] == [ROUTE]
+    assert [item.route for item in _targets(sync, None, include_fresh=True)] == [ROUTE]
+    bounds = (kickoff - timedelta(minutes=1), kickoff + timedelta(minutes=1))
+    assert [item.route for item in _targets(sync, None, include_fresh=True, bounds=bounds)] == [
+        ROUTE
+    ]
+
+
 def test_soccerway_retained_final_commits_and_holds_history_identity_collision(
     connection: psycopg.Connection[Any], tmp_path: Path
 ) -> None:
