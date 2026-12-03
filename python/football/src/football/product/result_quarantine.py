@@ -1,7 +1,7 @@
 """Keep disputed finals out of forecast-eligible history and settlement.
 
-A finished fixture is disputed when a provider's latest regulation-time final
-differs from the fixture's score (``football.product_result_disputes``). The
+A finished fixture is disputed when a provider's latest scored regulation-time
+final differs from the fixture's score (``football.product_result_disputes``). The
 database opens and releases quarantines as observations and fixture results
 change; this module previews and reconciles rows written before detection
 existed, or after a trigger was bypassed.

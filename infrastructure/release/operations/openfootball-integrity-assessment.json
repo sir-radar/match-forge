@@ -9,7 +9,7 @@
       "purpose": "Register provider integrity policy v1 and run the read-only OpenFootball FULL assessment and its VERIFICATION from retained raw bytes; only assessment rows are written.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261202232552"],
+      "migrations": ["20261203070342"],
       "depends_on": [],
       "issues": [575, 730]
     }

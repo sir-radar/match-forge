@@ -11,6 +11,7 @@ from football.product.domain import MODEL_ARTIFACT_PATH
 from football.product.sync import ProductSync
 
 from tests.integration.test_product_forecast_worklist import _forecast_fixture
+from tests.integration.test_team_identity_correction import isolated_database
 
 
 def test_pending_forecast_computes_before_canonical_and_work_locks(
@@ -18,8 +19,8 @@ def test_pending_forecast_computes_before_canonical_and_work_locks(
 ) -> None:
     from football.product import sync_forecasts as module
 
-    url = os.environ["TEST_DATABASE_URL"]
     with (
+        isolated_database() as url,
         _forecast_fixture(url) as (competition, _, _, fixture),
         psycopg.connect(url) as worker,
         psycopg.connect(url, autocommit=True) as other,
@@ -83,8 +84,8 @@ def test_forecast_change_during_preparation_stays_pending(
 ) -> None:
     from football.product import sync_forecasts as module
 
-    url = os.environ["TEST_DATABASE_URL"]
     with (
+        isolated_database() as url,
         _forecast_fixture(url) as (_, _, _, fixture),
         psycopg.connect(url) as worker,
         psycopg.connect(url, autocommit=True) as other,
@@ -113,8 +114,6 @@ def test_bounded_file_import_retries_after_partial_commit(
     from football.product.historical_backfill import HistoricalBackfillStore
     from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
     from psycopg.pq import TransactionStatus
-
-    from tests.integration.test_team_identity_correction import isolated_database
 
     original_import = HistoricalBackfillStore.import_match
     imported = []
@@ -210,7 +209,7 @@ def test_correction_verifies_files_before_identity_coordination(
     from football.product.identity_correction import correct_team_identity
     from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
-    from tests.integration.test_team_identity_correction import isolated_database, seed
+    from tests.integration.test_team_identity_correction import seed
 
     original = identity_admission._retained_payload
     checked = []
@@ -269,7 +268,7 @@ def test_identity_admission_rejects_mapping_change_before_coordination(
     from football.product import identity_admission
     from football.product.identity_admission import RetainedEvidenceChanged, admit_provider_mappings
 
-    from tests.integration.test_team_identity_correction import isolated_database, seed
+    from tests.integration.test_team_identity_correction import seed
 
     original_lock = identity_admission.acquire_locks
     changed = []
@@ -307,8 +306,6 @@ def test_malformed_archive_cannot_register_successfully_parsed_source(
     from zipfile import BadZipFile
 
     from football.product import football_data_uk
-
-    from tests.integration.test_team_identity_correction import isolated_database
 
     resource = football_data_uk.FootballDataResource(
         "https://www.football-data.co.uk/datazip/2526/England.zip",

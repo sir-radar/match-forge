@@ -9,12 +9,13 @@ def test_classes_are_counted_per_competition_season_and_resource() -> None:
     rows = []
     for metric in RESOURCES:
         missing = 6 if metric == "corners" else 8
-        rows.append(("c1", "League", "2024/25", metric, "NO_FINAL_EVIDENCE", missing))
-        rows.append(("c1", "League", "2024/25", metric, "ACCEPTED", 2))
-    rows.append(("c1", "League", "2024/25", "corners", "SINGLE_SOURCE", 1))
-    rows.append(("c1", "League", "2024/25", "corners", "DISPUTED", 1))
+        rows.append(("c1", "League", "s1", "2024/25", metric, "NO_FINAL_EVIDENCE", missing))
+        rows.append(("c1", "League", "s1", "2024/25", metric, "ACCEPTED", 2))
+    rows.append(("c1", "League", "s1", "2024/25", "corners", "SINGLE_SOURCE", 1))
+    rows.append(("c1", "League", "s1", "2024/25", "corners", "DISPUTED", 1))
     report = summarize_verified(rows)
     (scope,) = report["competition_seasons"]
+    assert scope["season_id"] == "s1"
     assert scope["verified_fixtures"] == 10
     corners = scope["resources"]["corners"]
     assert (corners["accepted"], corners["single_source"], corners["disputed"]) == (2, 1, 1)
