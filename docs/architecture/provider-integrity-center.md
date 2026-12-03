@@ -2,8 +2,9 @@
 
 Status: **design for a mandatory V3 deliverable; not implemented beyond PR #721
 (provider admission gate, OpenFootball suspended), PR #723 (OpenFootball
-model-input holds) and PR 3 below (holds for the remaining unverified OpenFootball
-rows).** The requirement is section 20 of the owner's 2 December
+model-input holds), PR 3 below (holds for the remaining unverified OpenFootball
+rows) and PR 4 (control ledger, effective permission, scoped guards on the three
+PR #721 tables).** The requirement is section 20 of the owner's 2 December
 2026 master directive `AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1`.
 PR 2 of the [sequence below](#9-pr-sequence) records it as an
 [owner decision](../evidence/owner-decision-provider-data-integrity-2026-12-02.json).
@@ -191,6 +192,18 @@ land, it refuses every raise that needs them: `TRUSTED`, a `NEW_PROVIDER` raise
 other than official-source activation, and any revision change. It refuses every
 lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
 so R14 never waits on R15.
+
+A hold outlasts later lowerings at its key. While the current decision has cause
+`INTEGRITY` (or is a legacy restriction without cause), every decision at that key
+keeps cause `INTEGRITY` until reinstatement; while it has cause `NEW_PROVIDER`, it
+keeps `NEW_PROVIDER` (or becomes `INTEGRITY`) until the provider is admitted. A hold
+therefore cannot be relabelled `OPERATIONAL` by a lowering and then raised with a
+reason alone. PR 4 also refuses `AUTOMATED` decisions and any `policy_version`,
+`incident_id`, `assessment_id` or `owner_confirmation_id`, because none can be
+verified before PRs 5, 9 and 13. Its canonical guard admits only `FULL`, so a
+`CONFIRMED_ONLY` canonical level refuses until confirmation is checked, and a
+`COUNTRY` restriction applies to every record of the provider, because no
+competition has an ISO country yet (rule 5).
 
 ### Re-enabling versus reinstatement
 
