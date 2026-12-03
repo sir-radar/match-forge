@@ -103,13 +103,16 @@ In-play fixture rows add `score_availability`: status `LIVE`, `HALF_TIME`,
 `SUSPENDED` or `INTERRUPTED`, between kickoff and four hours after it (the
 window in which `lifecycle_state` is `LIVE` or, for a paused match,
 `AWAITING_RESULT`). `AVAILABLE` means a verified score is held, 0–0 included.
-When a live score is missing, show FRO (Final result only) in the fixture
-row and Live Match tab. This covers `SOURCE_NOT_COVERED`,
-`AWAITING_PROVIDER_UPDATE`, `SOURCE_FRESHNESS_UNKNOWN` and older in-play
-fixtures without a score diagnosis. Show the review message for
-`IDENTITY_REVIEW_REQUIRED`. After the in-play window, the lifecycle state and
-`recovery_blocker` explain a missing result. Display numeric scores only when
-the API sends both values.
+The fixture row and Live Match tab use the same missing-score reason.
+`SOURCE_NOT_COVERED` means MatchForge lacks a verified live provider binding.
+`AWAITING_PROVIDER_UPDATE` means a score is pending despite a fresh observation.
+`SOURCE_FRESHNESS_UNKNOWN` means a live binding exists and an update is unconfirmed.
+`IDENTITY_REVIEW_REQUIRED` holds the score for review. Older or unrecognized
+diagnoses display “Score unavailable.” A final-only label requires fixture-scoped
+evidence that the provider's actual access supplies finals only. The current
+`score_availability` values do not carry that evidence. After the in-play window,
+the lifecycle state and `recovery_blocker` explain a missing result. Display
+numeric scores only when the API sends both values.
 
 `GET /v1/fixtures/{fixture_id}/context` serves `home_form` and `away_form` from
 the `form.default_window` of `form-policy-v1`: the last 5 official results,
