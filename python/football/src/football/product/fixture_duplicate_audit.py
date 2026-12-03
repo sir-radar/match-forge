@@ -7,6 +7,7 @@ import json
 import os
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
+from dataclasses import asdict, replace
 from datetime import timedelta
 from itertools import batched, groupby
 from pathlib import Path
@@ -17,6 +18,7 @@ import psycopg
 from psycopg import Connection, sql
 from psycopg.rows import dict_row
 
+from football.product.competition_structure import RoundStructure, StructureStatus, normalize_round
 from football.product.fixture_same_event import same_event_edges
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.operational_provider_sync import OperationalProviderSync
@@ -64,12 +66,31 @@ def _possible_pair(left: dict[str, Any], right: dict[str, Any], window: timedelt
     )
 
 
+def _structured_round_pair(
+    left: dict[str, Any],
+    right: dict[str, Any],
+    rounds: dict[str | None, RoundStructure],
+) -> bool:
+    if left["competition_id"] != right["competition_id"] or left["season_id"] != right["season_id"]:
+        return False
+    first, second = rounds[left["round_name"]], rounds[right["round_name"]]
+    return (
+        first.status is StructureStatus.RECOGNIZED
+        and (first.round_number is not None or first.knockout_stage is not None)
+        and replace(first, raw=second.raw) == second
+    )
+
+
 def _round_name(value: str | None) -> str | None:
     return value.removeprefix("Regular Season - ") if value else None
 
 
 def _occurrence_pairs(
-    connection: Connection[Any], page_size: int, window: timedelta, counts: Counter[str]
+    connection: Connection[Any],
+    page_size: int,
+    window: timedelta,
+    counts: Counter[str],
+    output: TextIO,
 ) -> Iterator[tuple[UUID, UUID]]:
     for _, group in groupby(
         _fixture_rows(connection, page_size), key=lambda row: tuple(row[k] for k in PAIR_FIELDS)
@@ -77,10 +98,44 @@ def _occurrence_pairs(
         rows = list(group)
         counts["fixture_rows"] += len(rows)
         counts["ordered_team_pairs"] += 1
+        if len(rows) < 2:
+            continue
+        rounds = {label: normalize_round(label) for label in {row["round_name"] for row in rows}}
         for index, left in enumerate(rows):
             for right in rows[index + 1 :]:
                 if _possible_pair(left, right, window):
                     yield tuple(sorted((left["fixture_id"], right["fixture_id"])))
+                elif _structured_round_pair(left, right, rounds):
+                    counts["structured_round_candidates"] += 1
+                    _write_round_candidate(output, left, right, rounds)
+
+
+def _write_round_candidate(
+    output: TextIO,
+    left: dict[str, Any],
+    right: dict[str, Any],
+    rounds: dict[str | None, RoundStructure],
+) -> None:
+    print(
+        json.dumps(
+            {
+                "kind": "round_candidate",
+                "competition_id": str(left["competition_id"]),
+                "season_id": str(left["season_id"]),
+                "round_rule_version": RoundStructure.rule_version,
+                "members": [
+                    {
+                        "fixture_id": str(row["fixture_id"]),
+                        "kickoff_at": row["kickoff_at"].isoformat(),
+                        "round_structure": asdict(rounds[row["round_name"]]),
+                    }
+                    for row in (left, right)
+                ],
+            },
+            sort_keys=True,
+        ),
+        file=output,
+    )
 
 
 def _native_pairs(connection: Connection[Any], page_size: int) -> Iterator[tuple[UUID, UUID]]:
@@ -301,6 +356,10 @@ def _cluster(
         "classification": classification,
         "blocker": blocker,
         "fixtures": rows,
+        "round_structure": {
+            str(row["fixture_id"]): asdict(normalize_round(row["round_name"])) for row in rows
+        },
+        "round_rule_version": RoundStructure.rule_version,
         "mappings": mappings,
         "resolutions": resolutions,
         "references": references,
@@ -313,7 +372,9 @@ def audit_fixture_duplicates(
 ) -> None:
     connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     counts: Counter[str] = Counter()
-    edges = set(_occurrence_pairs(connection, page_size, timedelta(days=days), counts))
+    # Semantic-only candidates are reported separately. Adding their edges to the
+    # existing proof clusters could make a previously classified pair unverifiable.
+    edges = set(_occurrence_pairs(connection, page_size, timedelta(days=days), counts, output))
     edges.update(_native_pairs(connection, page_size))
     # Same kickoff and one shared team: catches pairs split by an unlinked team ID.
     edges.update(same_event_edges(connection))
@@ -328,12 +389,14 @@ def audit_fixture_duplicates(
            FROM football.providers p LEFT JOIN football.source_snapshots s ON s.provider_id=p.id
            GROUP BY p.code ORDER BY p.code"""
     ).fetchall()
+    structured_candidates = counts.pop("structured_round_candidates", 0)
     print(
         json.dumps(
             {
                 "kind": "summary",
                 "counts": dict(counts),
                 "candidate_edges": len(edges),
+                "structured_round_candidates": structured_candidates,
                 "same_competition_window_days": days,
                 "cross_competition_window_days": 1,
                 "source_registrations": sources,
