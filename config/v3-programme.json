@@ -39,7 +39,12 @@
       "Resolution Center": "Cross-domain coordination, actionable cases, priorities, recommendations, evidence and governed decisions.",
       "Providers": "Provider-specific integrity, assessment, incidents, controls and remediation.",
       "Data Sync": "Provider acquisition, historical recovery and backfills.",
-      "Fixture pages and daily listings": "Owner-only contextual duplicate submissions and immediate targeted execution through the shared operation."
+      "Fixture pages and daily listings": "Owner-only contextual duplicate submissions and immediate targeted execution through the shared operation.",
+      "Provider Remediation": "Provider-specific manifests, governed remediation and execution receipts.",
+      "Live Sync": "Live acquisition and operational reliability.",
+      "Market Readiness": "Statistical coverage and model-input readiness.",
+      "Backup & Recovery": "Backup protection and restoration.",
+      "Storage Management": "Storage lifecycle and physical reclamation."
     },
     "provider_integrity": {
       "issue": "#730",
@@ -63,6 +68,10 @@
         "fixtures": 29652,
         "held": 29652,
         "eligible": 0
+      },
+      "in_progress": {
+        "PIC PR 4": "ft/provider-control-ledger in pic-pr4: resume current migration and scoped admission validation.",
+        "PIC PR 5": "ft/provider-integrity-assessments in pic-pr5: resume assessment validation, then verify actual FULL and VERIFICATION runs."
       }
     },
     "baseline": {
@@ -113,7 +122,7 @@
         "depends_on": [
           "F01"
         ],
-        "verification": "Freeze and reproduce read-only defect cohorts across history, current and upcoming dates. Verify independent occurrence denominators where available and restored-copy query and resource baselines.",
+        "verification": "Freeze and reproduce read-only defect cohorts across history, current and upcoming dates. Verify independent occurrence denominators where available and restored-copy query and resource baselines. Measure Awaiting Results, blocked recovery, identity review, reschedules, scored, upcoming and quarantined cohorts. Separate provider observations, candidates, canonical occurrences and actual served excess.",
         "source_section": "Production census and reconciliation performance foundations",
         "source_line": 347,
         "operation": "Read-only operating census and restored-copy benchmark."
@@ -221,7 +230,7 @@
           "F04",
           "F05"
         ],
-        "verification": "Re-ingest and replay changed evidence after revisions, restart and reversal. Verify targeted systemic correction without unchanged-evidence churn or recurrence.",
+        "verification": "Re-ingest and replay changed evidence after revisions, restart and reversal. Verify targeted systemic correction without unchanged-evidence churn or recurrence. Cover provider ingestion, backfill, retry, concurrent arrival, permissions, newly qualified results and later policy revision.",
         "source_section": "System-wide root-cause propagation and recurrence prevention",
         "source_line": 544,
         "operation": "Publish and consume targeted dependency work through R06."
@@ -248,7 +257,7 @@
         "depends_on": [
           "F07"
         ],
-        "verification": "Observe a scheduled 01:00 Africa/Lagos run, missed-run catch-up, deduplication and bounded, fair recent and historical backlog processing.",
+        "verification": "Observe a scheduled 01:00 Africa/Lagos run, missed-run catch-up, deduplication and bounded, fair recent and historical backlog processing. Verify the configurable recent window defaults to 30 days, includes the approved upcoming lookahead, and processes outstanding result and identity cases regardless of age.",
         "source_section": "Daily scheduling and automatic historical backlog processing",
         "source_line": 630,
         "operation": "Run the registered operation on its durable schedule with catch-up."
@@ -262,7 +271,7 @@
           "F07",
           "F08"
         ],
-        "verification": "Exercise authorized Release controls, half-open UTC scope conversion, cross-boundary evidence and audit, read-only scans, checkpoint history and cancellation.",
+        "verification": "Exercise authorized Release controls, half-open UTC scope conversion, cross-boundary evidence and audit, read-only scans, checkpoint history and cancellation. Exercise every date preset, custom range, explicit full history and outstanding case scope. Verify manual operation when scheduling is disabled, pause, resume, retry, and wider same-occurrence evidence without unrelated writes.",
         "source_section": "Admin Release page operation management",
         "source_line": 672,
         "operation": "Execute scoped scans and eligible repairs through Admin Releases."
@@ -291,7 +300,7 @@
         "depends_on": [
           "F10"
         ],
-        "verification": "Test owner-only cross-date multi-selection in fixture detail and daily listings, durable outcome feedback, surviving fixture and governed reversal.",
+        "verification": "Test owner-only cross-date multi-selection in fixture detail and daily listings, durable outcome feedback, surviving fixture and governed reversal. Verify search by team or alias, competition, dates and identifiers; comparison evidence, explicit same-occurrence confirmation and a preferred survivor subject to policy.",
         "source_section": "Mark as Duplicate on fixture pages and daily listings",
         "source_line": 798,
         "operation": "Observe a governed cross-date submission through the fixture UI."
@@ -319,7 +328,7 @@
           "F11",
           "F12"
         ],
-        "verification": "Exercise cross-page handoffs, PIC actions, exact confirmations, actionable normalization exceptions, receipt counts and failure isolation under load.",
+        "verification": "Exercise cross-page handoffs, PIC actions, exact confirmations, actionable normalization exceptions, receipt counts and failure isolation under load. Verify delegated Admin controls, retained provider routes, receipt-backed before/after counts, digest expiry and single-use confirmations.",
         "source_section": "Administrative integration, evidence and approval coordination",
         "source_line": 904,
         "operation": "Verify cross-page operations against actual API, worker and release receipts."
@@ -407,7 +416,7 @@
           "F16",
           "F17"
         ],
-        "verification": "Independently exercise production activation, manual and actual daily runs, owner submissions, recovery, reschedules, reversal, restart and later ingestion. Measure precision, recall, false merges and false splits.",
+        "verification": "Independently exercise production activation, manual and actual daily runs, owner submissions, recovery, reschedules, reversal, restart and later ingestion. Measure precision, recall, false merges and false splits. Verify missed-run catch-up, coexistence with live operations, correct cross-date listings, downstream behavior and reapplication after reversal.",
         "source_section": "End-to-end autonomous reconciliation verification",
         "source_line": 1200,
         "operation": "Observe deployed manual, daily, recovery and reversal workflows."
@@ -433,7 +442,7 @@
         "depends_on": [
           "F19"
         ],
-        "verification": "Reconcile issue obligations against independently verified production receipts including PIC-01–PIC-23. Retain blocked requirements and enforce independent M17 evidence for G4.",
+        "verification": "Reconcile issue obligations against independently verified production receipts including PIC-01–PIC-23. Retain blocked requirements and enforce independent M17 evidence for G4. Require zero remaining proven defects in the verified processed scope without forced merges, unauthorized deletion or protected data access. Retain revision, lineage, model-input and settlement evidence.",
         "source_section": "Final integrated verification and issue reconciliation",
         "source_line": 1278,
         "scoped_dependencies": "Verified R15 and R16 receipts and applicable final PIC operating evidence. Claim G4 only with M17 and the existing G4 dependencies.",
