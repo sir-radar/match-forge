@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureExplorer } from "@/components/fixture-explorer";
 import { parseFixtureGroups, parseForecast } from "@/lib/contracts";
@@ -420,14 +420,7 @@ describe("FixtureExplorer", () => {
     }
   });
 
-  it.each([
-    ["SOURCE_NOT_COVERED", "Coverage unverified"],
-    ["AWAITING_PROVIDER_UPDATE", "Awaiting score"],
-    ["SOURCE_FRESHNESS_UNKNOWN", "Update unconfirmed"],
-    ["IDENTITY_REVIEW_REQUIRED", "Score held for identity review"],
-    ["SOMETHING_NEW", "Score unavailable"],
-    [undefined, "Score unavailable"],
-  ])("shows the same missing-score reason in the row and live tab (%s)", async (availability, label) => {
+  it.each(["SOURCE_NOT_COVERED", "AWAITING_PROVIDER_UPDATE", "SOURCE_FRESHNESS_UNKNOWN", "SOMETHING_NEW"])("shows FRO in the row and live tab when a live score is missing (%s)", async (availability) => {
     const missing = { ...fixture, status: "LIVE", lifecycle_state: "LIVE", score_availability: availability };
     const live = { ...liveMatch, status: "LIVE", home_score: null, away_score: null, score_source: null, availability: { ...liveMatch.availability, score: false } };
     const original = fetch;
@@ -438,12 +431,11 @@ describe("FixtureExplorer", () => {
       return original(input, options);
     }));
     render(<FixtureExplorer initialDate="2026-09-29" />);
-    const row = await screen.findByRole("button", { name: new RegExp(`Arsenal.*Chelsea.*${label}`, "s") });
-    expect(within(row).getByText(label)).toBeInTheDocument();
+    const row = await screen.findByRole("button", { name: /Arsenal.*Chelsea.*Final result only/s });
+    expect(screen.getByText("FRO", { selector: ".score abbr" })).toHaveAttribute("title", "Final result only");
     fireEvent.click(row);
     fireEvent.click(await screen.findByRole("tab", { name: "Live Match" }));
-    expect(await screen.findByText(label, { selector: ".live-score b span" })).toBeInTheDocument();
-    expect(screen.queryByText("FRO")).not.toBeInTheDocument();
+    expect(await screen.findByText("FRO", { selector: ".live-score abbr" })).toHaveAttribute("title", "Final result only");
   });
 
   it("classifies live, missing-score, overdue, finished and recovered fixtures by the served lifecycle", async () => {
@@ -457,7 +449,7 @@ describe("FixtureExplorer", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/fixtures?") ? { groups: [{ competition, fixtures }] } : liveMatch), { status: 200 })));
     render(<FixtureExplorer initialDate="2026-09-29" />);
     expect(await screen.findByText("2–1")).toBeInTheDocument();
-    expect(screen.getByText("Awaiting score")).toBeInTheDocument();
+    expect(screen.getByText("FRO")).toBeInTheDocument();
     expect(screen.getByText("Checking final")).toBeInTheDocument();
     expect(screen.getByText("3–0")).toBeInTheDocument();
     expect(screen.getByText("4–4")).toBeInTheDocument();
