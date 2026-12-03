@@ -152,6 +152,7 @@ HANDLERS = {
         ("20261201015741",),
         "football",
         (
+            "python/football/src/football/product/competition_structure.py",
             "python/football/src/football/product/external_",
             "python/football/src/football/product/fixture_same_event.py",
             "python/football/src/football/product/resolution_dispositions.py",
