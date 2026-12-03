@@ -223,7 +223,8 @@
         "source_last_line": 446,
         "acceptance_checks": [
           "Verify aliases across languages, spellings, names and effective dates, with scoped provider IDs and reversible provenance.",
-          "Test sparse-history and own-copy paths alongside youth, senior, reserve, gender, same-name, jurisdiction and continuity counterexamples. Prove no unsupported team merge and wake affected fixture cases."
+          "Test sparse-history and own-copy paths alongside youth, senior, reserve, gender, same-name, jurisdiction and continuity counterexamples. Prove no unsupported team merge and wake affected fixture cases.",
+          "Admit verified alternate names for the corresponding team identities through R08_ID, with durable, scoped alias evidence and effective dates."
         ]
       },
       "F04": {
@@ -244,7 +245,8 @@
         "source_last_line": 491,
         "acceptance_checks": [
           "Test pairs, triples, larger groups, same-provider natives, orientation, dates, competition changes, scored and unscored copies and late evidence. Prove whole-group compatibility against rematches, legs, replays and doubleheaders.",
-          "Verify one stable representative and serving occurrence, retained mappings, native evidence and score basis, redirects and no double model input or settlement."
+          "Verify one stable representative and serving occurrence, retained mappings, native evidence and score basis, redirects and no double model input or settlement.",
+          "For a verified owner-assisted duplicate group, retain the fixture with the strongest qualified evidence and consolidate all valid non-redundant facts, statistics, results and provider mappings using existing evidence precedence."
         ]
       },
       "F05": {
@@ -284,7 +286,8 @@
         "source_last_line": 586,
         "acceptance_checks": [
           "Measure affected historical and future cases before and after alias, mapping, merge, split, schedule, result, permission and evidence events. Check that unchanged evidence does not churn.",
-          "Re-ingest and replay through affected pathways after concurrency, restart and deployment. Verify durable rules and targeted repair under current authority."
+          "Re-ingest and replay through affected pathways after concurrency, restart and deployment. Verify durable rules and targeted repair under current authority.",
+          "Verify that subsequent ingestion and reconciliation recognize admitted aliases and resolve former fixture identifiers to the retained occurrence without recreating redundant copies."
         ]
       },
       "F07": {
@@ -363,7 +366,8 @@
         "source_last_line": 797,
         "acceptance_checks": [
           "Verify owner authentication, request identity, actor and time, selected revisions, reason, optional preference, stale handling and replay protection.",
-          "Trace immediate shared enqueue, complete group investigation, contradictory evidence and policy refusal, targeted correction, root-cause recheck, independently verified outcome and reversible lineage."
+          "Trace immediate shared enqueue, complete group investigation, contradictory evidence and policy refusal, targeted correction, root-cause recheck, independently verified outcome and reversible lineage.",
+          "Trace the verified owner submission through survivor selection, dependency migration and the governed deletion manifest. Keep same-event confirmation separate from exact deletion authorization."
         ]
       },
       "F11": {
@@ -380,7 +384,8 @@
         "source_last_line": 864,
         "acceptance_checks": [
           "Verify owner-only search and cross-date selection of pairs, triples and larger groups. Compare score basis, lifecycle, mappings, aliases, decisions and contradictions before explicit confirmation.",
-          "Check queued through verified, already-resolved, superseded and blocked states. Show survivor, affected records, lineage and verified results only after independent checks."
+          "Check queued through verified, already-resolved, superseded and blocked states. Show survivor, affected records, lineage and verified results only after independent checks.",
+          "Show the retained fixture and verified consolidation outcome. Report physical cleanup through the existing governed workflow only when the cleanup has been verified."
         ]
       },
       "F12": {
@@ -440,7 +445,8 @@
         "source_last_line": 1028,
         "acceptance_checks": [
           "Compare serving lists, detail, live, team histories, form, H2H, standings, ratings and qualified analytical inputs before apply, after apply and after reversal.",
-          "Check immutable as-issued terms and cutoffs, logical settlement idempotence, market-specific reschedule and outcome handling, transactional effects, redirect cycles and stale cache/SSE publication."
+          "Check immutable as-issued terms and cutoffs, logical settlement idempotence, market-specific reschedule and outcome handling, transactional effects, redirect cycles and stale cache/SSE publication.",
+          "Independently verify consolidated data, migrated dependencies, downstream consistency and recoverability before any physical deletion. Preserve redirects, historical references, audit evidence and scientific lineage."
         ]
       },
       "F15": {
@@ -482,7 +488,8 @@
         "source_last_line": 1124,
         "acceptance_checks": [
           "Map remediation cohorts by verified root cause, dependencies, revision, scope and survivor. Reuse existing verified correction and #486 records.",
-          "For each physical deletion, verify exact tables, rows, digest, backup, rehearsal, downstream effects, retention and recurrence controls before applying exact owner confirmation."
+          "For each physical deletion, verify exact tables, rows, digest, backup, rehearsal, downstream effects, retention and recurrence controls before applying exact owner confirmation.",
+          "Prepare a rehearsed exact deletion manifest for conclusively redundant fixture rows after independently verifying consolidation, reference migration, downstream consistency and recoverability. Use the existing F17/R15 execution path after exact owner confirmation and applicable handoff, then independently verify row removal and retained lineage."
         ]
       },
       "F17": {
@@ -577,10 +584,11 @@
       "F07–F11 may register inert capabilities before scoped F14 downstream and reversal proof and F15 workload and rehearsal proof exist. Enable corrective writes only after those proofs or independently verified equivalents and all applicable provider and owner gates.",
       "F03–F05 consume applicable shared normalization contracts. Use F02B integration for affected provider paths before activating normalized corrections. Historical F02C convergence does not gate unrelated work or R14.",
       "F07–F09 include bounded normalization, mapping and schedule reassessment. F10–F11 investigate and propagate verified scoped normalization causes. F12–F13 expose actionable exceptions, provider findings and measured execution results through existing pages.",
+      "For conclusively verified owner-assisted duplicate cohorts, the cleanup amendment supersedes routine non-deletion. Exact owner confirmation, provider protections, R08_ID authority and applicable production gates still apply.",
       "R14 handoff precedes protected R15 reconstruction, then R16 observation and retirement. G4 also requires M17. Preserve independent science access and promotion requirements and keep #651 deferred.",
       "Track candidate, executed and independently verified counts separately. Record scoped evidence gaps, blockers, owners and reassessment triggers. Close issues only after production verification or explicit authorized residual disposition."
     ],
-    "directive_sha256": "94b29d7cc6203045b46b49612e791472b567a479c05675642f97b2f959cc5c60",
+    "directive_sha256": "ec51466f8c693e9906ea5ac3c325dbaef7620f21774388a6270790ec56a436c1",
     "obligation_index": [
       402,
       513,
@@ -602,7 +610,8 @@
       "Unified directive, PIC PR 24": "PIC acceptance matrix and F20. Verify every PIC-01 through PIC-23 row against its operating receipt.",
       "Normalization directive, permanent operation and owner assistance": "F07–F11. Compare rule-aware reports, targeted correction and rechecks without a parallel scheduler or global rule from a fixture assertion.",
       "Normalization directive, administration and downstream": "F12–F14. Verify raw and normalized fields, rule versions, findings, uncertainty, correction counts and preserved point-in-time eligibility.",
-      "Normalization directive, prevention and final acceptance": "F17–F20. Verify provider replay, persistence across restarts and rule changes, evidence protection and independent outcomes."
+      "Normalization directive, prevention and final acceptance": "F17–F20. Verify provider replay, persistence across restarts and rule changes, evidence protection and independent outcomes.",
+      "Evidence-based duplicate consolidation, alias retention and physical cleanup (lines 2457–2469)": "F03, F04, F06, F10, F11, F14 and F16. Preserve R08_ID identity protections and exact owner confirmation for each rehearsed deletion manifest."
     }
   },
   "rows": [
