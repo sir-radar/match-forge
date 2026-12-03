@@ -155,6 +155,8 @@ export type ReleaseOperationWorker = {
   worker_pid: number | null; started_at: string | null; last_exit_at: string | null; last_exit_status: number | null;
   consecutive_failures: number; next_start_at: string | null; reason: string; stale: boolean;
 };
+const WORKER_LABELS: Record<ReleaseOperationWorker["worker"], string> = { NOT_STARTED: "not started", RUNNING: "running", WAITING: "waiting", BACKING_OFF: "backing off after a failure", STOPPED: "stopped" };
+export const operationWorkerLabel = (worker: ReleaseOperationWorker["worker"]) => WORKER_LABELS[worker];
 // Issue #465: the backup gate's running phase and measured phase times; no estimate of what remains.
 export type ReleaseBackupProgress = {
   started_at: string; phase: string | null; phase_started_at: string | null;
