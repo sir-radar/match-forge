@@ -50,6 +50,11 @@ from football.product.official_sources import run_operation as run_official_oper
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_admission import ProviderSuspendedError, suspended_skip
+from football.product.provider_control_cli import COMMANDS as PROVIDER_CONTROL_COMMANDS
+from football.product.provider_control_cli import (
+    add_provider_control_arguments,
+    run_provider_control,
+)
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
 from football.product.public_reports import (
     drain_context_reports,
@@ -505,6 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
     preview.add_argument("--provider", choices=("pitchapi", "fotmob"), default="pitchapi")
+    add_provider_control_arguments(commands)
     return parser
 
 
@@ -537,6 +543,7 @@ def main(argv: list[str] | None = None) -> int:
         "official-sources",
         "historical-recovery",
         "result-review",
+        *PROVIDER_CONTROL_COMMANDS,
     }:
         return {
             "official-sources": _run_official_sources,
@@ -546,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             "recover-statistics": _run_statistics_recovery,
             "result-quarantine": _run_result_quarantine,
             "result-review": _run_result_review,
+            **dict.fromkeys(PROVIDER_CONTROL_COMMANDS, run_provider_control),
         }[args.command](args)
     if args.command in {
         "provider-mapping-review",
