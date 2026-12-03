@@ -192,6 +192,7 @@ func seedFixtureRepairSource(t *testing.T, pool *pgxpool.Pool) (string, string) 
 		ON CONFLICT(code) DO UPDATE SET name=EXCLUDED.name RETURNING id::text`).Scan(&providerID); err != nil {
 		t.Fatal(err)
 	}
+	admitTestProvider(t, pool, "fixture_repair_test")
 	identity := fmt.Sprintf("unknown-season-repair-%d", time.Now().UnixNano())
 	if err := pool.QueryRow(ctx, `INSERT INTO football.source_snapshots(
 		provider_id,source_identity,source_revision,acquired_at,manifest_path,manifest_sha256,status)
