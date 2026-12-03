@@ -439,6 +439,12 @@ corrections, season mismatches near kickoff, same-round candidates across dates
 and reused native mappings. The summary records discovery windows and gaps. A
 candidate without corroborated links stays open for review.
 
+The inventory also emits `round_candidate` records for same-edition structured
+round matches outside the existing pair rules. Each record carries the rule
+version, the original descriptors and the parsed fields. These links are
+counted separately from the clusters used by the existing occurrence proof
+checks.
+
 ```sh
 set -a
 . ./.env
