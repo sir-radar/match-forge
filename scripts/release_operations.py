@@ -43,6 +43,7 @@ RESULT_REVIEW_HANDLER = "register-result-review-seeds@1"
 TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
 PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
+PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -177,6 +178,23 @@ HANDLERS = {
         " from product_eligible_match_history.",
         "Holds already opened stay open. Investigate the reported fixtures, then retry;"
         " a retry opens only the missing holds.",
+    ),
+    # Registers the reviewed provider integrity policy, then runs a FULL assessment of
+    # OpenFootball and a VERIFICATION of its findings from retained raw bytes. Both
+    # read product data and write only assessment rows; a retry reuses completed runs.
+    PROVIDER_ASSESSMENT_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261202232552",),
+        "football",
+        (
+            "config/provider-integrity/policy-v1.json",
+            "python/football/src/football/product/provider_integrity/",
+        ),
+        1,
+        "Policy v1 is registered with the reviewed digest, and a COMPLETED FULL and a"
+        " COMPLETED VERIFICATION assessment of OpenFootball exist for this operation.",
+        "Assessments are read-only; a FAILED run keeps its error. Investigate it, then retry;"
+        " a retry reuses the completed runs and starts only the missing one.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
