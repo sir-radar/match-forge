@@ -14,8 +14,9 @@ decision recorded for it:
 season, and ``missing_lower_bound`` (official results minus that count, at least 0)
 is a lower bound on official results MatchForge does not hold at all. Unmatched
 results beyond it are identity or season-mapping failures, not missing fixtures.
-A competition without an enabled official schedule has an
-unknown denominator: it is listed, never counted as complete or as zero.
+A competition without a usable official result inventory has an unknown denominator.
+An enabled scope can have no retained snapshots, no parseable snapshot or no final
+results. The scope remains visible and its expected count is null.
 
 This module only reads: snapshots are verified against their checksum and parsed
 in memory; no extraction or decision is recorded.
@@ -67,7 +68,7 @@ def _scopes(connection: Connection[Any]) -> list[dict[str, Any]]:
 
 def _official_inventory(
     connection: Connection[Any], data_root: Path, scope: dict[str, Any], parse: Parser
-) -> tuple[dict[str, OfficialResult], list[dict[str, str]]]:
+) -> tuple[dict[str, OfficialResult], list[dict[str, str]], int]:
     """Every distinct official final result of the scope, newest snapshot first."""
     with connection.cursor(row_factory=dict_row) as cursor:
         snapshots = cursor.execute(
@@ -94,7 +95,7 @@ def _official_inventory(
             continue
         for result in results:
             inventory.setdefault(result.key, result)
-    return inventory, unreadable
+    return inventory, unreadable, len(snapshots)
 
 
 def _seasons(connection: Connection[Any], competition: Any) -> list[tuple[date, date, str]]:
@@ -150,7 +151,9 @@ def official_coverage(
     totals: Counter[str] = Counter()
     measured: set[Any] = set()
     for scope in _scopes(connection):
-        inventory, unreadable = _official_inventory(connection, data_root, scope, parse)
+        inventory, unreadable, snapshot_count = _official_inventory(
+            connection, data_root, scope, parse
+        )
         decisions = _latest_decisions(connection, scope)
         seasons = _seasons(connection, scope["competition_id"])
         by_season: dict[tuple[date, date, str], Counter[str]] = defaultdict(Counter)
@@ -177,12 +180,14 @@ def official_coverage(
             totals["expected"] += expected
             expected_total += expected
             totals["missing_lower_bound"] += max(0, expected - finished)
-        measured.add(scope["competition_id"])
+        if by_season:
+            measured.add(scope["competition_id"])
         scopes.append(
             {
                 "scope": f"{scope['publisher_code']}/{scope['scope_code']}",
                 "competition_id": str(scope["competition_id"]),
-                "expected": expected_total,
+                "expected": expected_total if by_season else None,
+                "retained_snapshots": snapshot_count,
                 "seasons": rows,
                 "unreadable_snapshots": unreadable,
             }

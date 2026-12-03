@@ -4,7 +4,8 @@ Status: **design for a mandatory V3 deliverable; not implemented beyond PR #721
 (provider admission gate, OpenFootball suspended) and PR #723 (OpenFootball
 model-input holds).** The requirement is section 20 of the owner's 2 December
 2026 master directive `AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1`.
-PR 2 of the [sequence below](#9-pr-sequence) records it as an owner decision.
+PR 2 of the [sequence below](#9-pr-sequence) records it as an
+[owner decision](../evidence/owner-decision-provider-data-integrity-2026-12-02.json).
 
 This document sets the state model, enforcement, integrity assessment, incidents,
 remediation, downstream impact, Admin API and pages, V3 ownership and PR order.
