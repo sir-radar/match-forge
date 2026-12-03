@@ -6,12 +6,10 @@ const fixture = { id: "f", kickoff_at: "2026-01-01T12:00:00Z", status: "SCHEDULE
 const context = { fixture_id: "f", home_form: [], away_form: [], h2h: [], h2h_summary: { meetings: 0, home_wins: 0, draws: 0, away_wins: 0, home_goals: 0, away_goals: 0 }, home_team_statistics: null, away_team_statistics: null, standings: [], data_availability: {} };
 
 describe("API contract boundary", () => {
-  it("preserves duplicate fixtures within and across competition groups", () => {
-    const groups = parseFixtureGroups({ groups: [{ competition, fixtures: [fixture, fixture] }, { competition, fixtures: [fixture] }] });
-    expect(groups.map((group) => [group.competition.id, group.fixtures.map(({ id }) => id)])).toEqual([
-      ["c", ["f", "f"]],
-      ["c", ["f"]],
-    ]);
+  it("rejects duplicate canonical identities within and across groups", () => {
+    expect(() => parseFixtureGroups({ groups: [{ competition, fixtures: [fixture, fixture] }] })).toThrow(/duplicate fixture/);
+    expect(() => parseFixtureGroups({ groups: [{ competition, fixtures: [fixture] }, { competition: { ...competition, id: "other" }, fixtures: [fixture] }] })).toThrow(/duplicate fixture/);
+    expect(() => parseFixtureGroups({ groups: [{ competition, fixtures: [] }, { competition, fixtures: [] }] })).toThrow(/duplicate competition/);
   });
 
   it("preserves separate canonical matches with the same teams and kickoff", () => {
