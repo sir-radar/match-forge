@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActionButton, SourceActionError } from "@/components/external-sources/owner-actions";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -66,14 +66,12 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
   </div>;
 }
 
-const WORKER_LABELS = { NOT_STARTED: "not started", RUNNING: "running", WAITING: "waiting", BACKING_OFF: "backing off after a failure", STOPPED: "stopped" } as const;
-
 function ActiveOperations({ operations, worker }: { operations?: ReleaseOperation[]; worker?: ReleaseView["operation_worker"] }) {
   if (!operations?.length) return null;
   return <section className={panel} aria-labelledby="active-release-operations">
     <h2 id="active-release-operations">Outstanding post-deployment operations</h2>
     <p role="status">{worker
-      ? `Operation worker: ${worker.stale ? "no report since" : WORKER_LABELS[worker.worker] + ", checked"} ${date(worker.checked_at)}. ${worker.reason}` +
+      ? `Operation worker: ${worker.stale ? "no report since" : operationWorkerLabel(worker.worker) + ", checked"} ${date(worker.checked_at)}. ${worker.reason}` +
         (worker.last_exit_at ? ` Last run ended ${date(worker.last_exit_at)} with status ${worker.last_exit_status}.` : "") +
         (worker.next_start_at && worker.worker !== "RUNNING" ? ` Next run ${date(worker.next_start_at)}.` : "")
       : "Operation worker: no report yet."}</p>
