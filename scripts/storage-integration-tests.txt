@@ -173,3 +173,5 @@ critical tests/integration/test_migration_20261202011526.py
 critical tests/integration/test_migration_20261202122241.py
 critical tests/integration/test_provider_integrity_holds.py
 critical tests/integration/test_migration_20261202172513.py
+critical tests/integration/test_migration_20261202232552.py
+critical tests/integration/test_provider_integrity_assessment.py
