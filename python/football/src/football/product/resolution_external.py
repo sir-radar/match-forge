@@ -136,6 +136,17 @@ def _json_native(value: dict[str, Any]) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(json.dumps(value, default=str)))
 
 
+def external_case_evidence(detail: dict[str, Any]) -> dict[str, Any]:
+    """Exclude the display count of other picks that use a candidate fixture."""
+    return {
+        **detail,
+        "candidates": [
+            {key: value for key, value in candidate.items() if key != "external_prediction_count"}
+            for candidate in detail["candidates"]
+        ],
+    }
+
+
 def qualify_external(request: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:
     action = request["action"]
     if action not in ACTIONS:

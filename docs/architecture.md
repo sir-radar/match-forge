@@ -1386,6 +1386,16 @@ moves a fixture between days publishes the same entity version in both scopes.
 Live observation refreshes that only extend `stale_after` publish a `freshness`
 change for in-play fixtures; other refreshes publish nothing.
 
+Matchday reads and result recovery must use the verified canonical fixture and
+kickoff. The backend must assign fixtures to the half-open day in the query's
+timezone. Provider dates are evidence for schedule verification. Recovery must
+exclude postponed, superseded and temporally unresolved schedules. Authorized
+kickoff corrections must invalidate the old and new matchdays and wake affected
+projections through existing committed events and work queues. Replay must retain
+verified mappings, review decisions and the fixture knowledge available at earlier
+cutoffs. The [V3 execution register](../config/v3-programme.json) owns the
+end-to-end acceptance evidence.
+
 Events are invalidations with a safe payload. They name the resources a client
 must reload (`fixture`, `live`, `context` and so on). Resource responses carry
 the entity `version` and the scope `checkpoint` read in the same database

@@ -19,7 +19,11 @@ from football.product.identity_correction import (
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.resolution_cases import append_event, case_detail, latest_review
 from football.product.resolution_dispositions import require_not_terminal
-from football.product.resolution_external import apply_external, qualify_external
+from football.product.resolution_external import (
+    apply_external,
+    external_case_evidence,
+    qualify_external,
+)
 from football.product.resolution_files import enqueue_file_recovery, recovery_plan
 from football.product.resolution_parity import enqueue_parity
 from football.product.resolution_recovery import enqueue_recovery
@@ -104,6 +108,8 @@ def preview(
     evidence = result
     if action == "RESOLVE_DUPLICATE" and request["case_key"].startswith("fixture:"):
         evidence = duplicate_approval_evidence(result)
+    elif request["case_key"].startswith("external_prediction:"):
+        evidence = {**result, "detail": external_case_evidence(detail)}
     result["evidence_version"] = sha256_json(evidence)
     return result
 
