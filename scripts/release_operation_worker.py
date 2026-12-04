@@ -1328,6 +1328,14 @@ class Worker:
         directory = self.directory / "operation-evidence" / key
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         cycle = progress.get("team_cycle") or {}
+        batches = progress.get("batches", [])
+        backup_id = (progress.get("backup_evidence") or {}).get("snapshot_id")
+        if cycle and backup_id and batches and batches[-1].get("backup") == backup_id:
+            # Older workers could save the counts before the receipt and cycle cleanup.
+            raise Block(
+                "The pending team identity batch already has counts for its backup. "
+                "Reconcile its committed decisions before retrying."
+            )
         # A plan survives later releases (each merge still rebuilds and compares its
         # evidence under the identity fence); it is redone only once it is old, so
         # frequent releases no longer restart the 25-minute plan before every batch.
@@ -1361,25 +1369,29 @@ class Worker:
             result = team_identity.run_batch(db, eligible, limit, budget)
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
+        replayed = sum(row["apply"].get("status") == "ALREADY_APPLIED" for row in result["applied"])
+        # A receipt write failure leaves the saved cycle eligible for exact replay.
+        write_private(directory / f"team-identity-batch-{len(batches) + 1}.json", result)
         progress["merged"] = (
             progress.get("merged", 0)
             + len(applied)
+            + replayed
             - sum(1 for row in applied if row.get("reversed"))
         )
-        batches = progress.setdefault("batches", [])
+        progress["batches"] = batches
         batches.append(
             {
                 "at": iso(self.now()),
-                "backup": (progress.get("backup_evidence") or {}).get("snapshot_id"),
+                "backup": backup_id,
                 "applied": len(applied),
-                "refused": sum(1 for row in result["applied"] if not row["apply"].get("applied")),
+                "replayed": replayed,
+                "refused": len(result["applied"]) - len(applied) - replayed,
                 "closed_contradictions": sum(
                     row.get("closed_contradictions", 0) for row in applied
                 ),
                 "lock_waits": result.get("lock_waits", 0),
             }
         )
-        write_private(directory / f"team-identity-batch-{len(batches)}.json", result)
         # The next batch needs a fresh plan and a backup captured after these decisions.
         progress.pop("backup_evidence", None)
         progress.pop("team_cycle", None)

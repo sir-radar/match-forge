@@ -1242,6 +1242,72 @@ def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
     return units
 
 
+def _complete_group(unit: list[PairEvaluation]) -> bool:
+    first = unit[0]
+    absorbed = {member.absorbed for member in unit}
+    cohort = set(first.group_teams)
+    return (
+        first.survivor in cohort
+        and first.group == _sha256(sorted(str(team) for team in cohort))[:16]
+        and len(absorbed) == len(unit)
+        and absorbed == cohort - {first.survivor}
+        and all(
+            member.survivor == first.survivor
+            and member.group_teams == first.group_teams
+            and set(member.teams) == {member.survivor, member.absorbed}
+            for member in unit
+        )
+    )
+
+
+def _replay_group(
+    connection: Connection[Any], unit: list[PairEvaluation]
+) -> list[dict[str, Any]] | None:
+    """Recognize a fully committed saved group under both identity locks.
+
+    The group, its fixture resolutions and verification commit together. Later
+    fixture decisions can supersede those resolutions independently.
+    """
+    refusal = [{"status": "REFUSED_LINEAGE_CHANGED", "applied": False, "group_rolled_back": True}]
+    if not _complete_group(unit):
+        return refusal
+    current = {
+        row[0]: row[1:]
+        for row in connection.execute(
+            """SELECT d.absorbed_team_id,d.survivor_team_id,d.approval_reference,d.contract,
+                      d.decision_id,d.evidence_sha256
+               FROM unnest(%s::uuid[]) AS member(team_id)
+               CROSS JOIN LATERAL football.product_team_merge_current(member.team_id,'infinity') d
+               WHERE d.disposition = 'MERGED'""",
+            ([member.absorbed for member in unit],),
+        )
+    }
+    if not current:
+        return None
+    if any(
+        current.get(member.absorbed, ())[:3]
+        != (
+            member.survivor,
+            _approval(member),
+            team_merge.CONTRACT if member.contract == SHARED_POLICY else CONTINUITY_CONTRACT,
+        )
+        for member in unit
+    ):
+        return refusal
+
+    return [
+        {
+            "survivor_team_id": str(member.survivor),
+            "absorbed_team_id": str(member.absorbed),
+            "decision_id": str(current[member.absorbed][3]),
+            "evidence_sha256": current[member.absorbed][4],
+            "status": "ALREADY_APPLIED",
+            "applied": False,
+        }
+        for member in unit
+    ]
+
+
 def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list[dict[str, Any]]:
     """Apply a pair, or every member of a group atomically (one transaction)."""
     if unit[0].group is None:
@@ -1249,7 +1315,12 @@ def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list
     results: list[dict[str, Any]] = []
     decisions: list[UUID] = []
     try:
-        with connection.transaction():
+        with connection.transaction() as transaction:
+            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            replay = _replay_group(connection, unit)
+            if replay is not None:
+                transaction.force_rollback = True
+                return replay
             for member in unit:
                 result = apply(connection, member, decisions)
                 results.append(result)
@@ -1294,8 +1365,8 @@ def run_batch(
             continue
         if all(result.get("status") == "ALREADY_APPLIED" for result in results):
             # An earlier run (one stopped before it saved progress) applied and
-            # verified this unit; nothing changed now, so there is nothing to check
-            # and nothing to reverse.
+            # verified this unit against this batch's backup and limit.
+            count += len(unit)
             applied.extend(records)
             continue
         count += len(unit)

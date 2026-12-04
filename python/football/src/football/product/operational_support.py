@@ -6,7 +6,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
@@ -242,23 +242,25 @@ def _normalize_competition_name(value: str) -> str:
     return normalized
 
 
-def _fixture_observation_sha256(
+def _fixture_observation_digests(
     provider_code: str, row: FixtureObservation, fixture_id: UUID | None
-) -> str:
-    return sha256_json(
-        {
-            "provider": provider_code,
-            "match_id": row.provider_match_id,
-            "canonical_fixture_id": str(fixture_id) if fixture_id else None,
-            "status": row.status,
-            "provider_status": row.provider_status or None,
-            "scores": [row.home_score, row.away_score],
-            "result_score_basis": row.result_score_basis,
-            "clock": [row.minute, row.added_time, row.period],
-            "source_updated_at": (
-                row.source_updated_at.isoformat() if row.source_updated_at else None
-            ),
-        }
+) -> tuple[str, str]:
+    facts = {
+        "provider": provider_code,
+        "match_id": row.provider_match_id,
+        "canonical_fixture_id": str(fixture_id) if fixture_id else None,
+        "status": row.status,
+        "provider_status": row.provider_status or None,
+        "scores": [row.home_score, row.away_score],
+        "result_score_basis": row.result_score_basis,
+        "clock": [row.minute, row.added_time, row.period],
+        "source_updated_at": (row.source_updated_at.isoformat() if row.source_updated_at else None),
+    }
+    # Legacy observations omitted kickoff. Their digest can only identify a
+    # replay when the stored kickoff also matches.
+    return (
+        sha256_json({**facts, "kickoff_at": row.kickoff_at.astimezone(UTC).isoformat()}),
+        sha256_json(facts),
     )
 
 
