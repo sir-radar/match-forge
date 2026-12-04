@@ -139,7 +139,8 @@
         "acceptance_checks": [
           "Reconcile frozen and moving counts and independently enumerate official occurrences where evidence permits. Read all date ranges and lifecycle categories, including later evidence on already resolved groups.",
           "Classify duplicate and team splits, mappings, old-date schedules, timezone, missing or contradictory scores, serving joins, stale projections, recovery and quarantine gaps separately.",
-          "Measure restored-copy plans and production-safe scoped reads. Report candidate completeness limits, relevant indexes, rows read, plan, lock waits and runtime."
+          "Measure restored-copy plans and production-safe scoped reads. Report candidate completeness limits, relevant indexes, rows read, plan, lock waits and runtime.",
+          "Audit historical and current canonical kickoff, provider date disagreements, superseded and unresolved schedules, false Awaiting Results cases and stale projections. Distinguish proven violations from candidate rows and record exact denominators."
         ]
       },
       "F02A": {
@@ -265,7 +266,8 @@
         "source_last_line": 543,
         "acceptance_checks": [
           "Verify same/native-ID reissue, repeated date and timezone moves, played reschedules and unknown replacement dates against qualified evidence.",
-          "Distinguish genuine missing finals from postponed, cancelled, abandoned, suspended and awarded outcomes. Exercise alternate eligible sources and regulation, extra time and penalty bases."
+          "Distinguish genuine missing finals from postponed, cancelled, abandoned, suspended and awarded outcomes. Exercise alternate eligible sources and regulation, extra time and penalty bases.",
+          "Verify the owning backend admits fixtures to the requested timezone's local day using the approved canonical kickoff and eligible fixture identity. Exercise day boundaries, postponed and unresolved schedules, and recovery that becomes due only from the verified kickoff and lifecycle."
         ]
       },
       "F06": {
@@ -287,7 +289,8 @@
         "acceptance_checks": [
           "Measure affected historical and future cases before and after alias, mapping, merge, split, schedule, result, permission and evidence events. Check that unchanged evidence does not churn.",
           "Re-ingest and replay through affected pathways after concurrency, restart and deployment. Verify durable rules and targeted repair under current authority.",
-          "Verify that subsequent ingestion and reconciliation recognize admitted aliases and resolve former fixture identifiers to the retained occurrence without recreating redundant copies."
+          "Verify that subsequent ingestion and reconciliation recognize admitted aliases and resolve former fixture identifiers to the retained occurrence without recreating redundant copies.",
+          "Replay every applicable provider ingestion and historical backfill across retained schedule revisions and conflicting or late observations. Require zero unauthorized changes or restorations and zero previously verified fixture mappings, external associations, identity merges or review decisions silently undone."
         ]
       },
       "F07": {
@@ -324,7 +327,8 @@
         "source_last_line": 671,
         "acceptance_checks": [
           "Observe actual 01:00 Africa/Lagos execution, configured time and zone changes, disable/enable and sleep/restart catch-up. Verify schedule deduplication and coalescing with equivalent coverage.",
-          "Verify 30-day default plus approved lookahead, unresolved cases regardless of age and fair historical progress within measured resource limits. Compare before and after durable backlog states."
+          "Verify 30-day default plus approved lookahead, unresolved cases regardless of age and fair historical progress within measured resource limits. Compare before and after durable backlog states.",
+          "Exercise automatic temporal detection, containment and reconciliation under existing Release maintenance and PIC controls. Record originating provider, root cause, affected records, decisions and downstream outcomes in existing reports and ledgers."
         ]
       },
       "F09": {
@@ -402,7 +406,8 @@
         "source_last_line": 903,
         "acceptance_checks": [
           "Cross-check cases, provider restrictions, workstreams, checkpoints, blockers, required decisions and model-input impact against their authoritative APIs. Show exact unavailable states.",
-          "Verify evidence and recommendations, priorities, recurrence and links to the owning actions while retaining existing case review."
+          "Verify evidence and recommendations, priorities, recurrence and links to the owning actions while retaining existing case review.",
+          "Verify Resolution Center shows the authoritative temporal conflict, evidence, recovery reason and owner handoff, without displaying superseded schedules as current."
         ]
       },
       "F13": {
@@ -446,7 +451,8 @@
         "acceptance_checks": [
           "Compare serving lists, detail, live, team histories, form, H2H, standings, ratings and qualified analytical inputs before apply, after apply and after reversal.",
           "Check immutable as-issued terms and cutoffs, logical settlement idempotence, market-specific reschedule and outcome handling, transactional effects, redirect cycles and stale cache/SSE publication.",
-          "Independently verify consolidated data, migrated dependencies, downstream consistency and recoverability before any physical deletion. Preserve redirects, historical references, audit evidence and scientific lineage."
+          "Independently verify consolidated data, migrated dependencies, downstream consistency and recoverability before any physical deletion. Preserve redirects, historical references, audit evidence and scientific lineage.",
+          "Verify authorized kickoff correction moves both backend matchday scopes and updates affected recovery, predictions, external mappings, API, Admin, cache, event and frontend consumers. Test concurrent writes and stale or out-of-order events. Verify date corrections and recalibration preserve verified fixture mappings, external associations, team merges, Resolution Center decisions, as-issued forecasts and knowledge-time lineage."
         ]
       },
       "F15": {
@@ -489,7 +495,8 @@
         "acceptance_checks": [
           "Map remediation cohorts by verified root cause, dependencies, revision, scope and survivor. Reuse existing verified correction and #486 records.",
           "For each physical deletion, verify exact tables, rows, digest, backup, rehearsal, downstream effects, retention and recurrence controls before applying exact owner confirmation.",
-          "Prepare a rehearsed exact deletion manifest for conclusively redundant fixture rows after independently verifying consolidation, reference migration, downstream consistency and recoverability. Use the existing F17/R15 execution path after exact owner confirmation and applicable handoff, then independently verify row removal and retained lineage."
+          "Prepare a rehearsed exact deletion manifest for conclusively redundant fixture rows after independently verifying consolidation, reference migration, downstream consistency and recoverability. Use the existing F17/R15 execution path after exact owner confirmation and applicable handoff, then independently verify row removal and retained lineage.",
+          "Prepare and rehearse auditable historical temporal corrections and backfill. Apply existing exact-manifest governed cleanup only to verified irrecoverable rows with protected history and dependencies accounted for."
         ]
       },
       "F17": {
@@ -509,7 +516,8 @@
         "source_last_line": 1199,
         "acceptance_checks": [
           "Verify R14 scoped handoff, R08_ID and R09_STATS authority, R15 protection and PIC prerequisites before reconstruction. Record each verified committed cohort and independent downstream comparison.",
-          "Continue eligible work across batches until convergence. Distinguish exhausted evidence and external blockers from unprocessed eligible work. Verify retention and provider protections."
+          "Continue eligible work across batches until convergence. Distinguish exhausted evidence and external blockers from unprocessed eligible work. Verify retention and provider protections.",
+          "Reconcile verified historical matchday and recovery violations using existing authorized writers, recording provenance, corrections, protected records and blocked cases."
         ]
       },
       "F18": {
@@ -538,7 +546,8 @@
         "source_last_line": 1238,
         "acceptance_checks": [
           "Independently reproduce all eighteen production workflow checks in the source section, including actual scheduled and manual operation, owner correction, later ingestion, restart, reversal and reapplication.",
-          "Publish independently labelled hard-case evidence and current denominators for duplicate precision/recall, false equivalence and false distinction, recovery, schedule and downstream consistency under frozen thresholds."
+          "Publish independently labelled hard-case evidence and current denominators for duplicate precision/recall, false equivalence and false distinction, recovery, schedule and downstream consistency under frozen thresholds.",
+          "Independently compare backend matchday responses against canonical kickoff, timezone and identity. Require zero out-of-matchday fixtures, false date-based recovery obligations, unauthorized changes or restorations, and verified mappings undone. Verify automatic downstream convergence and historical replay."
         ]
       },
       "F19": {
@@ -575,7 +584,8 @@
         "source_last_line": 1299,
         "acceptance_checks": [
           "Reconcile every acceptance requirement with independently measured operating evidence or an explicitly authorized residual disposition. Preserve open blocked issues and keep R15, R16, PIC and G4 receipts distinct.",
-          "Verify zero proven duplicates, stranded verified reschedules and safely resolvable indefinitely stranded cases within processed scope. Check scientific custody, settlement, qualified inputs, provider gates, workload and one writer."
+          "Verify zero proven duplicates, stranded verified reschedules and safely resolvable indefinitely stranded cases within processed scope. Check scientific custody, settlement, qualified inputs, provider gates, workload and one writer.",
+          "Require independent temporal acceptance evidence for production, including ongoing regression protection, reconciled historical violations and governed disposition of verified irrecoverable records."
         ]
       }
     },
@@ -586,9 +596,10 @@
       "F07–F09 include bounded normalization, mapping and schedule reassessment. F10–F11 investigate and propagate verified scoped normalization causes. F12–F13 expose actionable exceptions, provider findings and measured execution results through existing pages.",
       "For conclusively verified owner-assisted duplicate cohorts, the cleanup amendment supersedes routine non-deletion. Exact owner confirmation, provider protections, R08_ID authority and applicable production gates still apply.",
       "R14 handoff precedes protected R15 reconstruction, then R16 observation and retirement. G4 also requires M17. Preserve independent science access and promotion requirements and keep #651 deferred.",
-      "Track candidate, executed and independently verified counts separately. Record scoped evidence gaps, blockers, owners and reassessment triggers. Close issues only after production verification or explicit authorized residual disposition."
+      "Track candidate, executed and independently verified counts separately. Record scoped evidence gaps, blockers, owners and reassessment triggers. Close issues only after production verification or explicit authorized residual disposition.",
+      "Require canonical kickoff and eligible fixture identity for matchday admission on the backend. Raw provider dates and frontend filtering confer no eligibility. Verify applicable temporal behavior before activation and final acceptance."
     ],
-    "directive_sha256": "ec51466f8c693e9906ea5ac3c325dbaef7620f21774388a6270790ec56a436c1",
+    "directive_sha256": "99c21c63673808d50bd574cc901cd9b75506a13911ed1424613191010c01c9ed",
     "obligation_index": [
       402,
       513,
@@ -611,7 +622,8 @@
       "Normalization directive, permanent operation and owner assistance": "F07–F11. Compare rule-aware reports, targeted correction and rechecks without a parallel scheduler or global rule from a fixture assertion.",
       "Normalization directive, administration and downstream": "F12–F14. Verify raw and normalized fields, rule versions, findings, uncertainty, correction counts and preserved point-in-time eligibility.",
       "Normalization directive, prevention and final acceptance": "F17–F20. Verify provider replay, persistence across restarts and rule changes, evidence protection and independent outcomes.",
-      "Evidence-based duplicate consolidation, alias retention and physical cleanup (lines 2457–2469)": "F03, F04, F06, F10, F11, F14 and F16. Preserve R08_ID identity protections and exact owner confirmation for each rehearsed deletion manifest."
+      "Evidence-based duplicate consolidation, alias retention and physical cleanup (lines 2457–2469)": "F03, F04, F06, F10, F11, F14 and F16. Preserve R08_ID identity protections and exact owner confirmation for each rehearsed deletion manifest.",
+      "Fixture temporal integrity and matchday eligibility (lines 2471–2509)": "F02, F05, F06, F08, F12–F14 and F16–F20, including existing PIC monitoring and the R05, R06, R07, R08, R14 and R15 contracts. Apply the same canonical kickoff invariant through #510, #575 and #730. Existing correction, provider, scientific and deletion gates govern all affected writes."
     }
   },
   "rows": [
