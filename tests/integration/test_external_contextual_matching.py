@@ -141,17 +141,19 @@ def protected(url: str) -> dict[str, str]:
         }
 
 
-def add_twin(url: str, *, identity: str, kickoff: datetime = KICKOFF) -> None:
+def add_twin(
+    url: str, *, identity: str, kickoff: datetime = KICKOFF, fixture_id: UUID = TWIN
+) -> None:
     with psycopg.connect(url) as c:
         c.execute(
             "INSERT INTO football.matches (id, competition_id, season_id) VALUES (%s,%s,%s)",
-            (TWIN, COMPETITION, SEASON),
+            (fixture_id, COMPETITION, SEASON),
         )
         c.execute(
             """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
             away_team_id,kickoff_at,status,forecast_availability,updated_at,identity_status)
             VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',clock_timestamp(),%s)""",
-            (TWIN, COMPETITION, HOME, AWAY, kickoff, identity),
+            (fixture_id, COMPETITION, HOME, AWAY, kickoff, identity),
         )
 
 
@@ -396,15 +398,30 @@ def test_new_twin_fixture_keeps_accepted_settlement_visible(database):
     assert settle(database) == 1
     original = results(database, prediction)
     assert [row["settlement_state"] for row in original] == ["WON"]
+    resolved = UUID(int=8189)
+    add_twin(database, identity="VERIFIED", fixture_id=resolved)
+    with psycopg.connect(database) as c:
+        c.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'Verified duplicate','{}',%s,
+                       'test-duplicate',clock_timestamp())""",
+            (FIXTURE, resolved, FIXTURE, COMPETITION, "b" * 64),
+        )
     add_twin(database, identity="VERIFIED")
     assert settle(database) == 0
     history = decisions(database, prediction)
     assert [d["classification"] for d in history] == ["CONTEXTUAL_MATCH", "NEEDS_REVIEW"]
     assert history[1]["reason"] == "MULTIPLE_CANDIDATES"
     assert history[1]["previous_context_match_id"] == history[0]["context_match_id"]
-    assert set(history[1]["candidate_fixture_ids"]) == {FIXTURE, TWIN}
+    assert set(history[1]["candidate_fixture_ids"]) == {FIXTURE, TWIN, resolved}
     assert results(database, prediction) == original
     assert_go_context(database, "TestExternalDisputedContextResultDatabase")
+    with psycopg.connect(database) as c:
+        [case] = case_page(c, "external", {"status": "NEEDS_REVIEW"})["items"]
+        assert case["candidates"] == 2
 
 
 def test_provisional_copy_at_the_same_kickoff_keeps_the_verified_record(database):
