@@ -244,6 +244,92 @@ def test_reschedule_replays_the_original_pick_with_snapshot_provenance(database)
     assert results(database, prediction)[-1]["evidence"]["evaluation"] == "RETROSPECTIVE"
 
 
+def test_moved_native_legacy_fixture_does_not_block_current_pick(database):
+    """A closed binding and its retained observations can outlive the old schedule row."""
+    original = KICKOFF + timedelta(days=1)
+    add_twin(database, identity="PROVISIONAL", kickoff=original)
+    current_snapshot = UUID(int=8192)
+    observed = datetime.now(UTC) - timedelta(days=2)
+    current = observed + timedelta(days=1)
+    with psycopg.connect(database) as c:
+        c.execute(
+            "UPDATE football.source_snapshots SET acquired_at=%s WHERE id=%s", (observed, SNAPSHOT)
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots
+               (id,provider_id,source_identity,source_revision,acquired_at,manifest_path,
+                manifest_sha256,status)
+               VALUES (%s,%s,'rebound-native','v2',%s,'tests/reschedule.json',%s,
+                       'validated')""",
+            (current_snapshot, PROVIDER, current, "a" * 64),
+        )
+        for fixture, snapshot, kickoff, seen, valid_to, checksum in (
+            (TWIN, SNAPSHOT, original, observed, current, "a" * 64),
+            (FIXTURE, current_snapshot, KICKOFF, current, None, "b" * 64),
+        ):
+            c.execute(
+                """INSERT INTO football.match_provider_mappings
+                   (match_id,provider_id,provider_match_id,first_seen_at,last_seen_at,
+                    valid_from,valid_to,mapping_method,mapping_confidence,source_snapshot_id)
+                   VALUES (%s,%s,'rebound',%s,%s,%s,%s,'manual',1,%s)""",
+                (fixture, PROVIDER, seen, seen, seen, valid_to, snapshot),
+            )
+            c.execute(
+                """INSERT INTO football.product_provider_fixture_observations
+                   (semantic_sha256,provider_code,provider_match_id,provider_competition_id,
+                    canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,
+                    provider_home_team_id,provider_away_team_id,observed_at,stale_after,last_fetched_at)
+                   VALUES (%s,'live_context_test','rebound','league',%s,%s,%s,
+                           'SCHEDULED','home','away',%s,%s,%s)""",
+                (checksum, fixture, snapshot, kickoff, seen, seen, seen),
+            )
+        assert c.execute(
+            "SELECT fixture_id FROM football.product_serving_fixtures ORDER BY fixture_id"
+        ).fetchall() == [(FIXTURE,)]
+
+    prediction = imported(database, pick(), datetime.now(UTC))
+    settle(database)
+    assert decisions(database, prediction)[-1]["reason"] == "MULTIPLE_CANDIDATES"
+
+    with psycopg.connect(database) as c:
+        record_fixture_mapping_decision(
+            c,
+            "live_context_test",
+            "rebound",
+            current,
+            current_snapshot,
+            FIXTURE,
+            "AUTO_ACCEPTED",
+            "VERIFIED_TEST_FIXTURE",
+            {},
+        )
+    with psycopg.connect(database) as c:
+        before = inventory(c, [prediction])
+        c.execute(
+            "UPDATE football.product_provider_fixture_observations "
+            "SET provider_away_team_id='other' WHERE canonical_fixture_id=%s",
+            (TWIN,),
+        )
+        assert plan(c, [prediction])["cases"][0]["reason"] == "MULTIPLE_CANDIDATES"
+        c.execute(
+            "UPDATE football.product_provider_fixture_observations "
+            "SET provider_away_team_id='away' WHERE canonical_fixture_id=%s",
+            (TWIN,),
+        )
+        preview = plan(c, [prediction])
+        assert preview["cases"][0]["target"] == str(FIXTURE)
+        assert apply_batch(c, datetime.now(UTC), preview)["duplicate_resolutions"] == 0
+        verify_preservation(c, before)
+        assert not plan(c, [prediction])["cases"][0]["action_required"]
+
+    _, decision = decisions(database, prediction)
+    assert (decision["reason"], decision["fixture_id"], decision["candidate_fixture_ids"]) == (
+        "UNIQUE_SAME_DAY",
+        FIXTURE,
+        [FIXTURE],
+    )
+
+
 def test_contextual_match_settles_without_native_id_or_internal_forecast(database):
     before = protected(database)
     # Captured now, before the seeded 2030 kickoff; future captures are never served.
