@@ -387,6 +387,14 @@ func TestExternalDisputedContextResultDatabase(t *testing.T) {
 	if item.Association.Classification != "NEEDS_REVIEW" || item.SettlementState != "WON" || item.SettlementVerificationReason == nil {
 		t.Fatalf("disputed fixture lost its accepted result or verification reason: %+v", item)
 	}
+	fixtureIDs := make([]string, 0, len(item.Association.Candidates))
+	for _, candidate := range item.Association.Candidates {
+		fixtureIDs = append(fixtureIDs, candidate.FixtureID)
+	}
+	wantFixtures := []string{"00000000-0000-0000-0000-000000001fa8", "00000000-0000-0000-0000-000000001ffe"}
+	if item.Association.CandidateCount != len(wantFixtures) || !slices.Equal(fixtureIDs, wantFixtures) {
+		t.Fatalf("want two independent canonical candidates, got %+v", item.Association)
+	}
 	verifyNoExternalResultAttribution(t, store, filters)
 }
 
