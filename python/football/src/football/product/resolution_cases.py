@@ -21,7 +21,11 @@ from football.product.resolution_dispositions import (
     with_dispositions,
 )
 from football.product.resolution_errors import case_not_found, invalid_request
-from football.product.resolution_external import EXTERNAL_CASES, external_detail
+from football.product.resolution_external import (
+    EXTERNAL_CASES,
+    external_case_evidence,
+    external_detail,
+)
 from football.product.resolution_external_bulk import attach_proposals
 from football.product.resolution_guidance import case_guidance
 from football.product.resolution_identity import mapping_detail
@@ -715,7 +719,8 @@ def case_detail(
     result.pop("evidence_version", None)
     review = latest_review(connection, key)
     result["latest_review"] = {k: v for k, v in review.items() if k != "detail"} if review else None
-    result["evidence_version"] = sha256_json(result)
+    evidence = external_case_evidence(result) if kind == "external_prediction" else result
+    result["evidence_version"] = sha256_json(evidence)
     # Derived from the evidence above; it is guidance, not evidence, so it is not hashed.
     result["guidance"] = case_guidance(kind, result)
     return result
