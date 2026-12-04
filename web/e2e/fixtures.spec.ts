@@ -23,9 +23,13 @@ for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
       const params = new URL(route.request().url()).searchParams;
       const requested = params.get("fixtures")?.split(",");
       const duplicate = committed
-        ? { ...fixture, id: "duplicate-member", version: 2, status: "LIVE", home_score: 1, away_score: 0 }
-        : { ...fixture, id: "duplicate-member", version: 1 };
-      const fixtures = [duplicate, { ...fixture, id: "representative", version: 1 }, { ...fixture, id: "separate-cup-leg", version: 1 }];
+        ? { ...fixture, id: "duplicate-member", provider: "fotmob", version: 2, status: "LIVE", home_score: 1, away_score: 0 }
+        : { ...fixture, id: "duplicate-member", provider: "fotmob", version: 1 };
+      const fixtures = [
+        duplicate,
+        { ...fixture, id: "representative", provider: "api_football", version: 1 },
+        { ...fixture, id: "separate-cup-leg", kickoff_at: "2026-09-29T19:00:00Z", version: 1 },
+      ];
       await route.fulfill({ json: {
         checkpoint: `v1;fixtures:${params.get("date")}=${committed ? 2 : 1}`,
         groups: [{ competition: { ...competition, name }, fixtures: requested ? fixtures.filter((row) => requested.includes(row.id)) : fixtures }],
@@ -44,9 +48,26 @@ for (const name of ["Europa League", "Conference League", "Botola Pro"]) {
     await page.goto("/");
     const rows = page.getByRole("button", { name: /Arsenal.*Chelsea/ });
     await expect(rows).toHaveCount(3);
+    const duplicateBadge = page.getByText("Possible duplicate", { exact: true });
+    await expect(duplicateBadge).toHaveCount(2);
+    await expect(page.locator('[data-fixture-id="separate-cup-leg"]').getByText("Possible duplicate")).toHaveCount(0);
+    const duplicateRow = page.locator('[data-fixture-id="duplicate-member"]');
+    await duplicateRow.getByRole("button", { name: /Arsenal.*Chelsea/ }).press("Enter");
+    const evidence = duplicateRow.getByRole("region", { name: "Fixture records for this kickoff" });
+    await expect(evidence.getByText("duplicate-member", { exact: true })).toBeVisible();
+    await expect(evidence.getByText("representative", { exact: true })).toBeVisible();
+    await expect(evidence.getByText("fotmob", { exact: true })).toBeVisible();
+    await expect(evidence.getByText("api_football", { exact: true })).toBeVisible();
+    if (name === "Europa League") {
+      const accessibility = await new AxeBuilder({ page }).include('[data-fixture-id="duplicate-member"]').analyze();
+      expect(accessibility.violations).toEqual([]);
+      expect(await evidence.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+    await duplicateRow.getByRole("button", { name: /Arsenal.*Chelsea/ }).press("Enter");
     await page.clock.runFor(1_000);
     await expect(page.locator('[data-fixture-id="duplicate-member"]').getByText("1–0", { exact: true })).toBeVisible();
     await expect(rows).toHaveCount(3);
+    await expect(duplicateBadge).toHaveCount(2);
     const afterChange = fixtureRequests;
     await page.clock.runFor(10_000);
     expect(fixtureRequests).toBe(afterChange);

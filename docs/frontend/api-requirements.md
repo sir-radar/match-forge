@@ -61,6 +61,10 @@ representative for each accepted fixture merge. Eligible unresolved duplicates
 can still be returned. The fixture explorer renders every row the API actually
 returns, including repeated IDs.
 
+External prediction candidate lists and Resolution Center counts use distinct
+effective fixture IDs. Resolution Center case details retain each recorded
+candidate as evidence, including members of accepted fixture merges.
+
 ### Implemented rivalry extension
 
 Each fixture, and each external prediction with a canonical fixture, carries a nullable
