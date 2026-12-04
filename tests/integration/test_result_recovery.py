@@ -30,6 +30,7 @@ from football.product.result_recovery import (
     due_fixtures,
     recover_api_football_results,
     recover_provider_results,
+    recovery_coverage,
     summarize_recovery,
 )
 from football.product.sync import ProductSync
@@ -227,6 +228,28 @@ def test_provider_plan_refusal_is_a_durable_scope_disposition(
     assert "Free plans do not have access" in detail[0]
     # Not retried hourly: the next automatic run spends no request.
     assert world.run()["selected_dates"] == 0 and len(world.calls) == 1
+
+
+def test_postponed_fixture_has_no_result_recovery_obligation(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = recovery_connection
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {842: (RETRYING, "PST")})
+    fixture = world.fixture(842)
+    assert connection.execute(
+        "SELECT status FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone() == ("POSTPONED",)
+    case = results_page(connection, {})["items"][0]
+    assert case["status"] == "AWAITING_RESCHEDULE" and not case["due"]
+    assert recovery_coverage(connection)["candidates"] == 0
+    assert world.run(fixture_id=fixture)["selected_dates"] == 0
+    assert world.run(day=RETRYING.date())["selected_dates"] == 0
+    assert world.run()["selected_dates"] == 0
+    assert world.calls == []
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone() == (0,)
 
 
 def test_result_queue_reports_current_route_evidence(

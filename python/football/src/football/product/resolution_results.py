@@ -1,7 +1,7 @@
 """Missing and disputed final results, read from their domain owners.
 
-Missing-result rows come from ``football.product_result_recovery_candidates`` and
-the durable per-provider ``product_result_recovery_state``. Recovery itself runs
+Missing-result and reschedule review rows come from ``football.product_result_recovery_inventory``
+and the durable per-provider ``product_result_recovery_state``. Recovery itself runs
 through the existing RESULT_RECOVERY worker; this module never requests provider
 data and never treats a completed request as a recovered result.
 
@@ -26,10 +26,10 @@ from football.product.result_review import REVIEW_ROWS
 
 # One classification per fixture, most decisive first. Keys are stable codes.
 CLASSIFICATION = """CASE
+    WHEN c.recovery_reason='AWAITING_RESCHEDULE' THEN 'AWAITING_RESCHEDULE'
     WHEN running.run_id IS NOT NULL THEN 'IN_PROGRESS'
     WHEN 'RESULT_CONFLICT'=ANY(s.outcomes) THEN 'RESULT_CONFLICT'
     WHEN 'QUALIFICATION_FAILED'=ANY(s.outcomes) THEN 'EVIDENCE_UNQUALIFIED'
-    WHEN c.status='POSTPONED' THEN 'AWAITING_RESCHEDULE'
     WHEN c.identity_status<>'VERIFIED' THEN 'IDENTITY_NOT_VERIFIED'
     WHEN NOT routed.ok THEN 'CAPABILITY_UNSUPPORTED'
     WHEN 'IDENTITY_UNRESOLVED'=ANY(s.outcomes) THEN 'IDENTITY_NOT_VERIFIED'
@@ -47,7 +47,7 @@ CLASSIFICATION = """CASE
 
 RESULT_CASES = (
     f"""
-WITH c AS (SELECT * FROM football.product_result_recovery_candidates),
+WITH c AS (SELECT * FROM football.product_result_recovery_inventory),
 running AS MATERIALIZED (
     SELECT r.parameters->>'fixture_id' AS fixture_key,r.run_id
     FROM football.product_sync_run_lane_claims lane
@@ -121,7 +121,9 @@ def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str
         item["provider"] = ",".join(item.get("providers") or [])
         item["reason"] = item["recovery_reason"]
         item["due"] = item["status"] in {"NOT_YET_CHECKED", "RECHECK_DUE"}
-        item["in_progress"] = item["running_run_id"] is not None
+        item["in_progress"] = (
+            item["running_run_id"] is not None and item["status"] != "AWAITING_RESCHEDULE"
+        )
     return {
         "items": items,
         "page": page,
@@ -129,6 +131,7 @@ def results_page(connection: Connection[Any], query: dict[str, Any]) -> dict[str
         "total": sum(counts.values()),
         "counts": counts,
         "groups": [],
-        "scope": "CURRENT_RESULT_RECOVERY_CANDIDATES_AND_OPEN_RESULT_REVIEWS; recovered results "
+        "scope": "CURRENT_RESULT_RECOVERY_CANDIDATES_AND_OPEN_RESULT_REVIEWS; includes fixtures "
+        "awaiting reschedule. Recovered results "
         "and closed reviews leave this list",
     }

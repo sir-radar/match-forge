@@ -96,6 +96,7 @@ PROBLEMS = {
     "match the registered checksum.",
     "MISSING_SCORE": "The fixture finished but has no final score.",
     "OVERDUE_UNFINISHED": "Kick-off was over four hours ago but the fixture is not finished.",
+    "AWAITING_RESCHEDULE": "The fixture is postponed and needs a verified replacement kickoff.",
     "SCORE_BASIS_UNKNOWN": "The final score exists but whether it is after 90 minutes is unknown.",
     "HISTORY_UNQUALIFIED": "The final score exists but has not qualified as team history.",
     "PROVIDER_FINAL_DISAGREEMENT": "Providers report different final scores for this fixture.",
