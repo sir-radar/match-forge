@@ -2074,10 +2074,10 @@ effect and approval requirement, prepopulated retained options, the recommended
 action, missing evidence, impact, downstream work and blockers. Eligibility is a
 precondition check only; previews, approvals and audit events bind evidence,
 not guidance. `overview` reads each section on its own read-only connection and
-reports a failed section instead of counting it as zero. `results` lists missing
-final results from `product_result_recovery_candidates` and the per-provider
-recovery state; recovery runs through the existing `RESULT_RECOVERY` worker for one
-fixture and reports the verified outcome, never a finished request as recovered.
+reports a failed section instead of counting it as zero. `results` reads missing
+finals and postponed cases from `product_result_recovery_inventory` and the
+per-provider recovery state. The existing `RESULT_RECOVERY` worker reads only
+actionable `product_result_recovery_candidates` and reports verified outcomes.
 Missing-file listings check presence and registered size; opening a case
 verifies checksums and full dataset integrity.
 
