@@ -23,9 +23,10 @@ func LeaveBackgroundPriority() error {
 	return syscall.Setpriority(prioDarwinProcess, 0, 0)
 }
 
-// runInBackgroundBand starts a worker command in the background band before it
-// executes, so heavy data work yields to the API that supervises it. Children
-// the worker starts inherit the band.
+// runInBackgroundBand starts a durable worker (sync, backup) in the background
+// band before it executes, so heavy data work yields to request handling and the
+// lease heartbeat. Children the worker starts inherit the band. Work that answers
+// a request (market capabilities, Resolution Center) stays at the API's priority.
 func runInBackgroundBand(command *exec.Cmd) {
 	if _, err := os.Stat(workerPolicyTool); err != nil {
 		return

@@ -49,7 +49,6 @@ func startResolutionWorker(repoRoot, databaseURL string) (*resolutionWorker, err
 	command := exec.Command(filepath.Join(repoRoot, ".tools/bin/uv"),
 		"run", "--locked", "python", "-m", "football.product.resolution_center", "--repo-root", repoRoot, "--serve")
 	command.Dir = repoRoot
-	runInBackgroundBand(command)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Env = workerEnvironment(databaseURL)
 	command.Stderr = os.Stderr
