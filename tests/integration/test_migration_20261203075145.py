@@ -34,8 +34,8 @@ from psycopg.types.json import Jsonb
 from tests.integration.provider_control import admit_provider
 from tests.integration.test_team_identity_correction import isolated_database
 
-VERSION = "20261202232930"
-PREVIOUS = "20261202172513"
+VERSION = "20261203075145"
+PREVIOUS = "20261202235747"
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 LEGACY_CURRENT = (
     "SELECT reason FROM football.provider_admission_current "
@@ -49,6 +49,9 @@ def connection() -> Iterator[Connection[Any]]:
         psycopg.connect(os.environ["TEST_DATABASE_URL"]) as c,
         c.transaction(force_rollback=True),
     ):
+        # Apply the new-provider rule here: the suite's rollout baseline (see
+        # provider_control.py) stays out of this module's transactions.
+        c.execute("SET LOCAL matchforge.test_provider_onboarding = 'strict'")
         yield c
 
 

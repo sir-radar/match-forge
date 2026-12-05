@@ -171,6 +171,21 @@ operating database. It also puts the Python guard on `PYTHONPATH` for the CLI an
 worker processes those tests start. The harness additionally verifies the URL with
 `python -m tests.integration.database_isolation verify` before Go tests start.
 
+#### Provider admission in disposable databases
+
+Since migration `20261203075145` every provider registered after the provider
+control rollout starts at canonical `STAGING_ONLY` ([provider
+admission](source-acquisition.md#provider-admission)), and a disposable database has
+no providers when it migrates. `tests/integration/provider_control.py` recreates the
+production state: `install_rollout_baseline` (run by `conftest.py` for the harness
+database and by the shared `_migrate(url, "up")` helper for a database a test migrates to
+head) adds a test-only
+trigger that gives every provider registered there the rollout baseline, and
+`admit_provider` admits one provider explicitly (Go: `admitTestProvider`). Both append
+the decision with triggers suspended, as the rollout did. Tests of the new-provider
+rule opt out with `SET LOCAL matchforge.test_provider_onboarding = 'strict'`; databases
+migrated to an earlier version never have the trigger.
+
 Lease-expiry tests do not wait out very short wall-clock leases. A 30 ms lease can expire
 inside `claim_history_work` itself (its `lock_work` re-check runs after the queue detail
 lock), which made those tests fail only under full-suite load. They claim with a normal

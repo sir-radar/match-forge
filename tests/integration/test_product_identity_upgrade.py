@@ -11,6 +11,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.sql import SQL, Identifier
 
 from tests.integration.historical_source_fixture import legacy_identity_locking
+from tests.integration.provider_control import install_rollout_baseline
 from tests.integration.test_product_identity_admission import _cutoff, _eligible, _history
 
 
@@ -23,6 +24,10 @@ def _migrate(database_url: str, *arguments: str) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    if arguments == ("up",):
+        # A database at head recreates the provider control rollout (provider_control.py).
+        with psycopg.connect(database_url) as connection:
+            install_rollout_baseline(connection)
 
 
 def test_populated_identity_upgrade_is_forward_only_and_idempotent(tmp_path: Path) -> None:

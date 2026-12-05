@@ -1,15 +1,23 @@
-"""Test fixture: a provider admitted the way the provider control rollout admitted them.
+"""Test fixtures: providers admitted the way the provider control rollout admitted them.
 
-From migration 20261202232930 every newly registered provider starts RESTRICTED with
+From migration 20261203075145 every newly registered provider starts RESTRICTED with
 canonical STAGING_ONLY and model input NONE, and no runtime path can raise it until
 assessments exist (docs/architecture/provider-integrity-center.md). Production providers
 received a baseline decision (CONDITIONAL, FULL/FULL) when the migration ran. A disposable
-test database has no providers at that point, so tests that exercise canonical writes
-recreate that state here. The decision is appended with triggers suspended
-(``session_replication_role = replica``, superuser only), exactly as the rollout appended
-it before the transition trigger existed; nothing else changes.
-"""
+test database has no providers at that point, so it recreates that state:
 
+* ``install_rollout_baseline`` adds a test-only trigger to a disposable database that gives
+  every provider registered there the rollout baseline, so tests of other behaviour keep
+  exercising canonical writes. A transaction that tests the new-provider rule opts out
+  with ``SET LOCAL matchforge.test_provider_onboarding = 'strict'``. It is installed by
+  ``conftest.py`` and by ``_migrate(url, "up")``; a database migrated to an earlier
+  version (migration tests) never gets it.
+* ``admit_provider`` registers one provider and gives it the baseline explicitly.
+
+Both append the decision with triggers suspended (``session_replication_role = replica``,
+superuser only), exactly as the rollout appended it before the transition trigger existed.
+Nothing here exists in an operating database.
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -45,6 +53,34 @@ WITH provider AS (
 UPDATE football.providers SET control_seq = decision.control_seq
 FROM decision WHERE code = %(code)s
 """
+
+
+_TRIGGER = """
+CREATE OR REPLACE FUNCTION football.test_rollout_baseline() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, football SET session_replication_role = replica AS $test$
+BEGIN
+    IF current_setting('matchforge.test_provider_onboarding', true) = 'strict' THEN
+        RETURN NULL;
+    END IF;
+    {baseline};
+    RETURN NULL;
+END
+$test$;
+DROP TRIGGER IF EXISTS zz_test_rollout_baseline ON football.providers;
+CREATE TRIGGER zz_test_rollout_baseline AFTER INSERT ON football.providers
+    FOR EACH ROW EXECUTE FUNCTION football.test_rollout_baseline();
+""".format(
+    baseline=_BASELINE.strip()
+    .replace("%(code)s", "NEW.code")
+    .replace("%(evidence)s", "'{\"basis\": \"test rollout baseline trigger\"}'")
+)
+
+
+def install_rollout_baseline(connection: Connection[Any]) -> None:
+    """Give every provider later registered in this disposable database the baseline."""
+    with connection.transaction():
+        connection.execute(_TRIGGER)
 
 
 def admit_provider(
