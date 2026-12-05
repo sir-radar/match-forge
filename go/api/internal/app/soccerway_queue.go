@@ -90,7 +90,7 @@ func (runner *CommandSyncRunner) dispatchSoccerwayManual(ctx context.Context, ki
 	if err != nil {
 		return err
 	}
-	if err = soccerwayCoolingDown(ctx, tx, kind); errors.Is(err, errSyncAlreadyRunning) {
+	if err = soccerwayDispatchWaits(ctx, tx, kind); routineStartRefusal(err) {
 		return tx.Commit(ctx)
 	} else if err != nil {
 		return err
@@ -202,4 +202,13 @@ func (runner *CommandSyncRunner) soccerwayBackfillResumeDue(ctx context.Context)
 		ORDER BY started_at DESC LIMIT 1
 	),false)`).Scan(&due)
 	return due, err
+}
+
+// soccerwayDispatchWaits keeps a queued request waiting through a cooldown and
+// while Soccerway may not fetch; it is dispatched once fetching is permitted again.
+func soccerwayDispatchWaits(ctx context.Context, tx pgx.Tx, kind SyncType) error {
+	if err := soccerwayCoolingDown(ctx, tx, kind); err != nil {
+		return err
+	}
+	return requireProviderFetch(ctx, tx, "soccerway")
 }

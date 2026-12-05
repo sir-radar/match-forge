@@ -331,7 +331,7 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 	if err != nil {
 		return SyncRun{}, err
 	}
-	if err = requireProviderSyncSchema(ctx, runner.pool, request.Type); err != nil {
+	if err = runner.requireSyncReady(ctx, request); err != nil {
 		return SyncRun{}, err
 	}
 	encodedParameters, err := json.Marshal(syncParameters(request))
@@ -359,6 +359,15 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 	}
 	runner.launch(runID, logPath, args, request)
 	return runner.Get(ctx, runID)
+}
+
+// requireSyncReady refuses a sync whose migration is pending or whose single
+// provider may not fetch now.
+func (runner *CommandSyncRunner) requireSyncReady(ctx context.Context, request SyncRequest) error {
+	if err := requireProviderSyncSchema(ctx, runner.pool, request.Type); err != nil {
+		return err
+	}
+	return requireProviderFetch(ctx, runner.pool, syncProvider(request))
 }
 
 func (runner *CommandSyncRunner) launch(runID, logPath string, args []string, request SyncRequest) {
@@ -1963,6 +1972,9 @@ func (application *App) writeSyncError(response http.ResponseWriter, err error) 
 			})
 			return
 		}
+	} else if errors.Is(err, errProviderNotPermitted) {
+		status = http.StatusConflict
+		message = err.Error()
 	} else if errors.Is(err, errSoccerwayScope) {
 		status = http.StatusBadRequest
 		message = err.Error()

@@ -288,7 +288,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context, wake <-c
 
 func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
 	_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
-	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+	if err != nil && !routineStartRefusal(err) {
 		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)
 	}
 }
@@ -416,7 +416,7 @@ func (application *App) tickScheduledSoccerwayBackfill(ctx context.Context, runn
 
 func (application *App) startScheduledSoccerwayBackfill(ctx context.Context) bool {
 	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill, FullHistory: true})
-	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && ctx.Err() == nil {
+	if err != nil && !routineStartRefusal(err) && ctx.Err() == nil {
 		application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
 	}
 	return err == nil
