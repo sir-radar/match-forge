@@ -815,3 +815,61 @@ def test_split_provisional_copies_still_need_a_verified_member(
     decision = _classify(connection, [first, split])
     assert "NO_VERIFIED_MEMBER" in decision["reasons"]
     assert _served(connection) == 2
+
+
+def test_repeated_meetings_of_provisional_copies_are_never_merged(
+    connection: Connection[Any],
+) -> None:
+    """The same pairing at another kickoff (replay, second meeting) is its own fixture."""
+    for number, days in ((70, 0), (71, 3), (72, 364)):
+        _fixture(connection, number, SPURS_A, IPSWICH_A, SATURDAY + timedelta(days=days),
+                 score=(2, 0), verified=False, provider=PROVIDER_A)  # fmt: skip
+    summary, records = _census(connection, apply=True)
+    assert summary["member_rows_written"] == 0 and records == []
+    served = connection.execute(
+        "SELECT count(*) FROM football.product_serving_fixtures WHERE home_team_id=%s",
+        (SPURS_A,),
+    ).fetchone()
+    assert served == (3,)
+
+
+@pytest.mark.parametrize(
+    ("status", "score", "reason"),
+    [
+        ("POSTPONED", None, "UNSETTLED_FIXTURE_STATUS"),
+        ("CANCELLED", None, "UNSETTLED_FIXTURE_STATUS"),
+        ("FINISHED", (1, 1), "SCORE_CONFLICT"),
+    ],
+)
+def test_provisional_copies_hold_unresolved_reschedules_and_conflicts(
+    connection: Connection[Any], status: str, score: tuple[int, int] | None, reason: str
+) -> None:
+    first = _fixture(connection, 73, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 74, SPURS_A, IPSWICH_A, SATURDAY, score=score,
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    connection.execute(
+        "UPDATE football.product_fixtures SET status=%s WHERE fixture_id=%s", (status, other)
+    )
+    decision = _classify(connection, [first, other])
+    assert decision["classification"] != "AUTO_ELIGIBLE"
+    assert reason in decision["reasons"]
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 0
+
+
+def test_dated_season_rows_still_separate_provisional_copies(
+    connection: Connection[Any],
+) -> None:
+    first = _fixture(connection, 75, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 76, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, other, LEAGUE, OTHER_SEASON)
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2027, 8, 1), date(2028, 5, 31), OTHER_SEASON),
+    )
+    decision = _classify(connection, [first, other])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["SEASON_CONFLICT"]
