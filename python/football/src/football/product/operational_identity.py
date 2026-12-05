@@ -680,7 +680,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                    ) SELECT fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
                             'FINISHED', home_goals, away_goals, 'NOT_ENOUGH_HISTORY', %s,
                             'REGULATION_90'
-                       FROM football.product_eligible_match_history WHERE fixture_id = %s
+                       FROM football.product_eligible_fixture_history_at(
+                                statement_timestamp(), ARRAY[%s]::uuid[])
                    ON CONFLICT (fixture_id) DO NOTHING""",
                 (observed_at, fixture_id),
             )
