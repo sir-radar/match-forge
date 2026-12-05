@@ -1,12 +1,15 @@
 from pathlib import Path
 
 from scripts.check_architecture_boundaries import (
+    RAW_HISTORY_READS,
+    _raw_history_read_violations,
     _worker_entrypoint_violations,
     architecture_violations,
     frontend_boundary_violations,
     go_dependency_violations,
     go_source_violations,
     python_boundary_violations,
+    raw_history_reads,
     rust_manifest_violations,
     rust_source_violations,
     worker_source_contract_violations,
@@ -175,3 +178,25 @@ def test_the_stale_run_sweep_must_keep_settling_through_the_work_trigger() -> No
     assert worker_source_contract_violations(relative, source) == []
     detached = source.replace("z_drive_sync_run_work", "a private status update")
     assert worker_source_contract_violations(relative, detached)
+
+
+def test_raw_history_reads_count_reads_not_deletes_or_labels() -> None:
+    source = """
+        SELECT 1 FROM football.product_team_match_history h
+        JOIN product_team_match_history other ON true;
+        DELETE
+          FROM football.product_team_match_history WHERE false;
+        label = "football.product_team_match_history:openfootball"
+        SELECT 1 FROM football.product_eligible_history_at(%s)
+    """
+    assert raw_history_reads(source) == 2
+
+
+def test_new_raw_history_reads_and_stale_allowances_fail(tmp_path: Path) -> None:
+    script = tmp_path / "scripts/new_evaluation.py"
+    script.parent.mkdir(parents=True)
+    script.write_text('SQL = "SELECT * FROM football.product_team_match_history"\n')
+    violations = _raw_history_read_violations(tmp_path)
+    assert any(v.startswith("scripts/new_evaluation.py: 1 raw") for v in violations)
+    # Every allowance names a file that is no longer in this tree.
+    assert sum("but missing" in v for v in violations) == len(RAW_HISTORY_READS)

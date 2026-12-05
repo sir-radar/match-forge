@@ -29,6 +29,7 @@ from football.product.operational_support import (
     _fotmob_resources,
     _newer_calendar_row,
 )
+from football.product.provider_admission import require_provider_permission
 from football.product.result_supersession import supersede_provider_finals
 from football.providers.fotmob import (
     FotmobClient,
@@ -371,6 +372,9 @@ class OperationalDetailMixin(OperationalObservationMixin):
         resolved_batch: dict[str, tuple[FixtureObservation, UUID | None]] = {}
         day = through_date
         while day >= from_date:
+            # Before each date window, so a decision taken during the run stops it here.
+            require_provider_permission(self.connection, self.provider_code)
+            self.connection.commit()
             self.progress(f"Fetching {self.provider_code} fixtures for {day.isoformat()}")
             self.pacer.wait()
             counts.attempted_requests += 1

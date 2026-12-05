@@ -307,6 +307,10 @@ level and its [read fence](#where-permission-is-checked).
    any fetch and again at each batch boundary (file, page, date window). An
    operation stops cleanly at a checkpoint instead of failing mid-batch, and does
    not spend request quota on data it cannot keep.
+   PR 8 starts with OpenFootball, Football-Data.co.uk, FotMob and PitchAPI date
+   windows and the API-Football product sync, and every composite step now skips a
+   provider that is not permitted (`PROVIDER_NOT_PERMITTED`); Soccerway, official
+   results, claims and Go dispatch follow.
 3. **Go dispatch.** `CommandSyncRunner.Start` checks single-provider sync types
    before starting. Composite types run, and their steps skip with
    `PROVIDER_NOT_PERMITTED` (generalizing `_unless_suspended`, `cli.py:1346`).
@@ -334,9 +338,9 @@ covers `product_eligible_team_history_at()` and
 `product_eligible_fixture_history_at()`, which read the same decisions. Each
 `TRUST` decision queues its provider in `provider_history_requalification`, and the
 scheduled report worker re-decides that provider's history in bounded batches
-(`product/provider_requalification.py`). PR 7 lands in two parts: the migration,
-fence and requalification first, then the evaluation scripts and the architecture
-check below.
+(`product/provider_requalification.py`). PR 7 landed in two parts: the migration,
+fence and requalification, then the evaluation scripts and the architecture check
+below.
 
 Some evaluation scripts skip that function. They read the raw history table
 without decisions, quarantines or provider levels, for inputs, targets and
@@ -347,10 +351,12 @@ labels: `scripts/run_full_coverage_v2_reevaluation.py:219`,
 `scripts/qualify_full_coverage_v2_fresh_corpus.py:343`, `:549`, `:574`, `:604`
 and `scripts/prepare_full_coverage_v2_replacement_holdout.py:278`, `:312`, `:486`.
 PR 7 moves them onto `product_eligible_history_at()` at each run's knowledge
-time. Results they already recorded stay as evidence and are not rerun. The
+time (`product/eligible_history.py`), except two audits that stay raw: the
+resolution-completeness precondition (`run_full_coverage_v2_final.py`) and the
+retained inventory (`qualify_full_coverage_v2_fresh_corpus.py`). Results they already recorded stay as evidence and are not rerun. The
 architecture check (`scripts/check_architecture_boundaries.py`) then refuses any
 read of `product_team_match_history` outside an allowlist of writers, identity
-maintenance and audits.
+maintenance and audits (`RAW_HISTORY_READS`, exact counts per file).
 
 **Attribution.** `product_fixtures` has no provider column. Writers set
 `matchforge.source_provider` and `matchforge.source_snapshot_id` with `SET LOCAL`

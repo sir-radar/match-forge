@@ -25,6 +25,7 @@ from football.forecasting.replacement_holdout import (
     ReferenceStackV1,
     champion_eligibility,
 )
+from football.product.eligible_history import run_knowledge_time
 from psycopg.rows import dict_row
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -275,7 +276,7 @@ def _candidate_metadata(connection: psycopg.Connection[dict[str, Any]]) -> list[
                home.name AS home_team_name, away.name AS away_team_name,
                h.source_provider_code, h.source_snapshot_id::text,
                mapping.provider_match_id AS source_fixture_id
-          FROM football.product_team_match_history h
+          FROM football.product_eligible_history_at(%s) h
           JOIN football.product_competitions pc ON pc.competition_id = h.competition_id
           JOIN football.product_teams home ON home.team_id = h.home_team_id
           JOIN football.product_teams away ON away.team_id = h.away_team_id
@@ -290,7 +291,7 @@ def _candidate_metadata(connection: psycopg.Connection[dict[str, Any]]) -> list[
            AND h.kickoff_at > %s AND h.kickoff_at < %s
          ORDER BY h.fixture_id, h.source_snapshot_id
         """,
-        (list(DOMAINS), FIT_CUTOFF, RESEARCH_CUTOFF),
+        (run_knowledge_time(connection), list(DOMAINS), FIT_CUTOFF, RESEARCH_CUTOFF),
     ).fetchall()
     return [
         dict(row)
@@ -309,12 +310,12 @@ def _history_metadata(
         """
         SELECT DISTINCT h.fixture_id, h.kickoff_at, h.competition_id::text,
                pc.division, h.home_team_id::text, h.away_team_id::text
-          FROM football.product_team_match_history h
+          FROM football.product_eligible_history_at(%s) h
           JOIN football.product_competitions pc ON pc.competition_id = h.competition_id
          WHERE (h.home_team_id = ANY(%s::uuid[]) OR h.away_team_id = ANY(%s::uuid[]))
            AND h.kickoff_at < %s
         """,
-        (teams, teams, RESEARCH_CUTOFF),
+        (run_knowledge_time(connection), teams, teams, RESEARCH_CUTOFF),
     ).fetchall()
     history: dict[str, list[tuple[datetime, str, int | None]]] = defaultdict(list)
     team_set = set(teams)
@@ -483,10 +484,13 @@ def _global_rates(
         """
         SELECT avg(home_goals)::float8 AS home_rate, avg(away_goals)::float8 AS away_rate,
                count(DISTINCT fixture_id) AS target_count
-          FROM football.product_team_match_history
+          FROM football.product_eligible_history_at(%s)
          WHERE fixture_id = ANY(%s::uuid[])
         """,
-        (train_ids,),
+        (
+            run_knowledge_time(connection),
+            train_ids,
+        ),
     ).fetchone()
     if row is None or int(row["target_count"]) != len(train_ids):
         raise RuntimeError("frozen DEVELOPMENT TRAIN data is incomplete")

@@ -63,6 +63,9 @@ def test_legacy_identity_replay_checks_source_and_selects_only_missing_matches(
 def test_live_date_sync_does_not_replay_bulk_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        "football.product.operational_details.require_provider_permission", lambda *_: None
+    )
     sync = OperationalProviderSync(MagicMock(), tmp_path, provider_code="pitchapi")
     replay = MagicMock(side_effect=AssertionError("live polling must not replay bulk history"))
     monkeypatch.setattr(sync, "reconcile_stored_observations", replay)

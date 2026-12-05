@@ -46,6 +46,7 @@ from football.forecasting.replacement_holdout import (
     CompetitionPriorPoissonV1,
 )
 from football.forecasting.snapshot import build_forecast_snapshot
+from football.product.eligible_history import run_knowledge_time
 from psycopg.rows import dict_row
 
 from scripts.prepare_full_coverage_v2_replacement_holdout import (
@@ -263,7 +264,7 @@ def _load_observations(database_url: str, path: Path) -> tuple[EvaluationObserva
             SELECT fixture_id, kickoff_at, competition_id, home_team_id, away_team_id,
                    home_goals, away_goals, home_xg, away_xg,
                    source_provider_code, source_snapshot_id
-              FROM football.product_team_match_history
+              FROM football.product_eligible_history_at(%s)
              WHERE kickoff_at <= %s
                AND (
                     competition_id = ANY(%s::uuid[])
@@ -272,7 +273,7 @@ def _load_observations(database_url: str, path: Path) -> tuple[EvaluationObserva
                )
              ORDER BY kickoff_at, fixture_id
             """,
-            (maximum, competition_ids, team_ids, team_ids),
+            (run_knowledge_time(connection), maximum, competition_ids, team_ids, team_ids),
         ).fetchall()
     outcome_by_id = {
         cast(UUID, row["fixture_id"]): row for row in rows if row["fixture_id"] in target_ids

@@ -34,6 +34,7 @@ from football.forecasting.pitchapi_v3 import (
     TransferableModelError,
     TransferableParametersV1,
 )
+from football.product.eligible_history import run_knowledge_time
 
 DATE = "2026-10-08"
 RESEARCH_ID = "MATCHFORGE_CONTEXT_FEATURE_EVALUATION_V1"
@@ -242,7 +243,7 @@ def _load_history(
             """
             SELECT fixture_id, kickoff_at, home_team_id, away_team_id,
                    home_goals, away_goals
-            FROM football.product_team_match_history
+            FROM football.product_eligible_history_at(%s)
             WHERE source_provider_code = %s
               AND kickoff_at <= %s
               AND (home_team_id = ANY(%s) OR away_team_id = ANY(%s))
@@ -250,6 +251,7 @@ def _load_history(
             ORDER BY kickoff_at, fixture_id
             """,
             (
+                run_knowledge_time(connection),
                 OUTCOME_SOURCE,
                 maximum_kickoff,
                 list(team_ids),
