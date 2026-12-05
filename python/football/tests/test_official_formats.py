@@ -204,3 +204,19 @@ def test_scoresheet_refuses_inconsistent_or_extra_time_scores(sheet: bytes, mess
     result = _parse("WELEAGUE_SCORESHEET_PDF", sheet)
     assert _of(result, ResultObservationV2) == []
     assert message in result.findings[0].message
+
+
+def test_structured_feed_reads_completion_from_the_match_period() -> None:
+    # The shape of a feed that states completion only as the period and keeps
+    # each side's goals on the team record.
+    feed = b"""{"pagination": {"_limit": 100, "_next": null}, "data": [
+      {"matchId": "1", "period": "FullTime", "resultType": "NormalResult",
+       "kickoff": "2030-08-21T20:00:00Z",
+       "homeTeam": {"id": "3", "name": "Alpha", "score": 3},
+       "awayTeam": {"id": "4", "name": "Beta", "score": 1}},
+      {"matchId": "2", "period": "PreMatch", "kickoff": "2030-08-28T20:00:00Z",
+       "homeTeam": {"id": "4", "name": "Beta"}, "awayTeam": {"id": "3", "name": "Alpha"}}]}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    assert len(_of(result, FixtureObservationV2)) == 2
+    results = _of(result, ResultObservationV2)
+    assert [(r.home_goals, r.away_goals) for r in results] == [(3, 1)]
