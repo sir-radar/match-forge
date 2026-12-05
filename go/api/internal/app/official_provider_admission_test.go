@@ -30,6 +30,10 @@ func TestDatabaseOfficialActivationAdmitsItsProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = transaction.Rollback(ctx) }()
+		// The harness gives new providers the rollout baseline; this test needs a real new provider.
+		if _, err = transaction.Exec(ctx, `SET LOCAL matchforge.test_provider_onboarding = 'strict'`); err != nil {
+			t.Fatal(err)
+		}
 		if err = recordOfficialEvent(ctx, transaction, publisher, scope, "ADMIT", "EXTRACTABLE", to, "OWNER", "test", map[string]any{}); err != nil {
 			t.Fatal(err)
 		}
