@@ -227,7 +227,7 @@ $(RETIRED_PR_COMMANDS):
 # Concurrent agent delivery through GitHub task registrations
 # (docs/git-delivery.md, "Concurrent agents").
 AGENT_TASKS := python3 -m scripts.agent_tasks
-.PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge
+.PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge agent-ready
 agent-status:
 	@$(AGENT_TASKS) status
 agent-start:
@@ -244,7 +244,10 @@ agent-base:
 	@$(AGENT_TASKS) base
 agent-merge:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(AGENT_TASKS) merge "$(PR)"
+	@$(AGENT_TASKS) merge "$(PR)" $(if $(PROGRAMME),--programme "$(PROGRAMME)")
+agent-ready:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(AGENT_TASKS) ready "$(PR)"
 
 # Retired owner authorization tooling (Issue #413, retired by #446). Kept only
 # to inspect, revoke or roll back what was installed; no merge or release needs it.

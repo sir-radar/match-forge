@@ -595,9 +595,10 @@ later agent command confirms its mode. A task with a confirmed other primary own
 works in `INTEGRATION` mode. A single-PR or unknown-scope task (`SCOPE=single`
 or omitted) opens one standalone draft PR into `main`; a multi-PR task
 (`SCOPE=multi`, or a second PR) uses child PRs into its integration branch,
-merged by the agent, and a draft mother PR. Either PR into `main` merges only
-after the owner adds the `integration-authorized` label. An integration task is
-never promoted automatically.
+merged by the agent, and a draft mother PR. A mother PR merges into `main` only
+after the owner adds the `integration-authorized` label. A standalone PR merges
+normally once its task acquires primary ownership at delivery (no other primary
+active) or the primary task adopts it; otherwise it also waits for the label.
 
 1. The coding agent implements the change, runs the relevant local tests,
    reports their real results and opens a PR. Its body says `Closes #N` for each
