@@ -282,7 +282,10 @@ canonical `STAGING_ONLY` and model input `NONE`, whichever of the eight insert
 sites registers them (including `product/historical_backfill.py:919` and
 `product/official_results.py:625`). An `official_<publisher>` provider is raised
 by the first owner-approved activation of one of its official-source scopes, which
-records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8). The
+records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8, through the
+owner routine `official_source_admin_admit_provider()`, which also registers the
+provider when no import has yet; a later activation leaves the provider's decision
+unchanged). The
 official-source registry still gates each scope. Any other new provider needs an
 owner-approved decision citing an assessment of its staged data.
 
@@ -318,6 +321,11 @@ level and its [read fence](#where-permission-is-checked).
    `PROVIDER_NOT_PERMITTED` (generalizing `_unless_suspended`, `cli.py:1346`).
    `Eligibility` returns the same reasons, so Data Sync shows why an operation is
    unavailable.
+   PR 8 refuses `OPENFOOTBALL`, `FOOTBALL_DATA_UK`, `FOTMOB_SYNC`, `PITCHAPI_SYNC`,
+   both Soccerway types and a provider-scoped `HISTORY_BACKFILL` with HTTP 409
+   `PROVIDER_NOT_PERMITTED` while the provider's `FETCH` level is `NONE`, including
+   retries and scheduled starts (which wait for the next tick). Queued manual
+   Soccerway requests stay queued until fetching is permitted again.
 4. **Work claims.** Claims of provider work check permission. Refused items move
    to `BLOCKED` with `PROVIDER_NOT_PERMITTED` and keep their cursors. When
    permission rises they are released in bounded batches; none is released while
@@ -325,8 +333,8 @@ level and its [read fence](#where-permission-is-checked).
    PR 8 refuses the claim itself: the API-Football history worker and the
    FotMob and PitchAPI scope workers claim nothing while their provider may not
    fetch, so queued items keep their cursors and are claimed again once a
-   decision permits fetching. Marking them `BLOCKED` for the Admin view comes with
-   the Go eligibility reasons.
+   decision permits fetching. Data Sync shows the provider's reason through
+   `Eligibility` instead of a separate `BLOCKED` state.
 
 **Read fence.** Requalifying every affected history decision after a decision
 takes time. Until it finishes, `product_eligible_history_at(knowledge_time)`

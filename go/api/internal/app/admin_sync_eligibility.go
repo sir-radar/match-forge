@@ -39,6 +39,7 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
 		QueueReady      bool                  `json:"queue_ready"`
 		RetryAt         *time.Time            `json:"retry_at"`
 		ProviderRetryAt *time.Time            `json:"provider_retry_at"`
+		ProviderLevels  map[string]string     `json:"provider_levels"`
 	}
 	types := append(append([]SyncType{}, historySyncTypes...), SyncOfficialSources, SyncManualBackup)
 	err := runner.pool.QueryRow(ctx, `
@@ -55,14 +56,16 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
 			'retry_at', (SELECT retry_at FROM (`+soccerwayBackfillRetryAt+`) retry
 			             WHERE retry_at > clock_timestamp()),
             'provider_retry_at', (SELECT retry_at FROM (`+soccerwayProviderRetryAt+`) AS retry(retry_at)
-                                  WHERE retry_at > clock_timestamp())
-		)`, int64(soccerwayBackfillInterval/time.Second), types).Scan(&snapshot)
+                                  WHERE retry_at > clock_timestamp()),
+			'provider_levels', (`+providerFetchLevels("$3")+`)
+		)`, int64(soccerwayBackfillInterval/time.Second), types, syncProviders).Scan(&snapshot)
 	if err != nil {
 		return syncEligibility{}, err
 	}
 	result := syncEligibility{Operations: make(map[SyncType]syncOperationEligibility), Claims: snapshot.Claims}
 	for kind, lanes := range snapshot.Lanes {
 		operation := operationEligibility(lanes, snapshot.Claims, isSoccerwaySync(kind), snapshot.QueueReady)
+		operation = withProviderPermission(operation, kind, snapshot.ProviderLevels)
 		if operation.Queues && operation.Reason == "" && snapshot.ProviderRetryAt != nil {
 			operation.Reason = "Soccerway requests are deferred until " + snapshot.ProviderRetryAt.UTC().Format("15:04:05 UTC on 2 Jan") + ". Requests can queue."
 		} else if kind == SyncSoccerwayBackfill && operation.Queues && operation.Reason == "" && snapshot.RetryAt != nil {
