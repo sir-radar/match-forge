@@ -117,8 +117,12 @@ def test_start_reports_a_service_that_never_answers(tmp_path: Path) -> None:
         jobs(tmp_path, FakeLaunchctl(set())).start(timeout=0, fetch=down)
 
 
-def test_release_summary_separates_remote_pending_and_deployed(tmp_path: Path) -> None:
+def test_release_summary_separates_remote_pending_and_deployed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Issue #448: services-status names the merge seen, why it waits and what serves."""
+    # The workspace is no checkout, even when tmp_path lies inside one.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     workspace = tmp_path / "workspace"
     state = workspace / ".local" / "release-agent"
     state.mkdir(parents=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 
 import numpy as np
 import pytest
@@ -26,7 +27,11 @@ NAMES = (
 
 
 def _view(
-    values: dict[str, float], *, family: str = "goals", state: str = OBSERVED, n: int = 0
+    values: Mapping[str, float | int | None],
+    *,
+    family: str = "goals",
+    state: str = OBSERVED,
+    n: int = 0,
 ) -> FamilyFeatureView:
     missing = {name: OBSERVED for name in values} | {"home_goals_for_avg": state}
     return FamilyFeatureView(family, values, missing, {"view_sha256": f"{n:064x}"})
