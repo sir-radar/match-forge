@@ -152,6 +152,17 @@ def require_provider_permission(
     return permission
 
 
+def provider_work_claimable(connection: Connection[Any], provider_code: str) -> bool:
+    """Whether provider work may be claimed now. Refused work stays queued with its
+    cursor and is claimed again once a decision permits fetching; an INTEGRITY
+    suspension keeps it refused until reinstatement."""
+    try:
+        require_provider_permission(connection, provider_code)
+    except ProviderSuspendedError:
+        return False
+    return True
+
+
 def require_provider_admitted(connection: Connection[Any], provider_code: str) -> None:
     """Raise ProviderSuspendedError when the provider may not fetch now."""
     require_provider_permission(connection, provider_code)
