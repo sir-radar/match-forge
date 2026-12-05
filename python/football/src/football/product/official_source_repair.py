@@ -666,7 +666,9 @@ def follow_links(
     for anchor in soup.find_all("a", href=True)[:3000]:
         offer(str(anchor["href"]), anchor.get_text(" ", strip=True))
     for script in soup.find_all("script")[:200]:
-        for url in _URL_IN_TEXT.findall(script.string or "")[:200]:
+        # Serialized page state escapes slashes ("https:\u002F\u002F", "https:\/\/").
+        text = (script.string or "").replace("\\u002F", "/").replace("\\/", "/")
+        for url in _URL_IN_TEXT.findall(text)[:200]:
             offer(url, "")
     return sorted(found.values(), key=lambda link: (-link.score, link.url))[:limit]
 

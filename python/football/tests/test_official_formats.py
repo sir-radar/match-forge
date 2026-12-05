@@ -250,3 +250,21 @@ def test_liga_portugal_scores_count_only_in_the_confirmed_final_state() -> None:
     result = _parse("STRUCTURED_MATCH_DATA", feed)
     assert len(_of(result, FixtureObservationV2)) == 4
     assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 0)]
+
+
+def test_dfl_season_feed_reads_nested_teams_and_full_time_scores() -> None:
+    # The shape of the DFL season matches.json: records keyed by match id.
+    feed = b"""{"DFL-MAT-1": {"matchId": "DFL-MAT-1", "matchday": 1,
+      "kickOff": "2030-08-28T18:32:36+0000", "plannedKickOff": "2030-08-28T18:30:00+0000",
+      "matchStatus": "FINAL_WHISTLE",
+      "score": {"home": {"fulltime": 2, "halftime": 0, "live": 2},
+                "away": {"fulltime": 1, "halftime": 1, "live": 1}},
+      "teams": {"home": {"nameFull": "Alpha FC", "nameShort": "Alpha"},
+                "away": {"nameFull": "Beta SC", "nameShort": "Beta"}}},
+     "DFL-MAT-2": {"matchId": "DFL-MAT-2", "matchday": 2, "matchStatus": "PRE_MATCH",
+      "plannedKickOff": "2030-09-04T18:30:00+0000",
+      "teams": {"home": {"nameFull": "Beta SC"}, "away": {"nameFull": "Alpha FC"}}}}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    fixtures = _of(result, FixtureObservationV2)
+    assert len(fixtures) == 2
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 1)]

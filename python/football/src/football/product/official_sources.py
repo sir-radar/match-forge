@@ -231,7 +231,7 @@ ADAPTERS: dict[str, Adapter] = {
         configure=lambda options: official_formats.structured_matches(
             options.basis, official_formats.team_directory(options.extraction)
         ),
-        version="7",
+        version="8",
     ),
     "WELEAGUE_SCORESHEET_PDF": Adapter(
         "WELEAGUE_SCORESHEET_PDF",

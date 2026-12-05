@@ -605,3 +605,13 @@ def test_a_next_link_elsewhere_is_not_followed() -> None:
     assert repair.next_page(url, {"links": {"next": "/matches?page=2"}}) == (
         "https://api.example.org/matches?page=2"
     )
+
+
+def test_links_named_in_serialized_page_state_are_followed() -> None:
+    page = (
+        b'<html><script type="application/json">{"u":"https:\\u002F\\u002Fapi.example.org'
+        b'\\u002Fseasons\\u002F2030\\u002Fmatches.json"}</script></html>'
+    )
+    scope = {"name": "Example League", "publisher_code": "x", "scope_code": "x"}
+    links = repair.follow_links(scope, "https://www.example.org/matchday", page, "example.org", 5)
+    assert "https://api.example.org/seasons/2030/matches.json" in [link.url for link in links]
