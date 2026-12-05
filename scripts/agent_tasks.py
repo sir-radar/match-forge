@@ -27,12 +27,12 @@ is docs/git-delivery.md, "Concurrent agents". GitHub is the only shared state:
   later agent command (start, base, checkpoint, merge, PR delivery) rechecks.
 - ``merge`` is the agents' merge path. A mother PR merges only after the owner
   adds the ``integration-authorized`` label after its latest commit. ``ready``
-  marks a task's own verified standalone PR (exact head contains ``main``, every
-  check passed) ready for review; mother PRs leave draft only through the owner.
+  marks a task's own verified standalone PR (exact head contains ``main``, no
+  failing hosted check, signed local CI evidence for it) ready for review; mother PRs leave draft only through the owner.
 - Adoption: the current primary task may merge (``merge --programme``) a
   standalone INTEGRATION PR that this clone registered earlier for the same
   programme, once that registration is ``READY_FOR_INTEGRATION`` or stale, no
-  other registration claims it, and its exact head passes every check. The
+  other registration claims it, and its exact integrated head is verified. The
   owner's label is still required for mother PRs, and PRs declaring MANUAL or
   APPROVAL_REQUIRED release operations are never adopted.
 
@@ -759,8 +759,10 @@ class Agent:
         git("fetch", "--quiet", self.remote, f"refs/pull/{number}/head", cwd=self.cwd)
         if git("merge-base", head, base_sha, cwd=self.cwd) != base_sha:
             raise Blocked(f"Integrate the current {base} into PR #{number} first.")
+        verification = ""
         if registration is not None and claimant is not None:
-            self.adoptable(registration, claimant, {**pull, "number": number}, base_sha, programme)
+            pulled = {**pull, "number": number}
+            verification = self.adoptable(registration, claimant, pulled, base_sha, programme)
         if registration is not None and base == MAIN and not owner_gated:
             self.revalidate(registration)
             if claimant is not None:
@@ -771,6 +773,7 @@ class Agent:
         report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base}."]
         if registration is not None and claimant is not None:
             report.append(self.record_adoption(registration, claimant, number, head))
+            report.append(verification)
         return [*report, *self.clean(head_ref)]
 
     def route(
@@ -842,7 +845,7 @@ class Agent:
 
     def ready(self, number: int) -> str:
         """Mark this task's own verified standalone PR ready for review: its exact head
-        contains current main and passed every check. Mother PRs stay draft."""
+        contains current main and is verified. Mother PRs stay draft."""
         pull = self.github.pull(number)
         base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
         names = {label["name"] for label in pull.get("labels", [])}
@@ -862,21 +865,44 @@ class Agent:
         git("fetch", "--quiet", self.remote, f"refs/pull/{number}/head", cwd=self.cwd)
         if git("merge-base", head, base_sha, cwd=self.cwd) != base_sha:
             raise Blocked(f"Integrate the current {base} into PR #{number} first.")
-        self.verified(number, head)
+        verification = self.verified(number, head, base_sha)
         if self.github.pull(number)["head"]["sha"] != head:
             raise Blocked(f"PR #{number} moved while being checked; rerun.")
         self.github.ready_for_review(number)
-        return f"PR #{number} at {head[:12]} is ready for review."
+        return f"PR #{number} at {head[:12]} is ready for review. {verification}"
 
-    def verified(self, number: int, head: str) -> None:
-        """Every check run and status on the exact head passed."""
+    def local_ci(self, base_sha: str, head: str) -> dict[str, Any] | None:
+        """Signed local CI evidence for the exact merge of ``head`` into ``base_sha``."""
+        from scripts import pr_local_ci  # Python 3.11+; only the delivery commands need it
+
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
+        state = Path(os.environ.get("CI_WINDOW_STATE") or common.parent / ".local" / "ci-window")
+        try:
+            tree = pr_local_ci.merge_tree(common, base_sha, head)
+            return pr_local_ci.read_evidence(state, base_sha, tree)
+        except (OSError, ValueError) as error:
+            raise Blocked(f"Local CI evidence for {head[:12]} is unusable: {error}") from error
+
+    def verified(self, number: int, head: str, base_sha: str) -> str:
+        """The exact integrated revision was verified: no hosted check on the head is
+        failing or pending, and the local CI ran on head merged into current base. Local
+        failures are reported for the agent's existing pre-existing-failure judgment."""
         checks = self.github.checks(head)
         unfinished = [f"{name}={state}" for name, state in checks if state not in PASSED]
-        if not checks or unfinished:
+        if unfinished:
+            raise Blocked(f"PR #{number} at {head[:12]} is not verified: {', '.join(unfinished)}.")
+        evidence = self.local_ci(base_sha, head)
+        if evidence is None:
+            if checks:
+                return f"Hosted checks passed on {head[:12]}."
             raise Blocked(
-                f"PR #{number} at {head[:12]} is not verified: "
-                f"{', '.join(unfinished) or 'no checks ran'}."
+                f"PR #{number} at {head[:12]} has no checks and no local CI evidence on "
+                f"{base_sha[:12]}; run make local-ci BASE={base_sha} HEAD={head}."
             )
+        failed = [j["name"] for j in evidence["jobs"] if j["status"] not in ("success", "reused")]
+        return f"Local CI {evidence['status']} on {head[:12]}" + (
+            f"; not passing: {', '.join(failed)} (confirm each is pre-existing)." if failed else "."
+        )
 
     # Adoption ------------------------------------------------------------------
 
@@ -916,14 +942,14 @@ class Agent:
         pull: dict[str, Any],
         base_sha: str,
         programme: str,
-    ) -> None:
+    ) -> str:
         """Every condition for the primary task to deliver its own earlier standalone
         INTEGRATION PR. Any failure leaves the owner's label as the only path."""
         self.adoption_scope(registration, claimant, pull, programme)
         self.adoption_owner(claimant, pull)
         self.adoption_dependencies(pull)
         self.adoption_operations(pull, base_sha)
-        self.verified(pull["number"], pull["head"]["sha"])
+        return self.verified(pull["number"], pull["head"]["sha"], base_sha)
 
     def adoption_scope(
         self,

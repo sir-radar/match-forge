@@ -227,6 +227,8 @@ $(RETIRED_PR_COMMANDS):
 # Concurrent agent delivery through GitHub task registrations
 # (docs/git-delivery.md, "Concurrent agents").
 AGENT_TASKS := python3 -m scripts.agent_tasks
+# Merge and ready read signed local CI evidence (scripts.pr_local_ci, Python 3.12).
+AGENT_DELIVERY := $(TOOL_ENV); CI_WINDOW_STATE="$(CI_WINDOW_STATE)" uv run --locked python -m scripts.agent_tasks
 .PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge agent-ready
 agent-status:
 	@$(AGENT_TASKS) status
@@ -244,10 +246,10 @@ agent-base:
 	@$(AGENT_TASKS) base
 agent-merge:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(AGENT_TASKS) merge "$(PR)" $(if $(PROGRAMME),--programme "$(PROGRAMME)")
+	@$(AGENT_DELIVERY) merge "$(PR)" $(if $(PROGRAMME),--programme "$(PROGRAMME)")
 agent-ready:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(AGENT_TASKS) ready "$(PR)"
+	@$(AGENT_DELIVERY) ready "$(PR)"
 
 # Retired owner authorization tooling (Issue #413, retired by #446). Kept only
 # to inspect, revoke or roll back what was installed; no merge or release needs it.

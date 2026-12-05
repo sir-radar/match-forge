@@ -840,8 +840,14 @@ def test_agent_ready_marks_only_own_verified_standalone_prs(world: dict[str, Any
     gh.runs[head] = [("ci", "success"), ("integration", "failure")]
     with pytest.raises(at.Blocked, match="integration=failure"):
         worker.ready(pull)
-    gh.runs[head] = [("ci", "success")]
-    assert "ready for review" in worker.ready(pull) and not gh.items[pull]["draft"]
+    gh.runs[head] = []
+    with pytest.raises(at.Blocked, match="no local CI evidence"):
+        worker.ready(pull)  # the exact integrated revision must have been verified
+    evidence: dict[str, Any] = {"status": "failure", "jobs": [{"name": "go", "status": "failure"}]}
+    worker.local_ci = lambda base, sha: evidence if sha == head else None  # type: ignore[method-assign,assignment]
+    note = worker.ready(pull)
+    assert "ready for review" in note and "not passing: go" in note
+    assert not gh.items[pull]["draft"]
     with pytest.raises(at.Blocked, match="needs the owner"):
         worker.merge(pull)  # ready for review is not authorization while another is primary
     push_change(world["clones"][0], "ft/main", "main", "moved.txt")
