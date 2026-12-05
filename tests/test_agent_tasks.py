@@ -191,7 +191,13 @@ def agent(world: dict[str, Any], n: int, github: Any = None) -> at.Agent:
         found: dict[str, Any] | None = ci.get((base, head))
         return found if found or ci.get("strict") else PASSED_CI
 
+    def reproduce(base: str, jobs: set[str]) -> dict[str, Any] | None:
+        # The targeted baseline the runner would sign: only these jobs on the base.
+        ci.setdefault("reproduced", []).append((base, frozenset(jobs)))
+        return ci.get((base, base))
+
     worker.local_ci = evidence  # type: ignore[method-assign,assignment]
+    worker.reproduce = reproduce  # type: ignore[method-assign,assignment]
     return worker
 
 
@@ -675,8 +681,15 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     with pytest.raises(at.Blocked, match="did not verify every applicable job"):
         worker.merge(pull)
     ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
-    with pytest.raises(at.Blocked, match="no signed baseline"):
+    with pytest.raises(at.Blocked, match="no usable baseline"):
         worker.merge(pull)  # signed failed evidence alone never authorizes delivery
+    # Only the failed job is reproduced on main, never the whole suite.
+    assert ci["reproduced"] == [(main, frozenset({"go"}))]
+    unnamed = {"name": "go", "status": "failure", "failures": []}
+    ci[(main, head)] = {"status": "failure", "jobs": [unnamed]}
+    with pytest.raises(at.Blocked, match="name no test or finding"):
+        worker.merge(pull)
+    ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
     with pytest.raises(at.Blocked, match="not on"):
         worker.merge(pull)  # a failure the baseline does not show is a regression
