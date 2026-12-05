@@ -32,7 +32,12 @@ from psycopg import Connection
 from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 
-from football.product import competition_redirects, team_admission, team_merge
+from football.product import (
+    competition_redirects,
+    schedule_corroboration,
+    team_admission,
+    team_merge,
+)
 from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -1075,6 +1080,7 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
     proposed = [
         *team_admission.proposals(connection),
         *competition_redirects.team_pairs(connection),
+        *schedule_corroboration.split_team_pairs(connection),
     ]
     pairs = discover(connection, census, proposed)
     evaluations = evaluate(connection, pairs, census)
