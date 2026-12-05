@@ -267,7 +267,10 @@ append-only table with one row per confirmation:
 - **PR 9 delivery.** PR 9 ships the table, `record_owner_confirmation()`,
   `provider_decision_digest()`, the endpoint and the Admin-origin issuance limit.
   The ledger trigger and the disposition validator start requiring a confirmation
-  in the PRs that allow reinstatement (22) and governed deletion.
+  in the PRs that allow reinstatement (22) and governed deletion. The Admin
+  confirmation dialog ships with its first caller, the reinstatement checklist or
+  a deletion manifest review, because no Admin page can request a confirmation
+  before then.
 - **Limit.** A session is still derived from the owner credential, so a process
   holding that credential could mint one. Agents and release operations never
   request owner sessions: they prepare and rehearse manifests, then wait for the
