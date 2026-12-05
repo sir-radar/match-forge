@@ -196,13 +196,6 @@
         "opus-4-6": ["low", "medium", "high", "max"],
         "sonnet-4-6": ["low", "medium", "high", "max"],
         "opus": ["low", "medium", "high", "xhigh", "max"],
-        // "fable": [
-        //   "low",
-        //   "medium",
-        //   "high",
-        //   "xhigh",
-        //   "max"
-        // ],
         "sonnet": ["low", "medium", "high", "xhigh", "max"],
         "haiku-5": ["low", "medium", "high", "xhigh", "max"],
         "haiku": []
