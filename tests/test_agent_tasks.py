@@ -706,6 +706,8 @@ def test_primary_adopts_its_own_earlier_standalone_integration_pr(world: dict[st
 
     primary = agent(world, 1)
     assert primary.start("PIC PR 7 fence").mode == at.PRIMARY
+    passed = {"status": "success", "jobs": [{"name": "python", "status": "success"}]}
+    primary.local_ci = lambda base, sha: passed  # type: ignore[method-assign,assignment]
     claimant = track.number
     with pytest.raises(at.Blocked, match="not both in programme"):
         primary.merge(pull, "V3")
@@ -841,12 +843,25 @@ def test_agent_ready_marks_only_own_verified_standalone_prs(world: dict[str, Any
     with pytest.raises(at.Blocked, match="integration=failure"):
         worker.ready(pull)
     gh.runs[head] = []
-    with pytest.raises(at.Blocked, match="no local CI evidence"):
+    with pytest.raises(at.Blocked, match="no signed local CI evidence"):
         worker.ready(pull)  # the exact integrated revision must have been verified
-    evidence: dict[str, Any] = {"status": "failure", "jobs": [{"name": "go", "status": "failure"}]}
-    worker.local_ci = lambda base, sha: evidence if sha == head else None  # type: ignore[method-assign,assignment]
+    go = {"name": "go", "status": "failure", "failures": ["a.go: complexity (cyclop)"]}
+    runs: dict[str, dict[str, Any]] = {
+        head: {"status": "failure", "jobs": [go, {"name": "python", "status": "not_run"}]}
+    }
+    worker.local_ci = lambda base, sha: runs.get(sha)  # type: ignore[method-assign,assignment]
+    with pytest.raises(at.Blocked, match="did not verify every applicable job"):
+        worker.ready(pull)  # a job that never ran is unverified
+    runs[head]["jobs"][1]["status"] = "success"
+    with pytest.raises(at.Blocked, match="no signed baseline"):
+        worker.ready(pull)  # signed failed evidence alone is never success
+    base = git(world["clones"][1], "rev-parse", "origin/main")
+    runs[base] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
+    with pytest.raises(at.Blocked, match="not on"):
+        worker.ready(pull)  # a failure the baseline does not show is a regression
+    runs[base]["jobs"][0]["failures"].append("a.go: complexity (cyclop)")
     note = worker.ready(pull)
-    assert "ready for review" in note and "not passing: go" in note
+    assert "ready for review" in note and "pre-existing" in note
     assert not gh.items[pull]["draft"]
     with pytest.raises(at.Blocked, match="needs the owner"):
         worker.merge(pull)  # ready for review is not authorization while another is primary

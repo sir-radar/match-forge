@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -82,6 +83,31 @@ FIXED_COMMIT = {
     "GIT_COMMITTER_EMAIL": "local-ci@matchforge.invalid",
     "GIT_COMMITTER_DATE": "2026-11-21T00:00:00Z",
 }
+
+
+# Lines that name one failure, normalized so the same failure on the base and on a
+# PR compare equal: pytest node IDs, Go/Rust test names, and lint findings without
+# line numbers. A failed job without such lines cannot be shown to be pre-existing.
+FAILURE_LINES = (
+    (re.compile(r"^(?:FAILED|ERROR) (\S+)"), r"\1"),
+    (re.compile(r"^--- FAIL: (\S+)"), r"go test \1"),
+    (re.compile(r"^test (\S+) \.\.\. FAILED$"), r"rust test \1"),
+    (re.compile(r"^(\S+\.\w+):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
+)
+
+
+def failure_signatures(text: str) -> list[str]:
+    """The normalized failures a job's log names, sorted and unique."""
+    found = set()
+    for line in text.splitlines():
+        for pattern, replacement in FAILURE_LINES:
+            if pattern.match(line):
+                found.add(pattern.sub(replacement, line).strip())
+                break
+    return sorted(found)[:500]
+
+
+NO_COMPARISON = "0" * 40  # no such commit: the trusted classifier selects every job
 
 
 class JobFailed(Exception):
@@ -179,8 +205,9 @@ def merge_tree(gitdir: Path, base: str, head: str) -> str:
 
 
 class Runner:
-    def __init__(self, state: Path, source: Path, base: str, head: str) -> None:
+    def __init__(self, state: Path, source: Path, base: str, head: str, full: bool = False) -> None:
         self.state, self.source, self.base, self.head = state, source, base, head
+        self.full = full  # a baseline: every job, as when no comparison is available
         config = json.loads((state / "config.json").read_text())
         self.workspace = Path(config["workspace"])
         self.path = config["path"]
@@ -343,16 +370,27 @@ class Runner:
                     handle.flush()
                     self.shell(work, command, internet=name in INTERNET_JOBS, log=handle)
         except (JobFailed, subprocess.TimeoutExpired) as error:
-            self.stop.set()
-            self.record(name, "failure", time.monotonic() - started, str(error))
+            # Other jobs still run, so every applicable check has a verdict and a
+            # pre-existing failure cannot hide a new regression elsewhere.
+            text = (log.parent / f"{log.stem}.{name}.log").read_text(errors="replace")
+            seconds = time.monotonic() - started
+            self.record(name, "failure", seconds, str(error), failure_signatures(text))
             return
         self.record(name, "success", time.monotonic() - started)
 
-    def record(self, name: str, status: str, seconds: float, detail: str = "") -> None:
+    def record(
+        self,
+        name: str,
+        status: str,
+        seconds: float,
+        detail: str = "",
+        failures: list[str] | None = None,
+    ) -> None:
+        result = {"name": name, "status": status, "seconds": round(seconds, 1), "detail": detail}
+        if failures is not None:
+            result["failures"] = failures
         with self.lock:
-            self.results.append(
-                {"name": name, "status": status, "seconds": round(seconds, 1), "detail": detail}
-            )
+            self.results.append(result)
         LOG.info("%s %s in %.1fs %s", name, status, seconds, detail)
 
     # -- plan ---------------------------------------------------------------
@@ -564,7 +602,7 @@ class Runner:
         self.seed_cache()
         commit, work = self.checkout(tree)
         try:
-            plan = self.plan(work, commit)
+            plan = self.plan(work, commit, NO_COMPARISON if self.full else "")
             record.update(
                 commit=commit,
                 plan=plan["plan"],
@@ -612,7 +650,7 @@ def locked(path: Path, *, wait: bool) -> Any:
 
 
 def verify(
-    state: Path, source: Path, base: str, head: str, *, rerun: bool = False
+    state: Path, source: Path, base: str, head: str, *, rerun: bool = False, full: bool = False
 ) -> dict[str, Any] | None:
     (state / "locks").mkdir(mode=0o700, exist_ok=True)
     key = hashlib.sha256(f"{base}{head}".encode()).hexdigest()[:16]
@@ -621,7 +659,7 @@ def verify(
         return None  # Another runner owns this exact request.
     clean(state)
     with claim, locked(state / "locks" / "runner.lock", wait=True):
-        runner = Runner(state, source, base, head)
+        runner = Runner(state, source, base, head, full=full)
         runner.prepare_mirror()
         tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
@@ -667,6 +705,9 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     run.add_argument("base")
     run.add_argument("head")
     run.add_argument("--rerun", action="store_true", help="run again after a recorded failure")
+    run.add_argument(
+        "--full", action="store_true", help="run every job (a baseline of BASE=HEAD=main)"
+    )
     commands.add_parser("clean")
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -675,7 +716,9 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     if args.command == "clean":
         stdout(json.dumps(clean(state)))
         return 0
-    record = verify(state, args.source.absolute(), args.base, args.head, rerun=args.rerun)
+    record = verify(
+        state, args.source.absolute(), args.base, args.head, rerun=args.rerun, full=args.full
+    )
     if record is None:
         stdout("Another runner is verifying this request.")
         return 0

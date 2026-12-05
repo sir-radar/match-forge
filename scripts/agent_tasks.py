@@ -28,7 +28,8 @@ is docs/git-delivery.md, "Concurrent agents". GitHub is the only shared state:
 - ``merge`` is the agents' merge path. A mother PR merges only after the owner
   adds the ``integration-authorized`` label after its latest commit. ``ready``
   marks a task's own verified standalone PR (exact head contains ``main``, no
-  failing hosted check, signed local CI evidence for it) ready for review; mother PRs leave draft only through the owner.
+  failing hosted check, signed local CI evidence for it) ready for review;
+  mother PRs leave draft only through the owner.
 - Adoption: the current primary task may merge (``merge --programme``) a
   standalone INTEGRATION PR that this clone registered earlier for the same
   programme, once that registration is ``READY_FOR_INTEGRATION`` or stale, no
@@ -80,6 +81,7 @@ CACHE = Path(".local/agent-task.json")
 OPERATIONS = "infrastructure/release/operations/"
 PROTECTED_OPERATIONS = ("MANUAL", "APPROVAL_REQUIRED")  # owner-approved release steps
 PASSED = ("success", "neutral", "skipped")
+VERDICTS = ("success", "reused", "failure")  # local CI jobs that ran (or were reused)
 DEPENDS = re.compile(r"\b(?:depends on|requires|after)\s+#(\d+)", re.IGNORECASE)
 ATTEMPTS, BACKOFF, BACKOFF_CAP = 5, 1.0, 16.0  # at most about 15 s of waiting per call
 TRANSIENT = re.compile(
@@ -884,24 +886,56 @@ class Agent:
             raise Blocked(f"Local CI evidence for {head[:12]} is unusable: {error}") from error
 
     def verified(self, number: int, head: str, base_sha: str) -> str:
-        """The exact integrated revision was verified: no hosted check on the head is
-        failing or pending, and the local CI ran on head merged into current base. Local
-        failures are reported for the agent's existing pre-existing-failure judgment."""
+        """The exact integrated revision is verified: no hosted check on the head is
+        failing or pending, and signed local CI evidence for head merged into the current
+        base ran every applicable job. A failed job counts only when the base's own signed
+        full baseline failed the same job with every failure the PR shows (pre-existing,
+        AGENTS.md "Pull request delivery"); anything new or unattributable blocks."""
         checks = self.github.checks(head)
         unfinished = [f"{name}={state}" for name, state in checks if state not in PASSED]
         if unfinished:
             raise Blocked(f"PR #{number} at {head[:12]} is not verified: {', '.join(unfinished)}.")
         evidence = self.local_ci(base_sha, head)
         if evidence is None:
-            if checks:
-                return f"Hosted checks passed on {head[:12]}."
             raise Blocked(
-                f"PR #{number} at {head[:12]} has no checks and no local CI evidence on "
+                f"PR #{number} at {head[:12]} has no signed local CI evidence on "
                 f"{base_sha[:12]}; run make local-ci BASE={base_sha} HEAD={head}."
             )
-        failed = [j["name"] for j in evidence["jobs"] if j["status"] not in ("success", "reused")]
-        return f"Local CI {evidence['status']} on {head[:12]}" + (
-            f"; not passing: {', '.join(failed)} (confirm each is pre-existing)." if failed else "."
+        jobs = evidence.get("jobs", [])
+        unverified = [j["name"] for j in jobs if j["status"] not in VERDICTS]
+        if evidence["status"] == "error" or unverified or not jobs:
+            raise Blocked(
+                f"Local CI for PR #{number} did not verify every applicable job "
+                f"({', '.join(unverified) or evidence.get('detail') or 'no jobs'}); rerun it."
+            )
+        failed = [j for j in jobs if j["status"] == "failure"]
+        if not failed:
+            return f"Local CI passed on {head[:12]}."
+        baseline = self.local_ci(base_sha, base_sha)
+        if baseline is None:
+            raise Blocked(
+                f"Local CI failed ({', '.join(j['name'] for j in failed)}) and {base_sha[:12]} "
+                f"has no signed baseline; run make local-ci BASE={base_sha} HEAD={base_sha} "
+                "FULL=1 to show the failures are pre-existing."
+            )
+        known = {
+            j["name"]: set(j.get("failures") or ())
+            for j in baseline.get("jobs", [])
+            if j["status"] == "failure"
+        }
+        new = [
+            j["name"]
+            for j in failed
+            if not j.get("failures") or not set(j["failures"]) <= known.get(j["name"], set())
+        ]
+        if new:
+            raise Blocked(
+                f"PR #{number} at {head[:12]} has failures not on {base_sha[:12]}'s baseline: "
+                f"{', '.join(new)}."
+            )
+        return (
+            f"Local CI on {head[:12]}: only failures pre-existing on {base_sha[:12]} "
+            f"({', '.join(j['name'] for j in failed)})."
         )
 
     # Adoption ------------------------------------------------------------------
