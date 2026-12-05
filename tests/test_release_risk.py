@@ -437,6 +437,26 @@ def test_ci_check_requires_timestamp_versions_after_the_legacy_head(tmp_path: Pa
     assert all("make migration-new" in m for m in problems("202611210100_hand_picked.sql"))
 
 
+def test_future_dated_head_admits_only_its_next_second(tmp_path: Path) -> None:
+    """A merged head ahead of the clock must not block every later migration."""
+    baseline(tmp_path)
+    head = "infrastructure/migrations/20261118180000_merged_ahead.sql"
+    write(tmp_path, head, declared("ADDITIVE_MIGRATION", "CREATE TABLE football.t (id int);"))
+    base = commit(tmp_path)
+
+    def problems(name: str) -> list[str]:
+        path = f"infrastructure/migrations/{name}"
+        write(tmp_path, path, declared("ADDITIVE_MIGRATION", "SELECT 1;"))
+        found = check_migrations(tmp_path, base, commit(tmp_path), now=NOW)["problems"]
+        (tmp_path / path).unlink()
+        return [p["message"] for p in found if p["path"] == path]
+
+    assert problems("20261118180001_next_second.sql") == []
+    assert "in the future" in problems("20261118180002_skips_ahead.sql")[0]
+    assert "in the future" in problems("20261119000000_tomorrow.sql")[0]
+    assert "sorts before" in problems("20261118115959_now.sql")[0]
+
+
 def test_ci_check_rejects_a_timestamp_older_than_the_merged_head(tmp_path: Path) -> None:
     baseline(tmp_path)
     merged = "infrastructure/migrations/20261118110000_merged_first.sql"

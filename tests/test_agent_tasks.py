@@ -781,3 +781,46 @@ def test_simultaneous_mixed_scopes_elect_one_programme_and_free_every_single_tas
     assert [t.mode for t in programmes].count(at.PRIMARY) == 1
     assert all(t.fields["mother_pr"] for t in programmes if t.mode == at.INTEGRATION)
     assert side_effects(world)[1] == 2  # mother PRs only for the two competing programmes
+
+
+def _git_runs(
+    monkeypatch: pytest.MonkeyPatch, outcomes: list[Any]
+) -> list[tuple[list[str], float | None]]:
+    calls: list[tuple[list[str], float | None]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((command, kwargs.get("timeout")))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        code, stderr = outcome
+        return subprocess.CompletedProcess(command, code, "sha\tHEAD\n", stderr)
+
+    monkeypatch.setattr(at.subprocess, "run", run)
+    monkeypatch.setattr(at.time, "sleep", lambda _: None)
+    return calls
+
+
+def test_hung_git_reads_are_bounded_and_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    hang = subprocess.TimeoutExpired(["git"], at.READ_TIMEOUT)
+    failed = (128, "fatal: Failed to connect to github.com port 443 after 75008 ms")
+    calls = _git_runs(monkeypatch, [hang, failed, (0, "")])
+    assert at.git("ls-remote", "origin", "HEAD") == "sha\tHEAD"
+    assert [timeout for _, timeout in calls] == [at.READ_TIMEOUT] * 3
+
+
+def test_pushes_retry_only_when_they_never_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _git_runs(monkeypatch, [(128, "fatal: Couldn't connect to server"), (0, "")])
+    at.git("push", "--quiet", "origin", "head:refs/heads/x")
+    assert len(calls) == 2 and calls[0][1] is None
+    calls = _git_runs(monkeypatch, [(128, "error: RPC failed; HTTP 502 Bad Gateway")])
+    with pytest.raises(at.Unavailable):
+        at.git("push", "--quiet", "origin", "head:refs/heads/x")
+    assert len(calls) == 1
+
+
+def test_git_reads_give_up_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _git_runs(monkeypatch, [(128, "fatal: unable to access")] * at.ATTEMPTS)
+    with pytest.raises(at.Unavailable):
+        at.git("fetch", "--quiet", "origin", "main")
+    assert len(calls) == at.ATTEMPTS
