@@ -589,7 +589,9 @@ Concurrent agents (owner authorization
 `AUTHORIZE_PERMANENT_CONCURRENT_AGENT_DELIVERY_V1`,
 [Concurrent agents](docs/git-delivery.md#concurrent-agents)): before
 implementing, every agent checks `make agent-status` and registers with
-`make agent-start`. The `PRIMARY` task follows the steps below. Every other task
+`make agent-start`. The `PRIMARY` task follows the steps below. A `PENDING` task
+(GitHub could not confirm ownership) works locally and delivers nothing until a
+later agent command confirms its mode. A task with a confirmed other primary owner
 works in `INTEGRATION` mode: child PRs into its integration branch, merged by the
 agent, and a draft mother PR that merges into `main` only after the owner adds
 the `integration-authorized` label. An integration task is never promoted
