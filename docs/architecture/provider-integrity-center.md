@@ -309,8 +309,10 @@ level and its [read fence](#where-permission-is-checked).
    not spend request quota on data it cannot keep.
    PR 8 starts with OpenFootball, Football-Data.co.uk, FotMob and PitchAPI date
    windows and the API-Football product sync, and every composite step now skips a
-   provider that is not permitted (`PROVIDER_NOT_PERMITTED`); Soccerway, official
-   results, claims and Go dispatch follow.
+   provider that is not permitted (`PROVIDER_NOT_PERMITTED`). Soccerway checks at
+   entry and before every request, ending its session as `PROVIDER_NOT_PERMITTED`;
+   each official-source fetch checks its `official_<publisher>` provider. Claims
+   and Go dispatch follow.
 3. **Go dispatch.** `CommandSyncRunner.Start` checks single-provider sync types
    before starting. Composite types run, and their steps skip with
    `PROVIDER_NOT_PERMITTED` (generalizing `_unless_suspended`, `cli.py:1346`).

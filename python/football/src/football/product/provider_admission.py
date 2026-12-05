@@ -31,6 +31,7 @@ MODEL_INPUT_LEVELS = ("FULL", "CONFIRMED_ONLY", "NONE")
 CAUSES = ("INTEGRITY", "LICENSING", "OPERATIONAL")
 LEVEL_RANK = {level: rank for rank, level in enumerate(reversed(LEVELS))}
 # SQLSTATEs raised by the ledger trigger.
+PROVIDER_NOT_PERMITTED = "PROVIDER_NOT_PERMITTED"
 STALE_DECISION = "MFP09"
 REFUSED_TRANSITION = "MFP03"
 _ACTOR = re.compile(r"^(agent|operation):[a-z0-9][a-z0-9_.:-]{0,100}$")
@@ -159,7 +160,7 @@ def require_provider_admitted(connection: Connection[Any], provider_code: str) -
 def suspended_skip(error: ProviderSuspendedError) -> dict[str, object]:
     """Result a composite sync records for a step whose provider is not permitted."""
     return {
-        "status": "PROVIDER_NOT_PERMITTED",
+        "status": PROVIDER_NOT_PERMITTED,
         "provider": error.provider_code,
         "reason": error.reason,
     }

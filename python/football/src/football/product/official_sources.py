@@ -45,6 +45,10 @@ from football.product.official_source_catalog import (
     canonical_domain,
     load_catalog,
 )
+from football.product.provider_admission import (
+    ProviderSuspendedError,
+    require_provider_permission,
+)
 from football.providers.native.reader import native_json
 from football.providers.normalization import files
 from football.providers.normalization.common import (
@@ -1662,6 +1666,15 @@ def _demote_duplicate(connection: Connection[Any], scope: Mapping[str, Any]) -> 
     return holder
 
 
+def _not_permitted(connection: Connection[Any], publisher: str) -> str | None:
+    """The refusal reason when the publisher's provider may not fetch now, else None."""
+    try:
+        require_provider_permission(connection, f"official_{publisher}")
+    except ProviderSuspendedError as refused:
+        return f"PROVIDER_NOT_PERMITTED: {refused.reason}"
+    return None
+
+
 def sync_scope(
     connection: Connection[Any],
     publisher: str,
@@ -1908,6 +1921,10 @@ def _acquire_scope(
                 "status": "FAILED",
                 "issue": f"Adapter {scope['adapter']} is not registered in this build",
             }
+        # Every official fetch, windowed or not, is checked here before it reads.
+        refused = _not_permitted(connection, publisher)
+        if refused is not None:
+            return summary | {"status": "FAILED", "issue": refused}
     try:
         page = _fetch_resource(scope, reader, browser, url)
     except SourceAccessError as error:
