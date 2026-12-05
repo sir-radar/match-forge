@@ -181,6 +181,8 @@ class FakeDatabase:
         self.api_writes = False
         self.services: Any = None
         self.migrations: list[str] = []
+        self.grant_drift: dict[str, Any] = {}
+        self.grant_releases: list[str] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
@@ -200,6 +202,11 @@ class FakeDatabase:
             version = int(path.name.split("_", 1)[0])
             if version not in self.versions:
                 self.versions.append(version)
+
+    def reconcile_grants(self, release: Path) -> dict[str, Any]:
+        self.grant_releases.append(release.name)
+        drift, self.grant_drift = self.grant_drift, {}
+        return drift
 
     def observe(self) -> dict[str, Any]:
         return {
@@ -700,6 +707,17 @@ def test_restart_after_applied_migration_uses_ledger_without_repeating(
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.database.migrations == [sha]
     assert harness.record(sha)["gates"]["migration"] == "PASS"
+
+
+def test_every_release_reconciles_runtime_grants_and_records_repairs(harness: Harness) -> None:
+    harness.database.grant_drift = {
+        "provider_history_requalification": {"grant:matchforge_worker": ["INSERT"]}
+    }
+    sha = harness.merge()
+    harness.cycle()
+    assert harness.database.grant_releases == [sha]
+    events = [e for e in harness.record(sha)["events"] if e["event"] == "GRANTS_RECONCILED"]
+    assert len(events) == 1 and "provider_history_requalification" in events[0]["detail"]
 
 
 def released_pulls(harness: Harness) -> list[dict[str, Any]]:
