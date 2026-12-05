@@ -2298,10 +2298,14 @@ class Agent:
             return []  # Reviewed: no post-deployment operation (#448).
         try:
             base = self.git.run("rev-parse", f"{sha}^1")
-            path = operations.changed_manifest(self.git.run, base, sha)
-            declared = operations.parse_manifest(
-                self.git.show(sha, path) or "", operations.git_migrations(self.git.run, sha)
-            )
+            migrations = operations.git_migrations(self.git.run, sha)
+            declared = [
+                operation
+                for path in operations.changed_manifests(self.git.run, base, sha)
+                for operation in operations.parse_manifest(
+                    self.git.show(sha, path) or "", migrations
+                )
+            ]
             for operation in declared:
                 origin = (operation["id"], sha, merge["pull_request"]["number"])
                 if origin not in operations.REVIEWED_LEGACY_OPERATIONS:

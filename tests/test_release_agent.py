@@ -1455,10 +1455,10 @@ def test_every_merge_after_the_serving_release_has_a_declaration_or_exemption() 
         if sha in release_operations.UNDECLARED_MERGES:
             continue
         base = run("rev-parse", f"{sha}^1")
-        path = release_operations.changed_manifest(run, base, sha)
-        release_operations.parse_manifest(
-            run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
-        )
+        for path in release_operations.changed_manifests(run, base, sha):
+            release_operations.parse_manifest(
+                run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
+            )
 
 
 # -- environment validation ---------------------------------------------------------
@@ -2115,3 +2115,32 @@ def test_pause_during_target_recheck_prevents_cutover(
     monkeypatch.setattr(Agent, "refresh_target", refresh)
     assert harness.cycle()["running"]["sha"] == candidate
     assert harness.builder.calls.count(candidate) == 1
+
+
+def test_a_mother_pr_merge_registers_every_child_declaration(harness: Harness) -> None:
+    """An integration branch merged into main carries one declaration per child PR."""
+    from scripts.release_operations import DECLARATIONS
+
+    operation = {
+        "id": "verify-child-migration",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify the child PR's migration after cutover.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261117000100"],
+        "depends_on": [],
+    }
+    required = {"version": 1, "classification": "REQUIRED", "operations": [operation]}
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "verify-migration-ledger@1"\n',
+            "infrastructure/migrations/20261117000100_example.sql": ADDITIVE,
+            f"{DECLARATIONS}/child-none.json": NONE_DECLARATION,
+            f"{DECLARATIONS}/child-migration.json": json.dumps(required),
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] != "BLOCKED", record.get("blocked_reason")
+    assert record["operation_ids"] == [operation["id"]]
