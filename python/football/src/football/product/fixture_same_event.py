@@ -29,7 +29,8 @@ A cluster is resolved automatically only when nothing contradicts it:
   listed by one provider under two IDs (a provider that lists the shared team twice at
   this kickoff contradicts itself and is no evidence; name-keyed archives never are);
 * women's and youth markers agree on each side, the competition's markers included;
-* final scores agree, a non-final score never exceeds the final one, and rounds agree.
+* final scores agree, a non-final score never exceeds the final one, and round evidence does
+  not conflict.
 
 Names never admit a cluster; their markers can only block one. Resolving writes
 DUPLICATE_RESOLVED rows for the other members under ``ProductFixtureSameEventV3``,
@@ -61,6 +62,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product.competition_identity import competition_markers, fold
+from football.product.competition_structure import RoundStructure, normalize_round
 from football.product.domain import sha256_json
 from football.product.external_match_context import match_name, name_form
 from football.product.live_resources import independent_providers
@@ -467,6 +469,19 @@ def round_number(value: str | None) -> str | None:
     return match[1].lstrip("0") or "0" if match else None
 
 
+def _round_conflict(members: Sequence[Member]) -> bool:
+    labels = {member.round_name for member in members}
+    # Keep the historical trailing-number veto for all labels.
+    # A recognized structure adds vetoes and never provides a new path to eligibility.
+    if len({round_number(label) for label in labels} - {None}) > 1:
+        return True
+    rounds = [normalize_round(label) for label in labels]
+    return any(
+        len({getattr(round_, field) for round_ in rounds} - {None}) > 1
+        for field in ("stage", "knockout_stage", "round_number", "group", "zone", "leg")
+    )
+
+
 def scores_agree(left: Member, right: Member) -> bool:
     """A final score must match; a non-final score cannot exceed the final one."""
     scored = [m for m in (left, right) if m.home_score is not None and m.away_score is not None]
@@ -505,6 +520,7 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
         result["classification"] = RESOLVED
         result["representative_fixture_id"] = str(resolved[0].representative_fixture_id)
         return result
+    result["round_structure_rule_version"] = RoundStructure.rule_version
     conflicts, reviews = _conflicts(ordered, facts), _reviews(ordered, facts)
     if conflicts:
         result["classification"], result["reasons"] = CONFLICT, conflicts + reviews
@@ -580,7 +596,7 @@ def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
             )
     if any(not scores_agree(left, right) for left, right in combinations(members, 2)):
         reasons.append("SCORE_CONFLICT")
-    if len({round_number(member.round_name) for member in members} - {None}) > 1:
+    if _round_conflict(members):
         reasons.append("ROUND_CONFLICT")
     cluster = {member.fixture_id for member in members}
     kickoff = members[0].kickoff_at
@@ -1022,6 +1038,7 @@ def _evidence(decision: dict[str, Any], members: Sequence[Member]) -> dict[str, 
         "competition_id": str(members[0].competition_id),
         "kickoff_at": members[0].kickoff_at.isoformat(),
         "links": decision["links"],
+        "round_structure_rule_version": RoundStructure.rule_version,
         "members": member_records(members),
         **(
             {"occurrence_evidence": decision["occurrence_evidence"]}
@@ -1273,6 +1290,13 @@ def same_event_case(connection: Connection[Any], fixture_id: UUID) -> dict[str, 
             "policy_version": RESOLUTION_VERSION,
             "representative_fixture_id": decision["representative_fixture_id"],
             "reasons": decision["reasons"],
+            **(
+                {
+                    "round_structure_rule_version": decision["round_structure_rule_version"],
+                }
+                if "round_structure_rule_version" in decision
+                else {}
+            ),
             "links": decision["links"],
             "members": member_records(members),
             "reversal": "python -m football.product.cli fixture-same-event --output <report>"
@@ -1337,6 +1361,7 @@ def census(
     summary = {
         "kind": "summary",
         "policy_version": RESOLUTION_VERSION,
+        "round_structure_rule_version": RoundStructure.rule_version,
         "mode": "APPLY" if apply else "DRY_RUN",
         "clusters": len(groups),
         "classifications": dict(counts),

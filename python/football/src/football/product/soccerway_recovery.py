@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -1037,6 +1037,83 @@ def _identities(
 
 # ------------------------------------------------------------------------ targeting
 
+_MISSING_FINALS = """SELECT f.competition_id,f.kickoff_at
+    FROM football.product_result_recovery_candidates c
+    JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
+    WHERE c.identity_status='VERIFIED'
+      AND c.kickoff_at<statement_timestamp()-interval '2 hours'
+      AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
+      AND (%(first)s::timestamptz IS NULL OR c.kickoff_at BETWEEN %(first)s AND %(last)s)"""
+
+
+def _nearby_competitions(
+    sync: OperationalProviderSync,
+    competitions: list[str],
+    params: dict[str, Any],
+) -> list[tuple[str, int]]:
+    """Propose routes by exact team name or alias and nearby kickoff."""
+    if not competitions:
+        return []
+    listed = sync.connection.execute(
+        """SELECT DISTINCT provider_competition_id,kickoff_at,
+                  provider_home_team_name,provider_away_team_name
+           FROM football.product_provider_fixture_observations
+           WHERE provider_code=%s AND canonical_fixture_id IS NULL
+             AND provider_competition_id=ANY(%s)
+             AND observed_at>statement_timestamp()-interval '14 days'""",
+        (PROVIDER, competitions),
+    ).fetchall()
+    names: dict[str, set[UUID]] = defaultdict(set)
+    for team, name, alias in sync.connection.execute(
+        f"""WITH missing AS ({_MISSING_FINALS}),
+            teams AS (
+                SELECT DISTINCT side.team_id
+                FROM (SELECT DISTINCT competition_id FROM missing) w
+                JOIN football.product_fixtures f USING (competition_id)
+                CROSS JOIN LATERAL (VALUES (f.home_team_id),(f.away_team_id)) side(team_id)
+                WHERE f.identity_status='VERIFIED'
+            )
+            SELECT t.team_id,t.name,a.normalized_name
+            FROM teams
+            JOIN football.product_teams t USING (team_id)
+            LEFT JOIN football.product_team_aliases a USING (team_id)""",
+        params,
+    ):
+        names[normalize_team_name(name)].add(team)
+        if alias is not None:
+            names[alias].add(team)
+    # Name matching first lets the two team/kickoff indexes bound the schedule
+    # lookup. A name collision can propose multiple routes; it proves none.
+    keys = {
+        (competition, kickoff, team)
+        for competition, kickoff, home, away in listed
+        for name in {normalize_team_name(home), normalize_team_name(away)}
+        for team in names.get(name, ())
+    }
+    if not keys:
+        return []
+    native_ids, kickoffs, team_ids = map(list, zip(*keys, strict=True))
+    rows: list[tuple[str, int]] = sync.connection.execute(
+        f"""WITH missing AS ({_MISSING_FINALS}),
+            wanted AS (SELECT competition_id,count(*) AS n FROM missing GROUP BY 1)
+            SELECT u.provider_competition_id,max(w.n)
+            FROM unnest(%(native_ids)s::text[],%(kickoffs)s::timestamptz[],%(teams)s::uuid[])
+                AS u(provider_competition_id,kickoff_at,team_id)
+            CROSS JOIN LATERAL (
+                SELECT competition_id FROM football.product_fixtures f
+                WHERE f.home_team_id=u.team_id AND f.identity_status='VERIFIED'
+                  AND f.kickoff_at BETWEEN u.kickoff_at-%(window)s AND u.kickoff_at+%(window)s
+                UNION
+                SELECT competition_id FROM football.product_fixtures f
+                WHERE f.away_team_id=u.team_id AND f.identity_status='VERIFIED'
+                  AND f.kickoff_at BETWEEN u.kickoff_at-%(window)s AND u.kickoff_at+%(window)s
+            ) matches
+            JOIN wanted w USING (competition_id)
+            GROUP BY u.provider_competition_id""",
+        {**params, "native_ids": native_ids, "kickoffs": kickoffs, "teams": team_ids},
+    ).fetchall()
+    return rows
+
 
 def _targets(
     sync: OperationalProviderSync,
@@ -1059,15 +1136,10 @@ def _targets(
         "first": bounds[0] if bounds else None,
         "last": bounds[1] if bounds else None,
     }
-    missing = """SELECT f.fixture_id,f.competition_id,f.kickoff_at,f.home_team_id,f.away_team_id
-        FROM football.product_result_recovery_candidates c
-        JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
-        WHERE c.identity_status='VERIFIED'
-          AND c.kickoff_at<statement_timestamp()-interval '2 hours'
-          AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
-          AND (%(first)s::timestamptz IS NULL OR c.kickoff_at BETWEEN %(first)s AND %(last)s)"""
+    # A narrow date window can make PostgreSQL rescan the recovery view once
+    # per mapping. Evaluate the candidate set before joining provider mappings.
     admitted = sync.connection.execute(
-        f"""WITH missing AS ({missing})
+        f"""WITH missing AS MATERIALIZED ({_MISSING_FINALS})
             SELECT m.provider_competition_id,count(*),min(x.kickoff_at)
             FROM football.competition_provider_mappings m
             JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
@@ -1075,26 +1147,6 @@ def _targets(
             WHERE m.valid_to IS NULL
               AND football.product_mapping_trusted('competition',m.id,m.competition_id)
             GROUP BY 1""",
-        params,
-    ).fetchall()
-    # Recent listed matches that meet any verified fixture of a competition with
-    # missing finals: reading that competition's season can reach all of them.
-    nearby = sync.connection.execute(
-        f"""WITH missing AS ({missing}),
-            wanted AS (SELECT competition_id,count(*) AS n FROM missing GROUP BY 1)
-            SELECT o.provider_competition_id,w.competition_id,w.n,
-                   o.provider_home_team_name,o.provider_away_team_name,
-                   ARRAY(SELECT a.normalized_name FROM football.product_team_aliases a
-                         WHERE a.team_id IN (f.home_team_id,f.away_team_id)),
-                   ARRAY(SELECT t.name FROM football.product_teams t
-                         WHERE t.team_id IN (f.home_team_id,f.away_team_id))
-            FROM football.product_provider_fixture_observations o
-            JOIN football.product_fixtures f
-              ON f.kickoff_at BETWEEN o.kickoff_at-%(window)s AND o.kickoff_at+%(window)s
-             AND f.identity_status='VERIFIED'
-            JOIN wanted w ON w.competition_id=f.competition_id
-            WHERE o.provider_code=%(provider)s AND o.canonical_fixture_id IS NULL
-              AND o.observed_at>statement_timestamp()-interval '14 days'""",
         params,
     ).fetchall()
     routes = dict(
@@ -1114,29 +1166,21 @@ def _targets(
             (PROVIDER,),
         ).fetchall()
     }
-    sync.connection.commit()
     ranked: dict[str, tuple[bool, int]] = {
         competition: (True, count) for competition, count, _ in admitted
     }
     oldest = {competition: first for competition, _, first in admitted}
-    touching: dict[str, dict[UUID, int]] = {}
-    for competition, canonical, missing_finals, home, away, aliases, names in nearby:
-        known = set(aliases) | {normalize_team_name(name) for name in names}
-        if competition not in ranked and known & {
-            normalize_team_name(home),
-            normalize_team_name(away),
-        }:
-            touching.setdefault(competition, {})[canonical] = missing_finals
-    ranked.update((c, (False, max(k.values()))) for c, k in touching.items())
+    skip_fresh = not include_fresh and fixture_id is None
+    eligible = {
+        c: route
+        for c, route in routes.items()
+        if not skip_fresh or f"competition-results:{route}" not in due
+    }
+    nearby = _nearby_competitions(sync, list(eligible.keys() - ranked.keys()), params)
+    sync.connection.commit()
+    ranked.update((c, (False, count)) for c, count in nearby)
     ordered = sorted(ranked, key=lambda c: (not ranked[c][0], -ranked[c][1], c))
-    return [
-        _Target(routes[c], c, oldest.get(c))
-        for c in ordered
-        if c in routes
-        and (
-            include_fresh or fixture_id is not None or f"competition-results:{routes[c]}" not in due
-        )
-    ]
+    return [_Target(eligible[c], c, oldest.get(c)) for c in ordered if c in eligible]
 
 
 def _upcoming_listing_days(sync: OperationalProviderSync) -> list[date]:

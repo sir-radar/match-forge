@@ -38,6 +38,8 @@ DATE_COUNTS = """
                    WHERE f.status IN ('FINISHED','AWARDED') AND f.kickoff_at>statement_timestamp()
                ) AS future_final
         FROM football.product_serving_fixtures f
+        WHERE (f.status='SCHEDULED' AND f.kickoff_at<statement_timestamp())
+           OR (f.status IN ('FINISHED','AWARDED') AND f.kickoff_at>statement_timestamp())
     )
     SELECT * FROM outside_product CROSS JOIN outside_history CROSS JOIN split_round
     CROSS JOIN serving

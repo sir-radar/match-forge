@@ -439,6 +439,12 @@ corrections, season mismatches near kickoff, same-round candidates across dates
 and reused native mappings. The summary records discovery windows and gaps. A
 candidate without corroborated links stays open for review.
 
+The inventory also emits `round_candidate` records for same-edition structured
+round matches outside the existing pair rules. Each record carries the rule
+version, the original descriptors and the parsed fields. These links are
+counted separately from the clusters used by the existing occurrence proof
+checks.
+
 ```sh
 set -a
 . ./.env
@@ -878,7 +884,13 @@ report refresh, and affected external comparison and settlement work. A
 changed identity or competing occurrence needs a new Resolution Center
 preview. A governed duplicate decision with the reviewed representative
 kickoff, both identity events and completed recovery can satisfy the case.
-Earlier recorded decisions are safe to replay. Apply later official
+The FotMob schedule-move proof behind that decision still qualifies after
+the match is played. The stale copy must be untouched and scheduled. FotMob's
+own retained final must report the representative's kickoff and exact score.
+Daily listings without a season, calendar-year seasons and round labels that
+differ only by the word "Round" are accepted. The FotMob competition and
+team mappings must still be trusted. Earlier recorded decisions are safe to
+replay. Apply later official
 reschedules as a new reviewed decision.
 
 When idle, the operating worker records a daily read-only census in

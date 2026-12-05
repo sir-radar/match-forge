@@ -343,7 +343,7 @@ DECLARE
     v_provider record;
     v_legacy record;
     v_restated text;
-    v_actor constant text := 'migration:20261203075145_provider_control_ledger';
+    v_actor constant text := 'migration:20261205024733_provider_control_ledger';
 BEGIN
     FOR v_provider IN SELECT p.code FROM football.providers p ORDER BY p.code LOOP
         -- OpenFootball first: directive section 2 keeps unverified OpenFootball data out of

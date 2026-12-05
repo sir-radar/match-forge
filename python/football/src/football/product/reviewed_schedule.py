@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -34,7 +35,12 @@ def reviewed_schedule_move(
     snapshot: UUID,
     target: UUID,
 ) -> ReviewedScheduleMove | None:
-    """Prove a FotMob native revision against a separate API-Football binding."""
+    """Prove a FotMob native revision against a separate API-Football binding.
+
+    A played revision qualifies too: the stale member is still the untouched scheduled copy,
+    and FotMob's own retained final for the same native ID reports the representative's
+    exact kickoff and final score.
+    """
     original = _scheduled_member(connection, row, target)
     if original is None:
         return None
@@ -45,8 +51,8 @@ def reviewed_schedule_move(
     incoming = retained_fotmob_schedule(
         connection, verifier.root, snapshot, row.provider_match_id, verifier=verifier
     )
-    if previous is None or incoming is None or previous.season is None:
-        raise ValueError("schedule move requires retained league season and daily fixture bytes")
+    if previous is None or incoming is None:
+        raise ValueError("schedule move requires retained FotMob fixture bytes")
     if (
         schedule_context(previous.row) != schedule_context(row)
         or schedule_context(incoming.row) != schedule_context(row)
@@ -54,8 +60,10 @@ def reviewed_schedule_move(
         or incoming.row.kickoff_at != row.kickoff_at
         or previous.row.observed_at >= incoming.row.observed_at
         or previous.round_name != incoming.round_name
-        or incoming.season not in {None, previous.season}
-        or {previous.row.status, incoming.row.status, row.status} != {"SCHEDULED"}
+        or (None not in {previous.season, incoming.season} and previous.season != incoming.season)
+        or previous.row.status != "SCHEDULED"
+        or _revision_outcome(incoming.row) != _revision_outcome(row)
+        or _revision_outcome(row) is None
     ):
         raise ValueError("retained FotMob occurrence or schedule history contradicts the move")
 
@@ -63,13 +71,15 @@ def reviewed_schedule_move(
     if len(bindings) != 1:
         raise ValueError("schedule move requires one trusted API-Football fixture binding")
     target_snapshot, corroboration = bindings[0]
+    fotmob_season = previous.season or incoming.season
     if (
         corroboration.kickoff != row.kickoff_at
-        or corroboration.round_name != incoming.round_name
-        or previous.season != f"{corroboration.season}/{int(corroboration.season) + 1}"
+        or round_key(corroboration.round_name) != round_key(incoming.round_name)
+        or (fotmob_season is not None and fotmob_season not in season_labels(corroboration.season))
         or stable_id("season", competition, corroboration.season) != season
     ):
         raise ValueError("retained API-Football occurrence does not corroborate the schedule move")
+    played = row.status == "FINISHED"
     return ReviewedScheduleMove(
         member,
         old_kickoff,
@@ -87,8 +97,33 @@ def reviewed_schedule_move(
                 "sha256": corroboration.sha256,
                 "provider_match_id": corroboration.native_context[0],
             },
+            **({"revision_final_score": [row.home_score, row.away_score]} if played else {}),
         },
     )
+
+
+def _revision_outcome(row: FixtureObservation) -> tuple[str, int | None, int | None] | None:
+    """A revision is either still scheduled or FotMob's own final with a full score."""
+    if row.status == "SCHEDULED":
+        return ("SCHEDULED", None, None)
+    if row.status == "FINISHED" and row.home_score is not None and row.away_score is not None:
+        return ("FINISHED", row.home_score, row.away_score)
+    return None
+
+
+def round_key(label: str) -> str:
+    """Compare provider round labels that differ only in an explicit "Round" word.
+
+    API-Football's "Regular Season - 21" or "Clausura - 21" and FotMob's "21" or
+    "Clausura - Round 21" name the same round; every other difference still disagrees.
+    """
+    value = " ".join(label.removeprefix("Regular Season - ").split())
+    return re.sub(r"\bRound (?=\d+$)", "", value)
+
+
+def season_labels(season: str) -> set[str]:
+    """FotMob labels a split season 2026/2027 and a calendar season 2026."""
+    return {season, f"{season}/{int(season) + 1}"}
 
 
 def _scheduled_member(
@@ -130,24 +165,48 @@ def _scheduled_member(
     if found is None:
         return None
     member, competition, season, old_kickoff, origin = found
+    # The member must be the untouched scheduled copy. The representative is either
+    # scheduled too, or (for FotMob's own final) finished with exactly that score.
+    played = row.status == "FINISHED"
     compatible = connection.execute(
         """SELECT 1 FROM football.matches m
-           JOIN football.matches n ON n.id=%s AND n.competition_id=m.competition_id
+           JOIN football.matches n ON n.id=%(target)s AND n.competition_id=m.competition_id
                                    AND n.season_id=m.season_id
            JOIN football.product_effective_fixtures a ON a.fixture_id=m.id
            JOIN football.product_effective_fixtures b ON b.fixture_id=n.id
-           WHERE m.id=%s AND a.competition_id=b.competition_id
+           WHERE m.id=%(member)s AND a.competition_id=b.competition_id
              AND a.home_team_id=b.home_team_id AND a.away_team_id=b.away_team_id
-             AND b.kickoff_at=%s
-             AND a.status='SCHEDULED' AND b.status='SCHEDULED'
-             AND a.home_score IS NULL AND b.home_score IS NULL
+             AND b.kickoff_at=%(kickoff)s
+             AND a.status='SCHEDULED' AND a.home_score IS NULL AND a.away_score IS NULL
              AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
-                 WHERE h.fixture_id IN (a.fixture_id,b.fixture_id))
+                 WHERE h.fixture_id=a.fixture_id)
              AND NOT EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
-                 WHERE o.canonical_fixture_id IN (a.fixture_id,b.fixture_id)
+                 WHERE o.canonical_fixture_id=a.fixture_id
                    AND o.canonical_status IN ('LIVE','HALF_TIME','FINISHED','AWARDED','ABANDONED'))
+             AND CASE WHEN %(played)s THEN
+                   b.status='FINISHED'
+                   AND (b.home_score,b.away_score)=(%(home)s::int,%(away)s::int)
+                   AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                       WHERE h.fixture_id=b.fixture_id
+                         AND (h.home_goals,h.away_goals)<>(%(home)s::int,%(away)s::int))
+                 ELSE
+                   b.status='SCHEDULED' AND b.home_score IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                       WHERE h.fixture_id=b.fixture_id)
+                   AND NOT EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                       WHERE o.canonical_fixture_id=b.fixture_id
+                         AND o.canonical_status IN
+                             ('LIVE','HALF_TIME','FINISHED','AWARDED','ABANDONED'))
+                 END
         """,
-        (target, member, row.kickoff_at),
+        {
+            "target": target,
+            "member": member,
+            "kickoff": row.kickoff_at,
+            "played": played,
+            "home": row.home_score if played else None,
+            "away": row.away_score if played else None,
+        },
     ).fetchone()
     if compatible is None or origin is None:
         raise ValueError("retained member fixture contradicts scheduled teams, season or results")

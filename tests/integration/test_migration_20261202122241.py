@@ -1,7 +1,7 @@
 """Provider admission: a suspended provider cannot admit rows by any write path.
 
-Since 20261203075145 decisions go through football.record_provider_decision() and its
-transition rules; test_migration_20261203075145.py covers those rules.
+Since 20261205024733 decisions go through football.record_provider_decision() and its
+transition rules; test_migration_20261205024733.py covers those rules.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def test_suspended_provider_is_refused_and_reinstatement_is_a_new_decision(
     require_provider_admitted(connection, other)
 
     # Lifting an operational suspension is a new decision (an integrity hold needs
-    # reinstatement instead; see test_migration_20261203075145.py).
+    # reinstatement instead; see test_migration_20261205024733.py).
     _decide(connection, code, "CONDITIONAL")
     _snapshot(connection, code)
     require_provider_admitted(connection, code)

@@ -8,7 +8,7 @@ import (
 )
 
 // providerBaselineSQL appends the rollout baseline (CONDITIONAL, canonical and model
-// input FULL) that migration 20261203075145 gave every provider registered before it.
+// input FULL) that migration 20261205024733 gave every provider registered before it.
 const providerBaselineSQL = `
 WITH provider AS (
     SELECT code, control_seq FROM football.providers WHERE code = $1 FOR NO KEY UPDATE

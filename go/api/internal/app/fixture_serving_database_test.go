@@ -8,13 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestServingDatabaseFixtureRepresentatives(t *testing.T) {
+func TestServingDatabaseHonorsFixtureMerges(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
 	for _, scenario := range []struct{ name, date string }{
@@ -27,15 +28,18 @@ func TestServingDatabaseFixtureRepresentatives(t *testing.T) {
 			start, ids := seedServingFixtureRepresentatives(t, pool, competition, home, away, season, scenario.date)
 			store := NewPostgresProductStore(pool)
 			filters := FixtureFilters{Start: start, End: start.Add(24 * time.Hour), CompetitionID: competition}
-			for range 2 {
-				assertServingRepresentatives(t, store, filters, ids[1:4])
-			}
-			// Live updates never make an old immutable reference a list representative again.
+			want := slices.Clone(ids[1:4])
+			slices.Sort(want[:2])
+			assertServingRepresentatives(t, store, filters, want)
+			targeted := filters
+			targeted.FixtureIDs = ids[:3]
+			assertServingRepresentatives(t, store, targeted, want[:2])
+			// A live update cannot return a merged member to the fixture list.
 			_, err := pool.Exec(ctx, `UPDATE football.product_fixtures SET status='LIVE' WHERE fixture_id=$1`, ids[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertServingRepresentatives(t, store, filters, ids[1:4])
+			assertServingRepresentatives(t, store, filters, want)
 			if _, err := store.LiveFixture(ctx, ids[0]); err != nil {
 				t.Fatalf("historical detail lost: %v", err)
 			}
@@ -347,12 +351,12 @@ func seedServingFixtureRepresentatives(t *testing.T, pool *pgxpool.Pool, competi
 		}
 		_, err = pool.Exec(ctx, `INSERT INTO football.product_fixtures(
 			fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,forecast_availability,updated_at)
-			VALUES($1,$2,$3,$4,$5,'SCHEDULED','SOURCE_DATA_INCOMPLETE',now())`, ids[index], competition, home, away, start.Add([]time.Duration{0, 0, 12 * time.Hour, 23 * time.Hour, 24 * time.Hour}[index]))
+			VALUES($1,$2,$3,$4,$5,'SCHEDULED','SOURCE_DATA_INCOMPLETE',now())`, ids[index], competition, home, away, start.Add([]time.Duration{0, 0, 0, 23 * time.Hour, 24 * time.Hour}[index]))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Version-independent, authoritative equivalence; the other same-club fixtures stay visible.
+	// The third row matches by teams and kickoff but has no accepted merge decision.
 	_, err = pool.Exec(ctx, `INSERT INTO football.fixture_identity_resolutions(
 		canonical_real_fixture_id,member_fixture_id,representative_fixture_id,resolution_status,
 		resolution_reason,evidence_json,evidence_sha256,resolution_version,created_at)

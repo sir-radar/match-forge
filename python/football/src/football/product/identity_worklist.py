@@ -265,7 +265,7 @@ def summarize(cases: Iterable[dict[str, Any]]) -> dict[str, Any]:
 _FIXTURES = """
 WITH candidate AS (
     SELECT c.fixture_id, c.recovery_reason, c.kickoff_at, revised.kickoff_at AS revised
-    FROM football.product_result_recovery_candidates c
+    FROM football.product_result_recovery_inventory c
     -- The newest validated observation of the fixture's own current exact mapping.
     LEFT JOIN LATERAL (
         SELECT o.kickoff_at FROM football.match_provider_mappings m
@@ -276,7 +276,8 @@ WITH candidate AS (
         WHERE m.match_id = c.fixture_id AND m.valid_to IS NULL AND m.mapping_confidence = 1
         ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1
     ) revised ON true
-    WHERE c.identity_status = 'VERIFIED' OR c.recovery_reason = 'OVERDUE_UNFINISHED'
+    WHERE c.identity_status = 'VERIFIED'
+       OR c.recovery_reason IN ('OVERDUE_UNFINISHED','AWAITING_RESCHEDULE')
 ), nearby AS (
     SELECT DISTINCT f.fixture_id
     FROM candidate c

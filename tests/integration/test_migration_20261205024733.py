@@ -34,8 +34,8 @@ from psycopg.types.json import Jsonb
 from tests.integration.provider_control import admit_provider
 from tests.integration.test_team_identity_correction import isolated_database
 
-VERSION = "20261203075145"
-PREVIOUS = "20261202235747"
+VERSION = "20261205024733"
+PREVIOUS = "20261204072253"
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 LEGACY_CURRENT = (
     "SELECT reason FROM football.provider_admission_current "

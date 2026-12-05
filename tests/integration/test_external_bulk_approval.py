@@ -314,13 +314,22 @@ def test_stale_or_substituted_proposals_are_not_approved(database, tmp_path):
     batch = approved(previews, requests)
     # The second record changes after preview: it fails with an actionable message.
     reclassify(database, second, "NEEDS_REVIEW", "MULTIPLE_CANDIDATES", refreshed=False)
+    # That pick no longer contributes to the display count for the first pick's
+    # fixture. The first pick keeps its approval evidence version.
+    before = previews["items"][0]["preview"]
+    refreshed = run(database, tmp_path, {"operation": "batch_preview", "requests": requests[:1]})
+    after = refreshed["items"][0]["preview"]
+    assert before["detail"]["candidates"][0]["external_prediction_count"] == (
+        after["detail"]["candidates"][0]["external_prediction_count"] + 1
+    )
+    assert before["evidence_version"] == after["evidence_version"]
     stale = {i["case_key"]: i["bulk"] for i in listed(database, tmp_path, "NEEDS_REVIEW")["items"]}
     assert stale[keys[1]]["blocker"] == "STALE_SUGGESTION"
     result = run(
         database, tmp_path, {"operation": "batch_apply", "actor": REVIEWER, "requests": batch}
     )
     outcomes = {item["case_key"]: item for item in result["items"]}
-    assert outcomes[keys[0]]["outcome"] == "APPROVED"
+    assert outcomes[keys[0]]["outcome"] == "APPROVED", outcomes[keys[0]]
     assert outcomes[keys[1]]["outcome"] == "NEEDS_INDIVIDUAL_REVIEW"
     assert outcomes[keys[2]]["outcome"] == "NEEDS_INDIVIDUAL_REVIEW"
     assert decisions(database, second)[-1]["basis"] == "POLICY"

@@ -34,7 +34,12 @@ WITH cases AS (
            CASE WHEN c.classification='CONTEXTUAL_MATCH' AND c.basis='REVIEW'
                 THEN 'REVIEWED_MATCH' ELSE c.classification END AS status,
            c.reason,c.basis,ep.competition_text AS country,
-           cardinality(c.candidate_fixture_ids) AS candidates,c.decided_at AS recorded_at
+           CASE WHEN jsonb_typeof(c.evidence->'candidates')='array' THEN (
+               SELECT count(DISTINCT coalesce(nullif(candidate->>'effective_fixture_id',''),
+                                               candidate->>'fixture_id'))
+               FROM jsonb_array_elements(c.evidence->'candidates') candidate
+           ) ELSE cardinality(c.candidate_fixture_ids) END AS candidates,
+           c.decided_at AS recorded_at
     FROM football.external_prediction_context_current c
     JOIN football.external_prediction_effective ep USING (prediction_id)
     WHERE c.decided_at<=transaction_timestamp()
@@ -134,6 +139,17 @@ def external_detail(connection: Connection[Any], key: str) -> dict[str, Any]:
 
 def _json_native(value: dict[str, Any]) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(json.dumps(value, default=str)))
+
+
+def external_case_evidence(detail: dict[str, Any]) -> dict[str, Any]:
+    """Exclude the display count of other picks that use a candidate fixture."""
+    return {
+        **detail,
+        "candidates": [
+            {key: value for key, value in candidate.items() if key != "external_prediction_count"}
+            for candidate in detail["candidates"]
+        ],
+    }
 
 
 def qualify_external(request: dict[str, Any], detail: dict[str, Any]) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 """Test fixtures: providers admitted the way the provider control rollout admitted them.
 
-From migration 20261203075145 every newly registered provider starts RESTRICTED with
+From migration 20261205024733 every newly registered provider starts RESTRICTED with
 canonical STAGING_ONLY and model input NONE, and no runtime path can raise it until
 assessments exist (docs/architecture/provider-integrity-center.md). Production providers
 received a baseline decision (CONDITIONAL, FULL/FULL) when the migration ran. A disposable

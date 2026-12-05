@@ -173,7 +173,7 @@ worker processes those tests start. The harness additionally verifies the URL wi
 
 #### Provider admission in disposable databases
 
-Since migration `20261203075145` every provider registered after the provider
+Since migration `20261205024733` every provider registered after the provider
 control rollout starts at canonical `STAGING_ONLY` ([provider
 admission](source-acquisition.md#provider-admission)), and a disposable database has
 no providers when it migrates. `tests/integration/provider_control.py` recreates the
