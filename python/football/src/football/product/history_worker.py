@@ -24,6 +24,7 @@ from football.product.history_work import (
     fail_history_request,
     heartbeat_history_request,
 )
+from football.product.provider_admission import provider_work_claimable
 from football.product.sync import (
     FALLBACK_PROVIDER_CODE,
     HISTORY_JOB_LEASE,
@@ -67,6 +68,9 @@ class HistorySyncWorker(ProductSync):
     def _claim_history_job(self, batch_started_at: datetime) -> tuple[UUID, int, int, int] | None:
         if self._claim is not None:
             raise WorkContractError("history worker already owns a request")
+        with self.connection.transaction():
+            if not provider_work_claimable(self.connection, PROVIDER_CODE):
+                return None
         with self.connection.transaction(), self.connection.cursor(row_factory=tuple_row) as cursor:
             ready = cursor.execute(
                 "SELECT to_regprocedure('football.fail_history_work(uuid,text,uuid,bigint,"

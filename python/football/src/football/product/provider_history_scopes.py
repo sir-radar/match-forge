@@ -16,6 +16,7 @@ from football.product.history_requests import HistoryDeferred, record_history_ch
 from football.product.identity_crosswalks import OPERATIONAL_COMPETITION_CROSSWALKS
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import _fotmob_season_rows
+from football.product.provider_admission import provider_work_claimable
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobClient, FotmobResponse
 from football.providers.pitchapi import PitchApiClient, PitchApiResponse
@@ -376,6 +377,10 @@ def bind_scoped_mapping(
 
 def claim_scope(sync: OperationalProviderSync, competition: str | None, season: str | None) -> Any:
     require_idle_connection(sync.connection, "provider scope claim")
+    claimable = provider_work_claimable(sync.connection, sync.provider_code)
+    sync.connection.commit()
+    if not claimable:
+        return None
     sync.connection.execute("SELECT set_config('matchforge.history_claim_token', '', false)")
     sync.connection.commit()
     with sync.connection.cursor() as cursor:
