@@ -17,6 +17,7 @@ import hashlib
 import heapq
 import json
 import re
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -230,7 +231,7 @@ ADAPTERS: dict[str, Adapter] = {
         configure=lambda options: official_formats.structured_matches(
             options.basis, official_formats.team_directory(options.extraction)
         ),
-        version="6",
+        version="7",
     ),
     "WELEAGUE_SCORESHEET_PDF": Adapter(
         "WELEAGUE_SCORESHEET_PDF",
@@ -252,6 +253,15 @@ READER_TYPES = frozenset({"application/pdf"})
 
 def official_reader(base: str) -> Callable[[str], Page]:
     return SourceReader(base, READER_TYPES)
+
+
+# A season feed may take a page per round (Liga Portugal: 34) plus its cursor pages.
+FEED_REQUESTS = repair.MAX_ROUNDS + repair.MAX_PAGES + 4
+
+
+def official_feed_reader(base: str) -> Callable[[str], Page]:
+    """The reader that acquires a scope's feed, with room for every page of a season."""
+    return SourceReader(base, READER_TYPES, max_requests=FEED_REQUESTS)
 
 
 def _federation_status() -> dict[str, Any]:
@@ -1685,7 +1695,7 @@ def sync_scope(
     scheduled: bool,
     from_date: date | None = None,
     to_date: date | None = None,
-    reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    reader: Callable[[str], Callable[[str], Page]] = official_feed_reader,
     browser: Browser | None = None,
 ) -> dict[str, Any]:
     """Acquire one admitted scope, then reconcile its official results.
@@ -1751,7 +1761,7 @@ def acquire_windows(
     end: date,
     run_id: str | None,
     scheduled: bool,
-    reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    reader: Callable[[str], Callable[[str], Page]] = official_feed_reader,
     history: bool = False,
 ) -> dict[str, Any]:
     """Acquire a date-windowed scope over [begin, end] and reconcile each window.
@@ -1885,7 +1895,7 @@ def _acquire_scope(
     scheduled: bool,
     from_date: date | None = None,
     to_date: date | None = None,
-    reader: Callable[[str], Callable[[str], Page]] = official_reader,
+    reader: Callable[[str], Callable[[str], Page]] = official_feed_reader,
     browser: Browser | None = None,
     url: str | None = None,
     empty_ok: bool = False,
@@ -1926,7 +1936,7 @@ def _acquire_scope(
         if refused is not None:
             return summary | {"status": "FAILED", "issue": refused}
     try:
-        page = _fetch_resource(scope, reader, browser, url)
+        page, complete = _fetch_resource(scope, reader, browser, url)
     except SourceAccessError as error:
         with connection.transaction():
             _event(
@@ -1953,7 +1963,7 @@ def _acquire_scope(
     )
     counts = _parsed_counts(result, from_date, to_date)
     size = repair.page_size(page.url) if url is not None else None
-    if size is not None and result.records_seen >= size:
+    if size is not None and not complete and result.records_seen >= size:
         return summary | {
             "status": "TRUNCATED",
             "issue": f"{result.records_seen} records fill the requested page of {size}",
@@ -2055,16 +2065,94 @@ def _acquire_scope(
     }
 
 
+MAX_FEED_BYTES = 16_000_000
+
+
+def _json_document(raw: bytes) -> object:
+    if raw.lstrip()[:1] not in {b"{", b"["}:
+        return None
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        return None
+
+
+def _combined(pages: list[Page]) -> Page:
+    """One page, or the JSON array of every page's document, read as one resource."""
+    if len(pages) == 1:
+        return pages[0]
+    raw = b"[" + b",".join(page.raw for page in pages) + b"]"
+    first = pages[0]
+    return Page(first.url, first.content_type, "", len(raw), sum(p.requests for p in pages), raw)
+
+
+PAGE_PAUSE_SECONDS = 0.5
+
+
+def _polite_pause() -> None:
+    time.sleep(PAGE_PAUSE_SECONDS)
+
+
+def _read_pages(
+    read: Callable[[str], Page], url: str, pause: Callable[[], None] = _polite_pause
+) -> tuple[list[Page], bool]:
+    """Every page of a paginated feed, and whether its cursor ran out within the bounds."""
+    pages = [read(url)]
+    while True:
+        following = repair.next_page(url, _json_document(pages[-1].raw))
+        if following is None:
+            return pages, True
+        if len(pages) >= repair.MAX_PAGES or sum(p.size for p in pages) >= MAX_FEED_BYTES:
+            return pages, False
+        url = following
+        pause()
+        pages.append(read(url))
+
+
+def _read_feed(
+    read: Callable[[str], Page], url: str, pause: Callable[[], None] = _polite_pause
+) -> tuple[Page, bool]:
+    """The whole season a feed URL reaches, and whether every page of it was read.
+
+    A feed pinned to one round ("week=15") reads the season instead: without
+    the pin when the open query answers several rounds (Ekstraklasa), otherwise
+    one round at a time until a round has no matches (Liga Portugal).
+    """
+    key = repair.round_pin(url)
+    open_url = url if key is None else repair.with_query(url, key, None)
+    pages, exhausted = _read_pages(read, open_url, pause)
+    if key is None or len(repair.round_values(_json_document(pages[0].raw))) > 1:
+        # One page without a cursor proves nothing: a full page may be truncated.
+        return _combined(pages), exhausted and len(pages) > 1
+    pages, complete = [], False
+    for number in range(1, repair.MAX_ROUNDS + 1):
+        pause()
+        found, whole = _read_pages(read, repair.with_query(url, key, str(number)), pause)
+        if not any(_match_like(page.raw) for page in found):
+            complete = True
+            break
+        pages.extend(found)
+        if not whole or sum(p.size for p in pages) >= MAX_FEED_BYTES:
+            break
+    if not pages:
+        raise SourceAccessError("FEED_EMPTY", f"{url} has no rounds with matches")
+    return _combined(pages), complete
+
+
 def _fetch_resource(
     scope: Mapping[str, Any],
     reader: Callable[[str], Callable[[str], Page]],
     browser: Browser | None,
     url: str | None = None,
-) -> Page:
-    """Read the scope's resource directly, or by rendering its page when it needs that."""
+) -> tuple[Page, bool]:
+    """Read the scope's resource directly, or by rendering its page when it needs that.
+
+    The flag says the feed was read to its last page, so a full page is no sign
+    of truncation.
+    """
     if scope.get("acquisition_method") != "BROWSER":
         url = url or repair.recenter(scope["url"], datetime.now(UTC).date())
-        return reader(url)(url)
+        return _read_feed(reader(url), url)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:
         raise SourceAccessError("BROWSER_UNAVAILABLE", "This scope is read by rendering its page")
@@ -2080,7 +2168,7 @@ def _fetch_resource(
     ]
     if found:
         best = max(found, key=lambda item: (_match_like(item.raw), len(item.raw)))
-        return Page(best.url, best.content_type, "", len(best.raw), 1, best.raw)
+        return Page(best.url, best.content_type, "", len(best.raw), 1, best.raw), False
     raise SourceAccessError(
         "BROWSER_RESOURCE_MISSING", f"{page_url} no longer requests {wanted.path}"
     )
