@@ -9,11 +9,11 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-VERSION = "2"
+VERSION = "3"
 STORAGE = frozenset({"storage", "storage-identity", "storage-recovery"})
 FULL = STORAGE | {"python", "go", "rust", "frontend", "browser", "live", "policy"}
 JOBS = FULL | {"go-serving", "rehearsal"}
@@ -130,6 +130,8 @@ class Scope:
     jobs: frozenset[str] = frozenset()
     go_checks: bool = False
     numerical: bool = False
+    # Python unit tests this change can affect; None means the whole suite.
+    tests: frozenset[str] | None = None
 
     @classmethod
     def full(cls, reason: str) -> Scope:
@@ -180,6 +182,25 @@ class Selection:
             )
         return "component-selection"
 
+    @property
+    def python_tests(self) -> str:
+        """`all`, `none`, or the space-separated unit test files the Python job runs.
+
+        Only a pull request narrows the suite; main and scheduled runs keep the whole
+        suite and its coverage gate. Any Python owner without a known test set widens
+        the run to every test.
+        """
+        if "python" not in self.jobs:
+            return "none"
+        scopes = [self.extra, *(scope for _, scope in self.changes)]
+        selected = [scope for scope in scopes if "python" in scope.jobs]
+        if self.mode != "pr" or not selected or any(s.tests is None for s in selected):
+            return "all"
+        tests = sorted(set().union(*(scope.tests or () for scope in selected)))
+        if any(not re.fullmatch(r"[A-Za-z0-9_./-]+\.py", test) for test in tests):
+            return "all"
+        return " ".join(tests) or "none"
+
     def outputs(self) -> dict[str, str]:
         scopes = [self.extra, *(scope for _, scope in self.changes)]
         return {
@@ -193,6 +214,7 @@ class Selection:
             "go_checks": str(any(scope.go_checks for scope in scopes)).lower(),
             "numerical": str(any(scope.numerical for scope in scopes)).lower(),
             "reason": self.reason,
+            "python_tests": self.python_tests,
         }
 
 
@@ -259,6 +281,117 @@ def runtime_scripts(revision: str) -> set[str]:
         pending.extend(added)
         reached.update(added)
     return reached
+
+
+UNIT_TEST_ROOTS = ("tests", "python/football/tests")
+MODULE_REFERENCE = re.compile(
+    r"""\b(scripts|tests)[/.]([A-Za-z0-9_]+)|from (scripts|tests) import ([A-Za-z0-9_, \t]+)"""
+)
+# Tests that inspect the whole repository (tracked files, boundaries) can fail on
+# any change, so every targeted run includes them.
+REPOSITORY_WIDE = r"ls-files|check_architecture_boundaries|ROOT\)?\.r?glob\(|os\.walk\("
+
+
+def unit_module(path: str) -> bool:
+    """A top-level script or unit test module whose importers the graph can find."""
+    parent, name = path.rsplit("/", 1) if "/" in path else ("", path)
+    if parent == "scripts":
+        return name.endswith(".py") and name != "__init__.py"
+    return parent in UNIT_TEST_ROOTS and fnmatchcase(name, "test_*.py")
+
+
+def parenthesized_imports(
+    revision: str, roots: tuple[str, ...], modules: set[str]
+) -> list[tuple[str, str]]:
+    """(importer, module name) for each `from scripts import (...)` in a known module."""
+    found = []
+    prefix = f"{revision}:"
+    for line in grep(revision, r"from (scripts|tests) import[[:space:]]*\(", roots):
+        path = line.removeprefix(prefix).partition(":")[0]
+        if path not in modules:
+            continue
+        for node in ast.walk(ast.parse(git("show", f"{revision}:{path}"), filename=path)):
+            if isinstance(node, ast.ImportFrom) and node.module in {"scripts", "tests"}:
+                found += [(path, f"{node.module}/{alias.name}") for alias in node.names]
+    return found
+
+
+@dataclass
+class UnitTests:
+    """Which unit test files import, run or name each script or test module."""
+
+    modules: set[str]
+    importers: dict[str, set[str]]
+    wide: set[str]
+
+    @classmethod
+    def load(cls, revision: str) -> UnitTests:
+        """Edges are textual: an import, a `scripts/x.py` path or a `scripts.x` name in
+        any form counts, so a mention in a docstring only adds tests."""
+        roots = ("scripts", *UNIT_TEST_ROOTS)
+        listed = git("ls-tree", "-r", "--name-only", revision, "--", *roots).decode()
+        modules = {path for path in listed.splitlines() if unit_module(path)}
+        by_name = {path.removesuffix(".py"): path for path in modules if path.count("/") == 1}
+        importers: dict[str, set[str]] = {}
+        prefix = f"{revision}:"
+
+        def edge(target: str, path: str) -> None:
+            if target in by_name and by_name[target] != path:
+                importers.setdefault(by_name[target], set()).add(path)
+
+        for line in grep(revision, r"(scripts|tests)[/.]|from (scripts|tests) import", roots):
+            path, _, contents = line.removeprefix(prefix).partition(":")
+            if path not in modules:
+                continue
+            for match in MODULE_REFERENCE.finditer(contents):
+                package, name, from_package, names = match.groups()
+                if package:
+                    edge(f"{package}/{name}", path)
+                for imported in (names or "").split(","):
+                    edge(f"{from_package}/{imported.strip().split(' as ', 1)[0]}", path)
+        for path, target in parenthesized_imports(revision, roots, modules):
+            edge(target, path)
+        wide = {
+            line.removeprefix(prefix).partition(":")[0]
+            for line in grep(revision, REPOSITORY_WIDE, UNIT_TEST_ROOTS)
+        }
+        return cls(modules, importers, wide)
+
+    def dependents(self, path: str) -> frozenset[str]:
+        reached, pending = {path}, [path]
+        while pending:
+            added = self.importers.get(pending.pop(), set()) - reached
+            reached.update(added)
+            pending.extend(added)
+        return frozenset(
+            test
+            for test in reached | self.wide
+            if test in self.modules and test.rpartition("/")[2].startswith("test_")
+        )
+
+
+# Python owners whose unit tests the import graph can narrow on a pull request.
+TARGETED = frozenset(
+    {"python-unit", "numerical-regression", "research-or-local-tools", "release-preflight"}
+)
+
+
+def target_tests(changes: list[tuple[Change, Scope]], head: str) -> list[tuple[Change, Scope]]:
+    """Narrow each targetable owner's Python tests to the modules that depend on it."""
+    if not any(scope.reason in TARGETED and unit_module(change.path) for change, scope in changes):
+        return changes
+    graph = UnitTests.load(head)
+    return [
+        (
+            change,
+            replace(scope, tests=graph.dependents(change.path))
+            if scope.reason in TARGETED
+            and change.status in {"A", "M"}
+            and change.path in graph.modules
+            else scope,
+        )
+        for change, scope in changes
+    ]
 
 
 def documentation(path: str, revisions: tuple[str, str]) -> Scope | None:
@@ -441,26 +574,95 @@ def release_declaration(path: str, head: str) -> Scope:
     return Scope.full("release-operation")
 
 
-def integration_test_scope(path: str, revisions: tuple[str, str]) -> Scope:
-    manifest = "scripts/storage-integration-tests.txt"
+INTEGRATION_MANIFEST = "scripts/storage-integration-tests.txt"
+# Manifest group → the plan job whose integration shard runs it.
+GROUP_JOBS = {
+    "critical": "storage",
+    "feature": "storage",
+    "identity": "storage-identity",
+    "recovery": "storage-recovery",
+    "live": "live",
+}
+DECLARATION = re.compile(rb"-- matchforge-release: (\{.*\})")
+
+
+def manifest_rows(revision: str) -> list[list[str]] | None:
+    try:
+        text = git("show", f"{revision}:{INTEGRATION_MANIFEST}").decode()
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return None
+    return [line.split() for line in text.splitlines() if line.strip()]
+
+
+def integration_test_scope(path: str, revisions: tuple[str, str], added: bool = False) -> Scope:
+    """An integration test owned by one group runs that group's shard only."""
     owners = []
     for revision in revisions:
-        rows = (
-            line.split() for line in git("show", f"{revision}:{manifest}").decode().splitlines()
-        )
+        rows = manifest_rows(revision) or []
         owners.append([row[0] for row in rows if len(row) == 2 and row[1] == path])
-    for group, job in (("identity", "storage-identity"), ("feature", "storage"), ("live", "live")):
-        if owners == [[group], [group]]:
-            return Scope(f"integration-test-{group}", frozenset({"policy", job}))
+    head = owners[1]
+    if len(head) == 1 and head[0] in GROUP_JOBS and owners[0] == ([] if added else head):
+        group = head[0]
+        return Scope(f"integration-test-{group}", frozenset({"policy", GROUP_JOBS[group]}))
     return Scope.full("integration-harness")
+
+
+def manifest_scope(revisions: tuple[str, str]) -> Scope:
+    """Shard registrations only: the shards that gain or lose a test run, plus policy."""
+    before, after = (manifest_rows(revision) for revision in revisions)
+    if before is None or after is None:
+        return Scope.full("integration-harness")
+    old, new = {tuple(row) for row in before}, {tuple(row) for row in after}
+    changed = old ^ new
+    if len(old) != len(before) or len(new) != len(after) or not changed:
+        return Scope.full("integration-harness")
+    if not all(
+        len(row) == 2
+        and row[0] in GROUP_JOBS
+        and fnmatchcase(row[1], "tests/integration/test_*.py")
+        for row in changed
+    ):
+        return Scope.full("integration-harness")
+    jobs = {GROUP_JOBS[row[0]] for row in changed}
+    return Scope("integration-registration", frozenset({"policy", *jobs}))
+
+
+def migration_declaration(path: str, revisions: tuple[str, str]) -> Scope:
+    """A change to the release declaration line alone leaves the executed SQL as it was.
+
+    The release agent's own rules (release-safety, always run) recheck the declared
+    effect against the SQL, and the policy job runs their tests. Anything else in a
+    migration, including other comments or goose annotations, runs full CI.
+    """
+    text = git("diff", "--no-ext-diff", "--no-textconv", "--unified=0", *revisions, "--", path)
+    raw = text.splitlines()
+    start = next((index for index, line in enumerate(raw) if line.startswith(b"@@")), len(raw))
+    hunks = [line for line in raw[start:] if line.startswith(b"@@")]
+    lines = [line for line in raw[start:] if line.startswith((b"+", b"-"))]
+    removed = [line[1:] for line in lines if line.startswith(b"-")]
+    added = [line[1:] for line in lines if line.startswith(b"+")]
+    if hunks != [b"@@ -1 +1 @@"] or len(removed) != 1 or len(added) != 1:
+        return Scope.full("migrations")
+    for line in (*removed, *added):
+        match = DECLARATION.fullmatch(line)
+        try:
+            if match is None or not isinstance(json.loads(match.group(1)), dict):
+                return Scope.full("migrations")
+        except ValueError:
+            return Scope.full("migrations")
+    return Scope("migration-declaration", frozenset({"policy"}))
 
 
 def path_scope(change: Change, revisions: tuple[str, str], runtime: set[str]) -> Scope:
     path = change.path
     if path == "Makefile" and change.status in {"A", "M"}:
         return makefile(revisions[0])
-    if change.status == "M" and fnmatchcase(path, "tests/integration/test_*.py"):
-        return integration_test_scope(path, revisions)
+    if change.status in {"A", "M"} and fnmatchcase(path, "tests/integration/test_*.py"):
+        return integration_test_scope(path, revisions, added=change.status == "A")
+    if change.status == "M" and path == INTEGRATION_MANIFEST:
+        return manifest_scope(revisions)
+    if change.status == "M" and fnmatchcase(path, "infrastructure/migrations/*.sql"):
+        return migration_declaration(path, revisions)
     if change.status == "A" and fnmatchcase(path, "infrastructure/release/operations/*.json"):
         return release_declaration(path, revisions[1])
     scope = owned_path(path, revisions, runtime)
@@ -529,6 +731,8 @@ def select(base: str, mode: str, head: str) -> Selection:
             else set()
         )
         result.changes = [(change, path_scope(change, revisions, runtime)) for change in changes]
+        if mode == "pr":
+            result.changes = target_tests(result.changes, head)
     except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError):
         result.extra = Scope.full("dependency-analysis-unavailable")
 
@@ -560,6 +764,7 @@ def summary(selection: Selection) -> str:
         f"Selected jobs: {', '.join(sorted(selection.jobs)) or 'baseline only'}.",
         f"Omitted jobs: {', '.join(sorted(JOBS - selection.jobs)) or 'none'}.",
         "Omitted jobs have no affected owner. Core storage includes Go serving.",
+        f"Python unit tests: {selection.python_tests}.",
         f"Advisory budget: {estimate}. See CI timings for observed duration.",
     ]
     return "\n".join(lines) + "\n"

@@ -820,3 +820,100 @@ def test_integration_file_ownership_needs_both_revisions(repository: Path) -> No
     }
     commit(repository, {path: "x = 3\n", manifest: f"recovery {path}\n"})
     assert json.loads(classify(repository, stable)["plan"]) == sorted(FULL)
+
+
+def rev(repository: Path, name: str) -> str:
+    return subprocess.check_output(["git", "rev-parse", name], cwd=repository, text=True).strip()
+
+
+MIGRATION = "infrastructure/migrations/20261205180000_owner_confirmations.sql"
+HEADER = '-- matchforge-release: {"effect": "%s", "previous_build_compatible": true}\n'
+SQL = "-- +goose Up\nCREATE TABLE t (id int);\n"
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        (HEADER % "DATA_MUTATION" + SQL, {"policy"}),
+        (HEADER % "DATA_MUTATION" + SQL.replace("int", "bigint"), set(FULL)),
+        (HEADER % "ADDITIVE_MIGRATION" + "-- +goose Down\n" + SQL, set(FULL)),
+        ("-- matchforge-release: not json\n" + SQL, set(FULL)),
+    ],
+)
+def test_declaration_only_migration_correction_runs_policy(
+    repository: Path, head: str, expected: set[str]
+) -> None:
+    base = commit(repository, {MIGRATION: HEADER % "ADDITIVE_MIGRATION" + SQL})
+    commit(repository, {MIGRATION: head})
+    assert set(json.loads(classify(repository, base)["plan"])) == expected
+
+
+def test_pr_815_shape_runs_only_the_registered_shard(repository: Path) -> None:
+    manifest = "scripts/storage-integration-tests.txt"
+    test = "tests/integration/test_migration_20261205180000.py"
+    base = commit(
+        repository,
+        {
+            MIGRATION: HEADER % "ADDITIVE_MIGRATION" + SQL,
+            manifest: "identity tests/integration/test_team.py\n",
+        },
+    )
+    commit(
+        repository,
+        {
+            MIGRATION: HEADER % "DATA_MUTATION" + SQL,
+            manifest: f"identity tests/integration/test_team.py\ncritical {test}\n",
+            test: "def test_effect():\n    pass\n",
+        },
+    )
+    result = classify(repository, base)
+    assert set(json.loads(result["plan"])) == {"policy", "storage", "go"}
+    assert result["python_tests"] == "none"
+    # An unregistered new integration test, or a move between shards, runs full CI.
+    registered = rev(repository, "HEAD")
+    unregistered = commit(repository, {"tests/integration/test_other.py": "x = 1\n"})
+    assert set(json.loads(classify(repository, registered)["plan"])) == set(FULL)
+    commit(repository, {manifest: f"identity tests/integration/test_team.py\nlive {test}\n"})
+    assert set(json.loads(classify(repository, unregistered)["plan"])) == {
+        "policy",
+        "storage",
+        "live",
+        "go",
+        "frontend",
+        "browser",
+    }
+
+
+def test_python_tests_follow_the_import_graph(repository: Path) -> None:
+    base = commit(
+        repository,
+        {
+            "scripts/run_thing.py": "VALUE = 1\n",
+            "scripts/run_helper.py": "from scripts import run_thing\n",
+            "tests/test_thing.py": "from scripts.run_helper import run_thing\n",
+            "tests/test_cli.py": "COMMAND = ['python3', 'scripts/run_helper.py']\n",
+            "tests/test_other.py": "from scripts import (\n    run_other,\n)\n",
+            "tests/test_repo.py": "FILES = ['git', 'ls-files']\n",
+            "scripts/run_other.py": "VALUE = 2\n",
+        },
+    )
+    commit(repository, {"scripts/run_thing.py": "VALUE = 3\n"})
+    result = classify(repository, base)
+    assert json.loads(result["plan"]) == ["python"]
+    assert result["python_tests"].split() == [
+        "tests/test_cli.py",
+        "tests/test_repo.py",
+        "tests/test_thing.py",
+    ]
+    first = rev(repository, "HEAD")
+    commit(repository, {"scripts/run_other.py": "VALUE = 4\n"})
+    assert classify(repository, first)["python_tests"].split() == [
+        "tests/test_other.py",
+        "tests/test_repo.py",
+    ]
+    # Main pushes, a package module and source code keep the whole suite.
+    assert classify(repository, first, "main")["python_tests"] == "all"
+    before = rev(repository, "HEAD")
+    source = commit(repository, {"python/football/src/football/normalization/score.py": "x = 1\n"})
+    assert classify(repository, before)["python_tests"] == "all"
+    assert classify(repository, source)["python_tests"] == "none"
