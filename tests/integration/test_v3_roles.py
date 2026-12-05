@@ -203,6 +203,26 @@ def test_worker_refreshes_the_read_model_only_through_the_owner_function(
         read.execute("SELECT football.refresh_fixture_read_model()")
 
 
+def test_only_the_api_records_owner_confirmations(provisioned: dict[str, str]) -> None:
+    """Provider Integrity Center, owner confirmations: only matchforge_api may execute the
+    writer, and no runtime may insert into the table directly."""
+    signature = "football.record_owner_confirmation(text, jsonb, jsonb, timestamptz)"
+    with psycopg.connect(URL) as conn:
+        allowed = {
+            name: conn.execute(
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE'),"
+                " has_table_privilege(%s, 'football.owner_confirmations', 'INSERT')",
+                (_role(name), signature, _role(name)),
+            ).fetchone()
+            for name in ("matchforge_api", "matchforge_worker", "matchforge_read")
+        }
+    assert allowed == {
+        "matchforge_api": (True, False),
+        "matchforge_worker": (False, False),
+        "matchforge_read": (False, False),
+    }
+
+
 def test_evaluation_role_reads_only_science_and_the_boundary_checked_routine(
     provisioned: dict[str, str],
 ) -> None:

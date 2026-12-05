@@ -327,7 +327,7 @@ paths:
     post:
       operationId: startOwnerSession
       summary: Exchange the owner credential for a 15-minute session token scoped to external-source owner actions
-      description: The token is signed with a key derived from the owner credential. Admin keeps it in an HttpOnly cookie and forwards it as X-MatchForge-Owner-Session.
+      description: The token is signed with a key derived from the owner credential. Admin keeps it in an HttpOnly cookie and forwards it as X-MatchForge-Owner-Session. Issued only to requests from the Admin origin; each issuance is logged.
       security: [ { AdminCLI: [] } ]
       responses:
         '201':
@@ -340,7 +340,47 @@ paths:
                 properties:
                   token: { type: string }
                   expires_at: { type: string, format: date-time }
-        '403': { description: Owner credential not accepted }
+        '403': { description: Owner credential not accepted, or the request is not from the Admin origin }
+  /v1/admin/owner-confirmations:
+    post:
+      operationId: recordOwnerConfirmation
+      summary: Record the owner's yes on one deletion manifest or one reinstatement decision
+      description: Owner session from the Admin origin only; a request carrying the bearer credential is refused. A reinstatement is bound to the decision's digest and the provider's current control_seq.
+      security: [ { AdminBrowserOrigin: [] } ]
+      parameters:
+        - name: X-MatchForge-Owner-Session
+          in: header
+          required: true
+          schema: { type: string, maxLength: 256 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subject_kind, subject, shown]
+              properties:
+                subject_kind: { enum: [DELETION_MANIFEST, REINSTATEMENT] }
+                subject: { type: object, description: '{"manifest_sha256": ...} or the reinstatement decision' }
+                shown: { type: object, description: 'What the owner confirmed: tables, backup_id and rehearsal; or the checklist' }
+      responses:
+        '201':
+          description: Confirmation recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [confirmation_id, subject_kind, subject_sha256, control_seq, confirmed_at]
+                properties:
+                  confirmation_id: { type: string, format: uuid }
+                  subject_kind: { enum: [DELETION_MANIFEST, REINSTATEMENT] }
+                  subject_sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+                  control_seq: { type: [integer, 'null'] }
+                  confirmed_at: { type: string, format: date-time }
+        '400': { description: Invalid subject or missing shown fields }
+        '403': { description: No owner session from the Admin origin, or a bearer credential was sent }
+        '409': { description: The provider's control_seq changed since the decision was shown }
   /v1/admin/external-sources/actions:
     post:
       operationId: createExternalSourceDraft
