@@ -9,16 +9,18 @@ unfinished copy beside the final one.
 The unfinished copy resolves into the final under ``ProductFixtureRescheduleV1`` only
 when nothing allows a second meeting:
 
-* both fixtures are served, in one ``LEAGUE`` competition, with the same home and the
+* both fixtures are served, in one competition and season, with the same home and the
   same away team (merge roots), and neither has an open result quarantine;
 * the copy is ``POSTPONED`` and the final follows it within ``POSTPONED_WINDOW``, or the
   copy is ``SCHEDULED``, at least ``SETTLE`` past kickoff, and the final lies within
   ``SCHEDULED_WINDOW`` of it on either side (never the same kickoff: that is
   same-event reconciliation);
-* no other served fixture of that orientation lies within ``SPAN`` of the copy, and the
-  competition has no two finals of one orientation within ``SPAN`` (a multi-round or
-  repeated-meeting format is never inferred);
-* round numbers, when both fixtures carry one, are equal;
+* no other served fixture of that orientation lies within ``SPAN`` of the copy;
+* outside a ``LEAGUE``, or in a league that played one orientation twice in a season,
+  positive proof is required: a provider native of the copy now sits at the final's
+  kickoff, or both fixtures name the same structured round (a repeated-meeting format
+  is never inferred from dates alone);
+* no round evidence conflicts;
 * no provider observed the copy live or finished, and a provider that binds both
   fixtures under different native IDs has declared the copy's native postponed,
   cancelled or abandoned.
@@ -45,6 +47,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.product.competition_structure import normalize_round
 from football.product.domain import sha256_json
 from football.product.fixture_same_event import FINAL_STATUSES, round_number
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -56,6 +59,7 @@ LOOKBACK = timedelta(days=400)
 SPAN = timedelta(days=150)
 POSTPONED_WINDOW = timedelta(days=30)
 SCHEDULED_WINDOW = timedelta(days=7)
+NATIVE_MOVE = timedelta(minutes=15)
 PLAYED = frozenset({"LIVE", "HALF_TIME", "FINISHED", "AWARDED", "SUSPENDED", "INTERRUPTED"})
 NOT_PLAYED = frozenset({"POSTPONED", "CANCELLED", "ABANDONED"})
 BATCH = 200
@@ -76,11 +80,10 @@ _SERVED = """NOT EXISTS (
 _CANDIDATES = f"""
 WITH stale AS MATERIALIZED (
     SELECT f.fixture_id,f.competition_id,f.kickoff_at,f.status,f.round_name,
-           f.home_team_id,f.away_team_id,m.season_id
+           f.home_team_id,f.away_team_id,m.season_id,c.competition_type
     FROM football.product_fixtures f
     JOIN football.matches m ON m.id=f.fixture_id
-    JOIN football.product_competitions c
-      ON c.competition_id=f.competition_id AND c.competition_type='LEAGUE'
+    JOIN football.product_competitions c ON c.competition_id=f.competition_id
     WHERE f.status IN ('SCHEDULED','POSTPONED') AND f.home_score IS NULL
       AND f.kickoff_at BETWEEN statement_timestamp()-%(lookback)s
                            AND statement_timestamp()-%(settle)s
@@ -102,7 +105,7 @@ WITH stale AS MATERIALIZED (
     FROM (SELECT home_team_id AS team_id FROM stale UNION SELECT away_team_id FROM stale
           UNION SELECT home_team_id FROM nearby UNION SELECT away_team_id FROM nearby) t
 )
-SELECT s.fixture_id,s.competition_id,s.kickoff_at,s.status,s.round_name,
+SELECT s.fixture_id,s.competition_id,s.competition_type,s.kickoff_at,s.status,s.round_name,
        coalesce(json_agg(json_build_object(
            'fixture_id',n.fixture_id,'kickoff_at',n.kickoff_at,'status',n.status,
            'round_name',n.round_name,'home_score',n.home_score,'away_score',n.away_score,
@@ -114,7 +117,7 @@ JOIN roots sa ON sa.team_id=s.away_team_id
 LEFT JOIN (nearby n JOIN roots nh ON nh.team_id=n.home_team_id
                     JOIN roots na ON na.team_id=n.away_team_id)
   ON n.stale_id=s.fixture_id AND nh.root=sh.root AND na.root=sa.root
-GROUP BY s.fixture_id,s.competition_id,s.kickoff_at,s.status,s.round_name
+GROUP BY s.fixture_id,s.competition_id,s.competition_type,s.kickoff_at,s.status,s.round_name
 ORDER BY s.kickoff_at,s.fixture_id
 """
 
@@ -203,10 +206,45 @@ def _twin(stale: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
             return None, "OUTSIDE_POSTPONED_WINDOW"
     elif abs(gap) > SCHEDULED_WINDOW:
         return None, "OUTSIDE_SCHEDULED_WINDOW"
-    rounds = {round_number(stale["round_name"]), round_number(final["round_name"])}
-    if None not in rounds and len(rounds) > 1:
+    if _round_relation(stale["round_name"], final["round_name"]) == "CONFLICT":
         return None, "ROUND_CONFLICT"
     return final, None
+
+
+_ROUND_FIELDS = ("stage", "knockout_stage", "round_number", "group", "zone", "leg", "replay")
+
+
+def _round_relation(left: str | None, right: str | None) -> str:
+    """CONFLICT when any round evidence differs, EQUAL when both name one round."""
+    numbers = {round_number(left), round_number(right)} - {None}
+    if len(numbers) > 1:
+        return "CONFLICT"
+    a, b = normalize_round(left), normalize_round(right)
+    if any(
+        getattr(a, name) is not None
+        and getattr(b, name) is not None
+        and getattr(a, name) != getattr(b, name)
+        for name in _ROUND_FIELDS
+    ):
+        return "CONFLICT"
+    known = [getattr(a, name) for name in ("round_number", "knockout_stage")]
+    if any(value is not None for value in known) and all(
+        getattr(a, name) == getattr(b, name) for name in _ROUND_FIELDS
+    ):
+        return "EQUAL"
+    return "UNKNOWN"
+
+
+def _proof(
+    stale: dict[str, Any], final: dict[str, Any], natives: dict[UUID, list[Native]]
+) -> str | None:
+    """Positive evidence that the copy is the final's match, not another meeting."""
+    for item in natives.get(stale["fixture_id"], []):
+        if item.kickoff is not None and abs(item.kickoff - final["kickoff_at"]) <= NATIVE_MOVE:
+            return f"COPY_NATIVE_AT_FINAL_KICKOFF:{item.provider}"
+    if _round_relation(stale["round_name"], final["round_name"]) == "EQUAL":
+        return "EQUAL_ROUND"
+    return None
 
 
 def _native_refusal(
@@ -245,7 +283,7 @@ def assess(
     fixture_ids: Sequence[UUID] | None = None,
     limit: int = SCAN_LIMIT,
 ) -> list[Decision]:
-    """Read-only: the decision for each unfinished served league fixture in scope."""
+    """Read-only: the decision for each unfinished served fixture in scope."""
     params = {
         "lookback": LOOKBACK,
         "settle": SETTLE,
@@ -292,15 +330,19 @@ def assess(
     now = datetime.now(UTC)
     for row in rows:
         twin, refusal = twins[row["fixture_id"]]
+        proof: str | None = None
         final = UUID(str(twin["fixture_id"])) if twin is not None else None
         if twin is not None:
             twin["id"] = final
-            if row["competition_id"] in repeating:
-                refusal = "COMPETITION_REPEATS_MEETINGS"
-            elif row["fixture_id"] in played:
+            proof = _proof(row, twin, natives)
+            if row["fixture_id"] in played:
                 refusal = "COPY_OBSERVED_PLAYED"
-            else:
-                refusal = _native_refusal(row, twin, natives, now)
+            elif refusal := _native_refusal(row, twin, natives, now):
+                pass
+            elif row["competition_type"] != "LEAGUE" and proof is None:
+                refusal = "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
+            elif row["competition_id"] in repeating and proof is None:
+                refusal = "COMPETITION_REPEATS_MEETINGS"
         evidence = {
             "rule": RESOLUTION_VERSION,
             "member_fixture_id": str(row["fixture_id"]),
@@ -312,6 +354,8 @@ def assess(
             "representative_status": twin["status"] if twin else None,
             "representative_round": twin["round_name"] if twin else None,
             "competition_id": str(row["competition_id"]),
+            "competition_type": row["competition_type"],
+            "proof": proof,
             "representative_score": [twin["home_score"], twin["away_score"]] if twin else None,
             "member_natives": sorted(
                 (

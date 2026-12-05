@@ -210,3 +210,45 @@ def test_a_third_meeting_or_a_recent_copy_is_never_assessed_as_a_twin(c: Connect
 
     assert _outcome(c, copy) == "OTHER_SAME_ORIENTATION_FIXTURES"
     assert assess(c, fixture_ids=[recent]) == []
+
+
+@pytest.mark.parametrize("proof", ["native", "round", None])
+def test_outside_a_league_only_positive_proof_resolves_a_copy(
+    c: Connection[Any], proof: str | None
+) -> None:
+    c.execute(
+        "UPDATE football.product_competitions SET competition_type='CUP' WHERE competition_id=%s",
+        (LEAGUE,),
+    )
+    played = POSTPONED_AT + timedelta(days=1)
+    rounds = "Quarter-finals" if proof == "round" else None
+    copy = _fixture(c, 1, POSTPONED_AT, "SCHEDULED", provider=PROVIDER_A, native="copy",
+                    round_name=rounds)  # fmt: skip
+    if proof == "native":
+        _observe(c, PROVIDER_A, "copy", played, "FINISHED", (2, 0))
+    final = _fixture(c, 2, played, "FINISHED", score=(2, 0), provider=PROVIDER_B,
+                     round_name=rounds)  # fmt: skip
+    c.commit()
+
+    if proof is None:
+        assert _outcome(c, copy) == "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
+        assert resolve_reschedules(c) == 0
+        assert _served(c, copy)
+    else:
+        assert resolve_reschedules(c) == 1
+        assert not _served(c, copy) and _served(c, final)
+
+
+def test_the_copys_own_native_proves_a_meeting_in_a_repeating_league(c: Connection[Any]) -> None:
+    _fixture(c, 3, POSTPONED_AT - timedelta(days=60), "FINISHED", score=(1, 1),
+             home=OPPONENTS_A[0], away=OPPONENTS_A[1])  # fmt: skip
+    _fixture(c, 4, POSTPONED_AT - timedelta(days=20), "FINISHED", score=(0, 1),
+             home=OPPONENTS_A[0], away=OPPONENTS_A[1])  # fmt: skip
+    played = POSTPONED_AT + timedelta(days=2)
+    copy = _fixture(c, 1, POSTPONED_AT, "SCHEDULED", provider=PROVIDER_A, native="copy")
+    _observe(c, PROVIDER_A, "copy", played, "FINISHED", (3, 1))
+    _fixture(c, 2, played, "FINISHED", score=(3, 1), provider=PROVIDER_B)
+    c.commit()
+
+    assert resolve_reschedules(c) == 1
+    assert not _served(c, copy)

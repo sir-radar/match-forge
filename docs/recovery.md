@@ -437,16 +437,17 @@ its request window while another provider records the result at the revised
 kickoff. `ProductFixtureRescheduleV1`
 ([fixture_reschedule.py](../python/football/src/football/product/fixture_reschedule.py))
 resolves such a `POSTPONED` or stale `SCHEDULED` copy into the final of the same
-league match. Each result-recovery run that changes results applies it, and the
-same module's CLI gives a read-only report.
+match. Each result-recovery run that changes results applies it, and the same
+module's CLI gives a read-only report.
 
-The rule never infers a second meeting away. It applies only in `LEAGUE`
-competitions, to one home and one away team (merge roots) in the same season,
-and only when:
+The rule never infers a second meeting away. It applies to one home and one away
+team (merge roots) in one competition and season, and only when:
 
 - no other fixture of that orientation is served within 150 days;
-- the league never played one orientation twice in a season more than 7 days apart;
-- round numbers do not conflict;
+- outside a `LEAGUE`, or in a league that played one orientation twice in a season
+  more than 7 days apart, positive proof exists: a provider native of the copy now
+  sits at the final's kickoff, or both fixtures name the same structured round;
+- round evidence (number, stage, group, leg, replay) does not conflict;
 - a postponed copy's final follows it within 30 days, and a stale copy's final is
   within 7 days either side of it;
 - no provider shows the copy as live, upcoming or finished with another score;
