@@ -589,15 +589,15 @@ Concurrent agents (owner authorization
 `AUTHORIZE_PERMANENT_CONCURRENT_AGENT_DELIVERY_V1`,
 [Concurrent agents](docs/git-delivery.md#concurrent-agents)): before
 implementing, every agent checks `make agent-status` and registers with
-`make agent-start`. The `PRIMARY` task follows the steps below. A `PENDING` task
-(GitHub could not confirm ownership) works locally and delivers nothing until a
-later agent command confirms its mode. A task with a confirmed other primary owner
-works in `INTEGRATION` mode. A single-PR or unknown-scope task (`SCOPE=single`
-or omitted) opens one standalone draft PR into `main`; a multi-PR task
-(`SCOPE=multi`, or a second PR) uses child PRs into its integration branch,
-merged by the agent, and a draft mother PR. Either PR into `main` merges only
-after the owner adds the `integration-authorized` label. An integration task is
-never promoted automatically.
+`make agent-start`. Scope decides the mode: every single-PR or unknown-scope
+task (`SCOPE=single` or omitted) is `PRIMARY` and follows the steps below with
+one PR into `main`, whatever else is running. Exclusive ownership applies only to
+multi-PR programmes (`SCOPE=multi`, or a second PR): one is the primary
+programme; a competing programme works in `INTEGRATION` mode with child PRs into
+its integration branch, merged by the agent, and a draft mother PR that merges
+into `main` only after the owner adds the `integration-authorized` label. A
+`PENDING` task (GitHub could not confirm ownership) works locally and delivers
+nothing until a later agent command confirms its mode.
 
 1. The coding agent implements the change, runs the relevant local tests,
    reports their real results and opens a PR. Its body says `Closes #N` for each

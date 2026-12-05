@@ -213,9 +213,10 @@ ci-window:
 	@$(CI_MODE) $(if $(SHA),--sha "$(SHA)") $(ARGS) "$(COMMAND)"
 
 # Verify BASE..HEAD with the sandboxed local CI runner and print the signed result.
+# FULL=1 with BASE=HEAD=<main> records main's baseline for pre-existing failures.
 local-ci:
 	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
-	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) "$(BASE)" "$(HEAD)"
+	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) "$(BASE)" "$(HEAD)"
 
 # Retired PR approval and review commands (Issue #463). They change nothing,
 # print the current policy and exit 0 so an old note never blocks anyone.
@@ -227,7 +228,9 @@ $(RETIRED_PR_COMMANDS):
 # Concurrent agent delivery through GitHub task registrations
 # (docs/git-delivery.md, "Concurrent agents").
 AGENT_TASKS := python3 -m scripts.agent_tasks
-.PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge
+# Merge and ready read signed local CI evidence (scripts.pr_local_ci, Python 3.12).
+AGENT_DELIVERY := $(TOOL_ENV); CI_WINDOW_STATE="$(CI_WINDOW_STATE)" uv run --locked python -m scripts.agent_tasks
+.PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge agent-ready
 agent-status:
 	@$(AGENT_TASKS) status
 agent-start:
@@ -244,7 +247,10 @@ agent-base:
 	@$(AGENT_TASKS) base
 agent-merge:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(AGENT_TASKS) merge "$(PR)"
+	@$(AGENT_DELIVERY) merge "$(PR)"
+agent-ready:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(AGENT_DELIVERY) ready "$(PR)"
 
 # Retired owner authorization tooling (Issue #413, retired by #446). Kept only
 # to inspect, revoke or roll back what was installed; no merge or release needs it.
