@@ -287,9 +287,13 @@ UNIT_TEST_ROOTS = ("tests", "python/football/tests")
 MODULE_REFERENCE = re.compile(
     r"""\b(scripts|tests)[/.]([A-Za-z0-9_]+)|from (scripts|tests) import ([A-Za-z0-9_, \t]+)"""
 )
-# Tests that inspect the whole repository (tracked files, boundaries) can fail on
-# any change, so every targeted run includes them.
-REPOSITORY_WIDE = r"ls-files|check_architecture_boundaries|ROOT\)?\.r?glob\(|os\.walk\("
+# Tests that inspect the whole repository (tracked files, boundaries) or build a
+# script path from a variable can depend on any script, so every targeted run
+# includes them.
+REPOSITORY_WIDE = (
+    r"ls-files|check_architecture_boundaries|ROOT\)?\.r?glob\(|os\.walk\("
+    r"""|["']scripts["'] /|Path\(["']scripts["']\)|f["']scripts/\{"""
+)
 
 
 def unit_module(path: str) -> bool:
