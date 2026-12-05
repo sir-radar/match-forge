@@ -9,16 +9,17 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import psycopg
 import pytest
-from football.product import official_sources
+from football.product import fixture_reconciliation, official_sources
 from football.product.competition_structure import RoundStructure
 from football.product.external_predictions import ImportedPrediction, import_predictions
+from football.product.fixture_reconciliation import drain_same_event_queue
 from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
     RESOLUTION_VERSION,
@@ -711,3 +712,217 @@ def test_prediction_ownership_applies_only_to_proven_same_events(
         ).fetchall()
         == before
     )
+
+
+COPY, COPY_SEASON, OTHER_SEASON = UUID(int=49690), UUID(int=49691), UUID(int=49692)
+
+
+def _anchor(c: Connection[Any], fixture: UUID, competition: UUID, season: UUID) -> None:
+    """Point a fixture's permanent anchor at another competition season."""
+    c.execute(
+        "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING", (competition,)
+    )
+    c.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (season, competition),
+    )
+    c.execute(
+        "UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+        (competition, season, fixture),
+    )
+
+
+def _classify(c: Connection[Any], fixtures: list[UUID]) -> dict[str, Any]:
+    ((decision, _),) = list(classify_clusters(c, [fixtures]))
+    return decision
+
+
+def test_rehomed_anchor_season_is_not_a_season_conflict(connection: Connection[Any]) -> None:
+    """A copy competition rehomed into its root keeps its own season on the anchor."""
+    verified = _fixture(connection, 60, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                        verified=True, provider=PROVIDER_A)  # fmt: skip
+    rehomed = _fixture(connection, 61, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                       verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, rehomed, COPY, COPY_SEASON)
+    # Without a governed move the anchor in another competition is unexplained.
+    decision = _classify(connection, [verified, rehomed])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["ANCHOR_COMPETITION_UNRESOLVED"]
+    connection.execute(
+        """INSERT INTO football.competition_fixture_moves
+               (redirect_id,relation,fixture_id,from_competition_id,to_competition_id)
+           VALUES (%s,'product_fixtures',%s,%s,%s)""",
+        (UUID(int=49693), rehomed, COPY, LEAGUE),
+    )
+    decision = _classify(connection, [verified, rehomed])
+    assert decision["classification"] == "AUTO_ELIGIBLE", decision["reasons"]
+    assert decision["representative_fixture_id"] == str(verified)
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [rehomed]) == 1
+    assert _served(connection) == 1
+
+
+def test_provider_season_rows_conflict_only_when_dated_apart(
+    connection: Connection[Any],
+) -> None:
+    """Providers keep their own season rows; a dated row excluding the kickoff conflicts."""
+    verified = _fixture(connection, 62, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                        verified=True, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 63, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, other, LEAGUE, OTHER_SEASON)
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2025, 8, 1), date(2026, 5, 31), OTHER_SEASON),
+    )
+    decision = _classify(connection, [verified, other])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["SEASON_CONFLICT"]
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 0
+    assert _served(connection) == 2
+    # The same provider row dated around the kickoff is one season under two rows.
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2026, 8, 1), date(2027, 5, 31), OTHER_SEASON),
+    )
+    assert _classify(connection, [verified, other])["classification"] == "AUTO_ELIGIBLE"
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 1
+    assert _served(connection) == 1
+
+
+def test_identical_provisional_copies_resolve_without_a_verified_member(
+    connection: Connection[Any],
+) -> None:
+    first = _fixture(connection, 64, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(connection, 65, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    assert _classify(connection, [first, copy])["classification"] == "AUTO_ELIGIBLE"
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [copy]) == 1
+    assert _served(connection) == 1
+
+
+def test_split_provisional_copies_still_need_a_verified_member(
+    connection: Connection[Any],
+) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    first = _fixture(connection, 66, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    split = _fixture(connection, 67, SPURS_B, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    decision = _classify(connection, [first, split])
+    assert "NO_VERIFIED_MEMBER" in decision["reasons"]
+    assert _served(connection) == 2
+
+
+def test_repeated_meetings_of_provisional_copies_are_never_merged(
+    connection: Connection[Any],
+) -> None:
+    """The same pairing at another kickoff (replay, second meeting) is its own fixture."""
+    for number, days in ((70, 0), (71, 3), (72, 364)):
+        _fixture(connection, number, SPURS_A, IPSWICH_A, SATURDAY + timedelta(days=days),
+                 score=(2, 0), verified=False, provider=PROVIDER_A)  # fmt: skip
+    summary, records = _census(connection, apply=True)
+    assert summary["member_rows_written"] == 0 and records == []
+    served = connection.execute(
+        "SELECT count(*) FROM football.product_serving_fixtures WHERE home_team_id=%s",
+        (SPURS_A,),
+    ).fetchone()
+    assert served == (3,)
+
+
+@pytest.mark.parametrize(
+    ("status", "score", "reason"),
+    [
+        ("POSTPONED", None, "UNSETTLED_FIXTURE_STATUS"),
+        ("CANCELLED", None, "UNSETTLED_FIXTURE_STATUS"),
+        ("FINISHED", (1, 1), "SCORE_CONFLICT"),
+    ],
+)
+def test_provisional_copies_hold_unresolved_reschedules_and_conflicts(
+    connection: Connection[Any], status: str, score: tuple[int, int] | None, reason: str
+) -> None:
+    first = _fixture(connection, 73, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 74, SPURS_A, IPSWICH_A, SATURDAY, score=score,
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    connection.execute(
+        "UPDATE football.product_fixtures SET status=%s WHERE fixture_id=%s", (status, other)
+    )
+    decision = _classify(connection, [first, other])
+    assert decision["classification"] != "AUTO_ELIGIBLE"
+    assert reason in decision["reasons"]
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 0
+
+
+def test_dated_season_rows_still_separate_provisional_copies(
+    connection: Connection[Any],
+) -> None:
+    first = _fixture(connection, 75, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 76, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, other, LEAGUE, OTHER_SEASON)
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2027, 8, 1), date(2028, 5, 31), OTHER_SEASON),
+    )
+    decision = _classify(connection, [first, other])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["SEASON_CONFLICT"]
+
+
+def _queue(c: Connection[Any], fixtures: list[UUID]) -> None:
+    c.execute("DELETE FROM football.fixture_same_event_pending")
+    c.execute(
+        """INSERT INTO football.fixture_same_event_pending (fixture_id)
+           SELECT unnest(%s::uuid[])""",
+        (fixtures,),
+    )
+    c.commit()
+
+
+def _queued(c: Connection[Any]) -> int:
+    row = c.execute("SELECT count(*) FROM football.fixture_same_event_pending").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_backlog_drains_in_bounded_committed_batches(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _fixture(connection, 66, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(connection, 67, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    _queue(connection, [first, copy])
+    assert _served(connection) == 2
+
+    # Inside an open transaction batches could not commit apart: nothing is claimed.
+    assert drain_same_event_queue(connection) == (0, 0)
+    connection.rollback()
+    # A spent budget claims nothing.
+    assert drain_same_event_queue(connection, budget_seconds=0) == (0, 0)
+    assert _queued(connection) == 2
+    connection.rollback()
+
+    # The budget is checked between batches: one batch of one fixture, then stop.
+    monkeypatch.setattr(fixture_reconciliation, "KICKOFF_REASSESSMENT_BATCH", 1)
+    ticks = iter([0.0, 0.0, 5.0])
+    assert drain_same_event_queue(connection, budget_seconds=1, clock=lambda: next(ticks)) == (
+        1,
+        1,
+    )
+    assert _queued(connection) == 1
+    assert _served(connection) == 1
+    connection.rollback()
+
+    # The rest drains, each batch committed on its own; the duplicate is not rewritten.
+    assert drain_same_event_queue(connection) == (1, 0)
+    connection.rollback()  # a rollback here cannot undo committed batches
+    assert _queued(connection) == 0
+    assert _served(connection) == 1
