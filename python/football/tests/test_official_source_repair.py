@@ -725,3 +725,36 @@ def test_a_season_route_falls_back_to_the_last_season_until_the_next_is_publishe
     assert complete and page.raw.count(b"__NEXT_DATA__") == 2
     assert asked[0].endswith(f"/laliga-easports/resultados/{season}/jornada-1")
     assert all(f"/{last}/" in url for url in asked[1:])
+
+
+def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
+    gold = {
+        "name": "Concacaf Gold Cup",
+        "url": "https://www.concacaf.com/competitions/gold-cup/matches",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert (
+        repair.sibling_named(
+            gold, "https://www.concacaf.com/competitions/caribbean-cup/matches/1/a-vs-b"
+        )
+        == "caribbean-cup"
+    )
+    assert repair.sibling_named(gold, "https://www.concacaf.com/competitions/gold-cup/x") is None
+    second = {
+        "name": "2. Bundesliga",
+        "url": "https://www.bundesliga.com/en/2bundesliga",
+        "siblings": [("bundesliga", "Bundesliga")],
+    }
+    assert repair.sibling_named(second, "https://www.bundesliga.com/en/bundesliga") is None
+    clubs = {f"club {n}" for n in range(18)}
+    second["sibling_teams"] = {"bundesliga": clubs}
+    assert repair.sibling_teams(second, set(list(clubs)[:16]) | {"other 1"}) == "bundesliga"
+    # A cup draws clubs from several leagues: a quarter from one sibling is no match.
+    cup = set(list(clubs)[:6]) | {f"lower {n}" for n in range(18)}
+    assert repair.sibling_teams(second, cup) is None
+    champions = {
+        "name": "Concacaf Champions Cup",
+        "url": "https://x.org/a/b",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert repair.sibling_named(champions, "https://x.org/w-champions-cup/m") == "w_champions_cup"

@@ -501,6 +501,29 @@ def _scope(connection: Connection[Any], publisher: str, scope: str) -> dict[str,
     return row
 
 
+def _with_siblings(connection: Connection[Any], scope: dict[str, Any]) -> None:
+    """The publisher's other scopes and the clubs their recorded results name.
+
+    A survey must not take a sibling competition's resource for this scope.
+    """
+    rows = connection.execute(
+        """SELECT scope_code, name FROM football.official_source_scopes
+           WHERE publisher_code=%s AND scope_code<>%s""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchall()
+    scope["siblings"] = [(code, name) for code, name in rows]
+    teams: dict[str, set[str]] = {}
+    for code, team in connection.execute(
+        """SELECT DISTINCT scope_code, lower(side) FROM football.official_result_decisions d,
+                  LATERAL (VALUES (d.evidence->>'home'), (d.evidence->>'away')) AS v(side)
+           WHERE publisher_code=%s AND scope_code<>%s AND side IS NOT NULL
+             AND decided_at > statement_timestamp() - interval '400 days'""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchall():
+        teams.setdefault(code, set()).add(team)
+    scope["sibling_teams"] = teams
+
+
 def _role(scope: Mapping[str, Any], url: str) -> str | None:
     for link in scope.get("resource_links") or []:
         if link.get("url") == url:
@@ -719,6 +742,7 @@ def inspect_scope(
         now = datetime.now(UTC)
         previous = scope.get("inspection") or {}
         inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
+        _with_siblings(connection, scope)
         survey = _survey(scope, reader, inspection, browser)
         if survey.best is not None:
             best = _choose(connection, scope, survey, inspection)
@@ -1306,6 +1330,15 @@ class _Walk:
         }
         if conflict:
             attempt["rejected"] = "The page names another gender or age group"
+            return
+        teams = {
+            item.name.casefold()
+            for item in result.observations
+            if isinstance(item, TeamObservationV2)
+        }
+        sibling = repair.sibling_named(scope, page.url) or repair.sibling_teams(scope, teams)
+        if sibling:
+            attempt["rejected"] = f"The resource belongs to the publisher's {sibling} scope"
             return
         rank = (counts["results"], counts["fixtures"], -depth)
         candidate = _Candidate(
