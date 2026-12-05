@@ -973,3 +973,25 @@ inspection and direct source reads; do not start or index CBM for routine work.
     trees and verbose logs/reports. Token savings never justify weaker investigation,
     testing, correctness, reproducibility, determinism, source traceability,
     point-in-time integrity or MatchForge's quality and phase gates.
+
+## Token Efficiency and Execution Rules
+
+- Do not use subagents.
+- Limit active context to 400,000 tokens where supported. Compact proactively and preserve essential execution state.
+- Resume rather than restart. Reuse existing implementations, investigations, evidence and checkpoints.
+- Implement only outstanding requirements.
+- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
+- Reuse existing architecture, contracts, utilities and infrastructure.
+- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
+- Do not repeat successful verification unless relevant code, dependencies or execution conditions change.
+- Summarize logs, test outputs and investigations. Avoid verbose tool output.
+- Keep documentation, PR descriptions, commits and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
+- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment.
+- Collect production evidence only when required for activation, safety or acceptance.
+- Continue independent eligible work when another task is blocked.
+- Do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring and parallel architectures.
+- Follow the shortest safely executable critical path.
+- Never sacrifice correctness, data integrity, security, required verification or permanent recurrence prevention for token efficiency.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.
