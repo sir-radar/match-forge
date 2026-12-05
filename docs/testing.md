@@ -180,7 +180,8 @@ no providers when it migrates. `tests/integration/provider_control.py` recreates
 production state: `install_rollout_baseline` (run by `conftest.py` for the harness
 database and by the shared `_migrate(url, "up")` helper for a database a test migrates to
 head) adds a test-only
-trigger that gives every provider registered there the rollout baseline, and
+trigger (its function lives in schema `matchforge_test`, outside the role ownership
+transfer) that gives every provider registered there the rollout baseline, and
 `admit_provider` admits one provider explicitly (Go: `admitTestProvider`). Both append
 the decision with triggers suspended, as the rollout did. Tests of the new-provider
 rule opt out with `SET LOCAL matchforge.test_provider_onboarding = 'strict'`; databases

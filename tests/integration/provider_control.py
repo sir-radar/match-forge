@@ -56,8 +56,11 @@ FROM decision WHERE code = %(code)s
 """
 
 
+# Kept outside the football schema: V3 role provisioning hands every football routine to
+# the non-superuser owner role, and this one must keep suspending triggers.
 _TRIGGER = """
-CREATE OR REPLACE FUNCTION football.test_rollout_baseline() RETURNS trigger
+CREATE SCHEMA IF NOT EXISTS matchforge_test;
+CREATE OR REPLACE FUNCTION matchforge_test.rollout_baseline() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, football SET session_replication_role = replica AS $test$
 BEGIN
@@ -70,7 +73,7 @@ END
 $test$;
 DROP TRIGGER IF EXISTS zz_test_rollout_baseline ON football.providers;
 CREATE TRIGGER zz_test_rollout_baseline AFTER INSERT ON football.providers
-    FOR EACH ROW EXECUTE FUNCTION football.test_rollout_baseline();
+    FOR EACH ROW EXECUTE FUNCTION matchforge_test.rollout_baseline();
 """.format(
     baseline=_BASELINE.strip()
     .replace("%(code)s", "NEW.code")
@@ -110,3 +113,20 @@ def admit_provider(
     found = row.fetchone()
     assert found is not None
     return str(found[0])
+
+
+def rename_provider(connection: Connection[Any], old: str, new: str) -> None:
+    """Give a test provider another code, as if it had been registered under it.
+
+    Provider codes are immutable once the control ledger cites them, so the ledger rows
+    move with the code while triggers are suspended (disposable databases only).
+    """
+    with connection.transaction():
+        connection.execute("SET LOCAL session_replication_role = replica")
+        connection.execute(
+            "UPDATE football.provider_admission_decisions SET provider_code = %s "
+            "WHERE provider_code = %s",
+            (new, old),
+        )
+        connection.execute("UPDATE football.providers SET code = %s WHERE code = %s", (new, old))
+        connection.execute("SET LOCAL session_replication_role = origin")
