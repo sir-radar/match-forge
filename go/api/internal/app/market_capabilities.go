@@ -95,6 +95,7 @@ func (runner *CommandSyncRunner) MarketCapabilities(ctx context.Context, scope m
 		"--knowledge-cutoff", scope.KnowledgeCutoff.Format(time.RFC3339Nano),
 		"--model-registration", filepath.Join(runner.repoRoot, "config/models/current-champion.json"))
 	command.Dir = runner.repoRoot
+	runInBackgroundBand(command)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		if command.Process == nil {

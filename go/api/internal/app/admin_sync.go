@@ -901,6 +901,7 @@ func (runner *CommandSyncRunner) runCommand(
 }
 
 func isolateCommand(command *exec.Cmd) {
+	runInBackgroundBand(command)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		if command.Process == nil {
