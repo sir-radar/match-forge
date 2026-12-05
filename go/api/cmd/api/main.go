@@ -19,6 +19,9 @@ func main() {
 		logger.Error("invalid configuration", "error", err)
 		os.Exit(2)
 	}
+	if err := app.LeaveBackgroundPriority(); err != nil {
+		logger.Warn("could not leave the background priority band", "error", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pool, err := app.NewDatabasePool(ctx, config)

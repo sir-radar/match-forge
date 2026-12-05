@@ -220,3 +220,33 @@ def test_structured_feed_reads_completion_from_the_match_period() -> None:
     assert len(_of(result, FixtureObservationV2)) == 2
     results = _of(result, ResultObservationV2)
     assert [(r.home_goals, r.away_goals) for r in results] == [(3, 1)]
+
+
+def test_matches_nested_in_a_match_record_are_not_fixtures_of_the_feed() -> None:
+    # Ekstraklasa nests each pairing's earlier meetings inside the match record.
+    feed = b"""{"data": [{"match_id": "m1", "home_team_name": "Alpha",
+      "away_team_name": "Beta", "date": "2030-07-24", "local_time": "18:00:00",
+      "status": "played", "home_score": 2, "away_score": 1,
+      "h2h_facts": {"h2h_last_5": [{"match_id": "old", "home_team_name": "Beta",
+        "away_team_name": "Alpha", "date": "2029-03-01", "local_time": "18:00:00",
+        "status": "played", "home_score": 0, "away_score": 0}]}}]}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    fixtures = _of(result, FixtureObservationV2)
+    assert [f.provenance.provider_native_id for f in fixtures] == ["m1"]  # not "old"
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 1)]
+
+
+def test_liga_portugal_scores_count_only_in_the_confirmed_final_state() -> None:
+    def record(code: int, state: int) -> str:
+        return (
+            f'{{"fixtureCode": "{code}", "matchDate": "2030-12-05T15:30:00Z", '
+            f'"homeTeam": {{"name": "Alpha{code}"}}, "awayTeam": {{"name": "Beta{code}"}}, '
+            f'"homeTeamGoals": 2, "awayTeamGoals": 0, "fixtureStateTypeId": {state}}}'
+        )
+
+    feed = (
+        "[" + ",".join(record(c, s) for c, s in ((1, 5), (2, 4), (3, 3), (4, 0))) + "]"
+    ).encode()
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    assert len(_of(result, FixtureObservationV2)) == 4
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 0)]
