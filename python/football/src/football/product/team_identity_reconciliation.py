@@ -242,8 +242,9 @@ def discover(
     census: dict[str, Any] | None = None,
     proposed: Iterable[tuple[UUID, UUID]] = (),
 ) -> dict[tuple[UUID, UUID], int]:
-    """Candidate pairs: duplicates behind open contradictions, census candidates and
-    crosswalks proposed by provisional team admission.
+    """Candidate pairs: duplicates behind open contradictions, census candidates,
+    crosswalks proposed by provisional team admission, and the other-side teams of
+    duplicate resolutions and impossible-schedule quarantine twins.
 
     The value is the number of contradicted natives the pair explains.
     """
@@ -261,9 +262,10 @@ def discover(
     for left, right in proposed:
         pairs.setdefault(team_merge._team_pair(left, right), 0)
     names: dict[UUID, str] | None = None
-    found = connection.execute(
-        _RESOLUTION_PAIRS, {"window": int(PAIR_WINDOW.total_seconds())}
-    ).fetchall()
+    found = [
+        *connection.execute(_RESOLUTION_PAIRS, {"window": int(PAIR_WINDOW.total_seconds())}),
+        *connection.execute(_QUARANTINE_TWIN_PAIRS),
+    ]
     if found:
         names = _names(connection, {team for row in found for team in row})
     for left, right in found:
@@ -427,6 +429,32 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
             = football.product_team_merge_at(p.home_team_id, statement_timestamp())
         AND football.product_team_merge_at(m.away_team_id, statement_timestamp())
             <> football.product_team_merge_at(p.away_team_id, statement_timestamp())))
+"""
+
+
+# JOINT_DEPENDENT_TEAM_MERGES: an impossible-schedule quarantine names its own cause.
+# When the quarantined fixture and another fixture share competition, exact kickoff
+# and one side's club, the teams on the other side are copies of one club: a
+# candidate pair (the gates still decide). Without it the quarantine holds the merges
+# around that club while nothing ever proposes the merge that would settle it.
+_QUARANTINE_TWIN_PAIRS = """
+SELECT DISTINCT
+       CASE WHEN home.same THEN f.away_team_id ELSE f.home_team_id END,
+       CASE WHEN home.same THEN g.away_team_id ELSE g.home_team_id END
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+JOIN football.product_fixtures g
+  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+ AND football.product_competition_root(g.competition_id)
+     = football.product_competition_root(f.competition_id)
+CROSS JOIN LATERAL (VALUES (
+    football.product_team_merge_at(f.home_team_id, statement_timestamp())
+        = football.product_team_merge_at(g.home_team_id, statement_timestamp()),
+    football.product_team_merge_at(f.away_team_id, statement_timestamp())
+        = football.product_team_merge_at(g.away_team_id, statement_timestamp())
+)) home(same, away_same)
+WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+  AND home.same <> home.away_same
 """
 
 

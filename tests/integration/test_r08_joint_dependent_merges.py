@@ -16,6 +16,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import team_identity_reconciliation as reconciliation
+from football.product import team_merge
 from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_identity_correction import isolated_database
@@ -151,3 +152,14 @@ def test_a_refused_member_rolls_the_whole_closure_back(
     assert all(r["apply"].get("group_rolled_back") for r in result["applied"])
     assert _root(c, X1) != _root(c, X2) and _root(c, Y1) != _root(c, Y2)
     assert _quarantined(c)  # the quarantine stays until the closure can settle it
+
+
+def test_a_quarantine_twin_proposes_the_split_club(connection: psycopg.Connection[Any]) -> None:
+    """Nothing but the quarantine says X1 and X2 are one club: its twin shares the
+    competition, the kickoff and the opponent's ID, so discovery proposes the pair."""
+    c = connection
+    pair = team_merge._team_pair(X1, X2)
+    assert pair not in reconciliation.discover(c)
+    _quarantine(c, _fid(0))  # X1 v the first opponent; X2's copy is _fid(1)
+    c.commit()
+    assert pair in reconciliation.discover(c)
