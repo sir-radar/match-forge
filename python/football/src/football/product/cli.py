@@ -14,7 +14,7 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -43,10 +43,8 @@ from football.product.football_data_org import FootballDataOrgClient, FootballDa
 from football.product.football_data_uk import run_backfill as run_football_data_uk_backfill
 from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
-from football.product.history_worker import HistorySyncWorker
 from football.product.identity_admission import RetainedEvidenceChanged
 from football.product.identity_backlog import add_backlog_arguments, run_backlog
-from football.product.official_sources import run_operation as run_official_operation
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_admission import (
@@ -61,13 +59,6 @@ from football.product.provider_control_cli import (
     run_provider_control,
 )
 from football.product.provider_history_scopes import discover_fotmob, discover_pitchapi, run_scopes
-from football.product.public_reports import (
-    drain_context_reports,
-    enqueue_pre_policy_context_reports,
-    report_provenance,
-    run_pending_context_reports,
-    run_pending_public_reports,
-)
 from football.product.result_recovery import (
     RecoveryRequest,
     recover_api_football_results,
@@ -76,6 +67,7 @@ from football.product.result_recovery import (
 )
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
 from football.product.schedule_corroboration import repair_retained_mappings
+from football.product.score_refresh import matchday_window, refresh_summary, run_concurrently
 from football.product.soccerway_live import DEFAULT_RUN_SECONDS as DEFAULT_LIVE_SECONDS
 from football.product.soccerway_live import LIVE_MODES, run_soccerway_live
 from football.product.soccerway_live import MAX_RUN_SECONDS as MAX_LIVE_SECONDS
@@ -86,7 +78,6 @@ from football.product.soccerway_recovery import (
     recover_soccerway_results,
     refresh_soccerway_catalog,
 )
-from football.product.sync import HistoryWorkerFactory, ProductSync
 from football.product.sync_progress import sync_run_progress
 from football.product.team_merge import (
     add_apply_arguments,
@@ -116,6 +107,18 @@ from football.providers.sources.soccerway import SoccerwaySource
 from football.rivalries.maintenance import MaintenanceRequest, run_maintenance
 from football.rivalries.registry import DEFAULT_REGISTRY_PATH, RegistryError
 from football.work.metrics import render_metrics
+
+if TYPE_CHECKING:
+    from football.product.sync import HistoryWorkerFactory, ProductSync
+
+
+def _product_sync() -> type[ProductSync]:
+    """ProductSync loads the forecasting stack (SciPy); import it only when used, so
+    light commands such as a score refresh start quickly."""
+    from football.product.sync import ProductSync
+
+    return ProductSync
+
 
 _DATA_OPERATION_ERRORS = (
     RetainedEvidenceChanged,
@@ -167,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
+    recovery.add_argument(
+        "--matchday",
+        type=date.fromisoformat,
+        help="score refresh: recover missing results of this local day only",
+    )
+    recovery.add_argument("--timezone", default="UTC", help="time zone of --matchday")
     recovery.add_argument("--limit", type=int, default=8, help="maximum UTC dates per provider")
     recovery.add_argument(
         "--soccerway-route",
@@ -639,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                 api_key, request_budget=PostgresApiFootballBudget(args.database_url)
             )
             result = _with_progress(
-                ProductSync(
+                _product_sync()(
                     connection,
                     client,
                     args.data_root,
@@ -783,6 +792,14 @@ def _run_work_metrics(args: argparse.Namespace) -> int:
 
 
 def _run_reports(connection: psycopg.Connection[Any], args: argparse.Namespace) -> dict[str, Any]:
+    from football.product.public_reports import (
+        drain_context_reports,
+        enqueue_pre_policy_context_reports,
+        report_provenance,
+        run_pending_context_reports,
+        run_pending_public_reports,
+    )
+
     code_commit_sha, dependency_lock_sha256 = report_provenance(os.environ)
     worker = (
         run_pending_public_reports
@@ -821,7 +838,7 @@ def _run_data_operation(args: argparse.Namespace) -> int:
     try:
         with psycopg.connect(args.database_url) as connection:
             if args.command == "refresh-forecasts":
-                product = ProductSync(
+                product = _product_sync()(
                     connection,
                     ApiFootballClient("stored-data-only"),
                     Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
@@ -936,6 +953,8 @@ def _official_source_operation(
         raise ValueError(
             "Fixture and snapshot arguments are only used for scoped official fixture operations"
         )
+    from football.product.official_sources import run_operation as run_official_operation
+
     return run_official_operation(
         connection,
         args.source_operation,
@@ -1038,8 +1057,29 @@ def _recover_results(
 ) -> dict[str, object]:
     if args.limit <= 0:
         raise ValueError("result recovery limit must be positive")
+    if getattr(args, "matchday", None) is not None:
+        return _refresh_scores(connection, args)
     results: dict[str, object] = {}
     errors: dict[str, str] = {}
+    # Soccerway runs before API-Football: a final Soccerway recovers spends none of
+    # API-Football's quota.
+    for name, step in _recovery_steps(args, None):
+        results[name] = _run_sync_step(connection, name, partial(step, connection), errors)
+    summary = summarize_recovery(
+        connection, RecoveryRequest(args.limit, args.date, args.fixture_id), results, errors
+    )
+    summary["provider_configuration"] = _recovery_provider_configuration()
+    return summary
+
+
+RecoveryStep = Callable[[psycopg.Connection[Any]], dict[str, object]]
+
+
+def _recovery_steps(
+    args: argparse.Namespace, window: tuple[datetime, datetime] | None
+) -> list[tuple[str, RecoveryStep]]:
+    """Each enabled provider's recovery pass, in preference order, on a given connection."""
+    steps: list[tuple[str, RecoveryStep]] = []
     for provider, make_client, normalize in (
         ("fotmob", _live_fotmob_client, normalize_daily_matches),
         ("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),
@@ -1048,6 +1088,7 @@ def _recover_results(
             continue
 
         def run_provider(
+            connection: psycopg.Connection[Any],
             make_client: Callable[
                 [psycopg.Connection[Any]], FotmobClient | PitchApiClient
             ] = make_client,
@@ -1073,40 +1114,41 @@ def _recover_results(
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
+                window=window,
             )
 
-        results[provider] = _run_sync_step(connection, provider, run_provider, errors)
+        steps.append((provider, run_provider))
     if _soccerway_enabled():
-        # Before API-Football: a final Soccerway recovers spends none of its quota.
-        sync, client = _soccerway_sync(connection, args.data_root)
-        results["soccerway"] = _run_sync_step(
-            connection,
-            "soccerway",
-            partial(
-                recover_soccerway_results,
+
+        def run_soccerway(connection: psycopg.Connection[Any]) -> dict[str, object]:
+            sync, client = _soccerway_sync(connection, args.data_root)
+            return recover_soccerway_results(
                 sync,
                 client,
                 limit=args.limit,
                 day=args.date,
                 fixture_id=args.fixture_id,
                 routes=tuple(getattr(args, "soccerway_route", ()) or ()),
-            ),
-            errors,
-        )
+                window=window,
+            )
+
+        steps.append(("soccerway", run_soccerway))
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
     if api_key:
-        product = ProductSync(
-            connection,
-            ApiFootballClient(api_key, request_budget=PostgresApiFootballBudget(args.database_url)),
-            args.data_root,
-            MODEL_ARTIFACT_PATH,
-        )
-        refresh = OperationalProviderSync(connection, args.data_root, provider_code="api_football")
-        results["api_football"] = _run_sync_step(
-            connection,
-            "api_football",
-            partial(
-                recover_api_football_results,
+
+        def run_api_football(connection: psycopg.Connection[Any]) -> dict[str, object]:
+            product = _product_sync()(
+                connection,
+                ApiFootballClient(
+                    api_key, request_budget=PostgresApiFootballBudget(args.database_url)
+                ),
+                args.data_root,
+                MODEL_ARTIFACT_PATH,
+            )
+            refresh = OperationalProviderSync(
+                connection, args.data_root, provider_code="api_football"
+            )
+            return recover_api_football_results(
                 product,
                 refresh,
                 limit=args.limit,
@@ -1114,14 +1156,47 @@ def _recover_results(
                 fixture_id=args.fixture_id,
                 window_days=_api_football_recovery_window(),
                 reserve=_api_football_recovery_reserve(),
-            ),
-            errors,
-        )
-    summary = summarize_recovery(
-        connection, RecoveryRequest(args.limit, args.date, args.fixture_id), results, errors
-    )
-    summary["provider_configuration"] = _recovery_provider_configuration()
-    return summary
+                window=window,
+            )
+
+        steps.append(("api_football", run_api_football))
+    return steps
+
+
+def _refresh_scores(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Score refresh for one local matchday (see ``football.product.score_refresh``).
+
+    FotMob, PitchAPI and Soccerway run at once, each on its own connection, so a slow
+    or failing provider delays nobody. API-Football runs after them and so spends its
+    quota only on fixtures the others left unresolved.
+    """
+    if args.date is not None or args.fixture_id is not None:
+        raise ValueError("--matchday cannot be combined with --date or --fixture-id")
+    try:
+        window = matchday_window(args.matchday, args.timezone)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    errors: dict[str, str] = {}
+
+    def isolated(name: str, step: RecoveryStep) -> Callable[[], dict[str, object] | None]:
+        def run() -> dict[str, object] | None:
+            with psycopg.connect(
+                args.database_url, application_name=f"matchforge-score-refresh-{name}"
+            ) as own:
+                return _run_sync_step(own, name, partial(step, own), errors)
+
+        return run
+
+    steps = [(name, isolated(name, step)) for name, step in _recovery_steps(args, window)]
+    if any(name == "api_football" for name, _ in steps):
+        # Load API-Football's forecasting dependencies while the others fetch.
+        steps.append(("api_football_import", lambda: {"loaded": _product_sync() is not None}))
+    results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
+    results.pop("api_football_import", None)
+    results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
+    return refresh_summary(connection, window, results, errors)
 
 
 _DATA_OPERATIONS: dict[
@@ -1551,7 +1626,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
     def mvp_sync() -> dict[str, int | str]:
         fallback = FootballDataOrgClient(fallback_token) if fallback_token else None
         return _with_progress(
-            ProductSync(
+            _product_sync()(
                 connection,
                 ApiFootballClient(
                     api_key, request_budget=PostgresApiFootballBudget(args.database_url)
@@ -1603,7 +1678,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
     fixtures_from_history = _run_sync_step(
         connection,
         "fixture_history",
-        lambda: ProductSync(
+        lambda: _product_sync()(
             connection,
             ApiFootballClient("stored-data-only"),
             args.data_root,
@@ -1738,7 +1813,7 @@ def _structured_failures(value: object) -> list[str]:
 
 
 def _refresh(connection: psycopg.Connection[Any], data_root: Path) -> int:
-    count = ProductSync(
+    count = _product_sync()(
         connection, ApiFootballClient("stored-data-only"), data_root, MODEL_ARTIFACT_PATH
     ).refresh_forecasts(commit_batches=True)
     connection.commit()
@@ -1770,6 +1845,8 @@ def _history_worker_factory(
     # History backfill is bulk work: it leaves the configured daily reserve for live
     # sync and for the last in-window result request of each date.
     floor = ContextSyncConfig.from_environ(os.environ).daily_reserve
+
+    from football.product.history_worker import HistorySyncWorker
 
     @contextmanager
     def create_worker() -> Iterator[HistorySyncWorker]:
