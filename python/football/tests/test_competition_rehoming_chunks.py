@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from football.product import competition_rehoming
+from football.product.fixture_reconciliation import FixtureNeighborhoodLimitError
 from psycopg.errors import LockNotAvailable
 
 
@@ -90,7 +91,7 @@ def test_an_oversized_slot_defers_only_its_fixtures(monkeypatch: pytest.MonkeyPa
     def reconcile(_connection: Any, *, fixture_ids: tuple[Any, ...]) -> int:
         calls.append(len(fixture_ids))
         if oversized & {str(key) for key in fixture_ids}:
-            raise competition_rehoming.FixtureNeighborhoodLimitError("oversized test neighborhood")
+            raise FixtureNeighborhoodLimitError("oversized test neighborhood")
         return len(fixture_ids)
 
     monkeypatch.setattr(competition_rehoming, "reconcile_product_fixtures", reconcile)
