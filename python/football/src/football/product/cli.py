@@ -388,6 +388,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     quarantine.add_argument("--output", type=Path, help="Write the full preview as JSON")
     quarantine.add_argument("--apply", action="store_true")
+    integrity = commands.add_parser(
+        "provider-integrity",
+        help="Register the integrity policy or run a read-only provider integrity assessment",
+    )
+    integrity.add_argument("action", choices=("register-policy", "assess", "trial"))
+    integrity.add_argument("--provider", default="openfootball", choices=("openfootball",))
+    integrity.add_argument("--kind", choices=("FULL", "VERIFICATION"), default="FULL")
+    integrity.add_argument("--basis", type=UUID, help="the FULL run a VERIFICATION re-derives")
+    integrity.add_argument(
+        "--policy", type=Path, default=Path("config/provider-integrity/policy-v1.json")
+    )
+    integrity.add_argument("--mirror", type=Path, help="the upstream mirror a TRIAL reads")
+    integrity.add_argument("--revision", help="the revision the TRIAL mirror must be at")
+    integrity.add_argument("--actor", default="cli:provider-integrity")
+    integrity.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     result_review = commands.add_parser(
         "result-review",
         help="Preview, or with --apply record, Admin review cases for disputed results",
@@ -543,9 +562,11 @@ def main(argv: list[str] | None = None) -> int:
         "official-sources",
         "historical-recovery",
         "result-review",
+        "provider-integrity",
         *PROVIDER_CONTROL_COMMANDS,
     }:
         return {
+            "provider-integrity": _run_provider_integrity,
             "official-sources": _run_official_sources,
             "historical-recovery": _run_historical_recovery,
             "refresh-competition-geography": _run_competition_geography,
@@ -1855,6 +1876,47 @@ def _run_result_quarantine(args: argparse.Namespace) -> int:
         args.output.write_text(text, encoding="utf-8")
     result.pop("fixtures")
     print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def _run_provider_integrity(args: argparse.Namespace) -> int:
+    """Assessments read product data and write only provider integrity rows."""
+    from football.product.provider_integrity import openfootball as assessment
+    from football.product.provider_integrity import policies
+
+    policy = policies.load_policy(args.policy)
+    with psycopg.connect(args.database_url) as connection:
+        if args.action == "register-policy":
+            result: dict[str, Any] = {
+                "version": policy.version,
+                "sha256": policy.sha256,
+                "inserted": policies.register(connection, policy),
+            }
+            connection.commit()
+        else:
+            policy = policies.registered(connection, policy.version, expected=policy.sha256)
+            connection.commit()
+            if args.action == "trial":
+                if args.mirror is None:
+                    raise SystemExit("trial requires --mirror")
+                result = assessment.trial(
+                    connection,
+                    mirror=args.mirror,
+                    policy=policy,
+                    actor=args.actor,
+                    revision=args.revision,
+                )
+            else:
+                result = assessment.assess(
+                    connection,
+                    kind=args.kind,
+                    policy=policy,
+                    data_root=args.data_root,
+                    actor=args.actor,
+                    basis=args.basis,
+                    provider=args.provider,
+                )
+    print(json.dumps(result, sort_keys=True, default=str))
     return 0
 
 
