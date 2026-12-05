@@ -565,7 +565,14 @@ def json_documents(raw: bytes) -> Iterator[object]:
     yield from _scripts(raw)
 
 
-def _walk(document: object) -> Iterator[dict[str, Any]]:
+def _walk(
+    document: object, closed: Callable[[dict[str, Any]], bool] | None = None
+) -> Iterator[dict[str, Any]]:
+    """Every object of a JSON document, depth first.
+
+    ``closed`` is asked after the caller has handled an object; an object it
+    closes is not descended into.
+    """
     stack: list[tuple[object, int]] = [(document, 0)]
     seen = 0
     while stack and seen < MAX_JSON_NODES:
@@ -575,6 +582,8 @@ def _walk(document: object) -> Iterator[dict[str, Any]]:
             continue
         if isinstance(node, dict):
             yield node
+            if closed is not None and closed(node):
+                continue
             stack.extend((value, depth + 1) for value in reversed(list(node.values())))
         elif isinstance(node, list):
             stack.extend((value, depth + 1) for value in reversed(node))
@@ -716,7 +725,13 @@ def _structured_match(
     native = _first(node, _ID_KEYS)
     native_id = clean(str(native))[:120] if isinstance(native, str | int) else None
     goals = _goals(node, home_value, away_value)
-    finished = status.replace(" ", "") in _FINISHED or node.get("isFinished") is True
+    finished = (
+        status.replace(" ", "") in _FINISHED
+        or node.get("isFinished") is True
+        # Liga Portugal codes its states: 3 in play, 4 finished but provisional,
+        # 5 confirmed final (observed against kickoff times, 2026-12-05).
+        or node.get("fixtureStateTypeId") == 5
+    )
     # A result decided after 90 minutes needs a scope whose basis says so; keep the fixture.
     if not_held is not None or _decided_beyond_90(node):
         goals = None
@@ -806,8 +821,11 @@ def structured_matches(
         if not isinstance(payload, bytes):
             raise ValueError("Structured extraction requires source bytes")
         emitted: set[str] = set()
+        # A match record's own nested records (head-to-head history, recent
+        # form) are other matches, not this feed's fixtures.
+        matched: set[int] = set()
         for document in json_documents(payload):
-            for node in _walk(document):
+            for node in _walk(document, lambda item: id(item) in matched):
                 context = output.context
                 if context.provenance.provider == "official_efl" and "teamData" in node:
                     match = _efl_match_packet(
@@ -815,6 +833,8 @@ def structured_matches(
                     )
                 else:
                     match = _structured_match(node, directory)
+                if match is not None:
+                    matched.add(id(node))
                 if match is None or match.key in emitted or len(emitted) >= MAX_ROWS:
                     continue
                 emitted.add(match.key)

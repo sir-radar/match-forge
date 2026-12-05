@@ -1234,6 +1234,80 @@ def page_size(url: str) -> int | None:
     return None
 
 
+MAX_PAGES = 12
+MAX_ROUNDS = 50
+_ROUND_KEYS = frozenset({"week", "round", "matchday", "gameweek", "matchweek", "jornada"})
+
+
+def with_query(url: str, key: str, value: str | None) -> str:
+    """The URL with one query parameter set, added, or (with None) removed."""
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != key]
+    if value is not None:
+        query.append((key, value))
+    return parts._replace(query=urlencode(query, safe=":[]")).geturl()
+
+
+def round_pin(url: str) -> str | None:
+    """The query parameter that pins a feed to one round or week ("week=15"), if any."""
+    from urllib.parse import parse_qsl
+
+    pins = [
+        key
+        for key, value in parse_qsl(urlsplit(url).query, keep_blank_values=True)
+        if key.casefold() in _ROUND_KEYS and value.isdigit()
+    ]
+    return pins[0] if len(pins) == 1 else None
+
+
+def round_values(document: object) -> set[int]:
+    """The round or week numbers the match records of a JSON document name."""
+    found: set[int] = set()
+    stack: list[tuple[object, int]] = [(document, 0)]
+    while stack and len(found) <= MAX_ROUNDS:
+        node, depth = stack.pop()
+        if depth > official_formats.MAX_JSON_DEPTH:
+            continue
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key.casefold() in _ROUND_KEYS and isinstance(value, int):
+                    found.add(value)
+                elif isinstance(value, dict | list):
+                    stack.append((value, depth + 1))
+        elif isinstance(node, list):
+            stack.extend((value, depth + 1) for value in node)
+    return found
+
+
+def next_page(url: str, document: object) -> str | None:
+    """The request for the page after this one, from the cursor the response gives.
+
+    Two cursor shapes are read: ``pagination._next`` (pulselive, request param
+    ``_next``) and ``meta.page_token`` (request param ``page_token``), plus a
+    ``next`` link on the same host and path. Anything else is one page.
+    """
+    if not isinstance(document, dict):
+        return None
+    following: str | None = None
+
+    def part(key: str) -> dict[str, Any]:
+        value = document.get(key)
+        return value if isinstance(value, dict) else {}
+
+    pagination, meta, links = part("pagination"), part("meta"), part("links")
+    if isinstance(cursor := pagination.get("_next"), str) and cursor:
+        following = with_query(url, "_next", cursor)
+    elif isinstance(cursor := meta.get("page_token"), str) and cursor:
+        following = with_query(url, "page_token", cursor)
+    elif isinstance(link := links.get("next") or document.get("next"), str) and link:
+        target, here = urlsplit(urljoin(url, link)), urlsplit(url)
+        if (target.scheme, target.hostname, target.path) == (here.scheme, here.hostname, here.path):
+            following = target.geturl()
+    return following if following and following != url else None
+
+
 def recenter(url: str, today: date) -> str:
     """The same date-windowed API call over a window of the same length around today.
 
