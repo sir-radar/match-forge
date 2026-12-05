@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
 import subprocess
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -920,13 +921,43 @@ def template_database_name(admin: Connection[Any], url: str) -> str:
     return name
 
 
-@contextmanager
+# One database per test process migrated to head with goose; every later head
+# database is a byte-identical clone of it instead of a fresh 200+ migration run.
+_HEAD_TEMPLATE: list[str] = []
+
+
+def _head_template() -> str:
+    if not _HEAD_TEMPLATE:
+        database = _database(None, None)
+        url = database.__enter__()
+        # Record ownership with the isolation guard before creating clones.
+        with psycopg.connect(url):
+            pass
+        atexit.register(database.__exit__, None, None, None)
+        _HEAD_TEMPLATE.append(url)
+    return _HEAD_TEMPLATE[0]
+
+
 def isolated_database(
     version: str | None = None, *, template_url: str | None = None
+) -> AbstractContextManager[str]:
+    if version is None and template_url is None:
+        template_url = _head_template()
+    return _database(version, template_url)
+
+
+def head_database(prefix: str) -> AbstractContextManager[str]:
+    """A disposable database at the migration head, named ``prefix`` plus a random hex."""
+    return _database(None, _head_template(), prefix)
+
+
+@contextmanager
+def _database(
+    version: str | None, template_url: str | None, prefix: str = "football_correction_"
 ) -> Iterator[str]:
     if version is not None and template_url is not None:
         raise ValueError("a template already fixes the migration version")
-    name = "football_correction_" + uuid4().hex
+    name = prefix + uuid4().hex
     url = make_conninfo(DATABASE_URL, dbname=name)
     create = SQL("CREATE DATABASE {}").format(Identifier(name))
     with psycopg.connect(make_conninfo(DATABASE_URL, dbname="postgres"), autocommit=True) as admin:
