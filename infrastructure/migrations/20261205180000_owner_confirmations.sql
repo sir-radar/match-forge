@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds the append-only football.owner_confirmations table, provider_decision_digest() and the SECURITY DEFINER writer record_owner_confirmation() (docs/architecture/provider-integrity-center.md, Owner confirmations, PR 9). No existing table, trigger, function or row changes; previous builds never read or write these objects."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds the append-only football.owner_confirmations table, provider_decision_digest() and the SECURITY DEFINER writer record_owner_confirmation() (docs/architecture/provider-integrity-center.md, Owner confirmations, PR 9), and revokes the worker runtime's EXECUTE on that writer in a DO block. No existing table, trigger, function or row changes; previous builds never read or write these objects."}
 -- +goose Up
 -- One row per owner confirmation of an exact change: a deletion manifest
 -- (subject_sha256 is its manifest_sha256) or a reinstatement decision

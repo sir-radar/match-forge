@@ -216,7 +216,7 @@ ci-window:
 # FULL=1 with BASE=HEAD=<main> records main's baseline for pre-existing failures.
 local-ci:
 	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
-	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) "$(BASE)" "$(HEAD)"
+	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$(BASE)" "$(HEAD)"
 
 # Retired PR approval and review commands (Issue #463). They change nothing,
 # print the current policy and exit 0 so an old note never blocks anyone.
