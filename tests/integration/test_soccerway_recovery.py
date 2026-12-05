@@ -280,10 +280,14 @@ def test_schedule_corroborated_soccerway_final_settles_missing_fixture_once(
         """SELECT count(*) FROM football.product_provider_mapping_decisions
            WHERE provider_code='soccerway' AND disposition<>'AUTO_ACCEPTED'"""
     ).fetchone() == (0,)
-    assert connection.execute(
-        """SELECT count(*) FROM football.product_provider_fixture_observations
+    # The feed dates it with each listing's newest match, so every listing day is a
+    # kickoff revision, retained once each (#752).
+    retained = connection.execute(
+        """SELECT count(*),count(DISTINCT kickoff_at)
+           FROM football.product_provider_fixture_observations
            WHERE provider_code='soccerway' AND provider_match_id='Other001'"""
-    ).fetchone() == (1,)
+    ).fetchone()
+    assert retained is not None and retained[0] >= 1 and retained[0] == retained[1]
 
     state = connection.execute(
         """SELECT (SELECT count(*) FROM football.match_provider_mappings),
