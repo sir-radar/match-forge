@@ -37,11 +37,11 @@ _ACTOR = re.compile(r"^(agent|operation):[a-z0-9][a-z0-9_.:-]{0,100}$")
 
 
 class ProviderSuspendedError(ValueError):
-    """The provider may not fetch now: suspended, or every applicable intent disabled."""
+    """The provider may not run this operation now: restricted, suspended or disabled."""
 
     def __init__(self, provider_code: str, reason: str) -> None:
         super().__init__(
-            f"provider {provider_code} is suspended from production admission: {reason}"
+            f"provider {provider_code} is not permitted for production admission: {reason}"
         )
         self.provider_code = provider_code
         self.reason = reason
@@ -122,25 +122,47 @@ def provider_permission(
     )
 
 
-def require_provider_admitted(connection: Connection[Any], provider_code: str) -> None:
-    """Raise ProviderSuspendedError when the provider may not fetch now.
+def require_provider_permission(
+    connection: Connection[Any],
+    provider_code: str,
+    operation: str = "FETCH",
+    *,
+    channel: str | None = None,
+    scope: Mapping[str, Any] | None = None,
+) -> ProviderPermission | None:
+    """Raise ProviderSuspendedError unless ``operation`` is permitted now.
 
-    A provider not registered yet passes: importers register it on first use, and its
-    registration decision (RESTRICTED, staging only) then governs every write.
+    Runs before any fetch and again at each batch boundary (file, page, date window),
+    so a run stops cleanly at a checkpoint when a decision lowers the provider. FETCH
+    needs STAGING_ONLY; CANONICAL and MODEL_INPUT need FULL. A provider not registered
+    yet passes: importers register it on first use, and its registration decision
+    (RESTRICTED, staging only) then governs every write.
     """
     registered = connection.execute(
         "SELECT 1 FROM football.providers WHERE code = %s", (provider_code,)
     ).fetchone()
     if registered is None:
-        return
-    permission = provider_permission(connection, provider_code, "FETCH")
-    if not permission.allows("STAGING_ONLY"):
+        return None
+    permission = provider_permission(
+        connection, provider_code, operation, channel=channel, scope=scope
+    )
+    if not permission.allows("STAGING_ONLY" if operation == "FETCH" else "FULL"):
         raise ProviderSuspendedError(provider_code, permission.summary())
+    return permission
+
+
+def require_provider_admitted(connection: Connection[Any], provider_code: str) -> None:
+    """Raise ProviderSuspendedError when the provider may not fetch now."""
+    require_provider_permission(connection, provider_code)
 
 
 def suspended_skip(error: ProviderSuspendedError) -> dict[str, object]:
-    """Result a composite sync records for a step whose provider is suspended."""
-    return {"status": "PROVIDER_SUSPENDED", "provider": error.provider_code, "reason": error.reason}
+    """Result a composite sync records for a step whose provider is not permitted."""
+    return {
+        "status": "PROVIDER_NOT_PERMITTED",
+        "provider": error.provider_code,
+        "reason": error.reason,
+    }
 
 
 @dataclass(frozen=True)

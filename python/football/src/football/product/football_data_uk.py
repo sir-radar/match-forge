@@ -30,6 +30,7 @@ from football.product.historical_backfill import (
 )
 from football.product.historical_manifest import publish_manifest
 from football.product.identity_admission import admit_provider_mappings
+from football.product.provider_admission import require_provider_permission
 from football.providers.base import UrllibHttpTransport, read_bounded
 from football.storage.transactions import require_idle_connection
 
@@ -389,6 +390,9 @@ def run_backfill(
     index_url: str = INDEX_URL,
 ) -> dict[str, object]:
     require_idle_connection(connection, "Football-Data.co.uk backfill")
+    # Refuse before fetching anything, and again before each resource.
+    require_provider_permission(connection, PROVIDER_CODE)
+    connection.commit()
     catalog = discover_catalog(index_url)
     selected = [
         resource
@@ -427,6 +431,7 @@ def run_backfill(
             summary.resources_cached += 1
             connection.commit()
             continue
+        require_provider_permission(connection, PROVIDER_CODE)
         connection.commit()
         payload = _download(resource.url)
         observed_at = datetime.now(UTC)

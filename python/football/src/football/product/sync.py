@@ -17,6 +17,7 @@ from football.product.context_sync import (
 )
 from football.product.external_predictions import settle_external_predictions
 from football.product.identity_admission import admit_provider_mappings
+from football.product.provider_admission import require_provider_permission
 from football.product.sync_forecasts import ProductForecastMixin
 from football.product.sync_history import ProductHistoryMixin
 from football.product.sync_support import (
@@ -54,6 +55,8 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
     ) -> dict[str, int | str]:
         if history_concurrency <= 0:
             raise ValueError("history_concurrency must be positive")
+        require_provider_permission(self.connection, PROVIDER_CODE)
+        self.connection.commit()
         fixture_dates = _fixture_sync_dates(requested_date, fixture_from_date)
         fixture_history_start = fixture_from_date or fixture_dates[0]
         self.progress("Discovering competitions")
