@@ -220,5 +220,7 @@ test("reviews and approves a stale resume by keyboard", async ({ page, request }
   page.once("dialog", (dialog) => dialog.accept());
   await queue.getByRole("button", { name: "Unlock & Review & Refresh Resume" }).press("Enter");
   await expect(queue.getByText("Approval recorded. The worker will recheck it before resuming.")).toBeVisible();
+  // The title is set after hydration; on slow mobile runs axe could read the page first.
+  await expect(page).toHaveTitle("Releases · MatchForge");
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
