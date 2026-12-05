@@ -47,6 +47,7 @@ from football.history.fixture_identity import (
     load_persisted_resolved_metadata,
     physical_timeline_conflicts,
 )
+from football.product.eligible_history import run_knowledge_time
 
 from scripts.prepare_full_coverage_v2_final import (
     AUDIT,
@@ -726,10 +727,13 @@ def _load_batch_outcomes(
         rows = connection.execute(
             """
             SELECT fixture_id, home_goals, away_goals
-              FROM football.product_team_match_history
+              FROM football.product_eligible_history_at(%s)
              WHERE fixture_id = ANY(%s::uuid[])
             """,
-            (ids,),
+            (
+                run_knowledge_time(connection),
+                ids,
+            ),
         ).fetchall()
     output = {cast(UUID, row[0]): (int(row[1]), int(row[2])) for row in rows}
     if output.keys() != set(ids):
