@@ -354,6 +354,55 @@ def conflicts(scope: Mapping[str, Any], text: str) -> bool:
     return found_age is not None and found_age not in {scope_age, "YOUTH" if scope_age else ""}
 
 
+def sibling_named(scope: Mapping[str, Any], url: str) -> str | None:
+    """The publisher's other scope a URL path segment names ("/caribbean-cup/"), if any."""
+    own = set(words(scope.get("name") or ""))
+    listed = _competition_slug(str(scope.get("url") or ""))
+    found = _competition_slug(url)
+    if listed and found and listed[0] == found[0] and listed[1] != found[1]:
+        # The scope's own URL names its competition at /competitions/<slug>/;
+        # the same place in this URL names another one.
+        return found[1]
+    for code, name in scope.get("siblings") or ():
+        theirs = set(words(name))
+        for segment in urlsplit(url).path.split("/"):
+            named = set(words(segment))
+            if len(named) >= 2 and named <= theirs and not named <= own:
+                return str(code)
+    return None
+
+
+_COMPETITION_PARENTS = frozenset(
+    {"competitions", "competition", "tournaments", "tournament", "competiciones", "torneos"}
+)
+
+
+def _competition_slug(url: str) -> tuple[str, str] | None:
+    """The host and competition slug of a /competitions/<slug>/ path."""
+    parts = urlsplit(url)
+    segments = [segment.casefold() for segment in parts.path.split("/") if segment]
+    for parent, slug in zip(segments, segments[1:], strict=False):
+        if parent in _COMPETITION_PARENTS:
+            return canonical_domain(url), slug
+    return None
+
+
+# Share of a resource's clubs that must already be another scope's for the
+# resource to be that scope's competition. A cup draws clubs from several
+# leagues, so it stays well under this against any one of them.
+SIBLING_TEAM_SHARE = 0.8
+
+
+def sibling_teams(scope: Mapping[str, Any], teams: set[str]) -> str | None:
+    """The publisher's other scope whose recorded results name nearly all ``teams``."""
+    if len(teams) < 4:
+        return None
+    for code, known in (scope.get("sibling_teams") or {}).items():
+        if len(teams & known) >= SIBLING_TEAM_SHARE * len(teams):
+            return str(code)
+    return None
+
+
 _DIVISION_WORDS = {
     "one": 1,
     "two": 2,
@@ -1375,6 +1424,31 @@ def next_page(url: str, document: object) -> str | None:
         if (target.scheme, target.hostname, target.path) == (here.scheme, here.hostname, here.path):
             following = target.geturl()
     return following if following and following != url else None
+
+
+# Publisher routes that serve one round of one season per URL without linking
+# them from their pages. LaLiga's locale-free /resultados/ pages are allowed by
+# its robots file (the /en-GB/ ones are not) and carry fixtures, scores and
+# referees in the page; its subscription API is not used.
+SEASON_ROUTES: dict[tuple[str, str], str] = {
+    ("laliga", "primera"): "https://www.laliga.com/laliga-easports/resultados/{season}/jornada-1",
+    (
+        "laliga",
+        "segunda",
+    ): "https://www.laliga.com/laliga-hypermotion/resultados/{season}/jornada-1",
+}
+
+
+def season_label(today: date) -> str:
+    """The August-to-May season running on ``today``, written 2026-27."""
+    year = today.year if today.month >= 7 else today.year - 1
+    return f"{year}-{(year + 1) % 100:02d}"
+
+
+def season_route(publisher: str, scope: str, today: date) -> str | None:
+    """The first round of the current season for a scope read round by round."""
+    template = SEASON_ROUTES.get((publisher, scope))
+    return template.format(season=season_label(today)) if template else None
 
 
 def recenter(url: str, today: date) -> str:

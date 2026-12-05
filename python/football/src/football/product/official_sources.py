@@ -501,6 +501,29 @@ def _scope(connection: Connection[Any], publisher: str, scope: str) -> dict[str,
     return row
 
 
+def _with_siblings(connection: Connection[Any], scope: dict[str, Any]) -> None:
+    """The publisher's other scopes and the clubs their recorded results name.
+
+    A survey must not take a sibling competition's resource for this scope.
+    """
+    rows = connection.execute(
+        """SELECT scope_code, name FROM football.official_source_scopes
+           WHERE publisher_code=%s AND scope_code<>%s""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchall()
+    scope["siblings"] = [(code, name) for code, name in rows]
+    teams: dict[str, set[str]] = {}
+    for code, team in connection.execute(
+        """SELECT DISTINCT scope_code, lower(side) FROM football.official_result_decisions d,
+                  LATERAL (VALUES (d.evidence->>'home'), (d.evidence->>'away')) AS v(side)
+           WHERE publisher_code=%s AND scope_code<>%s AND side IS NOT NULL
+             AND decided_at > statement_timestamp() - interval '400 days'""",
+        (scope["publisher_code"], scope["scope_code"]),
+    ).fetchall():
+        teams.setdefault(code, set()).add(team)
+    scope["sibling_teams"] = teams
+
+
 def _role(scope: Mapping[str, Any], url: str) -> str | None:
     for link in scope.get("resource_links") or []:
         if link.get("url") == url:
@@ -719,6 +742,7 @@ def inspect_scope(
         now = datetime.now(UTC)
         previous = scope.get("inspection") or {}
         inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
+        _with_siblings(connection, scope)
         survey = _survey(scope, reader, inspection, browser)
         if survey.best is not None:
             best = _choose(connection, scope, survey, inspection)
@@ -1144,7 +1168,10 @@ class _Walk:
             if url != scope["url"] and self.own(url) and roles.get(url) not in _NOT_FEEDS
         ]
         alternates.sort(key=lambda url: 0 if roles.get(url) in _FEED_ROLES else 1)
-        seeds = [scope["url"], *alternates[:MAX_ALTERNATES]]
+        route = repair.season_route(
+            scope.get("publisher_code", ""), scope.get("scope_code", ""), datetime.now(UTC).date()
+        )
+        seeds = [*([route] if route else []), scope["url"], *alternates[:MAX_ALTERNATES]]
         if scope.get("publisher_website") and self.own(scope["publisher_website"]):
             seeds.append(scope["publisher_website"])
         self.queue: list[tuple[int, int, str, int]] = []
@@ -1303,6 +1330,15 @@ class _Walk:
         }
         if conflict:
             attempt["rejected"] = "The page names another gender or age group"
+            return
+        teams = {
+            item.name.casefold()
+            for item in result.observations
+            if isinstance(item, TeamObservationV2)
+        }
+        sibling = repair.sibling_named(scope, page.url) or repair.sibling_teams(scope, teams)
+        if sibling:
+            attempt["rejected"] = f"The resource belongs to the publisher's {sibling} scope"
             return
         rank = (counts["results"], counts["fixtures"], -depth)
         candidate = _Candidate(
@@ -2096,6 +2132,9 @@ def _acquire_scope(
 
 
 MAX_FEED_BYTES = 16_000_000
+# A season read round by round: 42 rounds of ~0.45 MB pages (LaLiga Hypermotion)
+# with room to spare. Beyond it the sweep fails rather than store a partial season.
+MAX_SWEEP_BYTES = 64_000_000
 
 
 def _json_document(raw: bytes) -> object:
@@ -2253,8 +2292,13 @@ def _sweep_rounds(
             complete = True
             break
         pages.extend(found)
-        if not whole or sum(p.size for p in pages) >= MAX_FEED_BYTES:
-            break
+        # A season is read whole or not at all: a partial one would look settled.
+        if not whole:
+            raise SourceAccessError("FEED_INCOMPLETE", f"{target} was not read to its last page")
+        if sum(p.size for p in pages) > MAX_SWEEP_BYTES:
+            raise SourceAccessError(
+                "FEED_TOO_LARGE", f"{url}: rounds 1-{number} exceed {MAX_SWEEP_BYTES} bytes"
+            )
     if not pages:
         raise SourceAccessError("FEED_EMPTY", f"{url} has no rounds with matches")
     return _combined(pages), complete
@@ -2272,8 +2316,20 @@ def _fetch_resource(
     The flag says the feed was read to its last page, so a full page is no sign
     of truncation.
     """
+    today = datetime.now(UTC).date()
+    route = repair.season_route(scope["publisher_code"], scope["scope_code"], today)
+    if url is None and route is not None:
+        # The current season, or the one just finished before the next is published.
+        last = repair.previous_season(route)
+        for target in (route, last) if last else (route,):
+            try:
+                return _read_feed(reader(target), target, rounds=rounds)
+            except SourceAccessError as error:
+                unpublished = error.code == "FEED_EMPTY" or "HTTP 404" in str(error)
+                if not unpublished or target != route:
+                    raise
     if scope.get("acquisition_method") != "BROWSER":
-        url = url or repair.recenter(scope["url"], datetime.now(UTC).date())
+        url = url or repair.recenter(scope["url"], today)
         return _read_feed(reader(url), url, rounds=rounds)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:

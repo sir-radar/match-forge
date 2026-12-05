@@ -692,3 +692,87 @@ def test_previous_season_steps_plain_seasons_only() -> None:
     assert step("https://x.org/m?seasonId=20262027") == "https://x.org/m?seasonId=20252026"
     assert step("https://x.org/m?season=DFL-SEA-0001K9") is None
     assert step("https://x.org/m?from=2026-01-01") is None
+
+
+def test_laliga_scopes_are_read_from_their_current_season_route() -> None:
+    assert repair.season_label(date(2026, 12, 5)) == "2026-27"
+    assert repair.season_label(date(2027, 6, 30)) == "2026-27"
+    assert repair.season_label(date(2027, 7, 1)) == "2027-28"
+    assert repair.season_route("laliga", "segunda", date(2026, 12, 5)) == (
+        "https://www.laliga.com/laliga-hypermotion/resultados/2026-27/jornada-1"
+    )
+    assert repair.season_route("laliga", "liga_f", date(2026, 12, 5)) is None
+
+
+def test_a_season_route_falls_back_to_the_last_season_until_the_next_is_published() -> None:
+    from football.product.external_source_http import SourceAccessError
+    from football.product.official_sources import _fetch_resource
+
+    season = repair.season_label(date.today())
+    last = repair.previous_season(f"https://x.org/{season}/x").split("/")[3]  # type: ignore[union-attr]
+    asked: list[str] = []
+
+    def read(url: str) -> Page:
+        asked.append(url)
+        number = int(url.rsplit("-", 1)[1])
+        if f"/{last}/" not in url or number > 2:
+            raise SourceAccessError("HTTP_ERROR", "Source returned HTTP 404")
+        body = _round_page(number, date.today() - timedelta(days=60 - number), scored=True)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    scope = {"publisher_code": "laliga", "scope_code": "primera", "url": "https://www.laliga.com/"}
+    page, complete = _fetch_resource(scope, lambda _url: read, None)
+    assert complete and page.raw.count(b"__NEXT_DATA__") == 2
+    assert asked[0].endswith(f"/laliga-easports/resultados/{season}/jornada-1")
+    assert all(f"/{last}/" in url for url in asked[1:])
+
+
+def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
+    gold = {
+        "name": "Concacaf Gold Cup",
+        "url": "https://www.concacaf.com/competitions/gold-cup/matches",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert (
+        repair.sibling_named(
+            gold, "https://www.concacaf.com/competitions/caribbean-cup/matches/1/a-vs-b"
+        )
+        == "caribbean-cup"
+    )
+    assert repair.sibling_named(gold, "https://www.concacaf.com/competitions/gold-cup/x") is None
+    second = {
+        "name": "2. Bundesliga",
+        "url": "https://www.bundesliga.com/en/2bundesliga",
+        "siblings": [("bundesliga", "Bundesliga")],
+    }
+    assert repair.sibling_named(second, "https://www.bundesliga.com/en/bundesliga") is None
+    clubs = {f"club {n}" for n in range(18)}
+    second["sibling_teams"] = {"bundesliga": clubs}
+    assert repair.sibling_teams(second, set(list(clubs)[:16]) | {"other 1"}) == "bundesliga"
+    # A cup draws clubs from several leagues: a quarter from one sibling is no match.
+    cup = set(list(clubs)[:6]) | {f"lower {n}" for n in range(18)}
+    assert repair.sibling_teams(second, cup) is None
+    champions = {
+        "name": "Concacaf Champions Cup",
+        "url": "https://x.org/a/b",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert repair.sibling_named(champions, "https://x.org/w-champions-cup/m") == "w_champions_cup"
+
+
+def test_a_season_too_large_to_read_whole_fails_instead_of_looking_complete(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import pytest
+    from football.product import official_sources
+    from football.product.external_source_http import SourceAccessError
+
+    monkeypatch.setattr(official_sources, "MAX_SWEEP_BYTES", 1)
+
+    def read(url: str) -> Page:
+        body = _round_page(int(url.rsplit("-", 1)[1]), date(2030, 9, 1), scored=True)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    with pytest.raises(SourceAccessError) as raised:
+        official_sources._read_feed(read, "https://x.org/r/2030-31/jornada-1", lambda: None)
+    assert raised.value.code == "FEED_TOO_LARGE"
