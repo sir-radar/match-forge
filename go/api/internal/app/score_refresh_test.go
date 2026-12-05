@@ -1,0 +1,118 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type scoreRefreshRunnerStub struct {
+	syncRunnerStub
+	recent *SyncRun
+}
+
+func (runner *scoreRefreshRunnerStub) RecentScoreRefresh(_ context.Context, day, timezone string, _ time.Duration) (SyncRun, bool, error) {
+	if runner.recent != nil && isScoreRefreshOf(*runner.recent, scoreRefreshInput{Date: day, Timezone: timezone}) {
+		return *runner.recent, true, nil
+	}
+	return SyncRun{}, false, nil
+}
+
+func refreshRun(status, day, timezone string) SyncRun {
+	return SyncRun{
+		ID: "20000000-0000-4000-8000-000000000001", Type: SyncResultRecovery, Status: status,
+		Parameters: map[string]interface{}{"score_refresh_matchday": day, "score_refresh_timezone": timezone},
+		Summary: map[string]interface{}{"recovered": float64(2), "log": "hidden",
+			"matchday":       map[string]interface{}{"VERIFIED": float64(10), "UNRESOLVED": float64(1)},
+			"fixture_states": map[string]interface{}{"f1": "VERIFIED"}},
+	}
+}
+
+func postScoreRefresh(t *testing.T, app *App, body string) (*httptest.ResponseRecorder, map[string]interface{}) {
+	t.Helper()
+	response := httptest.NewRecorder()
+	app.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(body)))
+	payload := map[string]interface{}{}
+	_ = json.Unmarshal(response.Body.Bytes(), &payload)
+	return response, payload
+}
+
+func TestScoreRefreshStartsOneMatchdayRecovery(t *testing.T) {
+	runner := &scoreRefreshRunnerStub{}
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos"}`)
+	if response.Code != http.StatusAccepted || len(runner.started) != 1 {
+		t.Fatalf("status %d, started %d: %s", response.Code, len(runner.started), response.Body)
+	}
+	request := runner.started[0]
+	if request.Type != SyncResultRecovery || request.ScoreRefreshMatchday != "2026-11-29" ||
+		request.ScoreRefreshTimezone != "Africa/Lagos" || request.Date != "" || request.FixtureID != "" {
+		t.Fatalf("unexpected request %+v", request)
+	}
+	if payload["reused"] != false || payload["run_id"] == "" {
+		t.Fatalf("unexpected payload %v", payload)
+	}
+	args, err := syncCommandArgs(request)
+	if err != nil || !strings.Contains(strings.Join(args, " "), "recover-results --matchday 2026-11-29 --timezone Africa/Lagos") {
+		t.Fatalf("command %v %v", args, err)
+	}
+	if parameters := syncParameters(request); parameters["score_refresh_matchday"] != "2026-11-29" || parameters["score_refresh_timezone"] != "Africa/Lagos" {
+		t.Fatalf("parameters %v", parameters)
+	}
+}
+
+func TestScoreRefreshReusesRecentAndActiveRunsOfTheSameMatchday(t *testing.T) {
+	recent := refreshRun("SUCCEEDED", "2026-11-29", "Africa/Lagos")
+	runner := &scoreRefreshRunnerStub{recent: &recent}
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos"}`)
+	if response.Code != http.StatusOK || len(runner.started) != 0 || payload["reused"] != true || payload["recovered"] != float64(2) {
+		t.Fatalf("recent: %d %v", response.Code, payload)
+	}
+	if _, leaked := payload["summary"]; leaked || strings.Contains(response.Body.String(), "hidden") {
+		t.Fatalf("diagnostics leaked: %s", response.Body)
+	}
+
+	active := refreshRun("RUNNING", "2026-11-30", "Africa/Lagos")
+	runner = &scoreRefreshRunnerStub{syncRunnerStub: syncRunnerStub{startErr: syncConflictError{ActiveRun: active}}}
+	response, payload = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos"}`)
+	if response.Code != http.StatusAccepted || payload["reused"] != true || payload["status"] != "RUNNING" {
+		t.Fatalf("join: %d %v", response.Code, payload)
+	}
+	// Another matchday's refresh holds the lane: busy, never a join.
+	response, _ = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-28","timezone":"Africa/Lagos"}`)
+	if response.Code != http.StatusConflict || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("busy: %d %s", response.Code, response.Body)
+	}
+}
+
+func TestScoreRefreshRejectsInvalidAndFutureMatchdays(t *testing.T) {
+	future := time.Now().AddDate(0, 0, 3).Format("2006-01-02")
+	for _, body := range []string{
+		`{"date":"2026-13-01","timezone":"UTC"}`, `{"date":"2026-11-29","timezone":"Mars/Base"}`,
+		`{"date":"2026-11-29","timezone":"Local"}`, `{"date":"2026-11-29","extra":1}`,
+		`{"date":"` + future + `","timezone":"UTC"}`, `not json`,
+	} {
+		runner := &scoreRefreshRunnerStub{}
+		response, _ := postScoreRefresh(t, newAdminTestApp(runner), body)
+		if response.Code != http.StatusBadRequest || len(runner.started) != 0 {
+			t.Fatalf("%s: %d %s", body, response.Code, response.Body)
+		}
+	}
+}
+
+func TestScoreRefreshStatusOnlyServesScoreRefreshRuns(t *testing.T) {
+	app := newAdminTestApp(&scoreRefreshRunnerStub{})
+	response := httptest.NewRecorder()
+	// The stub's Get returns an OpenFootball run, which is not a score refresh.
+	app.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/score-refresh/20000000-0000-4000-8000-000000000001", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status %d: %s", response.Code, response.Body)
+	}
+	view := scoreRefreshView(refreshRun("SUCCEEDED", "2026-11-29", "UTC"), false)
+	if view.Date != "2026-11-29" || *view.Recovered != 2 || view.States["UNRESOLVED"] != 1 || view.FixtureStates["f1"] != "VERIFIED" {
+		t.Fatalf("view %+v", view)
+	}
+}
