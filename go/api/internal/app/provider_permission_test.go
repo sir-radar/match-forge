@@ -84,8 +84,20 @@ func TestDatabaseProviderPermissionGatesSyncStart(t *testing.T) {
 	if err = requireProviderFetch(ctx, pool, code); err != nil {
 		t.Fatalf("an unregistered provider passes: %v", err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO football.providers (id, code, name, source_type)
+	// The harness gives new providers the rollout baseline; this test needs a real new provider.
+	register, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = register.Rollback(ctx) }()
+	if _, err = register.Exec(ctx, `SET LOCAL matchforge.test_provider_onboarding = 'strict'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = register.Exec(ctx, `INSERT INTO football.providers (id, code, name, source_type)
 		VALUES (gen_random_uuid(), $1, $1, 'manual')`, code); err != nil {
+		t.Fatal(err)
+	}
+	if err = register.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err = requireProviderFetch(ctx, pool, code); err != nil {

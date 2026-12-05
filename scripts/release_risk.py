@@ -147,6 +147,13 @@ DECLARATION_CORRECTIONS: dict[int, tuple[str, str]] = {
         "bd3d2f34ccf6fce2c3626b1d653ae977b777730e",
         "b596010d9f06c0d5ecfe1d98d49081d6a9717562",
     ),
+    # PR #790 declared ADDITIVE_MIGRATION; the release agent detected BEHAVIOR_CHANGE
+    # at Assess for d8311f69. On 5 December 2026 the operating ledger head was
+    # 20261205071015 and official_source_admin_admit_provider() was absent.
+    20261205153000: (
+        "1813b9bc373a22de69af2421ba58bc4f2cce3de1",
+        "6dd9bfca93364e0ee0a0efdf5c41d3194bddac6a",
+    ),
 }
 
 
