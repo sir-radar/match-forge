@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from football.product.openfootball import discover_catalog, parse_competition, update_mirror
+from football.product.openfootball import (
+    discover_catalog,
+    match_ids,
+    parse_competition,
+    update_mirror,
+)
 
 
 def test_update_mirror_uses_valid_local_revision_when_fetch_fails(
@@ -181,7 +186,8 @@ def test_champions_league_uses_competition_clock(
     assert match.kickoff_at == expected
     assert match.kickoff_precision == "EXACT"
     assert match.country == "World"
-    assert match.provider_match_id == "2024-25/uefa.cl.json#1"
+    assert match.provider_match_id == "2024-25/uefa.cl.json#Juventus FC (ITA)|PSV (NED)|1"
+    assert match.previous_provider_match_ids == ("2024-25/uefa.cl.json#1",)
 
 
 def _single_match(tmp_path: Path, stem: str, day: str, clock: str) -> Any:
@@ -279,3 +285,29 @@ def test_stated_utc_offsets_are_exact_whatever_the_prefix(
 ) -> None:
     match = _single_match(tmp_path, "au.1", "2025-10-04", clock)
     assert (match.kickoff_precision, match.kickoff_at) == ("EXACT", expected)
+
+
+def test_match_ids_survive_inserted_and_redated_entries() -> None:
+    """Root cause: position-based provider match IDs moved when upstream edited a file."""
+    first = [
+        {"date": "2025-08-02", "team1": "A", "team2": "B"},
+        {"date": "2025-09-02", "team1": "C", "team2": "D"},
+        {"date": "2026-01-02", "team1": "A", "team2": "B"},
+    ]
+    edited = [
+        {"date": "2025-08-01", "team1": "E", "team2": "F"},
+        {"date": "2025-08-03", "team1": "A", "team2": "B"},
+        "not an entry",
+        {"date": "2025-09-02", "team1": "C", "team2": "D"},
+        {"date": "2026-01-02", "team1": "A", "team2": "B"},
+        {"date": "2026-02-02", "team1": "B", "team2": "A"},
+    ]
+    before = match_ids("2025-26/x.1.json", first)
+    after = match_ids("2025-26/x.1.json", edited)
+    assert list(before.values()) == [
+        "2025-26/x.1.json#A|B|1",
+        "2025-26/x.1.json#C|D|1",
+        "2025-26/x.1.json#A|B|2",
+    ]
+    assert set(before.values()) < set(after.values())
+    assert after[6] == "2025-26/x.1.json#B|A|1"

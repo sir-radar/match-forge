@@ -88,6 +88,8 @@ class RawEntry:
     score_keys: tuple[str, ...]
     parsed_kickoff: datetime | None
     parsed_precision: str | None
+    # The provider match ID the current parser gives this entry.
+    native_id: str = ""
 
     def matchday(self) -> int | None:
         found = _MATCHDAY.fullmatch((self.round or "").strip())

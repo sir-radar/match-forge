@@ -1712,3 +1712,83 @@ def test_kickoff_read_again_is_held_for_review_not_reported_as_reused_id(
     assert datetime.fromisoformat(facts["stored_kickoff_at"]) == stored.kickoff_at
     assert facts["parser_version"] == "of-v2"
     assert "stored_kickoff_at" not in conflicts[1][1]
+
+
+def test_stable_id_takes_over_the_position_mapping_of_the_same_match(
+    tmp_path: Path, connection: Connection[Any]
+) -> None:
+    """Root cause: position-based OpenFootball match IDs."""
+    observed = datetime(2026, 12, 5, tzinfo=UTC)
+    store = _store(connection, tmp_path, "of-v4")
+    snapshot = _test_snapshot(
+        store,
+        tmp_path,
+        source_identity="test/stable-ids",
+        source_revision="c" * 40,
+        acquired_at=observed,
+        manifest_path="2025-26/st.1.json",
+    )
+    legacy = HistoricalMatch(
+        provider_match_id="2025-26/st.1.json#1",
+        provider_competition_id="st.1",
+        competition_name="Stable League",
+        country="World",
+        division=1,
+        season="2025-26",
+        home_team_id="Stable Home",
+        home_team_name="Stable Home",
+        away_team_id="Stable Away",
+        away_team_name="Stable Away",
+        kickoff_at=datetime(2025, 9, 6, 14, tzinfo=UTC),
+        kickoff_precision="EXACT",
+        home_goals=1,
+        away_goals=1,
+        source_path="2025-26/st.1.json",
+    )
+    other = replace(
+        legacy,
+        provider_match_id="2025-26/st.1.json#2",
+        away_team_id="Stable Third",
+        away_team_name="Stable Third",
+        kickoff_at=datetime(2025, 9, 13, 14, tzinfo=UTC),
+    )
+    assert store.import_match(legacy, snapshot, observed) == "inserted"
+    assert store.import_match(other, snapshot, observed) == "inserted"
+
+    def current(native: str) -> list[tuple[Any, ...]]:
+        return connection.execute(
+            """SELECT m.match_id FROM football.match_provider_mappings m
+                 JOIN football.providers p ON p.id = m.provider_id
+                WHERE p.code = 'openfootball' AND m.provider_match_id = %s
+                  AND m.valid_to IS NULL""",
+            (native,),
+        ).fetchall()
+
+    fixture = current(legacy.provider_match_id)
+    other_fixture = current(other.provider_match_id)
+    # Upstream inserted an entry: old position #1 now holds the other match. Its
+    # mapping belongs to a different pairing and is not taken over.
+    shifted = replace(
+        other,
+        provider_match_id="2025-26/st.1.json#Stable Home|Stable Third|1",
+        previous_provider_match_ids=("2025-26/st.1.json#1",),
+    )
+    assert store.import_match(shifted, snapshot, observed) == "existing"
+    assert current(shifted.provider_match_id) == other_fixture
+    assert current(legacy.provider_match_id) == fixture
+    # The same match under its stable ID, read with another kickoff: the mapping moves
+    # and the kickoff is held for review.
+    stable = replace(
+        legacy,
+        provider_match_id="2025-26/st.1.json#Stable Home|Stable Away|1",
+        previous_provider_match_ids=("2025-26/st.1.json#1",),
+        kickoff_at=datetime(2025, 9, 6, 13, tzinfo=UTC),
+    )
+    assert store.import_match(stable, snapshot, observed) == "kickoff_revision"
+    assert current(stable.provider_match_id) == fixture
+    assert current(legacy.provider_match_id) == []
+    assert store.import_match(stable, snapshot, observed) == "kickoff_revision"
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_team_match_history WHERE source_snapshot_id=%s",
+        (snapshot,),
+    ).fetchone() == (2,)
