@@ -84,7 +84,10 @@ def test_families_stay_independent_in_both_directions() -> None:
         *(replace(f, statistics={"corners": (9, 9), "yellow_cards": (5, 5)}) for f in base.facts)
     )
     changed_goals = _facts(*(replace(f, home_goals=f.home_goals + 3) for f in base.facts))
-    sha = lambda family, facts: build_view(family, facts).manifest["view_sha256"]  # noqa: E731
+
+    def sha(family: str, facts: QualifiedFacts) -> object:
+        return build_view(family, facts).manifest["view_sha256"]
+
     for family in ("match_outcome", "goals", "team_elo"):
         assert sha(family, base) == sha(family, changed_stats)
         assert sha(family, base) != sha(family, changed_goals)

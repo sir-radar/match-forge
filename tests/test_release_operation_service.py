@@ -90,6 +90,7 @@ def test_the_repository_adoptions_parse_and_join_the_declared_graph() -> None:
     assert {entry["id"]: entry["source_pr"] for entry in adopted} == {
         "historical-recovery-486": 488,
         "soccerway-recovery-492": 498,
+        "openfootball-model-input-holds-v2": 731,
     }
     assert adopted[1]["depends_on"] == ["historical-recovery-486"]
     assert operations.command(adopted[1])[-1] == "OPERATION_SOCCERWAY_RECOVERY_492"

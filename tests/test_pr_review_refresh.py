@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -275,10 +276,15 @@ def test_advisory_policy_selects_review_checks_and_changed_tests(tmp_path: Path)
     ]
 
 
-@pytest.mark.skipif(
-    not Path("/usr/bin/sandbox-exec").is_file() or bool(os.getenv("MATCHFORGE_REVIEW_SANDBOX")),
-    reason="macOS sandbox required and cannot run nested",
-)
+def _sandbox_usable() -> bool:
+    """sandbox-exec exists and may apply a profile here (it cannot nest in a sandbox)."""
+    if not Path("/usr/bin/sandbox-exec").is_file() or os.getenv("MATCHFORGE_REVIEW_SANDBOX"):
+        return False
+    probe = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]
+    return subprocess.run(probe, capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.skipif(not _sandbox_usable(), reason="macOS sandbox required and cannot run nested")
 def test_advisory_runner_executes_tests_in_disposable_offline_checkout(tmp_path: Path) -> None:
     repo = tmp_path / "source"
     repo.mkdir()
