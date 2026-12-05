@@ -16,6 +16,7 @@ import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesSt
 import { FixtureFilters } from "@/components/fixture-filters";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
+import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
 
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [date, setDate] = useState(initialDate);
@@ -38,6 +39,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
+  const scoreRefresh = useScoreRefresh(date, fixtures.retry);
   const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
   const statusGroups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], { ...filters, status: "ALL" }), [fixtures.data, filters]);
@@ -54,7 +56,8 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
       <h1 className="sr-only">MatchForge fixtures</h1>
       <section className="fixture-workbench" aria-label="Football fixtures">
         <div className="environment-strip"><span>Environment: <b>Production pre-match</b></span><i /> <span>Forecasts: immutable published records</span></div>
-        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} />
+        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} />
+        <ScoreRefreshStatus control={scoreRefresh} />
         {dateError && <p role="alert">{dateError}</p>}
         <StatusFilters groups={statusGroups} value={filters.status} onChange={(status) => setFilters({ ...filters, status })} />
         <FixtureFilters filters={filters} setFilters={setFilters} competitions={competitions.data ?? []} reset={reset} />
@@ -94,13 +97,14 @@ function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: Fixtur
   return <p className="fixture-count"><span role="status">{label}{state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
-function FixtureToolbar({ date, count, moveDate, setDate }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void }) {
+function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl }) {
   return <div className="fixture-toolbar">
     <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{count} matching fixtures · {dayLabel(date)}</small></div></div>
     <div className="date-bar">
       <button aria-label="Previous day" onClick={() => moveDate(-1)}><Icon name="chevron-left" /><span>Prev Day</span></button>
       <label><span>Selected date</span><input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button aria-label="Next day" onClick={() => moveDate(1)}><span>Next Day</span><Icon name="chevron-right" /></button>
+      <ScoreRefreshButton control={scoreRefresh} />
     </div>
   </div>;
 }
