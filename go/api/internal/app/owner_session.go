@@ -34,6 +34,14 @@ func (application *App) startOwnerSession(response http.ResponseWriter, request 
 			"The owner credential is not configured on the API", false, "")
 		return
 	}
+	// Sessions are issued only to the Admin, so automation holding the bearer
+	// credential cannot mint one for an owner confirmation without the Admin origin.
+	origin := request.Header.Get("Origin")
+	if origin == "" || origin != application.config.AllowedOrigin {
+		application.resolutionError(response, http.StatusForbidden, "admin_origin_required",
+			"Owner sessions are issued only to the Admin", false, "")
+		return
+	}
 	if !validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
 		application.resolutionError(response, http.StatusForbidden, "owner_approval_required",
 			"The owner credential was not accepted", false, "")
@@ -44,6 +52,7 @@ func (application *App) startOwnerSession(response http.ResponseWriter, request 
 		application.respondProduct(response, nil, err)
 		return
 	}
+	application.logger.Info("owner session issued", "expires_at", session.ExpiresAt, "remote", request.RemoteAddr)
 	application.writeJSON(response, http.StatusCreated, session)
 }
 

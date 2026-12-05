@@ -47,6 +47,9 @@ EVALUATION_READABLE_DOMAINS = {"science"}
 # Outcome-free metadata the evaluation role must still read: the authoritative-database
 # marker that every database-isolation guard checks before it trusts a connection.
 EVALUATION_METADATA_TABLES = ("storage_protections",)
+# Routines only the API runtime may execute: the owner's confirmation is recorded only
+# by POST /v1/admin/owner-confirmations (provider-integrity-center.md, Owner confirmations).
+API_ONLY_ROUTINES = ("record_owner_confirmation(text, jsonb, jsonb, timestamp with time zone)",)
 SCIENCE_ROUTINES = (
     "science_qualified_history(uuid, uuid, timestamp with time zone, timestamp with time zone)",
     "reserve_science_evaluation(text, text, text, jsonb, timestamp with time zone)",
@@ -205,6 +208,12 @@ def provision_statements(
     # if nothing it depends on, directly or through other views, is an outcome-bearing table
     # or a function (function bodies are not tracked as dependencies); all others are revoked.
     out.extend(evaluation_access_statements(matrix, role["matchforge_evaluation"]))
+    for routine in API_ONLY_ROUTINES:
+        out.append(
+            sql.SQL("REVOKE EXECUTE ON FUNCTION {}.{} FROM {}").format(
+                _ident(SCHEMA), sql.SQL(routine), _ident(role["matchforge_worker"])
+            )
+        )
     # Objects created by later migrations get read access; writes need a matrix entry.
     out.append(
         sql.SQL(
