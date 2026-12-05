@@ -689,6 +689,12 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     ci[(main, head)] = {"status": "failure", "jobs": [unnamed]}
     with pytest.raises(at.Blocked, match="name no test or finding"):
         worker.merge(pull)
+    # A failed migration on both sides never counts as pre-existing: no test ran.
+    setup = {"name": "integration-core", "status": "failure", "failures": ["migration 1_a.sql"]}
+    ci[(main, head)] = {"status": "failure", "jobs": [setup]}
+    ci[(main, main)] = {"status": "failure", "jobs": [setup]}
+    with pytest.raises(at.Blocked, match="did not run its tests"):
+        worker.merge(pull)
     ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
     with pytest.raises(at.Blocked, match="not on"):
