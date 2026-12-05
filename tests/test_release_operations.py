@@ -104,13 +104,22 @@ def test_cross_pr_dependency_and_stable_merge_identity() -> None:
     [
         "",
         "M\tinfrastructure/release/operations/valid.json",
-        "A\tinfrastructure/release/operations/a.json\nA\tinfrastructure/release/operations/b.json",
+        "A\tinfrastructure/release/operations/a.json\nD\tinfrastructure/release/operations/b.json",
         "A\tinfrastructure/release/operations/../a.json",
     ],
 )
 def test_missing_or_mutated_declaration_is_rejected(diff: str) -> None:
     with pytest.raises(ValueError, match="must add one"):
-        operations.changed_manifest(lambda *args: diff, "base", "head")
+        operations.changed_manifests(lambda *args: diff, "base", "head")
+
+
+def test_a_mother_pr_carries_one_declaration_per_merged_child() -> None:
+    folder = "infrastructure/release/operations"
+    diff = f"A\t{folder}/a.json\nA\t{folder}/b.json"
+    assert operations.changed_manifests(lambda *args: diff, "base", "head") == [
+        "infrastructure/release/operations/a.json",
+        "infrastructure/release/operations/b.json",
+    ]
 
 
 def test_service_and_operation_completion_persist_independently(tmp_path: Path) -> None:

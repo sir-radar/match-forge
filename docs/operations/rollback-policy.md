@@ -766,7 +766,9 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
 ### Post-deployment operations
 
 Every PR adds one uniquely named JSON declaration under
-`infrastructure/release/operations/`. Use
+`infrastructure/release/operations/`. A mother PR, or a sync of several `main`
+merges, carries one declaration per merged change; each is validated like a
+single PR's, and none may be changed or removed once merged. Use
 `{"version":1,"classification":"NONE","operations":[]}` for changes that
 require no follow-up. Use `REQUIRED` with one or more operations when the rollout
 needs a backfill, reconciliation, recovery or independent verification. The
