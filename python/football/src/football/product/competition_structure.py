@@ -273,6 +273,16 @@ def _tokens(words: list[str]) -> tuple[StructureStatus, dict[str, str]]:
     return StructureStatus.RECOGNIZED, values
 
 
+SPLIT_SEASON_STAGES = frozenset({Stage.APERTURA, Stage.CLAUSURA})
+
+
+def split_season_stage(competition_name: str | None) -> Stage | None:
+    """The one split-season stage a competition name states, if it states exactly one."""
+    words = set(_SEPARATORS.sub(" ", fold(competition_name or "")).split())
+    stages = {stage for stage in SPLIT_SEASON_STAGES if words & set(_STAGE_LABELS[stage])}
+    return stages.pop() if len(stages) == 1 else None
+
+
 def normalize_round(raw: str | None) -> RoundStructure:
     """Recognize complete labels and retain ambiguous or unknown originals."""
     if raw is None or not raw.strip():
