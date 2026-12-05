@@ -47,6 +47,13 @@ class _Result:
     def fetchone(self) -> Any:
         return self.rows[0] if self.rows else None
 
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self.rows)
+
+    @property
+    def rowcount(self) -> int:
+        return len(self.rows)
+
 
 class _Transaction:
     force_rollback = False
