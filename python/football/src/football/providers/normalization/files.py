@@ -18,7 +18,7 @@ from football.contracts.observations_v2 import (
 from football.contracts.observations_v3 import PeriodScoreObservationV3, RefereeObservationV3
 from football.product import kickoff_time
 from football.product.football_data_uk import _DIVISIONS, _UK_TIME, _parse_date, csv_members
-from football.product.openfootball import _CLOCKS, _kickoff, _team_name
+from football.product.openfootball import _CLOCKS, _UTC_OFFSET_TIME, _kickoff, _team_name
 from football.providers.football_data_uk_csv import _read_csv
 from football.providers.native.openfootball import OpenFootballMatch
 from football.providers.native.reader import native_record
@@ -58,7 +58,11 @@ def openfootball(output: ObservationCollector, payload: object) -> None:
                 output.emit(
                     TeamObservationV2, refs[i].source_record_key or path, team=refs[i], name=name
                 )
-            if row.get("time") is not None and competition.split(".")[0] not in _CLOCKS:
+            if (
+                row.get("time") is not None
+                and competition.split(".")[0] not in _CLOCKS
+                and _UTC_OFFSET_TIME.fullmatch(str(row["time"]).strip()) is None
+            ):
                 raise ValueError("OpenFootball local kickoff has no verified timezone")
             kickoff, precision = _kickoff(dict(row), competition)
             score = row.get("score")

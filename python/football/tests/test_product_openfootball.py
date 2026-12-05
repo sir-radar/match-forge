@@ -235,3 +235,47 @@ def test_unknown_or_multi_zone_clocks_keep_the_date_only(tmp_path: Path, stem: s
     match = _single_match(tmp_path, stem, "2025-10-04", "17:00")
     assert match.kickoff_precision == "DATE_ONLY"
     assert match.kickoff_at.date().isoformat() == "2025-10-04"
+
+
+def test_full_files_are_skipped_beside_their_base_file(tmp_path: Path) -> None:
+    # UPSTREAM_FULL_FILES_DUPLICATE_BASE_FILES: both files became competitions.
+    season = tmp_path / "2025-26"
+    season.mkdir()
+    for stem, home in (("en.1", "Arsenal"), ("en.1-full", "Arsenal FC"), ("de.1-full", "Bayern")):
+        (season / f"{stem}.json").write_text(
+            json.dumps(
+                {
+                    "name": stem,
+                    "matches": [
+                        {
+                            "date": "2025-10-04",
+                            "time": "17:30 UTC+2",
+                            "team1": home,
+                            "team2": "Away",
+                            "score": {"ft": [2, 1]},
+                        }
+                    ],
+                }
+            )
+        )
+    catalog = discover_catalog(tmp_path, "e" * 40)
+    assert [entry.source_file.name for entry in catalog] == ["de.1-full.json", "en.1.json"]
+    # A -full file without a base keeps its stated offset as an exact kickoff.
+    match = parse_competition(catalog[0])[0]
+    assert match.kickoff_precision == "EXACT"
+    assert match.kickoff_at == datetime(2025, 10, 4, 15, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("clock", "expected"),
+    [
+        ("17:30 UTC+2", datetime(2025, 10, 4, 15, 30, tzinfo=UTC)),
+        ("20:00 UTC-3", datetime(2025, 10, 4, 23, 0, tzinfo=UTC)),
+        ("19:30 UTC+5:30", datetime(2025, 10, 4, 14, 0, tzinfo=UTC)),
+    ],
+)
+def test_stated_utc_offsets_are_exact_whatever_the_prefix(
+    tmp_path: Path, clock: str, expected: datetime
+) -> None:
+    match = _single_match(tmp_path, "au.1", "2025-10-04", clock)
+    assert (match.kickoff_precision, match.kickoff_at) == ("EXACT", expected)
