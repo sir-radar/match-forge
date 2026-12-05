@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -205,6 +206,18 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
 	args := []any{filters.Start, filters.End}
+	if len(filters.dayWindows) > 1 {
+		// Keep the indexed outer bound and exclude any intervening prior-day times.
+		windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
+		for _, window := range filters.dayWindows {
+			windows = append(windows, pgtype.Range[time.Time]{
+				Lower: window.start, Upper: window.end,
+				LowerType: pgtype.Inclusive, UpperType: pgtype.Exclusive, Valid: true,
+			})
+		}
+		args = append(args, windows)
+		query += fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
+	}
 	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)

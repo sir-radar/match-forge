@@ -71,6 +71,22 @@ const externalPredictionFromSQL = `
     LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
     LEFT JOIN football.external_prediction_context_current context
       ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
+    LEFT JOIN LATERAL (
+        SELECT count(*) AS candidate_count,jsonb_agg(candidate ORDER BY first_ordinal) AS candidates
+        FROM (
+            SELECT DISTINCT ON (effective.id) candidate,
+                min(ordinal) OVER (PARTITION BY effective.id) AS first_ordinal
+            FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(context.evidence->'candidates')='array'
+                     THEN context.evidence->'candidates' ELSE '[]'::jsonb END
+            ) WITH ORDINALITY retained(candidate,ordinal)
+            CROSS JOIN LATERAL (
+                SELECT coalesce(nullif(candidate->>'effective_fixture_id',''),
+                                candidate->>'fixture_id') AS id
+            ) effective
+            ORDER BY effective.id,(candidate->>'fixture_id'=effective.id) DESC NULLS LAST,ordinal
+        ) distinct_candidates
+    ) candidate_projection ON jsonb_typeof(context.evidence->'candidates')='array'
     LEFT JOIN football.product_fixtures pf ON pf.fixture_id=ep.effective_fixture_id
     LEFT JOIN football.product_competitions pc ON pc.competition_id=pf.competition_id
     LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
@@ -88,9 +104,9 @@ const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED
             WHEN ep.effective_match_status='AMBIGUOUS' AND context.reason IS NULL THEN 'SOURCE_EVIDENCE_CONFLICT'
             ELSE COALESCE(context.reason,'NOT_EVALUATED') END,
         context.basis,context.policy_version,context.decided_at,
-        COALESCE(cardinality(context.candidate_fixture_ids),0),
+        COALESCE(candidate_projection.candidate_count,cardinality(context.candidate_fixture_ids),0),
         CASE WHEN context.classification IN ('UNMATCHED','NEEDS_REVIEW')
-             THEN context.evidence->'candidates' END,
+             THEN candidate_projection.candidates END,
         COALESCE(validation.generation>validation.completed_generation,false),
         home.name,away.name,pc.name,
         COALESCE(result.evidence->>'fixture_association' IN

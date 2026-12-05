@@ -16,6 +16,7 @@ from football.product.external_predictions import (
 )
 from football.product.public_reports import run_pending_public_reports
 
+from tests.integration.provider_control import rename_provider
 from tests.integration.test_live_context import FIXTURE, KICKOFF, PROVIDER, SNAPSHOT, _seed_fixture
 from tests.integration.test_public_reports import PREDICTION
 from tests.integration.test_team_identity_correction import isolated_database
@@ -1156,7 +1157,7 @@ def test_archived_r2bet_capture_recovers_verified_native_identity(report_databas
     recovered = parse_r2bet(raw, KICKOFF.date(), page)[0]
     original = replace(recovered, fixture_reference_url=None, source_kickoff_text=None)
     with psycopg.connect(report_database) as c:
-        c.execute("UPDATE football.providers SET code='api_football' WHERE id=%s", (PROVIDER,))
+        rename_provider(c, "live_context_test", "api_football")
         c.execute(
             "UPDATE football.match_provider_mappings SET provider_match_id='123' "
             "WHERE provider_id=%s",
@@ -1193,7 +1194,7 @@ def test_recapture_enriches_r2bet_revision_and_holds_conflicting_reference(repor
     )
     observed = KICKOFF - timedelta(hours=3)
     with psycopg.connect(report_database) as c:
-        c.execute("UPDATE football.providers SET code='api_football' WHERE id=%s", (PROVIDER,))
+        rename_provider(c, "live_context_test", "api_football")
         c.commit()
         assert import_predictions(c, (original,), source_code="r2bet", collected_at=observed) == 1
         prediction, retained = c.execute(
@@ -1370,7 +1371,7 @@ def test_exact_archive_can_follow_a_reviewed_post_kickoff_fixture_replacement(re
         source_kickoff_text="19:00",
     )
     with psycopg.connect(report_database) as c:
-        c.execute("UPDATE football.providers SET code='api_football' WHERE id=%s", (PROVIDER,))
+        rename_provider(c, "live_context_test", "api_football")
         c.execute(
             "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
             (

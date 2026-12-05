@@ -5,7 +5,7 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -1485,6 +1485,238 @@ def _repair_split_fixture(
     assert prepared["schedule_move"]["representative_fixture_id"] == str(target)
     sync.apply_reviewed_mapping(native, target, source_snapshot_id=snapshot)
     sync.apply_reviewed_mapping(native, target, source_snapshot_id=snapshot)
+
+
+def test_schedule_observations_retain_new_kickoff_and_deduplicate_replay(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+    observed = datetime(2026, 10, 1, tzinfo=UTC)
+    kickoff = observed + timedelta(days=1)
+    original = PitchApiFixture(
+        provider_match_id="m_KickoffRevision",
+        provider_competition_id="l_KickoffRevision",
+        provider_home_team_id="t_KickoffHome",
+        provider_away_team_id="t_KickoffAway",
+        home_team_name="Kickoff Home",
+        away_team_name="Kickoff Away",
+        kickoff_at=kickoff,
+        status="SCHEDULED",
+        provider_status="scheduled",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=observed,
+        observed_at=observed,
+    )
+
+    def snapshot(row: PitchApiFixture) -> UUID:
+        payload = {"kickoff_at": row.kickoff_at.isoformat()}
+        raw = json.dumps(payload).encode()
+        return sync._record_response(
+            "test-kickoff-revision",
+            PitchApiResponse(
+                "/test", row.observed_at, hashlib.sha256(raw).hexdigest(), raw, payload
+            ),
+        )
+
+    def ingest(row: PitchApiFixture, source_snapshot: UUID) -> int:
+        counts = SyncCounts()
+        assert sync._ingest_observations([row], source_snapshot, counts, create_missing=False) == [
+            (row, None)
+        ], counts.to_dict()
+        return counts.inserted
+
+    first_snapshot = snapshot(original)
+    assert ingest(original, first_snapshot) == 1
+    # A previous build uses this exact key and will deduplicate against the row.
+    assert connection.execute(
+        "SELECT semantic_sha256 FROM football.product_provider_fixture_observations "
+        "WHERE source_snapshot_id=%s",
+        (first_snapshot,),
+    ).fetchone() == ("284525a75e87228232a970465809520301a84c2780fa4d6a52fcb5600f3d4b90",)
+    assert ingest(original, first_snapshot) == 0
+
+    revised = replace(
+        original,
+        kickoff_at=kickoff + timedelta(hours=4),
+        observed_at=observed + timedelta(hours=1),
+    )
+    revised_snapshot = snapshot(revised)
+    assert ingest(revised, revised_snapshot) == 1
+    replay = replace(
+        revised,
+        kickoff_at=revised.kickoff_at.astimezone(timezone(timedelta(hours=1))),
+        observed_at=revised.observed_at + timedelta(minutes=1),
+    )
+    replay_snapshot = snapshot(replay)
+    assert replay_snapshot != revised_snapshot
+    assert ingest(replay, replay_snapshot) == 0
+    assert connection.execute(
+        """SELECT kickoff_at,source_snapshot_id,observed_at,last_fetched_at
+             FROM football.product_provider_fixture_observations
+            WHERE provider_code='pitchapi' AND provider_match_id=%s ORDER BY kickoff_at""",
+        (original.provider_match_id,),
+    ).fetchall() == [
+        (original.kickoff_at, first_snapshot, original.observed_at, original.observed_at),
+        (revised.kickoff_at, revised_snapshot, revised.observed_at, replay.observed_at),
+    ]
+
+
+@pytest.mark.parametrize("fotmob_final", [(1, 2), (2, 2)])
+def test_reviewed_schedule_move_after_the_revised_match_was_played(
+    connection: Connection[Any], tmp_path: Path, fotmob_final: tuple[int, int]
+) -> None:
+    """A calendar-year league whose FotMob daily copy kept its old date until after the final.
+
+    FotMob's daily listings carry no season and label the round "Clausura - Round 21";
+    API-Football calls it "Clausura - 21". The served representative already finished.
+    """
+    kickoff = datetime(2026, 11, 25, tzinfo=UTC)
+    revised = datetime(2026, 11, 27, 23, tzinfo=UTC)
+    acquired = kickoff - timedelta(days=30)
+    teams = ((1180, 49687, "Sportivo Luqueno"), (1181, 6619, "Olimpia"))
+    api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+    api_row = {
+        "league": {
+            "id": 252,
+            "name": "Division Profesional - Clausura",
+            "country": "Paraguay",
+            "season": 2026,
+            "round": "Clausura - 21",
+        },
+        "teams": dict(
+            zip(("home", "away"), ({"id": t[0], "name": t[2]} for t in teams), strict=True)
+        ),
+        "fixture": {
+            "id": 1632072,
+            "date": revised.isoformat(),
+            "status": {"short": "NS"},
+            "venue": {},
+        },
+        "goals": {"home": None, "away": None},
+    }
+    api_at = acquired + timedelta(days=20)
+    api_snapshot = api._record_response(
+        "fixtures-2026-11-27",
+        ApiResponse(
+            "/fixtures", api_at, json.dumps({"response": [api_row]}).encode(), (api_row,), None
+        ),
+    )
+    api._store_competitions(
+        [
+            {
+                "league": api_row["league"],
+                "country": {"name": "Paraguay"},
+                "seasons": [{"year": 2026, "current": True}],
+            }
+        ],
+        api_snapshot,
+        acquired,
+    )
+    competition_id = stable_id("competition", "api_football", "252")
+    home_id, away_id = (
+        api._team_id({"id": team[0], "name": team[2]}, "Paraguay", api_snapshot, acquired)
+        for team in teams
+    )
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    native = 1000017473
+
+    def daily(when: datetime, observed: datetime, final: tuple[int, int] | None) -> Any:
+        match = {
+            "id": native,
+            "round": "Clausura - Round 21",
+            "home": {"id": teams[0][1], "name": teams[0][2]},
+            "away": {"id": teams[1][1], "name": teams[1][2]},
+            "status": {
+                "utcTime": when.isoformat(),
+                "started": final is not None,
+                "finished": final is not None,
+                "cancelled": False,
+                **({"scoreStr": f"{final[0]} - {final[1]}"} if final else {}),
+            },
+        }
+        if final is not None:
+            match["home"]["score"], match["away"]["score"] = final
+        payload = {"leagues": [{"id": 199, "name": "Division Profesional", "matches": [match]}]}
+        raw = json.dumps(payload).encode()
+        response = FotmobResponse(
+            "/matches", observed, hashlib.sha256(raw).hexdigest(), raw, payload
+        )
+        snapshot = fotmob._record_response(f"fixtures-{when.date().isoformat()}", response)
+        (row,) = normalize_daily_matches(response)
+        return row, snapshot
+
+    old, old_snapshot = daily(kickoff, acquired, None)
+    _seed_schedule_crosswalks(
+        connection,
+        old_snapshot,
+        199,
+        competition_id,
+        (teams[0][1], home_id),
+        (teams[1][1], away_id),
+    )
+    member = fotmob._create_provider_scoped_fixture(old, old_snapshot, season_label="2026")
+    assert member == fixture_identity(competition_id, "2026", kickoff, home_id, away_id)
+    fotmob._store_observation(old, old_snapshot, member)
+
+    survivor = _seed_split_api_fixture(
+        api, api_row, api_snapshot, api_at, competition_id, home_id, away_id, revised
+    )
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='FINISHED',home_score=1,away_score=2,
+                  round_name='Clausura - 21'
+           WHERE fixture_id=%s""",
+        (survivor,),
+    )
+    connection.execute(
+        """INSERT INTO football.product_team_match_history
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                home_goals,away_goals,source_provider_code,source_snapshot_id,
+                source_kickoff_precision)
+           VALUES (%s,%s,%s,%s,%s,1,2,'api_football',%s,'EXACT')""",
+        (survivor, competition_id, home_id, away_id, revised, api_snapshot),
+    )
+
+    played, played_snapshot = daily(revised, revised + timedelta(hours=2), fotmob_final)
+    assert played.status == "FINISHED"
+    fotmob._ingest_observations([played], played_snapshot, SyncCounts())
+    assert sorted(_serving_schedule(connection, competition_id, home_id, away_id)) == sorted(
+        [(member, kickoff), (survivor, revised)]
+    )
+
+    if fotmob_final != (1, 2):
+        with pytest.raises(ValueError, match="contradicts"):
+            fotmob.preview_reviewed_mapping(
+                str(native), survivor, source_snapshot_id=played_snapshot
+            )
+        return
+    prepared = fotmob.preview_reviewed_mapping(
+        str(native), survivor, source_snapshot_id=played_snapshot
+    )
+    move = prepared["schedule_move"]
+    assert (move["member_fixture_id"], move["representative_fixture_id"]) == (
+        str(member),
+        str(survivor),
+    )
+    assert move["revision_final_score"] == [1, 2]
+    assert move["round_name"] == "Clausura - Round 21"
+    fotmob.apply_reviewed_mapping(str(native), survivor, source_snapshot_id=played_snapshot)
+    fotmob.apply_reviewed_mapping(str(native), survivor, source_snapshot_id=played_snapshot)
+    assert connection.execute(
+        """SELECT representative_fixture_id,resolution_status,
+                  evidence_json->'schedule_move'->>'previous_kickoff_at'
+           FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s AND active""",
+        (member,),
+    ).fetchone() == (survivor, "DUPLICATE_RESOLVED", kickoff.isoformat())
+    assert api._mapped_match_id("fotmob", str(native)) == survivor
+    assert _serving_schedule(connection, competition_id, home_id, away_id) == [(survivor, revised)]
+    assert connection.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (survivor,),
+    ).fetchone() == ("FINISHED", 1, 2)
 
 
 def _seed_schedule_crosswalks(

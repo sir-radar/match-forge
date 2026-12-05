@@ -708,6 +708,44 @@ def test_differing_rounds_and_schedules_that_part_are_conflicts() -> None:
     assert "DIFFERING_TEAMS_PLAY_APART" in decision["reasons"]
 
 
+@pytest.mark.parametrize(
+    ("left_round", "right_round"),
+    [
+        ("Apertura - 21", "Clausura - Round 21"),
+        ("Group A Round 9", "Group B Round 9"),
+        ("Quarter Final First Leg", "Quarter Final Second Leg"),
+        ("Quarter Final Round 1", "Semi Final Round 1"),
+        ("Custom format 21", "Custom format 22"),
+    ],
+)
+def test_distinct_round_structure_blocks_same_event_resolution(
+    left_round: str, right_round: str
+) -> None:
+    api, fotmob = newcastle_arsenal()
+    proven = premier_league_facts(teams=shared_schedule((NEWCASTLE[0], NEWCASTLE_UNITED_FC[0])))
+    decision = classify(
+        [replace(api, round_name=left_round), replace(fotmob, round_name=right_round)], proven
+    )
+    assert decision["classification"] == CONFLICT
+    assert decision["reasons"] == ["ROUND_CONFLICT"]
+
+
+@pytest.mark.parametrize("right_round", ["Clausura - Round 21", None, "Round 22 Round 21"])
+def test_compatible_round_evidence_keeps_existing_same_event_proof(
+    right_round: str | None,
+) -> None:
+    api, fotmob = newcastle_arsenal()
+    proven = premier_league_facts(teams=shared_schedule((NEWCASTLE[0], NEWCASTLE_UNITED_FC[0])))
+    decision = classify(
+        [
+            replace(api, round_name="Clausura - 21"),
+            replace(fotmob, round_name=right_round),
+        ],
+        proven,
+    )
+    assert decision["classification"] == AUTO_ELIGIBLE
+
+
 def test_cluster_size_limit_and_existing_representative_is_kept() -> None:
     members, facts = ascoli_vicenza()
     api, stale, pitch = members

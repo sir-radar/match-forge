@@ -57,6 +57,7 @@ live tests/integration/test_resolution_stages.py
 recovery tests/integration/test_resolution_retirement.py
 feature tests/integration/test_live_context.py
 feature tests/integration/test_operational_provider_sync.py
+feature tests/integration/test_competition_split_stage_admission.py
 feature tests/integration/test_pitchapi_live_poll.py
 identity tests/integration/test_season_inference.py
 feature tests/integration/test_worker_publication_fencing.py
@@ -91,6 +92,7 @@ identity tests/integration/test_team_merge.py
 identity tests/integration/test_team_merge_apply.py
 identity tests/integration/test_team_reconciliation.py
 identity tests/integration/test_fixture_same_event.py
+recovery tests/integration/test_fixture_date_census.py
 identity tests/integration/test_fixture_requalification.py
 critical tests/integration/test_migration_202611200300.py
 critical tests/integration/test_migration_202611200400.py
@@ -176,5 +178,7 @@ critical tests/integration/test_migration_20261202172513.py
 critical tests/integration/test_migration_20261202230949.py
 critical tests/integration/test_migration_20261202232536.py
 critical tests/integration/test_migration_20261202235747.py
+critical tests/integration/test_migration_20261204072253.py
+critical tests/integration/test_migration_20261205024733.py
 critical tests/integration/test_migration_20261203070342.py
 critical tests/integration/test_provider_integrity_assessment.py

@@ -20,6 +20,7 @@ from football.product import team_identity_reconciliation as reconciliation
 from football.product.team_merge import _team_pair, reverse_merge
 from psycopg.types.json import Jsonb
 
+from tests.integration.provider_control import admit_provider
 from tests.integration.test_team_identity_correction import isolated_database
 from tests.integration.test_team_merge import (
     COMPETITION,
@@ -58,6 +59,7 @@ def connection() -> Iterator[psycopg.Connection[Any]]:
                 (team, f"Team {team.int}", KICKOFF),
             )
         # A third source records the club's four matches again under its own IDs.
+        admit_provider(c, "third_test")
         for n in range(4):
             _fixture_with_history(
                 c,
@@ -103,25 +105,64 @@ def test_group_merges_every_member_into_one_survivor_atomically(
     assert result["stopped"] is None
     assert [row["apply"]["status"] for row in result["applied"]] == ["APPLIED", "APPLIED"]
     decisions = connection.execute(
-        """SELECT absorbed_team_id,approval_reference FROM football.product_team_merge_decisions
+        """SELECT absorbed_team_id,approval_reference,decision_id,evidence_sha256
+           FROM football.product_team_merge_decisions
            WHERE disposition='MERGED' AND survivor_team_id=%s ORDER BY absorbed_team_id""",
         (HISTORICAL,),
     ).fetchall()
     assert {row[0] for row in decisions} == {OPERATIONAL, THIRD_COPY}
     assert all(row[1].startswith(reconciliation.GROUP_CONTRACT) for row in decisions)
+    persisted = {str(row[0]): (str(row[2]), row[3]) for row in decisions}
+    counts_sql = """SELECT (SELECT count(*) FROM football.product_team_merge_decisions),
+                           (SELECT count(*) FROM football.fixture_identity_resolutions)"""
+    counts = connection.execute(counts_sql).fetchone()
     # A rerun of the same plan (a worker stopped before saving) changes nothing and
-    # never reverses the merges it finds already applied.
-    again = reconciliation.run_batch(connection, restored, 3)
+    # counts the committed group against the limit, leaving later units alone.
+    later_pair = reconciliation.PairEvaluation.from_record(
+        restored[0].record() | {"group": None, "group_teams": []}
+    )
+    again = reconciliation.run_batch(connection, [*restored, later_pair], 2)
     assert again["stopped"] is None
     assert [row["apply"]["status"] for row in again["applied"]] == [
         "ALREADY_APPLIED",
         "ALREADY_APPLIED",
     ]
     assert not any(row.get("reversed") for row in again["applied"])
+    assert {
+        row["apply"]["absorbed_team_id"]: (
+            row["apply"]["decision_id"],
+            row["apply"]["evidence_sha256"],
+        )
+        for row in again["applied"]
+    } == persisted
+    assert connection.execute(counts_sql).fetchone() == counts
+    assert connection.execute(
+        "SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'"
+    ).fetchone() == (0,)
+
+    truncated = reconciliation.run_batch(connection, restored[:1], 3)
+    assert truncated["applied"][0]["apply"]["status"] == "REFUSED_LINEAGE_CHANGED"
+    substituted = reconciliation.PairEvaluation.from_record(
+        restored[0].record() | {"evidence_sha256": "f" * 64}
+    )
+    refused = reconciliation.run_batch(connection, [substituted, restored[1]], 3)
+    assert refused["applied"][0]["apply"]["status"] == "REFUSED_LINEAGE_CHANGED"
+    substituted = reconciliation.PairEvaluation.from_record(
+        restored[0].record() | {"teams": [str(HISTORICAL), str(TWIN_OPPONENT)]}
+    )
+    refused = reconciliation.run_batch(connection, [substituted, restored[1]], 3)
+    assert refused["applied"][0]["apply"]["status"] == "REFUSED_LINEAGE_CHANGED"
+    assert connection.execute(counts_sql).fetchone() == counts
     # Re-planning the merged club finds nothing left to do.
     assert all(
         "EARLIER_MERGE_DECISION" in " ".join(member.reasons) for member in _members(connection)
     )
+    reverse_merge(connection, THIRD_COPY, "test reversal", confirm=True)
+    connection.commit()
+    reversed_counts = connection.execute(counts_sql).fetchone()
+    refused = reconciliation.run_batch(connection, restored, 3)
+    assert refused["applied"][0]["apply"]["status"] == "REFUSED_LINEAGE_CHANGED"
+    assert connection.execute(counts_sql).fetchone() == reversed_counts
 
 
 def test_one_failing_member_holds_the_whole_group(connection: psycopg.Connection[Any]) -> None:

@@ -43,6 +43,63 @@ WITH selected AS (
     SELECT f.*,football.product_competition_root(f.competition_id) AS competition_root,
            football.external_fixture_representative(f.fixture_id) AS representative_id
     FROM candidates JOIN football.product_effective_fixtures f USING (fixture_id)
+), superseded AS (
+    -- A closed binding can leave its provisional schedule row behind. Require
+    -- every retained observation to agree with a later, currently accepted native.
+    SELECT f.fixture_id
+    FROM fixtures f
+    JOIN football.matches member ON member.id=f.fixture_id
+    WHERE f.identity_status='PROVISIONAL' AND f.status='SCHEDULED'
+      AND f.representative_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM football.match_provider_mappings active
+          WHERE active.match_id=f.fixture_id AND active.valid_to IS NULL
+      )
+      AND (
+          SELECT bool_and(EXISTS (
+              SELECT 1
+              FROM football.providers p
+              JOIN football.source_snapshots prior ON prior.id=old.source_snapshot_id
+                AND prior.provider_id=p.id AND prior.status='validated'
+                AND prior.acquired_at<=statement_timestamp()
+              JOIN football.match_provider_mappings closed ON closed.match_id=f.fixture_id
+                AND closed.provider_id=p.id AND closed.provider_match_id=old.provider_match_id
+                AND closed.mapping_confidence=1 AND closed.valid_to<=statement_timestamp()
+              JOIN football.native_identity_states native ON native.provider_code=p.code
+                AND native.provider_match_id=old.provider_match_id AND native.state='ACCEPTED'
+                AND native.observed_at<=statement_timestamp()
+              JOIN fixtures target ON target.fixture_id=native.candidate_fixture_id
+                AND target.identity_status='VERIFIED' AND target.representative_id IS NULL
+                AND target.fixture_id<>f.fixture_id AND target.kickoff_at<>f.kickoff_at
+                AND target.competition_root=f.competition_root
+              JOIN football.matches surviving ON surviving.id=target.fixture_id
+                AND surviving.season_id=member.season_id
+              JOIN football.match_provider_mappings active ON active.match_id=target.fixture_id
+                AND active.provider_id=p.id AND active.provider_match_id=old.provider_match_id
+                AND active.mapping_confidence=1 AND active.valid_to IS NULL
+              JOIN football.product_provider_fixture_observations obs
+                ON obs.canonical_fixture_id=target.fixture_id
+                AND obs.provider_code=old.provider_code
+                AND obs.provider_match_id=old.provider_match_id
+                AND obs.kickoff_at=target.kickoff_at AND obs.observed_at>old.observed_at
+                AND obs.observed_at<=statement_timestamp()
+                AND obs.provider_competition_id=old.provider_competition_id
+                AND obs.provider_home_team_id=old.provider_home_team_id
+                AND obs.provider_away_team_id=old.provider_away_team_id
+              JOIN football.source_snapshots snapshot ON snapshot.id=obs.source_snapshot_id
+                AND snapshot.provider_id=p.id AND snapshot.status='validated'
+                AND snapshot.acquired_at<=statement_timestamp() AND snapshot.id<>prior.id
+              WHERE p.code=old.provider_code AND old.kickoff_at=f.kickoff_at
+                AND NOT EXISTS (
+                    SELECT 1 FROM football.fixture_identity_resolutions r
+                    WHERE r.member_fixture_id=target.fixture_id AND r.active
+                      AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                           OR r.representative_fixture_id<>r.member_fixture_id)
+                )
+          ))
+          FROM football.product_provider_fixture_observations old
+          WHERE old.canonical_fixture_id=f.fixture_id
+      ) IS TRUE
 ), aliases AS (
     SELECT team_id,array_agg(DISTINCT normalized_name ORDER BY normalized_name) AS names
     FROM football.product_effective_team_aliases
@@ -115,6 +172,7 @@ LEFT JOIN aliases away_alias ON away_alias.team_id=f.away_team_id
 LEFT JOIN earlier ON earlier.fixture_id=f.fixture_id
 LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
+WHERE NOT EXISTS (SELECT 1 FROM superseded WHERE fixture_id=f.fixture_id)
 ORDER BY f.kickoff_at,f.fixture_id
 """
 

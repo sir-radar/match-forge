@@ -44,6 +44,8 @@ TEAM_IDENTITY_HANDLER = "team-identity-reconciliation@1"
 EXTERNAL_FIXTURE_HANDLER = "external-fixture-reconciliation@1"
 PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
+# Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
+DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -151,6 +153,7 @@ HANDLERS = {
         ("20261201015741",),
         "football",
         (
+            "python/football/src/football/product/competition_structure.py",
             "python/football/src/football/product/external_",
             "python/football/src/football/product/fixture_same_event.py",
             "python/football/src/football/product/resolution_dispositions.py",
@@ -195,6 +198,20 @@ HANDLERS = {
         " COMPLETED VERIFICATION assessment of OpenFootball exist for this operation.",
         "Assessments are read-only; a FAILED run keeps its error. Investigate it, then retry;"
         " a retry reuses the completed runs and starts only the missing one.",
+    ),
+    DECLARED_PROVIDER_HOLD_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261202122241",),
+        "football",
+        (
+            "config/provider-integrity/",
+            "python/football/src/football/product/provider_integrity_holds.py",
+        ),
+        1,
+        "Every fixture with history in the manifest named by the operation ID has an open"
+        " OPERATOR_HOLD and is absent from product_eligible_match_history.",
+        "Holds already opened stay open. Investigate the reported fixtures, then retry;"
+        " a retry opens only the missing holds.",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
@@ -263,6 +280,11 @@ HANDLERS = {
         job_timeout_seconds=24 * 3600,
     ),
 }
+
+
+def provider_hold_manifest(operation: dict[str, Any]) -> str:
+    """The reviewed hold manifest a provider-integrity-holds@2 declaration names by its ID."""
+    return f"config/provider-integrity/{operation['id']}.json"
 
 
 def ledger_kind(operation: dict[str, Any]) -> str:
@@ -528,12 +550,21 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
             if path == changed:
                 for entry in entries:
                     validate_new_declaration(entry)
+                    if entry["handler"] == DECLARED_PROVIDER_HOLD_HANDLER:
+                        manifest = provider_hold_manifest(entry)
+                        listed = run("ls-tree", "--name-only", head, "--", manifest)
+                        if manifest not in listed.splitlines():
+                            raise ValueError(f"Operation {entry['id']} needs {manifest}.")
             operations.extend(entries)
     if ADOPTED_PATH in run("ls-tree", "--name-only", head, "--", ADOPTED_PATH).splitlines():
-        operations.extend(
-            {key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"}
-            for op in parse_adopted(run("show", f"{head}:{ADOPTED_PATH}"), migrations)
-        )
+        for op in parse_adopted(run("show", f"{head}:{ADOPTED_PATH}"), migrations):
+            adopted = {
+                key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"
+            }
+            # An exempted merge's declaration (one that named a handler it introduced
+            # itself) is adopted unchanged from a later release; it is one operation.
+            if adopted not in operations:
+                operations.append(adopted)
     validate_graph(operations)
 
 

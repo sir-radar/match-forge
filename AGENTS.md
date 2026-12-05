@@ -90,7 +90,7 @@ Never:
 - include unrelated work in a commit;
 - amend or rewrite commits unless explicitly requested.
 
-Start every new task in its own Git worktree, created detached from the latest `origin/main` under `.local/worktrees/<task>` (or `.claude/worktrees/<task>`), and keep each task on its own branch. Never edit, switch branches or commit in the primary checkout. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
+Register every task first (`make agent-start`, [Concurrent agents](docs/git-delivery.md#concurrent-agents)). Start every new task in its own Git worktree, created detached from the latest base for its delivery mode (`origin/main` as primary, the integration branch otherwise) under `.local/worktrees/<task>` (or `.claude/worktrees/<task>`), and keep each task on its own branch. Never edit, switch branches or commit in the primary checkout. See [docs/git-delivery.md](docs/git-delivery.md#one-worktree-per-task).
 
 ### Clean up temporary dumps and backups
 
@@ -585,13 +585,24 @@ This is the one current delivery policy (owner decisions in Issues
 [agent merge directive](docs/evidence/owner-decision-agent-merge-2026-11-28.json)
 of 28 November 2026): implement → validate → merge → deploy → verify → continue.
 
+Concurrent agents (owner authorization
+`AUTHORIZE_PERMANENT_CONCURRENT_AGENT_DELIVERY_V1`,
+[Concurrent agents](docs/git-delivery.md#concurrent-agents)): before
+implementing, every agent checks `make agent-status` and registers with
+`make agent-start`. The `PRIMARY` task follows the steps below. Every other task
+works in `INTEGRATION` mode: child PRs into its integration branch, merged by the
+agent, and a draft mother PR that merges into `main` only after the owner adds
+the `integration-authorized` label. An integration task is never promoted
+automatically.
+
 1. The coding agent implements the change, runs the relevant local tests,
    reports their real results and opens a PR. Its body says `Closes #N` for each
    Issue the PR completes and `Refs #N` for partial or evidence-gated work
    ([Issue closure](docs/git-delivery.md#issue-closure)).
 2. When the PR's exact head is integrated with the latest `main` and its
    checks pass (or every failure is shown to be pre-existing and unrelated),
-   the coding agent merges it with `gh pr merge --merge`, without asking. It
+   the coding agent merges it with `make agent-merge PR=<n>` (which checks the
+   delivery mode and runs `gh pr merge --merge`), without asking. It
    never uses `--admin`, bypasses branch protection or merges a PR with a
    failing required check, a conflict or a newly introduced regression. The
    owner may still merge with GitHub's **Merge pull request** button.
@@ -629,7 +640,7 @@ Use a dedicated task branch unless the user explicitly requests another delivery
 
 If already in the task's worktree on the correct task branch, continue there.
 
-Otherwise create a new detached worktree from `origin/main` for the task, then create a task branch in it using the repository convention before the first commit.
+Otherwise create a new detached worktree from the task's base (`make agent-base`), then create a task branch in it using the repository convention before the first commit.
 
 Do not mix unrelated concerns.
 
@@ -973,3 +984,25 @@ inspection and direct source reads; do not start or index CBM for routine work.
     trees and verbose logs/reports. Token savings never justify weaker investigation,
     testing, correctness, reproducibility, determinism, source traceability,
     point-in-time integrity or MatchForge's quality and phase gates.
+
+## Token Efficiency and Execution Rules
+
+- Do not use subagents.
+- Limit active context to 400,000 tokens where supported. Compact proactively and preserve essential execution state.
+- Resume rather than restart. Reuse existing implementations, investigations, evidence and checkpoints.
+- Implement only outstanding requirements.
+- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
+- Reuse existing architecture, contracts, utilities and infrastructure.
+- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
+- Do not repeat successful verification unless relevant code, dependencies or execution conditions change.
+- Summarize logs, test outputs and investigations. Avoid verbose tool output.
+- Keep documentation, PR descriptions, commits and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
+- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment.
+- Collect production evidence only when required for activation, safety or acceptance.
+- Continue independent eligible work when another task is blocked.
+- Do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring and parallel architectures.
+- Follow the shortest safely executable critical path.
+- Never sacrifice correctness, data integrity, security, required verification or permanent recurrence prevention for token efficiency.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.

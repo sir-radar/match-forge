@@ -1,8 +1,10 @@
 # Data Provider Control and Integrity Center
 
 Status: **design for a mandatory V3 deliverable; not implemented beyond PR #721
-(provider admission gate, OpenFootball suspended) and PR #723 (OpenFootball
-model-input holds).** The requirement is section 20 of the owner's 2 December
+(provider admission gate, OpenFootball suspended), PR #723 (OpenFootball
+model-input holds), PR 3 below (holds for the remaining unverified OpenFootball
+rows) and PR 4 (control ledger, effective permission, scoped guards on the three
+PR #721 tables).** The requirement is section 20 of the owner's 2 December
 2026 master directive `AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1`.
 PR 2 of the [sequence below](#9-pr-sequence) records it as an
 [owner decision](../evidence/owner-decision-provider-data-integrity-2026-12-02.json).
@@ -30,7 +32,7 @@ Reuse these; do not build parallel versions.
 | Trust decisions | Append-only `football.provider_admission_decisions` and the `provider_admission_current` view | `infrastructure/migrations/20261202122241_provider_admission_decisions.sql` |
 | Database refusal | `reject_suspended_provider_write()` on `source_snapshots`, `match_provider_mappings` and `product_team_match_history`; PROVIDER-scope `SUSPENDED` only | same migration, lines 45–75 |
 | Entry refusal | `require_provider_admitted()`; OpenFootball import, composite syncs, history-derived fixtures | `product/provider_admission.py:25`, `product/openfootball.py:224`, `product/cli.py:1346`, `product/sync_history.py:632` |
-| Model-input holds | `product_result_quarantines` (`OPERATOR_HOLD`, `PROVIDER_FINAL_DISAGREEMENT`) → `record_product_history_decisions()` → `product_eligible_history_at()` | migrations `202611200100`, `20261127104415` (line 195), `202610121100` (line 255); PR #723 handler `provider-integrity-holds@1` (25,393 OpenFootball holds) |
+| Model-input holds | `product_result_quarantines` (`OPERATOR_HOLD`, `PROVIDER_FINAL_DISAGREEMENT`) → `record_product_history_decisions()` → `product_eligible_history_at()` | migrations `202611200100`, `20261127104415` (line 195), `202610121100` (line 255); PR #723 handler `provider-integrity-holds@1` (25,393 OpenFootball holds); PR 3 handler `provider-integrity-holds@2`, which reads `config/provider-integrity/<operation id>.json` (29,652 more) |
 | Cross-provider conflicts | `product_result_disputes`, `product_source_result_conflicts`, `product_live_score_discrepancies`, official result decisions and refusals, `fixture_identity_resolutions` | migrations `202611200100`, `202609300400`, `20261123070013`, `20261122024430` |
 | Scoped authority and coverage | `provider_resource_authority`, `provider_resource_capabilities`, `provider_resource_coverage` | migrations `202610180300`–`202610180500` |
 | Lineage | `dependency_edges`, `derived_state_events` (canonical path); `product_match_history_decisions` (when each history row was eligible); cutoffs and input digests on `product_forecasts`, `product_model_forecasts`, `product_model_artifacts`; `product_fixture_effects` (effect journal); `product_read_reports` | migrations `202609020900`, `202609290100`, `202610070100`, `20261128091304`, `202610200100` |
@@ -191,6 +193,18 @@ other than official-source activation, and any revision change. It refuses every
 lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
 so R14 never waits on R15.
 
+A hold outlasts later lowerings at its key. While the current decision has cause
+`INTEGRITY` (or is a legacy restriction without cause), every decision at that key
+keeps cause `INTEGRITY` until reinstatement; while it has cause `NEW_PROVIDER`, it
+keeps `NEW_PROVIDER` (or becomes `INTEGRITY`) until the provider is admitted. A hold
+therefore cannot be relabelled `OPERATIONAL` by a lowering and then raised with a
+reason alone. PR 4 also refuses `AUTOMATED` decisions and any `policy_version`,
+`incident_id`, `assessment_id` or `owner_confirmation_id`, because none can be
+verified before PRs 5, 9 and 13. Its canonical guard admits only `FULL`, so a
+`CONFIRMED_ONLY` canonical level refuses until confirmation is checked, and a
+`COUNTRY` restriction applies to every record of the provider, because no
+competition has an ISO country yet (rule 5).
+
 ### Re-enabling versus reinstatement
 
 **Re-enabling** changes intent after a manual disable. It needs owner approval and
@@ -276,8 +290,9 @@ The OpenFootball row from PR #721 is restated with `previous_decision_id`:
 `SUSPENDED`, cause `INTEGRITY`, canonical `NONE`, model input `CONFIRMED_ONLY`.
 Directive section 2 requires unverified OpenFootball data to stay out of model
 input and independently verified rows to be kept. PR 3 applies that now with a
-second hold manifest for the PR #723 hold handler; PR 7 enforces the level and
-its [read fence](#where-permission-is-checked).
+second hold manifest (`openfootball-model-input-holds-v2`) for the hold handler,
+whose version 2 takes the manifest named by the declaration; PR 7 enforces the
+level and its [read fence](#where-permission-is-checked).
 
 ## 2. Enforcement
 

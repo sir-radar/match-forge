@@ -22,14 +22,14 @@ The original 21 September plan is archived in [docs/references/supplied-plan-202
 
 Keep one owner per fact. Change the owner first, then the documents that summarize it.
 
-| Fact | Owner | Summaries to update afterwards |
-| --- | --- | --- |
+| Fact                                           | Owner                                                               | Summaries to update afterwards                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | Gate, route, programme and authorization state | `docs/project-status.json` and the owner-decision evidence it lists | `docs/status/current-state.md`, then PLAN.md "Where things stand" |
-| Sequence, invariants, gate definitions | PLAN.md | `docs/README.md` |
-| Engineering rules | AGENTS.md and `docs/*-engineering.md` | This file only if the authority order changes |
-| Public API fields | `docs/api/openapi.yaml` | `docs/frontend/api-requirements.md` |
-| Provider access and acquisition | `docs/source-acquisition.md` | README and PLAN.md banners that link to it |
-| Which docs exist | `docs/README.md` | none; add every new document to it |
+| Sequence, invariants, gate definitions         | PLAN.md                                                             | `docs/README.md`                                                  |
+| Engineering rules                              | AGENTS.md and `docs/*-engineering.md`                               | This file only if the authority order changes                     |
+| Public API fields                              | `docs/api/openapi.yaml`                                             | `docs/frontend/api-requirements.md`                               |
+| Provider access and acquisition                | `docs/source-acquisition.md`                                        | README and PLAN.md banners that link to it                        |
+| Which docs exist                               | `docs/README.md`                                                    | none; add every new document to it                                |
 
 ## Do not edit these to make them agree
 
@@ -60,8 +60,31 @@ For prose-only changes follow AGENTS.md section 12: review the diff and run `git
 - Use the Edit tool for single changes and avoid `sed -i`; it behaves differently on macOS.
 - Set up [automatic cleanup for temporary dumps and backups](AGENTS.md#clean-up-temporary-dumps-and-backups) before creating them so they are deleted after their last use, including after failed runs.
 - Run tests, builds, integration suites, migrations and other long commands under AGENTS.md "Long-running commands": Bash with `run_in_background: true`, output in `.local/logs/` or the task-output file, then wait for the completion notification without `sleep` or polling. Report exit status, counts, duration and failures only. Subagent and session briefs must require the same.
-- Start every new task in its own worktree detached from `origin/main` (Claude Code's worktree tool, or `git worktree add --detach .local/worktrees/<task> origin/main`), never in the primary checkout. Create a task branch in it (for example `docs/<topic>`) before the first commit. Commit each logical stage separately, push, and open a PR following [docs/git-delivery.md](docs/git-delivery.md) and [docs/pr-template.md](docs/pr-template.md).
+- Before implementing, run `make agent-status` and `make agent-start TASK="<task>"` and follow the printed mode ([Concurrent agents](docs/git-delivery.md#concurrent-agents)): `PRIMARY` delivers to `main`; `INTEGRATION` delivers child PRs to its integration branch and never merges the mother PR without the owner's `integration-authorized` label.
+- Start every new task in its own worktree detached from the task's base (`make agent-base`; `git worktree add --detach .local/worktrees/<task> origin/<base>`), never in the primary checkout. Create a task branch in it (for example `docs/<topic>`) before the first commit. Commit each logical stage separately, push, and open a PR following [docs/git-delivery.md](docs/git-delivery.md) and [docs/pr-template.md](docs/pr-template.md).
 - Reasoning effort follows [the effort policy](docs/engineering/model-routing.md#reasoning-effort), which the project hooks enforce. Delegate status, CI and deployment checks to `mf-ops-monitor` instead of reasoning about them here, pick the `mf-*` subagent that matches the work, and switch this session's effort for the rest of a turn with the `effort-<level>` skills at task boundaries. You may pass the Agent tool's `effort` when the work needs a level other than the subagent's default; the hook enforces risk floors.
 - Ask the owner only in the cases listed in [AGENTS.md, Autonomous execution](AGENTS.md#autonomous-execution). Do not ask for facts the repository already holds.
-- Merge your own validated PR, then verify the deployment ([AGENTS.md, Pull request delivery](AGENTS.md#pull-request-delivery)). Do not ask the owner to merge.
+- Merge your own validated PR with `make agent-merge PR=<n>` (the hook blocks raw `gh pr merge`), then verify the deployment ([AGENTS.md, Pull request delivery](AGENTS.md#pull-request-delivery)). Do not ask the owner to merge.
 - Finish a phase gate or Wayfinder map by reporting the result and stopping, unless a standing owner authorization covers the next phase. The V3 programme (#575) has one: pick the next eligible phase yourself and continue in its dependency order, recording each checkpoint in `CURRENT_TASK_STATUS.md` and #575. Never end a turn by asking which phase to start, whether to merge or deploy, or whether to continue.
+
+## Token Efficiency and Execution Rules
+
+- Do not use subagents.
+- Limit active context to 400,000 tokens where supported. Compact proactively and preserve essential execution state.
+- Resume rather than restart. Reuse existing implementations, investigations, evidence and checkpoints.
+- Implement only outstanding requirements.
+- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
+- Reuse existing architecture, contracts, utilities and infrastructure.
+- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
+- Do not repeat successful verification unless relevant code, dependencies or execution conditions change.
+- Summarize logs, test outputs and investigations. Avoid verbose tool output.
+- Keep documentation, PR descriptions, commits and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
+- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment.
+- Collect production evidence only when required for activation, safety or acceptance.
+- Continue independent eligible work when another task is blocked.
+- Do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring and parallel architectures.
+- Follow the shortest safely executable critical path.
+- Never sacrifice correctness, data integrity, security, required verification or permanent recurrence prevention for token efficiency.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.

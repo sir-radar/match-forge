@@ -31,6 +31,19 @@ install(_POLICY)
 os.environ.update(child_environment(_POLICY))
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _provider_rollout_baseline() -> None:
+    """Providers this run registers get the control rollout's baseline (provider_control.py)."""
+    import psycopg
+
+    from tests.integration.provider_control import install_rollout_baseline
+
+    url = os.environ.get("TEST_DATABASE_URL")
+    if url:
+        with psycopg.connect(url) as connection:
+            install_rollout_baseline(connection)
+
+
 _MIGRATION_TEST = re.compile(r"test_migration_[0-9]+[.]py")
 
 

@@ -13,6 +13,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product import external_fixture_reconciliation as external_fixtures
+from football.product import provider_integrity_holds as provider_holds
 
 from scripts import release_operations as operations
 from scripts.release_agent import Block, write_private
@@ -327,6 +328,138 @@ def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
     operations.validate_new_declaration(ledger_operation())
 
 
+HOLD_MIGRATION = "20261202122241"
+
+
+def hold_operation(handler: str) -> dict[str, Any]:
+    return ledger_operation(id="holds-v2", handler=handler, migrations=[HOLD_MIGRATION])
+
+
+def test_declared_hold_manifest_must_ship_with_its_declaration() -> None:
+    declaration = f"{operations.DECLARATIONS}/holds-v2.json"
+    trees = {
+        "infrastructure/migrations": f"infrastructure/migrations/{HOLD_MIGRATION}_admission.sql",
+        operations.DECLARATIONS: declaration,
+    }
+    shipped: set[str] = set()
+
+    def git(*args: str) -> str:
+        if args[0] == "diff":
+            return f"A\t{declaration}"
+        if args[0] == "show":
+            return manifest(hold_operation(operations.DECLARED_PROVIDER_HOLD_HANDLER))
+        if args[:3] == ("ls-tree", "-r", "--name-only"):
+            return trees[args[-1]]
+        return args[-1] if args[-1] in shipped else ""
+
+    with pytest.raises(ValueError, match="needs config/provider-integrity/holds-v2.json"):
+        operations.check_pr(git, "base", "head")
+    shipped.add("config/provider-integrity/holds-v2.json")
+    operations.check_pr(git, "base", "head")
+
+
+def test_adoption_of_an_exempted_declaration_is_one_operation() -> None:
+    declared = f"{operations.DECLARATIONS}/holds-v2.json"
+    added = f"{operations.DECLARATIONS}/adopt-holds-v2.json"
+    operation = hold_operation(operations.DECLARED_PROVIDER_HOLD_HANDLER) | {"issues": [575]}
+    adoption = {"merge_sha": "a" * 40, "pull_request": 731, "reason": "Exempted merge."}
+    adopted = [operation]
+
+    def git(*args: str) -> str:
+        if args[0] == "diff":
+            return f"A\t{added}"
+        if args[:3] == ("ls-tree", "-r", "--name-only"):
+            if args[-1] == operations.DECLARATIONS:
+                return f"{added}\n{declared}"
+            return f"infrastructure/migrations/{HOLD_MIGRATION}_admission.sql"
+        if args[0] == "ls-tree":
+            return args[-1]
+        path = args[-1].partition(":")[2]
+        if path == operations.ADOPTED_PATH:
+            body = [adoption | {"operation": entry} for entry in adopted]
+            return json.dumps({"version": 1, "operations": body})
+        return manifest(operation) if path == declared else manifest()
+
+    operations.check_pr(git, "base", "head")
+    adopted[0] = operation | {"purpose": "A different operation under the same ID."}
+    with pytest.raises(ValueError, match="Duplicate operation ID"):
+        operations.check_pr(git, "base", "head")
+
+
+@pytest.mark.parametrize(
+    ("handler", "relative"),
+    [
+        (operations.PROVIDER_HOLD_HANDLER, provider_holds.MANIFEST),
+        (operations.DECLARED_PROVIDER_HOLD_HANDLER, "config/provider-integrity/holds-v2.json"),
+    ],
+)
+def test_provider_holds_read_the_manifest_their_handler_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str, relative: str
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = hold_operation(handler)
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    read: list[str] = []
+
+    def reviewed_input(op: dict[str, Any], running: dict[str, Any], path: str) -> Path:
+        read.append(path)
+        reviewed = tmp_path / "holds.json"
+        reviewed.write_text(
+            json.dumps(
+                {
+                    "name": "holds-v2",
+                    "owner_directive": "TEST",
+                    "categories": {"UNCORROBORATED": "test"},
+                    "hold_columns": ["fixture_id", "categories", "evidence_fixture"],
+                    "holds": [[str(UUID(int=1)), "UNCORROBORATED", None]],
+                }
+            )
+        )
+        return reviewed
+
+    previews = iter(
+        [
+            {"fixtures": 1, "with_history": 1, "held": 0, "eligible": 1},
+            {"fixtures": 1, "with_history": 1, "held": 1, "eligible": 0},
+        ]
+    )
+    applied: list[str] = []
+    writes: list[str] = []
+
+    class HoldConnection(FakeConnection):
+        def commit(self) -> None:
+            writes.append("commit")
+
+    def apply(
+        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float
+    ) -> provider_holds.HoldRun:
+        assert isinstance(db, HoldConnection)
+        assert writes == ["commit"]
+        assert actor == "agent:release-operation"
+        assert deadline > module.time.monotonic()
+        applied.append(manifest["name"])
+        return provider_holds.HoldRun(1, 1, True, 0, provider_holds.BATCH)
+
+    monkeypatch.setattr(worker, "reviewed_input", reviewed_input)
+    monkeypatch.setattr(
+        worker,
+        "connect",
+        lambda *, read_only=True: FakeConnection() if read_only else HoldConnection(),
+    )
+    monkeypatch.setattr(worker, "backup", lambda key, identity, progress: {})
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(provider_holds, "preview", lambda db, manifest: next(previews))
+    monkeypatch.setattr(provider_holds, "apply", apply)
+    progress: dict[str, Any] = {}
+    assert worker.apply_provider_holds(operation, progress, state["running"])
+    assert read == [relative]
+    assert applied == ["holds-v2"]
+    assert progress["status"] == "COMPLETED"
+
+
 @pytest.mark.parametrize("origin", operations.REVIEWED_LEGACY_OPERATIONS)
 def test_exact_origin_switches_executor_once(tmp_path: Path, origin: tuple[str, str, int]) -> None:
     key, merge, pull = origin
@@ -499,6 +632,54 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
+
+
+@pytest.mark.parametrize("prior_counted", [False, True])
+def test_team_identity_receipt_failure_keeps_replay_count_unsaved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_counted: bool
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    identity = {"database": "football"}
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: identity)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    directory.mkdir(parents=True)
+    module.write_private(directory / "team-identity-plan.json", {"evaluations": []})
+    progress = {
+        "team_cycle": {"planned_at": NOW.isoformat(), "eligible": 2, "identity": identity},
+        "backup_evidence": {"snapshot_id": "s1"},
+    }
+    result = {
+        "applied": [{"apply": {"status": "ALREADY_APPLIED", "applied": False}}] * 2,
+        "stopped": None,
+    }
+    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args: result)
+
+    def unwritable_receipt(path: Path, payload: object) -> None:
+        raise OSError("cannot write batch receipt")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(module, "write_private", unwritable_receipt)
+        with pytest.raises(OSError, match="cannot write batch receipt"):
+            worker.reconcile_team_identities(operation, progress, state["running"])
+    assert progress["team_cycle"] and progress["backup_evidence"]
+    assert "merged" not in progress and "batches" not in progress
+    if prior_counted:
+        progress.update(merged=2, batches=[{"backup": "s1", "applied": 2}])
+        with pytest.raises(Block, match="already has counts for its backup"):
+            worker.reconcile_team_identities(operation, progress, state["running"])
+        assert progress["merged"] == 2 and progress["team_cycle"]
+        return
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert "team_cycle" not in progress and "backup_evidence" not in progress
+    assert progress["merged"] == 2
+    batch = progress["batches"][-1]
+    assert (batch["applied"], batch["replayed"], batch["refused"]) == (0, 2, 0)
 
 
 @pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])

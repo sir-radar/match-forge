@@ -1421,6 +1421,10 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         # PR #473 merged without a declaration; #475 added this reviewed entry.
         "6f3269b3d3217f2f3e284e7fe26c4e6f14caaab1": 473,
         "81a14f9be952ec785e3e1a5b40c750e855991114": 632,
+        # PR #731 declared a handler it introduced; its operation is adopted instead.
+        "13df4f970f8cbc0b6ebdc8c3eacebccac5b11e90": 731,
+        # GitHub revert of the undeployed PR #736; it adds no declaration.
+        "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
     }
 
 

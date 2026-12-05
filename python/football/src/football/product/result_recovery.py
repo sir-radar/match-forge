@@ -211,6 +211,7 @@ class RecoveryRoute:
 
     provider: str
     connection: Connection[Any]
+    pace: Callable[[], None]
     acquire: Callable[[date, frozenset[str], SyncCounts], tuple[dict[str, ReturnedResult], UUID]]
     # Returns, per provider match id, why retained evidence could not be applied.
     replay: Callable[[date, frozenset[str], SyncCounts], Mapping[str, str] | None] | None = None
@@ -463,6 +464,7 @@ def _final_differs(returned: ReturnedResult | None, canonical: CanonicalResult) 
         returned is not None
         and returned.status == "FINISHED"
         and returned.home is not None
+        and returned.away is not None
         and (returned.home, returned.away) != (canonical.home, canonical.away)
     )
 
@@ -506,9 +508,13 @@ def classify(
     ):
         return "CORRECTED"
     if returned is None:
-        return "NOT_RETURNED" if fetched else "VERIFIED_UNCHANGED"
+        return "NOT_RETURNED" if fetched else "NOT_YET_PUBLISHED"
+    if returned.status != "FINISHED" or None in (returned.home, returned.away):
+        return "NOT_YET_PUBLISHED"
     if _final_differs(returned, after):
         return "RESULT_CONFLICT"
+    if returned.basis == "UNKNOWN" or returned.basis != after.basis:
+        return "SCORE_BASIS_UNAVAILABLE"
     return "VERIFIED_UNCHANGED"
 
 
@@ -587,15 +593,28 @@ def provider_cooldown(
     return (row[0], row[1]) if row is not None else None
 
 
-def _canonical(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, CanonicalResult]:
+def _canonical(
+    connection: Connection[Any], fixtures: Sequence[DueFixture], *, lock_for_state: bool = False
+) -> dict[UUID, CanonicalResult]:
+    """Read canonical state only for fixtures still at their selected kickoff."""
+    query = """SELECT f.fixture_id,f.status,f.home_score,f.away_score,f.result_score_basis,
+                      EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
+                              WHERE c.fixture_id=f.fixture_id)
+               FROM football.product_fixtures f
+               JOIN unnest(%s::uuid[],%s::timestamptz[]) selected(fixture_id,kickoff_at)
+                 USING (fixture_id,kickoff_at)"""
+    if lock_for_state:
+        # Keep the schedule stable through publication, never through provider I/O.
+        query += " ORDER BY f.fixture_id FOR SHARE OF f"
     rows = connection.execute(
-        """SELECT f.fixture_id,f.status,f.home_score,f.away_score,f.result_score_basis,
-                  EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
-                          WHERE c.fixture_id=f.fixture_id)
-           FROM football.product_fixtures f WHERE f.fixture_id=ANY(%s)""",
-        (list(ids),),
+        query,
+        (
+            [fixture.fixture_id for fixture in fixtures],
+            [fixture.kickoff_at for fixture in fixtures],
+        ),
     ).fetchall()
-    connection.commit()
+    if not lock_for_state:
+        connection.commit()
     return {row[0]: CanonicalResult(*row[1:]) for row in rows}
 
 
@@ -615,16 +634,23 @@ def _claim_date(connection: Connection[Any], provider: str, day: date) -> dateti
 
 
 def _release_date(
-    connection: Connection[Any], provider: str, day: date, claimed: datetime, error: str | None
+    connection: Connection[Any],
+    provider: str,
+    day: date,
+    claimed: datetime,
+    error: str | None,
+    *,
+    current_scope: bool,
 ) -> None:
     connection.execute(
         """UPDATE football.product_provider_refresh_state
            SET next_attempt_at=clock_timestamp(),
-               last_success_at=CASE WHEN %(error)s::text IS NULL THEN clock_timestamp()
-                                    ELSE last_success_at END,
-               failed_requests=CASE WHEN %(error)s::text IS NULL THEN 0
-                                    ELSE failed_requests+1 END,
-               last_error=%(error)s
+               last_success_at=CASE WHEN %(current)s AND %(error)s::text IS NULL
+                                    THEN clock_timestamp() ELSE last_success_at END,
+               failed_requests=CASE WHEN %(error)s::text IS NOT NULL THEN failed_requests+1
+                                    WHEN %(current)s THEN 0 ELSE failed_requests END,
+               last_error=CASE WHEN %(current)s OR %(error)s::text IS NOT NULL
+                               THEN %(error)s ELSE last_error END
            WHERE provider_code=%(provider)s AND resource_name=%(name)s
              AND last_attempt_at=%(claimed)s""",
         {
@@ -632,6 +658,7 @@ def _release_date(
             "provider": provider,
             "name": f"result-recovery-{day.isoformat()}",
             "claimed": claimed,
+            "current": current_scope,
         },
     )
     connection.commit()
@@ -705,6 +732,18 @@ API_FOOTBALL_LIVE_RESERVE = "API_FOOTBALL_LIVE_RESERVE"
 OUTSIDE_WINDOW_RECHECK = timedelta(days=7)
 
 
+def _needed_provider_ids(
+    connection: Connection[Any], fixtures: Sequence[DueFixture]
+) -> frozenset[str]:
+    current = _canonical(connection, fixtures)
+    return frozenset(
+        fixture.provider_match_id
+        for fixture in fixtures
+        if fixture.fixture_id in current
+        and (fixture.purpose == "CORRECTION" or current[fixture.fixture_id].candidate)
+    )
+
+
 def _acquire_date(
     route: RecoveryRoute, day: date, fixtures: Sequence[DueFixture], counts: SyncCounts
 ) -> _Acquisition:
@@ -714,13 +753,7 @@ def _acquire_date(
         if route.replay is not None:
             declined = route.replay(day, frozenset(f.provider_match_id for f in fixtures), counts)
             result.replay_declined = declined or {}
-        current = _canonical(route.connection, [fixture.fixture_id for fixture in fixtures])
-        needed = frozenset(
-            fixture.provider_match_id
-            for fixture in fixtures
-            if fixture.purpose == "CORRECTION"
-            or (fixture.fixture_id in current and current[fixture.fixture_id].candidate)
-        )
+        needed = _needed_provider_ids(route.connection, fixtures)
         held = route.held_until(day) if needed and route.held_until is not None else None
         if needed and route.requestable is not None and not route.requestable(day):
             result.outside_window = True
@@ -730,9 +763,12 @@ def _acquire_date(
             # A hold is reported once per run, however many dates it covers.
             counts.failure_reasons[result.reason] = 1
         elif needed:
-            counts.attempted_requests += 1
-            result.returned, result.snapshot = route.acquire(day, needed, counts)
-            result.fetched = True
+            route.pace()
+            needed &= _needed_provider_ids(route.connection, fixtures)
+            if needed:
+                counts.attempted_requests += 1
+                result.returned, result.snapshot = route.acquire(day, needed, counts)
+                result.fetched = True
     except ProviderDeferred as deferred:
         result.error, result.until = deferred.reason, deferred.until
     except ProviderScopeUnsupported as unsupported:
@@ -778,14 +814,17 @@ def _process_date(
     """Process one shared provider date. Returns False when the provider deferred."""
     connection = route.connection
     claimed = _claim_date(connection, route.provider, day)
+    before = _canonical(connection, fixtures)
+    fixtures = [fixture for fixture in fixtures if fixture.fixture_id in before]
     if claimed is None:
         # Another worker holds this date; its request covers these fixtures.
         report.coordinated += len(fixtures)
         for fixture in fixtures:
             report.fixtures[str(fixture.fixture_id)] = "IN_PROGRESS"
         return True
-    ids = [fixture.fixture_id for fixture in fixtures]
-    before = _canonical(connection, ids)
+    if not fixtures:
+        _release_date(connection, route.provider, day, claimed, None, current_scope=False)
+        return True
     acquired = _acquire_date(route, day, fixtures, report.counts)
     returned, snapshot, error, until = (
         acquired.returned,
@@ -797,20 +836,25 @@ def _process_date(
         connection.rollback()
         report.counts.failed += 1
         report.counts.failure_reasons[error] = report.counts.failure_reasons.get(error, 0) + 1
-    after = _canonical(connection, ids)
+    after = _canonical(connection, fixtures, lock_for_state=True)
     for fixture in fixtures:
-        if fixture.fixture_id not in after:  # retired by a concurrent identity merge
+        current = after.get(fixture.fixture_id)
+        if current is None:  # retired or rescheduled during acquisition
+            continue
+        if current.status == "POSTPONED" and not current.candidate:
+            # Postponed at the same kickoff: the case is Awaiting Reschedule, not a
+            # recovered result, and keeps no result-recovery obligation.
             continue
         result = returned.get(fixture.provider_match_id)
         outcome = classify(
             fixture.purpose,
             before[fixture.fixture_id],
-            after[fixture.fixture_id],
+            current,
             result,
             acquired.fetched,
         )
         outcome, detail, recheck = _disposition(acquired, fixture, outcome, _detail(result))
-        purpose = "RECOVERY" if after[fixture.fixture_id].candidate else "CORRECTION"
+        purpose = "RECOVERY" if current.candidate else "CORRECTION"
         outcome = _store_state(
             connection,
             route.provider,
@@ -823,15 +867,14 @@ def _process_date(
         )
         report.record(fixture, outcome)
     connection.commit()
-    _release_date(connection, route.provider, day, claimed, error)
-    if until is None and acquired.held_until is not None:
-        # A hold suppresses requests only; later dates may still replay retained
-        # evidence or be outside the provider's window, which needs no request.
-        report.deferred_until = acquired.held_until
-        return True
+    _release_date(connection, route.provider, day, claimed, error, current_scope=bool(after))
     if until is not None:
         report.deferred_until = until
         return False
+    if acquired.held_until is not None:
+        # A hold suppresses requests only; later dates may still replay retained
+        # evidence or be outside the provider's window, which needs no request.
+        report.deferred_until = acquired.held_until
     return True
 
 
@@ -1011,7 +1054,6 @@ def operational_route(
         day: date, requested: frozenset[str], counts: SyncCounts
     ) -> tuple[dict[str, ReturnedResult], UUID]:
         try:
-            sync.pacer.wait()
             response = fetch(day)
         except HistoryDeferred as deferred:
             raise ProviderDeferred(str(deferred), deferred.until) from deferred
@@ -1040,6 +1082,7 @@ def operational_route(
     return RecoveryRoute(
         sync.provider_code,
         sync.connection,
+        sync.pacer.wait,
         acquire,
         replay,
         discovery_tolerance=sync.kickoff_tolerance,
@@ -1266,7 +1309,6 @@ def api_football_route(
         day: date, requested: frozenset[str], counts: SyncCounts
     ) -> tuple[dict[str, ReturnedResult], UUID]:
         try:
-            refresh.pacer.wait()
             response = sync.client.fixtures_for_date(day)
         except ApiFootballError as error:
             if error.capability_status is CapabilityStatus.PLAN_RESTRICTION:
@@ -1300,6 +1342,7 @@ def api_football_route(
     return RecoveryRoute(
         "api_football",
         sync.connection,
+        refresh.pacer.wait,
         acquire,
         replay,
         requestable if window_days is not None else None,

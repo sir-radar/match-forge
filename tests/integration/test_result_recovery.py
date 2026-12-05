@@ -6,6 +6,7 @@ run against the real schema.
 
 import hashlib
 import json
+import os
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ from football.product.api_football import (
     CapabilityStatus,
 )
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.operational_support import SyncCounts
 from football.product.resolution_results import results_page
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -30,12 +32,15 @@ from football.product.result_recovery import (
     due_fixtures,
     recover_api_football_results,
     recover_provider_results,
+    recovery_coverage,
     summarize_recovery,
 )
 from football.product.sync import ProductSync
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
+from psycopg.conninfo import make_conninfo
 
 from scripts.identity.official_source_baseline import baseline_records
+from scripts.reviewed_fixture_kickoffs import correct_kickoffs
 from tests.integration.test_operational_provider_sync import (
     fotmob_final,
     seed_reviewed_operational_fixture,
@@ -176,6 +181,179 @@ RETRYING = (datetime.now(UTC) - timedelta(days=5)).replace(
 )
 
 
+@pytest.mark.parametrize(
+    "boundary", ["after_selection", "after_replay", "during_pacing", "during_fetch"]
+)
+def test_recovery_does_not_use_superseded_kickoff(
+    recovery_connection: psycopg.Connection[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+) -> None:
+    connection = recovery_connection
+    native = 841
+    original = RETRYING
+    revised = original + timedelta(days=1)
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {native: (original, "NS")})
+    fixture = world.fixture(native)
+    round_name = "Regular Season - 9"
+    connection.execute(
+        "UPDATE football.product_fixtures SET round_name=%s WHERE fixture_id=%s",
+        (round_name, fixture),
+    )
+    identities = connection.execute(
+        """SELECT f.competition_id,m.season_id,f.home_team_id,f.away_team_id,
+                  s.id,s.manifest_sha256
+             FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
+             JOIN football.match_provider_mappings b
+               ON b.match_id=f.fixture_id AND b.valid_to IS NULL
+             JOIN football.providers p ON p.id=b.provider_id AND p.code='api_football'
+             JOIN football.source_snapshots s ON s.id=b.source_snapshot_id
+            WHERE f.fixture_id=%s""",
+        (fixture,),
+    ).fetchone()
+    assert identities is not None
+    connection.commit()
+    case = dict(
+        zip(
+            (
+                "competition_id",
+                "season_id",
+                "home_team_id",
+                "away_team_id",
+                "snapshot_id",
+                "snapshot_sha256",
+            ),
+            map(str, identities),
+            strict=True,
+        )
+    ) | {
+        "fixture_id": str(fixture),
+        "provider": "api_football",
+        "native_id": str(native),
+        "round_name": round_name,
+        "prior_kickoff_at": original.isoformat(),
+        "kickoff_at": revised.isoformat(),
+        "official_source": "https://organizer.example/review",
+        "official_source_sha256": "a" * 64,
+        "official_timezone": "UTC",
+        "official_local_kickoff": revised.replace(tzinfo=None).isoformat(timespec="minutes"),
+    }
+
+    reviewer_url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=connection.info.dbname)
+
+    def move_kickoff() -> None:
+        with psycopg.connect(reviewer_url) as reviewer:
+            assert correct_kickoffs(reviewer, [case], apply=True)[0]["status"] == "APPLIED"
+
+    replayed: list[date] = []
+    claim_date = result_recovery._claim_date
+    replay_api_football = result_recovery._replay_api_football
+
+    def claim(db: psycopg.Connection[Any], provider: str, day: date) -> datetime | None:
+        lease = claim_date(db, provider, day)
+        if boundary == "after_selection" and day == original.date():
+            move_kickoff()
+        return lease
+
+    def replay(sync: ProductSync, day: date, ids: frozenset[str], counts: SyncCounts) -> None:
+        replayed.append(day)
+        replay_api_football(sync, day, ids, counts)
+        if boundary == "after_replay" and day == original.date():
+            move_kickoff()
+
+    wait = world.refresh.pacer.wait
+
+    def pace() -> None:
+        wait()
+        if boundary == "during_pacing" and replayed == [original.date()]:
+            move_kickoff()
+
+    def fetch(day: date) -> ApiResponse:
+        response = world.fetch(day)
+        if boundary == "during_fetch" and day == original.date():
+            move_kickoff()
+        return response
+
+    monkeypatch.setattr(result_recovery, "_claim_date", claim)
+    monkeypatch.setattr(result_recovery, "_replay_api_football", replay)
+    monkeypatch.setattr(world.client, "fixtures_for_date", fetch)
+    monkeypatch.setattr(world.refresh.pacer, "wait", pace)
+    world.finish(native, 1, 0)
+    world.run(day=original.date())
+    assert replayed == ([] if boundary == "after_selection" else [original.date()])
+    assert world.calls == ([original.date()] if boundary == "during_fetch" else [])
+    assert connection.execute(
+        "SELECT kickoff_at,status FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone() == (revised, "SCHEDULED")
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone() == (0,)
+    assert connection.execute(
+        """SELECT last_success_at FROM football.product_provider_refresh_state
+           WHERE provider_code='api_football' AND resource_name=%s""",
+        (f"result-recovery-{original.date()}",),
+    ).fetchone() == (None,)
+    connection.commit()
+
+    world.rows[native]["fixture"]["date"] = revised.isoformat()
+    assert world.run(day=revised.date())["recovered"] == 1
+    assert world.calls[-1] == revised.date()
+    assert world.state(native)[0] == "RECOVERED"
+
+
+@pytest.mark.parametrize("boundary", ["during_pacing", "during_fetch"])
+def test_same_kickoff_postponement_is_not_recorded_as_recovered(
+    recovery_connection: psycopg.Connection[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+) -> None:
+    connection = recovery_connection
+    native = 842
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {native: (RETRYING, "NS")})
+    fixture = world.fixture(native)
+    connection.commit()
+    writer_url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=connection.info.dbname)
+
+    def postpone() -> None:
+        with psycopg.connect(writer_url) as writer:
+            writer.execute(
+                "UPDATE football.product_fixtures SET status='POSTPONED' WHERE fixture_id=%s",
+                (fixture,),
+            )
+
+    wait = world.refresh.pacer.wait
+
+    def pace() -> None:
+        wait()
+        if boundary == "during_pacing":
+            postpone()
+
+    def fetch(day: date) -> ApiResponse:
+        response = world.fetch(day)
+        if boundary == "during_fetch":
+            postpone()
+        return response
+
+    monkeypatch.setattr(world.client, "fixtures_for_date", fetch)
+    monkeypatch.setattr(world.refresh.pacer, "wait", pace)
+    report = world.run(day=RETRYING.date())
+    assert report["recovered"] == 0
+    assert world.calls == ([RETRYING.date()] if boundary == "during_fetch" else [])
+    assert connection.execute(
+        """SELECT status,home_score,away_score FROM football.product_fixtures
+           WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchone() == ("POSTPONED", None, None)
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone() == (0,)
+    connection.commit()
+
+
 def test_dates_outside_the_provider_window_spend_no_request(
     recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,6 +405,28 @@ def test_provider_plan_refusal_is_a_durable_scope_disposition(
     assert "Free plans do not have access" in detail[0]
     # Not retried hourly: the next automatic run spends no request.
     assert world.run()["selected_dates"] == 0 and len(world.calls) == 1
+
+
+def test_postponed_fixture_has_no_result_recovery_obligation(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = recovery_connection
+    world = ApiFootballWorld(connection, tmp_path, monkeypatch, {842: (RETRYING, "PST")})
+    fixture = world.fixture(842)
+    assert connection.execute(
+        "SELECT status FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone() == ("POSTPONED",)
+    case = results_page(connection, {})["items"][0]
+    assert case["status"] == "AWAITING_RESCHEDULE" and not case["due"]
+    assert recovery_coverage(connection)["candidates"] == 0
+    assert world.run(fixture_id=fixture)["selected_dates"] == 0
+    assert world.run(day=RETRYING.date())["selected_dates"] == 0
+    assert world.run()["selected_dates"] == 0
+    assert world.calls == []
+    assert connection.execute(
+        "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone() == (0,)
 
 
 def test_result_queue_reports_current_route_evidence(
@@ -893,6 +1093,36 @@ def test_autonomous_correction_discovery_is_bounded_and_keeps_history(
     world.due_now(802)
     assert world.run()["outcomes"] == {"VERIFIED_UNCHANGED": 1}
     assert len(world.calls) == 3
+
+
+def test_failed_correction_fetch_cannot_confirm_an_existing_final(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = ApiFootballWorld(recovery_connection, tmp_path, monkeypatch, {803: (OLD, "NS")})
+    fixture = world.fixture(803)
+    world.finish(803, 1, 0)
+    assert world.run(fixture_id=fixture)["outcomes"] == {"RECOVERED": 1}
+    world.failures.append(ApiFootballError("provider temporarily unavailable"))
+
+    failed = world.run(fixture_id=fixture)
+
+    assert failed["outcomes"] == {"PROVIDER_UNAVAILABLE": 1}
+    assert failed["attempted_requests"] == 1
+    assert failed["verified_unchanged"] == 0
+    assert world.state(803)[:2] == ("PROVIDER_UNAVAILABLE", "CORRECTION")
+    assert recovery_connection.execute(
+        """SELECT status,home_score,away_score,result_score_basis
+           FROM football.product_fixtures WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchone() == ("FINISHED", 1, 0, "REGULATION_90")
+    assert recovery_connection.execute(
+        """SELECT home_goals,away_goals
+           FROM football.product_match_history_decisions WHERE fixture_id=%s""",
+        (fixture,),
+    ).fetchall() == [(1, 0)]
+    recovery_connection.commit()
+
+    assert world.run(fixture_id=fixture)["outcomes"] == {"VERIFIED_UNCHANGED": 1}
 
 
 def test_correction_after_the_schedule_is_reingested_by_a_targeted_request(

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "v3-external-superseded-schedule",
+      "handler": "external-fixture-reconciliation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Recheck open external predictions after excluding superseded provisional schedule rows from the contextual catalogue.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261201015741", "20261202172513"],
+      "depends_on": ["v3-external-fixture-resolution-followup"],
+      "issues": [575, 496, 409]
+    }
+  ]
+}

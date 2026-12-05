@@ -35,6 +35,57 @@ type FixtureFilters struct {
 	Rivalry              string
 	// FixtureIDs narrows a day to the fixtures a change named.
 	FixtureIDs []string
+	dayWindows []fixtureDayWindow
+}
+
+type fixtureDayWindow struct{ start, end time.Time }
+
+// setMatchday intersects each timezone offset period with the requested civil day.
+// A shift at midnight can skip all or part of a day, or split it in two.
+func (filters *FixtureFilters) setMatchday(day time.Time, location *time.Location) {
+	next := day.AddDate(0, 0, 1)
+	// IANA UTC offsets are less than 24 hours in either direction.
+	first, last := day.Add(-24*time.Hour), next.Add(24*time.Hour)
+	var windows []fixtureDayWindow
+	for cursor := first; cursor.Before(last); {
+		local := cursor.In(location)
+		_, offsetSeconds := local.Zone()
+		boundary := fixtureZoneEnd(local, last)
+		offset := time.Duration(offsetSeconds) * time.Second
+		start, end := day.Add(-offset), next.Add(-offset)
+		if start.Before(cursor) {
+			start = cursor
+		}
+		if end.After(boundary) {
+			end = boundary
+		}
+		if start.Before(end) {
+			if tail := len(windows) - 1; tail >= 0 && windows[tail].end.Equal(start) {
+				windows[tail].end = end
+			} else {
+				windows = append(windows, fixtureDayWindow{start, end})
+			}
+		}
+		cursor = boundary
+	}
+	filters.Start, filters.End = day, day
+	if len(windows) > 0 {
+		filters.Start, filters.End = windows[0].start, windows[len(windows)-1].end
+	}
+	filters.dayWindows = windows
+}
+
+func fixtureZoneEnd(local, last time.Time) time.Time {
+	_, end := local.ZoneBounds()
+	if end.IsZero() || end.After(last) {
+		return last
+	}
+	if !end.After(local) {
+		// Go's extrapolated timezone rules can report a 365-day year end
+		// on December 31 of a leap year. Look up the next UTC day instead.
+		return local.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	}
+	return end.UTC()
 }
 
 const maxFixtureRefetch = 100
@@ -854,13 +905,13 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 			return
 		}
 	}
-	start := time.Date(requestedDate.Year(), requestedDate.Month(), requestedDate.Day(), 0, 0, 0, 0, location)
 	filters := FixtureFilters{
-		Start: start.UTC(), End: start.AddDate(0, 0, 1).UTC(), CompetitionID: request.URL.Query().Get("competition"),
-		Country: request.URL.Query().Get("country"), Continent: request.URL.Query().Get("continent"),
+		CompetitionID: request.URL.Query().Get("competition"),
+		Country:       request.URL.Query().Get("country"), Continent: request.URL.Query().Get("continent"),
 		ForecastAvailability: request.URL.Query().Get("forecast_availability"),
 		Rivalry:              request.URL.Query().Get("rivalry"),
 	}
+	filters.setMatchday(requestedDate, location)
 	if _, err := rivalryFilterSQL(filters.Rivalry); err != nil {
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return

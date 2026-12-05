@@ -96,6 +96,15 @@ With `scripts/toolchain.sh` loaded, `uv run --locked python -m football.observat
 
 An explicit `football_cutoff` restricts history to observations with a reported `event_time` strictly before it, excluding simultaneous, future and unknown event times. A requested `valid_at` requires a reported validity start and applies `[valid_from, valid_to)`; a null end is open. Without these filters, the query describes source facts known at the cutoff, including known future schedules or announcements. Returned IDs can be loaded separately through `ObservationArtifactStore`; they do not establish canonical identity, model-history eligibility or a sealed forecast context. The existing modelling and serving paths remain active during shadow migration.
 
+Competition, season, stage, round, group, zone and leg descriptions use the provider-neutral
+`football.product.competition_structure` contract. It keeps the original labels, resource
+references and observation times. Structured labels describe observed terminology. The
+existing competition, fixture and team identity rules establish equivalence and authority.
+A bare round number leaves the stage unknown. An unrecognized or contradictory label stays
+available with its original text. Verified competition or edition metadata carries its
+evidence reference and effective period. Normalized season descriptions leave the raw
+provider acquisition key intact.
+
 ### Provider-native mapping metadata
 
 StatsBomb canonical ingestion allocates database UUIDv7 identities and records new
@@ -1377,6 +1386,16 @@ moves a fixture between days publishes the same entity version in both scopes.
 Live observation refreshes that only extend `stale_after` publish a `freshness`
 change for in-play fixtures; other refreshes publish nothing.
 
+Matchday reads and result recovery must use the verified canonical fixture and
+kickoff. The backend must assign fixtures to the half-open day in the query's
+timezone. Provider dates are evidence for schedule verification. Recovery must
+exclude postponed, superseded and temporally unresolved schedules. Authorized
+kickoff corrections must invalidate the old and new matchdays and wake affected
+projections through existing committed events and work queues. Replay must retain
+verified mappings, review decisions and the fixture knowledge available at earlier
+cutoffs. The [V3 execution register](../config/v3-programme.json) owns the
+end-to-end acceptance evidence.
+
 Events are invalidations with a safe payload. They name the resources a client
 must reload (`fixture`, `live`, `context` and so on). Resource responses carry
 the entity `version` and the scope `checkpoint` read in the same database
@@ -2055,10 +2074,10 @@ effect and approval requirement, prepopulated retained options, the recommended
 action, missing evidence, impact, downstream work and blockers. Eligibility is a
 precondition check only; previews, approvals and audit events bind evidence,
 not guidance. `overview` reads each section on its own read-only connection and
-reports a failed section instead of counting it as zero. `results` lists missing
-final results from `product_result_recovery_candidates` and the per-provider
-recovery state; recovery runs through the existing `RESULT_RECOVERY` worker for one
-fixture and reports the verified outcome, never a finished request as recovered.
+reports a failed section instead of counting it as zero. `results` reads missing
+finals and postponed cases from `product_result_recovery_inventory` and the
+per-provider recovery state. The existing `RESULT_RECOVERY` worker reads only
+actionable `product_result_recovery_candidates` and reports verified outcomes.
 Missing-file listings check presence and registered size; opening a case
 verifies checksums and full dataset integrity.
 

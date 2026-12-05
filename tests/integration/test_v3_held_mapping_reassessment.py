@@ -20,6 +20,7 @@ from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import SyncCounts
 from football.product.schedule_corroboration import (
     _observed,
+    corroborate_competition,
     repair_retained_mappings,
     settle_native_collisions,
 )
@@ -147,7 +148,7 @@ def test_held_natives_bind_once_through_the_corroboration_contract(
         """SELECT status,evidence->>'repair_version'
            FROM football.product_provider_competition_alignments
            WHERE provider_code='soccerway'"""
-    ).fetchall() == [("ALIGNED", "RetainedMappingRepairV2")]
+    ).fetchall() == [("ALIGNED", "RetainedMappingRepairV3")]
 
     # Unchanged replay: nothing is due and nothing is recorded.
     query = "SELECT count(*) FROM football.product_provider_mapping_decisions"
@@ -249,6 +250,56 @@ def test_existing_duplicate_bindings_are_settled_by_the_played_native(
     assert _bindings(connection, stale) == []
     assert _bindings(connection, played) == [(fixtures[-1],)]
     assert settle_native_collisions(sync) == {"superseded": 0, "held_ambiguous": 0}
+
+
+def test_an_aligned_crosswalk_demoted_after_binding_is_readmitted_once(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    sync, _, _ = _prepared(connection, tmp_path)
+    trusted = """SELECT bool_and(
+                     football.product_mapping_trusted('competition',m.id,m.competition_id))
+                 FROM football.competition_provider_mappings m
+                 JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+                 WHERE m.provider_competition_id=%s AND m.valid_to IS NULL"""
+    assert _scalar(connection, trusted, COMPETITION) is True
+    # A stricter re-qualification demoted the crosswalk after every fixture was bound.
+    connection.execute(
+        """INSERT INTO football.product_identity_admissions
+               (entity_type,mapping_id,canonical_id,provider_code,provider_entity_id,disposition,
+                reason,source_snapshot_id,source_observed_at,evidence,evidence_sha256)
+           SELECT DISTINCT ON (a.mapping_id) a.entity_type,a.mapping_id,a.canonical_id,
+                  a.provider_code,a.provider_entity_id,'UNRESOLVED',
+                  'VERIFIABLE_CROSSWALK_AND_CONTEXT_REQUIRED',a.source_snapshot_id,
+                  a.source_observed_at,'{}'::jsonb,repeat('0',64)
+           FROM football.product_identity_admissions a
+           JOIN football.competition_provider_mappings m ON m.id=a.mapping_id
+           WHERE a.entity_type='competition' AND a.provider_code='soccerway'
+             AND m.provider_competition_id=%s AND m.valid_to IS NULL
+           ORDER BY a.mapping_id,a.decided_at DESC,a.decision_id DESC""",
+        (COMPETITION,),
+    )
+    connection.commit()
+    assert _scalar(connection, trusted, COMPETITION) is False
+    bindings = "SELECT count(*) FROM football.match_provider_mappings WHERE valid_to IS NULL"
+    before = _scalar(connection, bindings)
+
+    outcome = corroborate_competition(sync, COMPETITION, SyncCounts())
+    connection.commit()
+    assert outcome["reason"] == "ALIGNED"
+    assert outcome["applied"] == 0
+    assert outcome["crosswalk_readmitted"] is True
+    assert _scalar(connection, trusted, COMPETITION) is True
+    assert _scalar(connection, bindings) == before
+    anchors = """SELECT count(*) FROM football.product_provider_mapping_decisions
+                 WHERE provider_code='soccerway' AND evidence->>'anchor'='EXISTING_ALIGNED_BINDING'
+                   AND evidence->>'rule'=%s"""
+    assert _scalar(connection, anchors, SCHEDULE_CORROBORATION) == 1
+
+    # Trusted again: a replay records nothing more.
+    assert corroborate_competition(sync, COMPETITION, SyncCounts())["crosswalk_readmitted"] is False
+    connection.commit()
+    assert _scalar(connection, anchors, SCHEDULE_CORROBORATION) == 1
 
 
 def _legacy_team(
