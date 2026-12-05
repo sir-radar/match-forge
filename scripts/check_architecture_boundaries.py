@@ -581,6 +581,89 @@ def worker_source_contract_violations(relative: str, source: str) -> list[str]:
     ]
 
 
+# Model input reads history through product_eligible_history_at() and its team and fixture
+# variants, which apply identity trust, quarantines and provider model-input levels
+# (docs/architecture/provider-integrity-center.md, Read fence). Raw reads of
+# product_team_match_history are allowed only in these writers, identity maintenance and
+# audits, at exactly these counts, so a new raw read fails until it is reviewed.
+RAW_HISTORY_READS = {
+    "go/api/internal/app/admin_sync.go": 1,
+    "python/football/src/football/history/fixture_identity.py": 5,
+    "python/football/src/football/product/competition_rehoming.py": 1,
+    "python/football/src/football/product/crosswalk_resolution.py": 4,
+    "python/football/src/football/product/fixture_date_audit.py": 2,
+    "python/football/src/football/product/fixture_reconciliation.py": 2,
+    "python/football/src/football/product/fixture_same_event.py": 1,
+    "python/football/src/football/product/historical_backfill.py": 4,
+    "python/football/src/football/product/historical_recovery.py": 2,
+    "python/football/src/football/product/history_corrections.py": 1,
+    "python/football/src/football/product/history_coverage.py": 3,
+    "python/football/src/football/product/identity_backlog.py": 1,
+    "python/football/src/football/product/identity_worklist.py": 1,
+    "python/football/src/football/product/integrity_audit.py": 5,
+    "python/football/src/football/product/operational_identity.py": 4,
+    "python/football/src/football/product/operational_observations.py": 2,
+    "python/football/src/football/product/operational_reviewed.py": 1,
+    "python/football/src/football/product/operational_seasons.py": 1,
+    "python/football/src/football/product/operational_store.py": 1,
+    "python/football/src/football/product/provider_integrity/openfootball.py": 2,
+    "python/football/src/football/product/provider_integrity_holds.py": 1,
+    "python/football/src/football/product/provider_requalification.py": 1,
+    "python/football/src/football/product/result_quarantine.py": 1,
+    "python/football/src/football/product/result_recovery.py": 2,
+    "python/football/src/football/product/reviewed_schedule.py": 3,
+    "python/football/src/football/product/season_identity.py": 1,
+    "python/football/src/football/product/sync_history.py": 2,
+    "python/football/src/football/product/sync_storage.py": 2,
+    "python/football/src/football/product/team_merge.py": 1,
+    # Audits: the retained inventory and the resolution-completeness precondition.
+    "scripts/qualify_full_coverage_v2_fresh_corpus.py": 1,
+    "scripts/reviewed_fixture_kickoffs.py": 1,
+    "scripts/run_full_coverage_v2_final.py": 1,
+}
+_RAW_HISTORY_READ = re.compile(
+    r"\b(FROM|JOIN)\s+(?:football\.)?product_team_match_history\b", re.IGNORECASE
+)
+_RAW_HISTORY_ROOTS = ("python/football/src", "scripts", "go/api")
+
+
+def raw_history_reads(source: str) -> int:
+    """SQL reads of the raw history table in source; DELETE FROM is a write."""
+    reads = 0
+    for match in _RAW_HISTORY_READ.finditer(source):
+        before = source[: match.start()].rstrip().upper()
+        if match.group(1).upper() == "FROM" and before.endswith("DELETE"):
+            continue
+        reads += 1
+    return reads
+
+
+def _raw_history_read_violations(root: Path) -> list[str]:
+    violations: list[str] = []
+    for base in _RAW_HISTORY_ROOTS:
+        for path in sorted((root / base).rglob("*")):
+            if path.suffix not in {".py", ".go"} or path.name.endswith("_test.go"):
+                continue
+            relative = path.relative_to(root).as_posix()
+            reads = raw_history_reads(path.read_text(encoding="utf-8"))
+            allowed = RAW_HISTORY_READS.get(relative, 0)
+            if reads > allowed:
+                violations.append(
+                    f"{relative}: {reads} raw product_team_match_history read(s), {allowed} "
+                    "allowed; read model input through product_eligible_history_at()"
+                )
+            elif reads < allowed:
+                violations.append(
+                    f"{relative}: RAW_HISTORY_READS allows {allowed}, found {reads}; lower it"
+                )
+    violations.extend(
+        f"{relative}: listed in RAW_HISTORY_READS but missing"
+        for relative in RAW_HISTORY_READS
+        if not (root / relative).is_file()
+    )
+    return violations
+
+
 def architecture_violations(root: Path = ROOT) -> list[str]:
     """Return all source-level dependency and worker-routing violations."""
     checks: tuple[Callable[[Path], list[str]], ...] = (
@@ -589,6 +672,7 @@ def architecture_violations(root: Path = ROOT) -> list[str]:
         _go_violations,
         _rust_violations,
         _worker_violations,
+        _raw_history_read_violations,
     )
     violations = [violation for check in checks for violation in check(root)]
     return sorted(violations)

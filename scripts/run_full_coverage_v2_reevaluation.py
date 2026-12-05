@@ -61,6 +61,7 @@ from football.forecasting.v2_reevaluation import (
     PROTOCOL_ID,
     mandatory_pre_outcome_preflight,
 )
+from football.product.eligible_history import run_knowledge_time
 from psycopg.rows import dict_row
 
 DATE = "2026-10-09"
@@ -216,13 +217,19 @@ def _retained_history_rows(
             SELECT fixture_id, kickoff_at, competition_id, home_team_id, away_team_id,
                    home_goals, away_goals, home_xg, away_xg,
                    source_provider_code, source_snapshot_id
-             FROM football.product_team_match_history
+             FROM football.product_eligible_history_at(%s)
              WHERE kickoff_at <= %s
                AND competition_id = ANY(%s::uuid[])
                AND (home_team_id = ANY(%s::uuid[]) OR away_team_id = ANY(%s::uuid[]))
              ORDER BY kickoff_at, fixture_id, source_provider_code, source_snapshot_id
             """,
-            (maximum, list(competition_ids), list(all_team_ids), list(all_team_ids)),
+            (
+                run_knowledge_time(connection),
+                maximum,
+                list(competition_ids),
+                list(all_team_ids),
+                list(all_team_ids),
+            ),
         ).fetchall()
 
 
