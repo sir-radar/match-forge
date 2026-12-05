@@ -784,7 +784,9 @@ class PostgresDatabase:
         try:
             matrix = load_matrix(release / "config/v3-ownership-matrix.json")
             with psycopg.connect(
-                url, autocommit=True, connect_timeout=5,
+                url,
+                autocommit=True,
+                connect_timeout=5,
                 options="-c lock_timeout=5000 -c statement_timeout=60000",
                 application_name="matchforge-release-agent-grants",
             ) as conn:
@@ -3622,8 +3624,11 @@ class Agent:
         # Every release, not only migration releases: a matrix change alone can drift too.
         repaired = self.database.reconcile_grants(self.release_dir(record["sha"]))
         if repaired:
-            self.event(record, "GRANTS_RECONCILED", "Runtime write grants re-derived for "
-                       + ", ".join(sorted(repaired)) + ".")
+            self.event(
+                record,
+                "GRANTS_RECONCILED",
+                "Runtime write grants re-derived for " + ", ".join(sorted(repaired)) + ".",
+            )
 
     def rehearsal_migrations(self, record: dict[str, Any]) -> list[Path]:
         release = self.release_dir(record["sha"]) / "infrastructure/migrations"

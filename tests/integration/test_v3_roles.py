@@ -450,7 +450,8 @@ def test_release_reconciliation_restores_a_migration_table_missing_its_writer_gr
     worker = _role("matchforge_worker")
     with psycopg.connect(URL, autocommit=True) as conn:
         conn.execute(
-            f"REVOKE INSERT, UPDATE, DELETE ON football.provider_history_requalification FROM {worker}"
+            "REVOKE INSERT, UPDATE, DELETE ON football.provider_history_requalification"
+            f" FROM {worker}"
         )
         assert v3_roles.reconcile_write_grants(conn, MATRIX, PREFIX) == {
             "provider_history_requalification": {

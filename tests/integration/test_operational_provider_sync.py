@@ -241,7 +241,8 @@ def test_conflicting_competition_geography_is_a_review_decision_not_a_run_failur
         provider_competition_name="Geography League",
     )
     assert sync._create_provider_scoped_fixture(row, snapshot, season_label="2026") is None
-    assert connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone() == fixtures
+    count = connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone()
+    assert count == fixtures
     assert connection.execute(
         "SELECT disposition, reason, evidence->>'canonical_scope' "
         "FROM football.product_provider_mapping_decisions WHERE provider_match_id='m_Geo002'"
