@@ -1181,6 +1181,13 @@ def test_wal_rate_and_launchd_jobs(harness: Harness) -> None:
     jobs = launchd_jobs(harness.config, harness.config.workspace / "config.json")
     assert jobs["agent"]["StartInterval"] == 60 and jobs["api"]["KeepAlive"] is True
     assert jobs["web"]["ProgramArguments"][-2].endswith("releases/current")
+    # Serving runs at standard priority; the agent and operations stay in the background band.
+    assert {name: job["ProcessType"] for name, job in jobs.items()} == {
+        "agent": "Background",
+        "operations": "Background",
+        "api": "Standard",
+        "web": "Standard",
+    }
 
 
 def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:

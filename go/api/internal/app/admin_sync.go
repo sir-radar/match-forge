@@ -611,6 +611,7 @@ func (runner *CommandSyncRunner) execute(
 	if !runner.markRunning(ctx, runID) {
 		return
 	}
+	defer stayAwake()()
 	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
@@ -901,6 +902,7 @@ func (runner *CommandSyncRunner) runCommand(
 }
 
 func isolateCommand(command *exec.Cmd) {
+	runInBackgroundBand(command)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		if command.Process == nil {

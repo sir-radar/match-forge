@@ -3904,7 +3904,9 @@ def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]
                     str(current),
                     str(config.runtime_env),
                 ],
-                **service,
+                # Serving must not sit in the throttled background band; the
+                # API also leaves it itself and runs its workers inside it.
+                **(service | {"ProcessType": "Standard"}),
             )
             for name in ("api", "web")
         },
