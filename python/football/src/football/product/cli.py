@@ -49,7 +49,12 @@ from football.product.identity_backlog import add_backlog_arguments, run_backlog
 from football.product.official_sources import run_operation as run_official_operation
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
-from football.product.provider_admission import ProviderSuspendedError, suspended_skip
+from football.product.provider_admission import (
+    PROVIDER_NOT_PERMITTED,
+    ProviderSuspendedError,
+    require_provider_permission,
+    suspended_skip,
+)
 from football.product.provider_control_cli import COMMANDS as PROVIDER_CONTROL_COMMANDS
 from football.product.provider_control_cli import (
     add_provider_control_arguments,
@@ -1142,6 +1147,8 @@ def _soccerway_sync(
 ) -> tuple[OperationalProviderSync, SoccerwayClient]:
     if not _soccerway_enabled():
         raise ValueError("Soccerway is disabled (MATCHFORGE_SOCCERWAY_ENABLED=false)")
+    require_provider_permission(connection, "soccerway")
+    connection.commit()
     sync = OperationalProviderSync(
         connection,
         data_root,
@@ -1154,12 +1161,21 @@ def _soccerway_sync(
     )
 
     def before_request() -> None:
+        # Every Soccerway session already ends cleanly on HistoryDeferred, so a decision
+        # taken during a run stops it before its next request.
+        try:
+            require_provider_permission(connection, "soccerway")
+        except ProviderSuspendedError as refused:
+            raise HistoryDeferred(PROVIDER_NOT_PERMITTED, datetime.now(UTC)) from refused
         sync.pacer.wait()
         budget.before_request()
 
     return sync, SoccerwayClient(
         SoccerwaySource(request_guard=before_request, http_error_observer=budget.record_http_error)
     )
+
+
+_NOT_PERMITTED_ISSUE = "Soccerway stopped: a provider decision no longer permits fetching."
 
 
 def _soccerway_dates(args: argparse.Namespace) -> tuple[date, date] | None:
@@ -1208,6 +1224,8 @@ def _soccerway_backfill(
         summary["discovery_catalog"] = catalog
     if summary["ended"] in {"PROVIDER_RETRY_AFTER", "PROVIDER_BUDGET_EXHAUSTED"}:
         summary.update(status="FAILED", issue="Soccerway deferred by the shared provider budget.")
+    elif summary["ended"] == PROVIDER_NOT_PERMITTED:
+        summary.update(status="FAILED", issue=_NOT_PERMITTED_ISSUE)
     elif summary["ended"] in {"SOCCERWAY_HTTP_403", "SOCCERWAY_HTTP_429"}:
         summary.update(
             status="FAILED",
@@ -1245,6 +1263,8 @@ def _soccerway_live(
     )
     if summary["ended"] in {"PROVIDER_RETRY_AFTER", "PROVIDER_BUDGET_EXHAUSTED"}:
         summary.update(status="FAILED", issue="Soccerway deferred by the shared provider budget.")
+    elif summary["ended"] == PROVIDER_NOT_PERMITTED:
+        summary.update(status="FAILED", issue=_NOT_PERMITTED_ISSUE)
     elif summary["ended"] == "LISTING_UNAVAILABLE":
         summary.update(status="FAILED", issue="The Soccerway live fixture listing request failed.")
     elif summary["ended"] in {"SOCCERWAY_LIVE_FAILING", "TARGETS_NOT_LISTED"}:
