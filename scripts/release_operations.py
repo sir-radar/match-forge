@@ -187,7 +187,7 @@ HANDLERS = {
     # read product data and write only assessment rows; a retry reuses completed runs.
     PROVIDER_ASSESSMENT_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
-        ("20261203070342",),
+        ("20261205053409",),
         "football",
         (
             "config/provider-integrity/policy-v1.json",
