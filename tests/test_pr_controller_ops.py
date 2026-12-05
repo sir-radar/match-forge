@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -197,7 +198,12 @@ def test_missing_plist_and_operating_status_only_read_launchd(
     root = tmp_path.resolve()
     monkeypatch.setattr(operating_services, "run_launchctl", launchctl)
     monkeypatch.setattr(operating_services, "host_lines", lambda _config: [])
-    assert operating_services.status(root) == 0
+    state = root / "workspace" / ".local" / "release-agent"
+    state.mkdir(parents=True)
+    (state / "state.json").write_text("{}")
+    config = root / "release-agent.json"
+    config.write_text(json.dumps({"workspace": str(root / "workspace")}))
+    assert operating_services.status(root, config) == 0
     assert "not installed" in capsys.readouterr().out
     assert launchctl.commands == [
         ["print", f"gui/{os.getuid()}/{label}"]
