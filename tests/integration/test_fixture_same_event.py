@@ -16,9 +16,10 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from football.product import official_sources
+from football.product import fixture_reconciliation, official_sources
 from football.product.competition_structure import RoundStructure
 from football.product.external_predictions import ImportedPrediction, import_predictions
+from football.product.fixture_reconciliation import drain_same_event_queue
 from football.product.fixture_same_event import (
     MIN_CORROBORATING_KICKOFFS,
     RESOLUTION_VERSION,
@@ -873,3 +874,55 @@ def test_dated_season_rows_still_separate_provisional_copies(
     decision = _classify(connection, [first, other])
     assert decision["classification"] == "CONFLICT"
     assert decision["reasons"] == ["SEASON_CONFLICT"]
+
+
+def _queue(c: Connection[Any], fixtures: list[UUID]) -> None:
+    c.execute("DELETE FROM football.fixture_same_event_pending")
+    c.execute(
+        """INSERT INTO football.fixture_same_event_pending (fixture_id)
+           SELECT unnest(%s::uuid[])""",
+        (fixtures,),
+    )
+    c.commit()
+
+
+def _queued(c: Connection[Any]) -> int:
+    row = c.execute("SELECT count(*) FROM football.fixture_same_event_pending").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_backlog_drains_in_bounded_committed_batches(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _fixture(connection, 66, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(connection, 67, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    _queue(connection, [first, copy])
+    assert _served(connection) == 2
+
+    # Inside an open transaction batches could not commit apart: nothing is claimed.
+    assert drain_same_event_queue(connection) == (0, 0)
+    connection.rollback()
+    # A spent budget claims nothing.
+    assert drain_same_event_queue(connection, budget_seconds=0) == (0, 0)
+    assert _queued(connection) == 2
+    connection.rollback()
+
+    # The budget is checked between batches: one batch of one fixture, then stop.
+    monkeypatch.setattr(fixture_reconciliation, "KICKOFF_REASSESSMENT_BATCH", 1)
+    ticks = iter([0.0, 0.0, 5.0])
+    assert drain_same_event_queue(connection, budget_seconds=1, clock=lambda: next(ticks)) == (
+        1,
+        1,
+    )
+    assert _queued(connection) == 1
+    assert _served(connection) == 1
+    connection.rollback()
+
+    # The rest drains, each batch committed on its own; the duplicate is not rewritten.
+    assert drain_same_event_queue(connection) == (1, 0)
+    connection.rollback()  # a rollback here cannot undo committed batches
+    assert _queued(connection) == 0
+    assert _served(connection) == 1

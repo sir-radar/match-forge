@@ -14,7 +14,10 @@ from football.product.competition_geography import (
     refresh_competition_geography,
 )
 from football.product.external_predictions import settle_external_predictions
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    drain_same_event_queue,
+    reconcile_product_fixtures,
+)
 from football.product.live_resources import (
     normalize_events,
     normalize_statistics,
@@ -348,6 +351,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 )
         with self.connection.transaction():
             reconcile_product_fixtures(self.connection)
+        drain_same_event_queue(self.connection)
         return resolved
 
     def _sync_dates(
@@ -404,6 +408,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         self.progress("Reconciling duplicate fixtures")
         with self.connection.transaction():
             reconcile_product_fixtures(self.connection)
+        drain_same_event_queue(self.connection)
         # Finals this provider superseded before the rule existed, or whose
         # blocking disagreement has since gone, are replaced on every sync.
         with self.connection.transaction():

@@ -25,7 +25,10 @@ from psycopg import Connection, Error
 from football.product.api_football import ApiFootballError, CapabilityStatus
 from football.product.domain import stable_id
 from football.product.external_predictions import settle_external_predictions
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    drain_same_event_queue,
+    reconcile_product_fixtures,
+)
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import (
@@ -921,6 +924,7 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
     if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
         with route.connection.transaction():
             reconcile_product_fixtures(route.connection)
+        drain_same_event_queue(route.connection)
     return report.to_dict(include_fixtures=request.fixture_id is not None)
 
 
