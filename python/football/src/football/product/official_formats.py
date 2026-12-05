@@ -457,6 +457,8 @@ _DATE_KEYS = (
     "timestamp",
     "startDate",
     "kickoff",
+    # The scheduled time identifies the fixture; "kickOff" may be the actual whistle.
+    "plannedKickOff",
     "kickOff",
     "kickoffTime",
     "kickOffTime",
@@ -479,6 +481,7 @@ _NAME_KEYS = (
     "teamName",
     "team_name",
     "clubName",
+    "nameFull",
     "shortName",
 )
 _ID_KEYS = ("matchId", "match_id", "fixtureId", "fixture_id", "gameId", "eventId", "id", "@id")
@@ -522,6 +525,7 @@ _FINISHED = {
     "closed",
     "ended",
     "finalwhistle",
+    "final_whistle",
     "fulltimefinal",
 }
 _NOT_HELD: dict[str, FixtureStatus] = {
@@ -641,7 +645,11 @@ def _goals(node: Mapping[str, Any], home: object, away: object) -> tuple[int, in
         # "regular" is the score after 90 minutes where a record also has a total.
         score = score.get("fullTime") or score.get("ft") or score.get("regular") or score
         if isinstance(score, dict):
-            pair = _whole(score.get("home")), _whole(score.get("away"))
+            home_side, away_side = score.get("home"), score.get("away")
+            if isinstance(home_side, dict) and isinstance(away_side, dict):
+                # {"home": {"fulltime": 1, "halftime": 0, "live": 1}} (DFL)
+                home_side, away_side = home_side.get("fulltime"), away_side.get("fulltime")
+            pair = _whole(home_side), _whole(away_side)
             if pair[0] is not None and pair[1] is not None:
                 return pair[0], pair[1]
     if isinstance(home, dict) and isinstance(away, dict):
@@ -712,6 +720,10 @@ def _structured_match(
     node: Mapping[str, Any], directory: Mapping[str, str] | None = None
 ) -> Match | None:
     home_value, away_value = _first(node, _HOME_KEYS), _first(node, _AWAY_KEYS)
+    teams = node.get("teams")
+    if home_value is None and away_value is None and isinstance(teams, dict):
+        # {"teams": {"home": {...}, "away": {...}}} (DFL)
+        home_value, away_value = teams.get("home"), teams.get("away")
     home, away = _team_name(home_value, directory), _team_name(away_value, directory)
     moment = _moment(node)
     if home is None or away is None or moment is None or home.casefold() == away.casefold():
