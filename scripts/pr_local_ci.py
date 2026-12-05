@@ -93,6 +93,8 @@ FAILURE_LINES = (
     (re.compile(r"^--- FAIL: (\S+)"), r"go test \1"),
     (re.compile(r"^test (\S+) \.\.\. FAILED$"), r"rust test \1"),
     (re.compile(r"^(\S+\.\w+):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
+    (re.compile(r"^.*goose run: ERROR (\S+?):"), r"migration \1"),
+    (re.compile(r"^\s*\[(\w+)\] › (\S+?):\d+:\d+ › (.+?)\s*$"), r"playwright [\1] \2 › \3"),
 )
 
 
@@ -467,6 +469,9 @@ class Runner:
     def trusted_checks(self, work: Path, commit: str) -> None:
         """Release-safety gates evaluated with host code, never the candidate's copy."""
         started = time.monotonic()
+        if self.full:  # a baseline of main itself has no change to gate
+            self.record("release-safety", "not_run", 0.0, "baseline: no change")
+            return
         try:
             subprocess.run(
                 ["git", "-C", str(work), "diff", "--check", self.base, commit],

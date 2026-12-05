@@ -797,6 +797,8 @@ def test_failed_job_signs_its_failures_and_other_jobs_still_run(
         "FAILED tests/test_a.py::test_x - AssertionError\n"
         "go/api/x.go:80:1: complexity is 12 (cyclop)\n"
         "--- FAIL: TestQueue (0.1s)\nnoise\n"
+        "2026/12/05 11:19:13 goose run: ERROR 2026_live.sql: failed to run SQL migration\n"
+        "    [desktop] › e2e/live.spec.ts:71:7 › records requests \n"
     )
 
     def shell(work: Path, command: str, *, log: Any = None, **_: Any) -> None:
@@ -814,5 +816,7 @@ def test_failed_job_signs_its_failures_and_other_jobs_still_run(
     assert runner.results[0]["failures"] == [
         "go test TestQueue",
         "go/api/x.go: complexity is 12 (cyclop)",
+        "migration 2026_live.sql",
+        "playwright [desktop] e2e/live.spec.ts › records requests",
         "tests/test_a.py::test_x",
     ]
