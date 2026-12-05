@@ -185,7 +185,7 @@ def test_intentionally_stopped_controller_is_not_reported_as_a_repair(
     write_state(install.state / "main-sync.json", {"outcome": "BLOCKED", "reason": "stale"})
     jobs.status(install)
     output = capsys.readouterr().out
-    assert "intentionally stopped" in output and "Merge pull request" in output
+    assert "intentionally stopped" in output and "make agent-merge" in output
     for stale in ("Restore process health", "OWNER_APPROVAL_REQUIRED", "owner-approve", "BLOCKED"):
         assert stale not in output
 
@@ -201,7 +201,11 @@ def test_missing_plist_and_operating_status_only_read_launchd(
     assert "not installed" in capsys.readouterr().out
     assert launchctl.commands == [
         ["print", f"gui/{os.getuid()}/{label}"]
-        for label in (*operating_services.SERVICES, operating_services.AGENT)
+        for label in (
+            *operating_services.SERVICES,
+            operating_services.AGENT,
+            operating_services.OPERATIONS,
+        )
     ]
 
 
