@@ -789,3 +789,29 @@ def test_provider_season_rows_conflict_only_when_dated_apart(
     with connection.transaction():
         assert resolve_new_fixtures(connection, [other]) == 1
     assert _served(connection) == 1
+
+
+def test_identical_provisional_copies_resolve_without_a_verified_member(
+    connection: Connection[Any],
+) -> None:
+    first = _fixture(connection, 64, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(connection, 65, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    assert _classify(connection, [first, copy])["classification"] == "AUTO_ELIGIBLE"
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [copy]) == 1
+    assert _served(connection) == 1
+
+
+def test_split_provisional_copies_still_need_a_verified_member(
+    connection: Connection[Any],
+) -> None:
+    _earlier_schedule(connection, MIN_CORROBORATING_KICKOFFS)
+    first = _fixture(connection, 66, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_A)  # fmt: skip
+    split = _fixture(connection, 67, SPURS_B, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    decision = _classify(connection, [first, split])
+    assert "NO_VERIFIED_MEMBER" in decision["reasons"]
+    assert _served(connection) == 2

@@ -557,7 +557,9 @@ def representative(members: Sequence[Member]) -> Member:
             member.representative_fixture_id in ids - {member.fixture_id}
         ):
             return next(m for m in members if m.fixture_id == member.representative_fixture_id)
-    verified = [member for member in members if member.identity_status == "VERIFIED"]
+    verified = [member for member in members if member.identity_status == "VERIFIED"] or list(
+        members
+    )
     owned = [member for member in verified if member.external_prediction_ids]
     return min(
         verified,
@@ -675,7 +677,11 @@ def _team_pair_conflicts(
 
 def _reviews(members: Sequence[Member], facts: Facts) -> list[str]:
     return sorted(
-        set(_state_reviews(members) + _link_reviews(members, facts) + _member_reviews(members))
+        set(
+            _state_reviews(members)
+            + _link_reviews(members, facts)
+            + _member_reviews(members, facts)
+        )
     )
 
 
@@ -715,9 +721,19 @@ def _link_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
     return reasons
 
 
-def _member_reviews(members: Sequence[Member]) -> list[str]:
+def _identical_copies(members: Sequence[Member], facts: Facts) -> bool:
+    """Every pair holds the same effective team IDs on both sides."""
+    return all(
+        links(facts, left, right) == (IDENTICAL, IDENTICAL)
+        for left, right in combinations(members, 2)
+    )
+
+
+def _member_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
+    # Identical copies of one provisional fixture need no verified member: nothing
+    # about the teams is inferred, and the representative keeps its own status.
     verified = [member for member in members if member.identity_status == "VERIFIED"]
-    if not verified:
+    if not verified and not _identical_copies(members, facts):
         return ["NO_VERIFIED_MEMBER"]
     chosen = representative(members)
     reasons = []
