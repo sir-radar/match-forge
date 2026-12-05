@@ -45,6 +45,24 @@ GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREA
 LINEAGE_DECISION = "AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1"
 TEAM_CONTRADICTION = "verified team_provider_mappings contradicts exact-name candidate"
 
+# CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1 (owner instruction, 5 December 2026).
+GATE_CORRECTION = "CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1"
+# Quarantine categories that only mark a row as a copy of another fixture.
+DUPLICATE_COPY_QUARANTINES = frozenset(
+    {"DUPLICATE_OF_ELIGIBLE_TWIN", "DUPLICATE_OF_INELIGIBLE_TWIN", "INTERNAL_DUPLICATE_FULL_FILE"}
+)
+# A fixture of another ID of the club within this window and competition could be the
+# same match as fixture ``f``.
+COUNTERPART_WINDOW = timedelta(hours=36)
+_COUNTERPART = """EXISTS (
+    SELECT 1 FROM football.product_fixtures g
+    WHERE g.fixture_id<>f.fixture_id
+      AND football.product_competition_root(g.competition_id)
+          =football.product_competition_root(f.competition_id)
+      AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
+      AND EXISTS (SELECT 1 FROM unnest(%(others)s::uuid[]) o(team)
+                  WHERE o.team IN (g.home_team_id,g.away_team_id)
+                    AND o.team NOT IN (f.home_team_id,f.away_team_id)))"""
 MIN_SHARED_MATCHES = 5  # census threshold, owner-approved 17 November 2026
 MIN_PAIRS_PER_SEASON = 3  # preview gate, owner-approved 17 November 2026
 BOUNDARY_MATCHES = 3
@@ -370,12 +388,21 @@ def _exclusions(
     a, b = teams
     reasons: list[str] = []
     explained = explained_quarantines(connection, club or teams)
+    others = {team: [other for other in (club or teams) if other != team] for team in teams}
     for team in teams:
+        # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: a quarantine that only marks the row
+        # as a duplicate copy of another fixture stays on that row and is unchanged by
+        # a merge; every other quarantine (a disputed or corrupt result) still holds.
         quarantined = connection.execute(
             """SELECT 1 FROM football.product_result_quarantines q
                JOIN football.product_fixtures f ON f.fixture_id=q.fixture_id
-               WHERE %s IN (f.home_team_id,f.away_team_id) AND q.released_at IS NULL LIMIT 1""",
-            (team,),
+               WHERE %s IN (f.home_team_id,f.away_team_id) AND q.released_at IS NULL
+                 AND NOT (q.reason='OPERATOR_HOLD'
+                          AND coalesce(q.evidence->>'categories','') <> ''
+                          AND string_to_array(q.evidence->>'categories','+')
+                              <@ %s::text[])
+               LIMIT 1""",
+            (team, list(DUPLICATE_COPY_QUARANTINES)),
         ).fetchone()
         if quarantined:
             reasons.append(f"QUARANTINED_RESULT:{team}")
@@ -389,29 +416,42 @@ def _exclusions(
         ).fetchone()
         if held:
             reasons.append(f"ACTIVE_RESOLUTION:{held[0]}:{team}")
+        # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: only a provisional fixture that could
+        # be the same match as another ID's fixture is unresolved identity for the merge.
         provisional = connection.execute(
-            """SELECT 1 FROM football.product_fixtures
-               WHERE %s IN (home_team_id,away_team_id) AND kickoff_at > statement_timestamp()
-                 AND identity_status<>'VERIFIED' LIMIT 1""",
-            (team,),
+            f"""SELECT 1 FROM football.product_fixtures f
+                WHERE %(team)s IN (f.home_team_id,f.away_team_id)
+                  AND f.kickoff_at > statement_timestamp()
+                  AND f.identity_status<>'VERIFIED' AND {_COUNTERPART} LIMIT 1""",
+            {"team": team, "others": others[team], "window": COUNTERPART_WINDOW},
         ).fetchone()
         if provisional:
             reasons.append(f"PROVISIONAL_UPCOMING_FIXTURE:{team}")
     # Unresolved fixture identity, minus contradictions this pair itself causes
     # (SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1).
+    # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: an open review on an upcoming fixture
+    # counts only when another ID of the club has a fixture that could be that match;
+    # a kickoff question about a fixture only one ID plays leaves identity untouched.
     unrelated = connection.execute(
-        """SELECT count(*) FROM football.native_identity_states s
-           JOIN football.product_fixtures f ON f.fixture_id=s.candidate_fixture_id
-           LEFT JOIN football.product_provider_mapping_decisions d
-             ON d.decision_id=s.open_contradiction_id
-           WHERE (%(a)s IN (f.home_team_id,f.away_team_id)
-                  OR %(b)s IN (f.home_team_id,f.away_team_id))
-             AND f.kickoff_at > statement_timestamp()
-             AND s.state IN ('CONTRADICTED','REVIEW_REQUIRED')
-             AND NOT (s.state='CONTRADICTED' AND d.reason=%(reason)s
-                      AND football.native_contradiction_explained_by(s.provider_code,
-                              s.provider_match_id,%(a)s,%(b)s))""",
-        {"a": a, "b": b, "reason": TEAM_CONTRADICTION},
+        f"""SELECT count(*) FROM football.native_identity_states s
+            JOIN football.product_fixtures f ON f.fixture_id=s.candidate_fixture_id
+            LEFT JOIN football.product_provider_mapping_decisions d
+              ON d.decision_id=s.open_contradiction_id
+            WHERE (%(a)s IN (f.home_team_id,f.away_team_id)
+                   OR %(b)s IN (f.home_team_id,f.away_team_id))
+              AND f.kickoff_at > statement_timestamp()
+              AND s.state IN ('CONTRADICTED','REVIEW_REQUIRED')
+              AND NOT (s.state='CONTRADICTED' AND d.reason=%(reason)s
+                       AND football.native_contradiction_explained_by(s.provider_code,
+                               s.provider_match_id,%(a)s,%(b)s))
+              AND (s.state='CONTRADICTED' OR {_COUNTERPART})""",
+        {
+            "a": a,
+            "b": b,
+            "reason": TEAM_CONTRADICTION,
+            "others": [team for team in (club or teams)],
+            "window": COUNTERPART_WINDOW,
+        },
     ).fetchone()
     if unrelated and unrelated[0]:
         reasons.append(f"UNRESOLVED_UPCOMING_FIXTURE_IDENTITY:{unrelated[0]}")
@@ -882,6 +922,27 @@ def _group_holds(
     return holds + reasons, survivor
 
 
+# Holds that only wait for evidence (a copy still to pair or settle, a season short of
+# pairs, an open quarantine or upcoming fixture). Every other hold, such as a score,
+# side or provider conflict or a meeting, may mean two clubs and holds the whole group.
+PENDING_HOLDS = frozenset(
+    {
+        "PAIR_NOT_ONE_TO_ONE",
+        "RESOLUTION_HELD",
+        "UNSCORED_PAIR",
+        "SEASON_BELOW_THRESHOLD",
+        "UNPAIRED_SAME_DATE",
+        "QUARANTINED_RESULT",
+        "PROVISIONAL_UPCOMING_FIXTURE",
+        "UNRESOLVED_UPCOMING_FIXTURE_IDENTITY",
+    }
+)
+
+
+def _pending_only(reasons: Sequence[str]) -> bool:
+    return bool(reasons) and all(reason.split(":")[0] in PENDING_HOLDS for reason in reasons)
+
+
 def evaluate_group(
     connection: Connection[Any],
     teams: set[UUID],
@@ -906,7 +967,19 @@ def evaluate_group(
         _finish(connection, result, group, tuple(ordered))
         result.natives = natives.get(pair, 0)
         members.append(result)
-    if any(not item.eligible for item in members):
+    held = [item for item in members if not item.eligible]
+    if held and all(_pending_only(item.reasons) for item in held):
+        # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: members held only for evidence still
+        # to come say nothing against the others, which merge as their own group.
+        merging = [item for item in members if item.eligible]
+        absorbed = {item.absorbed for item in merging if item.absorbed is not None}
+        subset = tuple(sorted({survivor, *absorbed}))
+        for item in merging:
+            item.group = _sha256([str(team) for team in subset])[:16]
+            item.group_teams = subset
+        for item in held:
+            item.reasons.append("GROUP_MEMBER_PENDING")
+    elif held:
         for item in members:
             item.status = "HELD"
             item.reasons.append("GROUP_MEMBER_HELD")

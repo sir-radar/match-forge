@@ -7,7 +7,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -20,6 +20,9 @@ from psycopg.types.json import Jsonb
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 CONTRACT = "ProductTeamMergeV1"
+# CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: copies of one match that active resolutions
+# already settle into one representative count as one copy, not a one-to-one failure.
+SETTLED_COPIES = "SETTLED_DUPLICATE_COPIES_V1"
 
 # Eligible history rows recording one real match twice: same competition, exact
 # kickoff and score, different source provider, and at least one split side.
@@ -214,12 +217,17 @@ class _PairOutcome:
     ineligible: dict[str, str] | None
 
 
-def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
+def _classify_pair(
+    pair: dict[str, Any], settled: tuple[UUID, UUID | None] | None = None
+) -> _PairOutcome:
     """Gate findings for one paired fixture and the history row it would retire.
 
     The survivor's copy is the representative, so the merged club keeps its own
     fixture, unless only the absorbed copy is eligible history: a merge never leaves a
-    match without an eligible copy.
+    match without an eligible copy. A pair inside copies that active resolutions
+    already settle into one representative (``settled``: that representative and the
+    one further copy to resolve, if any) keeps the representative; a pair with nothing
+    to resolve needs no score (SETTLED_DUPLICATE_COPIES_V1).
     """
     fixture = pair["absorbed_fixture"]
     scored = pair["absorbed_home"] is not None and pair["survivor_home"] is not None
@@ -231,10 +239,17 @@ def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
     if not pair["same_side"]:
         failures.append(f"SIDE_CONFLICT:{fixture}")
     if not scored:
-        failures.append(f"UNSCORED_PAIR:{fixture}")
+        if settled is None or settled[1] is not None:
+            failures.append(f"UNSCORED_PAIR:{fixture}")
     elif not same_score:
         failures.append(f"SCORE_CONFLICT:{fixture}")
-    if pair["absorbed_in_history"] and not pair["survivor_in_history"]:
+    member: UUID | None
+    if settled is not None:
+        representative, member = settled
+        member_in_history = member is not None and (
+            pair["absorbed_in_history"] if member == fixture else pair["survivor_in_history"]
+        )
+    elif pair["absorbed_in_history"] and not pair["survivor_in_history"]:
         representative, member = fixture, pair["survivor_fixture"]
         member_in_history = False
     else:
@@ -254,6 +269,7 @@ def _classify_pair(pair: dict[str, Any]) -> _PairOutcome:
         "same_side": pair["same_side"],
         "in_history": [pair["absorbed_in_history"], pair["survivor_in_history"]],
         "representative_fixture_id": str(representative),
+        "member_fixture_id": None if member is None else str(member),
     }
     return _PairOutcome(
         record,
@@ -271,17 +287,26 @@ def _season_report(
     """Exact pairs in every competition season where both IDs have fixtures.
 
     A season needs ``minimum`` exact pairs, or every fixture of the side with fewer
-    fixtures paired when that side has fewer than ``minimum`` (a short cup run).
+    fixtures paired when that side has fewer than ``minimum`` (a short cup run). Only
+    fixtures inside the stretch of the season both IDs cover can pair, so only those
+    count (SEASON_OVERLAP_WINDOW_V1): when one ID's season ends before the other's
+    starts, the season asks for no pairs, provided another season shows ``minimum``.
     """
     failures: list[str] = []
     season_report = []
+    proven = any(count >= minimum for count in per_season.values())
     for row in seasons:
         key = (row["competition_id"], row["season"])
         exact = per_season.get(key, 0)
-        required = min(minimum, row["survivor_fixtures"], row["absorbed_fixtures"])
+        overlap = row.get(
+            "overlapping_fixtures", [row["survivor_fixtures"], row["absorbed_fixtures"]]
+        )
+        required = min(minimum, *overlap)
         season_report.append({**row, "exact_pairs": exact, "required_pairs": required})
         if exact < required:
             failures.append(f"SEASON_BELOW_THRESHOLD:{key[0]}:{key[1]}:{exact}")
+        elif required == 0 and not proven:
+            failures.append(f"SEASON_WINDOWS_DISJOINT:{key[0]}:{key[1]}")
     return season_report, failures
 
 
@@ -351,19 +376,30 @@ def preview(
         if set(providers["survivor"][code]) != set(providers["absorbed"][code])
     )
 
+    terminals = _settled_representatives(connection, pairs)
+    covered = _settled_components(pairs, terminals, _in_history(connection, terminals))
     failures = [
         f"PAIR_NOT_ONE_TO_ONE:{fixture}"
         for fixture, count in Counter(
             pair[side] for pair in pairs for side in ("absorbed_fixture", "survivor_fixture")
         ).items()
-        if count > 1
+        if count > 1 and fixture not in covered
     ]
     records: list[dict[str, Any]] = []
     per_season: Counter[tuple[str, str]] = Counter()
     split_opponents: Counter[tuple[UUID, UUID]] = Counter()
     eligibility_changes: list[dict[str, Any]] = []
+    settled_pairs = 0
     for pair in pairs:
-        outcome = _classify_pair(pair)
+        found = covered.get(pair["absorbed_fixture"])
+        settled: tuple[UUID, UUID | None] | None = None
+        if found is not None:
+            representative, extra, joining = found
+            # Only the exact pair that joins the extra copy resolves it.
+            here = (pair["absorbed_fixture"], pair["survivor_fixture"])
+            settled = (representative, extra if joining == here else None)
+        settled_pairs += settled is not None
+        outcome = _classify_pair(pair, settled)
         records.append(outcome.record)
         failures.extend(outcome.failures)
         if outcome.exact:
@@ -391,6 +427,7 @@ def preview(
         "absorbed_team_id": str(absorbed),
         "names": {"survivor": names.get(survivor), "absorbed": names.get(absorbed)},
         "thresholds": {"min_pairs_per_season": min_pairs_per_season},
+        "settled_duplicate_copies": {"rule": SETTLED_COPIES, "pairs": settled_pairs},
         "providers": providers,
         "gate": {"passed": not failures, "failures": sorted(set(failures))},
         "seasons": season_report,
@@ -415,6 +452,150 @@ def preview(
     }
 
 
+def _settled_representatives(
+    connection: Connection[Any], pairs: list[dict[str, Any]]
+) -> dict[UUID, UUID]:
+    """The copy each paired fixture is served as, through active duplicate resolutions.
+
+    Resolutions are followed to the copy that represents itself: one without an active
+    resolution, or with a UNIQUE or self-naming one. A fixture that reaches a
+    quarantine or a cycle settles nothing and is left out.
+    """
+    fixtures = sorted(
+        {pair[side] for pair in pairs for side in ("absorbed_fixture", "survivor_fixture")},
+        key=str,
+    )
+    if not fixtures:
+        return {}
+    rows = connection.execute(
+        """WITH RECURSIVE walk (start, here, depth, path) AS (
+               SELECT id, id, 0, ARRAY[id] FROM unnest(%s::uuid[]) AS f(id)
+               UNION ALL
+               SELECT walk.start, r.representative_fixture_id, walk.depth + 1,
+                      walk.path || r.representative_fixture_id
+               FROM walk JOIN football.fixture_identity_resolutions r
+                 ON r.member_fixture_id = walk.here AND r.active
+                AND r.resolution_status = 'DUPLICATE_RESOLVED'
+                AND r.representative_fixture_id <> r.member_fixture_id
+               WHERE NOT r.representative_fixture_id = ANY (walk.path) AND walk.depth < 64)
+           SELECT DISTINCT ON (start) start, here,
+                  EXISTS (SELECT 1 FROM football.fixture_identity_resolutions x
+                          WHERE x.member_fixture_id = here AND x.active
+                            AND (x.resolution_status NOT IN ('UNIQUE', 'DUPLICATE_RESOLVED')
+                                 OR x.representative_fixture_id <> here))
+           FROM walk ORDER BY start, depth DESC""",
+        (fixtures,),
+    ).fetchall()
+    return {start: here for start, here, unsettled in rows if not unsettled}
+
+
+def _in_history(connection: Connection[Any], terminals: dict[UUID, UUID]) -> set[UUID]:
+    """Copies, of those settled and their representatives, that are eligible history."""
+    fixtures = sorted(set(terminals) | set(terminals.values()), key=str)
+    rows = connection.execute(
+        """SELECT f.id FROM unnest(%s::uuid[]) AS f(id)
+           WHERE COALESCE((SELECT h.eligible AND h.source_known_at <= statement_timestamp()
+                           FROM football.product_match_history_decisions h
+                           WHERE h.fixture_id=f.id AND h.decided_at <= statement_timestamp()
+                           ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)""",
+        (fixtures,),
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _settled_components(
+    pairs: list[dict[str, Any]], terminals: dict[UUID, UUID], history: set[UUID]
+) -> dict[UUID, tuple[UUID, UUID | None, tuple[UUID, UUID] | None]]:
+    """Copies whose connected pairs can only be one match, with how to settle them.
+
+    Pairs link copies. A component counts as one match when every copy in it is
+    already served as the same representative: nothing is resolved. It also counts when
+    exactly one further copy, which nothing settles into, pairs exactly with that
+    representative, or with a copy served as it when a third ID's copy represents:
+    that copy is resolved into the representative, unless only it is eligible history.
+    Anything else keeps the ordinary rule (PAIR_NOT_ONE_TO_ONE when not one-to-one).
+    """
+    parent: dict[UUID, UUID] = {}
+
+    def root(item: UUID) -> UUID:
+        parent.setdefault(item, item)
+        while parent[item] != item:
+            parent[item] = parent[parent[item]]
+            item = parent[item]
+        return item
+
+    for pair in pairs:
+        parent[root(pair["absorbed_fixture"])] = root(pair["survivor_fixture"])
+    components: dict[UUID, set[UUID]] = defaultdict(set)
+    for item in list(parent):
+        components[root(item)].add(item)
+    covered: dict[UUID, tuple[UUID, UUID | None, tuple[UUID, UUID] | None]] = {}
+    for members in components.values():
+        found = {terminals.get(member) for member in members}
+        if None in found:
+            continue
+        if len(found) == 1:
+            (representative,) = found
+            assert representative is not None
+            covered.update(dict.fromkeys(members, (representative, None, None)))
+            continue
+        if len(found) != 2:
+            continue
+        extra = _extra_copy(pairs, terminals, members, found, history)
+        if extra is not None:
+            covered.update(dict.fromkeys(members, extra))
+    return covered
+
+
+def _extra_copy(
+    pairs: list[dict[str, Any]],
+    terminals: dict[UUID, UUID],
+    members: set[UUID],
+    found: set[UUID | None],
+    history: set[UUID],
+) -> tuple[UUID, UUID, tuple[UUID, UUID]] | None:
+    """The representative, the one unsettled copy and the exact pair that joins them.
+
+    The pair joins the copy to the representative itself when that is one of the
+    copies, otherwise to a copy already served as it (a third ID's copy represents).
+    """
+    for extra in members:
+        if terminals[extra] != extra or sum(terminals[m] == extra for m in members) != 1:
+            continue
+        representative = next(item for item in found if item != extra)
+        assert representative is not None
+        if representative not in members and len(members) < 2:
+            continue
+        if representative in members and len(members) < 3:
+            continue  # A plain one-to-one pair keeps the ordinary rule.
+        targets = {representative} if representative in members else members - {extra}
+        joining = sorted(
+            (
+                pair
+                for pair in pairs
+                if extra in (pair["absorbed_fixture"], pair["survivor_fixture"])
+                and ({pair["absorbed_fixture"], pair["survivor_fixture"]} - {extra}) <= targets
+                and _exact_pair(pair)
+            ),
+            key=lambda pair: (str(pair["absorbed_fixture"]), str(pair["survivor_fixture"])),
+        )
+        if not joining:
+            continue
+        pair = joining[0]
+        if extra not in history or representative in history:
+            return representative, extra, (pair["absorbed_fixture"], pair["survivor_fixture"])
+    return None
+
+
+def _exact_pair(pair: dict[str, Any]) -> bool:
+    return (
+        bool(pair["same_side"])
+        and pair["absorbed_home"] is not None
+        and (pair["absorbed_home"], pair["absorbed_away"])
+        == (pair["survivor_home"], pair["survivor_away"])
+    )
+
+
 def football_season(kickoff: datetime) -> str:
     """July-June football year of a kickoff, for example ``2024-25``.
 
@@ -426,26 +607,37 @@ def football_season(kickoff: datetime) -> str:
 
 
 def _season_rows(connection: Connection[Any], params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Fixture counts per competition and football year in which both IDs play."""
-    counts: dict[tuple[str, str], dict[str, int]] = defaultdict(
-        lambda: {"survivor": 0, "absorbed": 0}
+    """Fixture counts per competition and football year in which both IDs play, with
+    the counts inside the stretch (one day either side) that both IDs cover."""
+    kickoffs: dict[tuple[str, str], dict[str, list[datetime]]] = defaultdict(
+        lambda: {"survivor": [], "absorbed": []}
     )
     for role in ("survivor", "absorbed"):
         for competition, kickoff in connection.execute(
             f"SELECT competition_id,kickoff_at FROM ({_TEAM_COPIES}) copies",
             {"team": params[role]},
         ).fetchall():
-            counts[(str(competition), football_season(kickoff))][role] += 1
-    return [
-        {
-            "competition_id": key[0],
-            "season": key[1],
-            "survivor_fixtures": value["survivor"],
-            "absorbed_fixtures": value["absorbed"],
-        }
-        for key, value in sorted(counts.items(), key=lambda item: (item[0][1], item[0][0]))
-        if value["survivor"] and value["absorbed"]
-    ]
+            kickoffs[(str(competition), football_season(kickoff))][role].append(kickoff)
+    rows = []
+    for key, value in sorted(kickoffs.items(), key=lambda item: (item[0][1], item[0][0])):
+        survivor, absorbed = value["survivor"], value["absorbed"]
+        if not survivor or not absorbed:
+            continue
+        start = max(min(survivor), min(absorbed)) - timedelta(days=1)
+        end = min(max(survivor), max(absorbed)) + timedelta(days=1)
+        rows.append(
+            {
+                "competition_id": key[0],
+                "season": key[1],
+                "survivor_fixtures": len(survivor),
+                "absorbed_fixtures": len(absorbed),
+                "overlapping_fixtures": [
+                    sum(start <= kickoff <= end for kickoff in survivor),
+                    sum(start <= kickoff <= end for kickoff in absorbed),
+                ],
+            }
+        )
+    return rows
 
 
 def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict[str, Any]:
@@ -478,13 +670,15 @@ def _blocking_resolutions(
     other decision; it is never overwritten here.
     """
     expected = {}
+    settled: set[str] = set()
     for pair in pairs:
         representative = pair["representative_fixture_id"]
-        member = (
-            pair["absorbed_fixture_id"]
-            if representative == pair["survivor_fixture_id"]
-            else pair["survivor_fixture_id"]
-        )
+        member = _pair_member(pair)
+        if member is None:
+            # SETTLED_DUPLICATE_COPIES_V1: both copies are already served as the
+            # representative; there is nothing to resolve.
+            settled.add(f"settled:{pair['absorbed_fixture_id']}:{pair['survivor_fixture_id']}")
+            continue
         expected[member] = representative
     keys = sorted(expected.keys() | set(expected.values()))
     rows = connection.execute(
@@ -495,9 +689,9 @@ def _blocking_resolutions(
         (keys,),
     ).fetchall()
     blocked: list[str] = []
-    done: set[str] = set()
+    done: set[str] = set(settled)
     for member, representative, status in rows:
-        if status == "UNIQUE" and representative == member:
+        if status in {"UNIQUE", "DUPLICATE_RESOLVED"} and representative == member:
             continue
         if status == "DUPLICATE_RESOLVED" and expected.get(member) == representative:
             done.add(member)
@@ -514,6 +708,20 @@ def _blocking_resolutions(
             continue
         blocked.append(f"RESOLUTION_HELD:{member}:{status}")
     return blocked, done
+
+
+def _pair_member(pair: dict[str, Any]) -> str | None:
+    """The copy a pair record resolves into its representative; ``None`` resolves none.
+
+    Records written before SETTLED_DUPLICATE_COPIES_V1 carry no member: it is the copy
+    that is not the representative.
+    """
+    if "member_fixture_id" in pair:
+        member: str | None = pair["member_fixture_id"]
+        return member
+    if pair["representative_fixture_id"] == pair["survivor_fixture_id"]:
+        return str(pair["absorbed_fixture_id"])
+    return str(pair["survivor_fixture_id"])
 
 
 def _validate_candidates(
@@ -671,12 +879,8 @@ def apply_merge(
         resolved = 0
         for pair in evidence["pairs"]:
             representative = pair["representative_fixture_id"]
-            member = (
-                pair["absorbed_fixture_id"]
-                if representative == pair["survivor_fixture_id"]
-                else pair["survivor_fixture_id"]
-            )
-            if member in done:
+            member = _pair_member(pair)
+            if member is None or member in done:
                 continue
             pair_evidence = {
                 "contract": CONTRACT,
