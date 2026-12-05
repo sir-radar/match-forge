@@ -9,7 +9,7 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -761,17 +761,31 @@ def test_rehomed_anchor_season_is_not_a_season_conflict(connection: Connection[A
     assert _served(connection) == 1
 
 
-def test_different_seasons_of_one_anchor_competition_still_conflict(
+def test_provider_season_rows_conflict_only_when_dated_apart(
     connection: Connection[Any],
 ) -> None:
+    """Providers keep their own season rows; a dated row excluding the kickoff conflicts."""
     verified = _fixture(connection, 62, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
                         verified=True, provider=PROVIDER_A)  # fmt: skip
     other = _fixture(connection, 63, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
                      verified=False, provider=PROVIDER_B)  # fmt: skip
     _anchor(connection, other, LEAGUE, OTHER_SEASON)
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2025, 8, 1), date(2026, 5, 31), OTHER_SEASON),
+    )
     decision = _classify(connection, [verified, other])
     assert decision["classification"] == "CONFLICT"
     assert decision["reasons"] == ["SEASON_CONFLICT"]
     with connection.transaction():
         assert resolve_new_fixtures(connection, [other]) == 0
     assert _served(connection) == 2
+    # The same provider row dated around the kickoff is one season under two rows.
+    connection.execute(
+        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
+        (date(2026, 8, 1), date(2027, 5, 31), OTHER_SEASON),
+    )
+    assert _classify(connection, [verified, other])["classification"] == "AUTO_ELIGIBLE"
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 1
+    assert _served(connection) == 1

@@ -49,7 +49,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import batched, combinations, groupby
 from pathlib import Path
 from typing import Any, TextIO
@@ -157,6 +157,7 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
        e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       season.start_date AS season_start,season.end_date AS season_end,
        -- A governed rehoming moves the served row to the root competition and leaves
        -- the permanent anchor on the redirected copy and its season.
        EXISTS (SELECT 1 FROM football.competition_fixture_moves mv
@@ -204,6 +205,7 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
        ) AS external_prediction_ids
 FROM football.product_effective_fixtures e
 JOIN football.matches m ON m.id=e.fixture_id
+JOIN football.seasons season ON season.id=m.season_id
 JOIN football.product_competitions c ON c.competition_id=e.competition_id
 JOIN football.product_teams home ON home.team_id=e.home_team_id
 JOIN football.product_teams away ON away.team_id=e.away_team_id
@@ -413,6 +415,8 @@ class Member:
     season_id: UUID | None = None
     anchor_competition_id: UUID | None = None
     anchor_rehomed: bool = False
+    season_start: date | None = None
+    season_end: date | None = None
     external_prediction_ids: tuple[UUID, ...] = ()
 
 
@@ -617,7 +621,9 @@ def _season_conflicts(members: Sequence[Member]) -> list[str]:
 
     A rehomed member's anchor keeps the redirected copy's season, which never equals a
     season of the root competition it is served in. Only an active rehoming move
-    explains an anchor in another competition.
+    explains an anchor in another competition. Within one competition, providers keep
+    separate season rows, so differing rows conflict only when one is dated and
+    excludes the shared kickoff.
     """
     reasons = []
     if any(
@@ -626,12 +632,24 @@ def _season_conflicts(members: Sequence[Member]) -> list[str]:
         for member in members
     ):
         reasons.append("ANCHOR_COMPETITION_UNRESOLVED")
-    seasons: dict[UUID | None, set[UUID | None]] = defaultdict(set)
+    seasons: dict[UUID | None, list[Member]] = defaultdict(list)
     for member in members:
-        seasons[member.anchor_competition_id].add(member.season_id)
-    if any(len(values) > 1 for values in seasons.values()):
+        seasons[member.anchor_competition_id].append(member)
+    if any(
+        len({member.season_id for member in group}) > 1
+        and any(not _season_contains_kickoff(member) for member in group)
+        for group in seasons.values()
+    ):
         reasons.append("SEASON_CONFLICT")
     return reasons
+
+
+def _season_contains_kickoff(member: Member) -> bool:
+    """Each provider records its own season row; only a dated row can exclude a kickoff."""
+    day = member.kickoff_at.astimezone(UTC).date()
+    return (member.season_start is None or member.season_start <= day) and (
+        member.season_end is None or day <= member.season_end
+    )
 
 
 def _team_pair_conflicts(
