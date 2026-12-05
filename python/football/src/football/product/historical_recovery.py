@@ -453,6 +453,8 @@ def official_history_windows(
     summary["seasons"] = {}
     for publisher, scope, url in rows:
         key = f"{publisher}/{scope}"
+        # A scope read round by round names its season in its route, not its URL.
+        url = official_source_repair.season_route(publisher, scope, today) or url
         if official_source_repair.date_window(url) is None:
             summary["not_windowed"].append(key)
             if official_source_repair.previous_season(url) is not None:

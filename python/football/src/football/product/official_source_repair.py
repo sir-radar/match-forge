@@ -1377,6 +1377,31 @@ def next_page(url: str, document: object) -> str | None:
     return following if following and following != url else None
 
 
+# Publisher routes that serve one round of one season per URL without linking
+# them from their pages. LaLiga's locale-free /resultados/ pages are allowed by
+# its robots file (the /en-GB/ ones are not) and carry fixtures, scores and
+# referees in the page; its subscription API is not used.
+SEASON_ROUTES: dict[tuple[str, str], str] = {
+    ("laliga", "primera"): "https://www.laliga.com/laliga-easports/resultados/{season}/jornada-1",
+    (
+        "laliga",
+        "segunda",
+    ): "https://www.laliga.com/laliga-hypermotion/resultados/{season}/jornada-1",
+}
+
+
+def season_label(today: date) -> str:
+    """The August-to-May season running on ``today``, written 2026-27."""
+    year = today.year if today.month >= 7 else today.year - 1
+    return f"{year}-{(year + 1) % 100:02d}"
+
+
+def season_route(publisher: str, scope: str, today: date) -> str | None:
+    """The first round of the current season for a scope read round by round."""
+    template = SEASON_ROUTES.get((publisher, scope))
+    return template.format(season=season_label(today)) if template else None
+
+
 def recenter(url: str, today: date) -> str:
     """The same date-windowed API call over a window of the same length around today.
 

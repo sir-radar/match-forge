@@ -169,3 +169,28 @@ def test_a_crawl_delay_beyond_a_bounded_run_is_refused(monkeypatch: pytest.Monke
     with pytest.raises(SourceAccessError) as raised:
         SourceReader("https://www.example.org/")("https://www.example.org/results/1")
     assert raised.value.code == "CRAWL_DELAY_TOO_LONG"
+
+
+def test_a_server_that_closes_without_answering_is_retried_after_the_crawl_delay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from http.client import RemoteDisconnected
+
+    robots = "User-agent: *\nCrawl-delay: 30\nAllow: /\n"
+    closed = [True]
+    waits: list[float] = []
+
+    def request(
+        url: object, extra_types: frozenset[str] = frozenset()
+    ) -> tuple[int, str, str, bytes]:
+        if getattr(url, "path", "") == "/robots.txt":
+            return 200, robots, "text/plain", robots.encode()
+        if closed.pop() if closed else False:
+            raise RemoteDisconnected("Remote end closed connection without response")
+        return 200, "", "application/json", b"[]"
+
+    monkeypatch.setattr(http, "_request", request)
+    monkeypatch.setattr(http, "sleep", waits.append)
+    reader = SourceReader("https://www.example.org/")
+    assert reader("https://www.example.org/results/1").raw == b"[]"
+    assert waits == [30.0]

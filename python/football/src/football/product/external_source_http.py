@@ -284,6 +284,8 @@ class SourceReader:
         self.bytes_read = 0
         self.policy: RobotFileParser | None = None
         self.last_request: float | None = None
+        # A retry waits out the Crawl-delay too, like any other request.
+        self.retry_pause = 0.0
 
     def __call__(self, value: str) -> Page:
         dest = source_url(value)
@@ -295,17 +297,20 @@ class SourceReader:
             policy = self._robots()
             self._pace(policy)
             before = self.requests
-            page = self._record(
-                _read(
-                    value,
-                    policy=policy,
-                    request=lambda url: self._fetch(
-                        url, self.extra_types, max_bytes=self.max_bytes
-                    ),
+            try:
+                page = self._record(
+                    _read(
+                        value,
+                        policy=policy,
+                        request=lambda url: self._fetch(
+                            url, self.extra_types, max_bytes=self.max_bytes
+                        ),
+                    )
                 )
-            )
+            finally:
+                # A failed request counts for the Crawl-delay as much as a page.
+                self.last_request = monotonic()
             self.pages += 1
-            self.last_request = monotonic()
             return replace(page, requests=self.requests - before)
 
     def _pace(self, policy: RobotFileParser) -> None:
@@ -314,6 +319,7 @@ class SourceReader:
         if stated is None:
             return
         delay = float(stated)
+        self.retry_pause = delay
         if delay > MAX_CRAWL_DELAY_SECONDS:
             raise SourceAccessError(
                 "CRAWL_DELAY_TOO_LONG",
@@ -374,11 +380,13 @@ class SourceReader:
                     or response[0] not in _TRANSIENT_STATUS
                 ):
                     return response
-            sleep(uniform(0.25, 0.5))
+            sleep(max(uniform(0.25, 0.5), min(self.retry_pause, MAX_CRAWL_DELAY_SECONDS)))
         raise AssertionError("Unreachable retry state")
 
 
 def _transient_socket(error: OSError) -> bool:
-    return isinstance(error, TimeoutError) or error.errno in (
+    # A server that closes the connection without answering (http.client's
+    # RemoteDisconnected) is a reset with no errno.
+    return isinstance(error, TimeoutError | ConnectionResetError) or error.errno in (
         _TRANSIENT_ERRNOS | {socket.EAI_AGAIN}
     )

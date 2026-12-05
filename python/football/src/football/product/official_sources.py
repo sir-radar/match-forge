@@ -1144,7 +1144,10 @@ class _Walk:
             if url != scope["url"] and self.own(url) and roles.get(url) not in _NOT_FEEDS
         ]
         alternates.sort(key=lambda url: 0 if roles.get(url) in _FEED_ROLES else 1)
-        seeds = [scope["url"], *alternates[:MAX_ALTERNATES]]
+        route = repair.season_route(
+            scope.get("publisher_code", ""), scope.get("scope_code", ""), datetime.now(UTC).date()
+        )
+        seeds = [*([route] if route else []), scope["url"], *alternates[:MAX_ALTERNATES]]
         if scope.get("publisher_website") and self.own(scope["publisher_website"]):
             seeds.append(scope["publisher_website"])
         self.queue: list[tuple[int, int, str, int]] = []
@@ -2272,8 +2275,20 @@ def _fetch_resource(
     The flag says the feed was read to its last page, so a full page is no sign
     of truncation.
     """
+    today = datetime.now(UTC).date()
+    route = repair.season_route(scope["publisher_code"], scope["scope_code"], today)
+    if url is None and route is not None:
+        # The current season, or the one just finished before the next is published.
+        last = repair.previous_season(route)
+        for target in (route, last) if last else (route,):
+            try:
+                return _read_feed(reader(target), target, rounds=rounds)
+            except SourceAccessError as error:
+                unpublished = error.code == "FEED_EMPTY" or "HTTP 404" in str(error)
+                if not unpublished or target != route:
+                    raise
     if scope.get("acquisition_method") != "BROWSER":
-        url = url or repair.recenter(scope["url"], datetime.now(UTC).date())
+        url = url or repair.recenter(scope["url"], today)
         return _read_feed(reader(url), url, rounds=rounds)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:
