@@ -11,9 +11,10 @@ when nothing allows a second meeting:
 
 * both fixtures are served, in one competition and season, with the same home and the
   same away team (merge roots), and neither has an open result quarantine;
-* the copy is ``POSTPONED`` and the final follows it within ``POSTPONED_WINDOW``, or the
-  copy is ``SCHEDULED``, at least ``SETTLE`` past kickoff, and the final lies within
-  ``SCHEDULED_WINDOW`` of it on either side (never the same kickoff: that is
+* the copy is ``POSTPONED`` and the final follows it within ``POSTPONED_WINDOW`` or
+  precedes its nominal date within ``SCHEDULED_WINDOW``, or the copy is ``SCHEDULED``,
+  at least ``SETTLE`` past kickoff, and the final lies within ``SCHEDULED_WINDOW`` of it
+  on either side (never the same kickoff: that is
   same-event reconciliation);
 * no other served fixture of that orientation lies within ``SPAN`` of the copy;
 * outside a ``LEAGUE``, or in a league that played one orientation twice in a season,
@@ -194,15 +195,17 @@ def _twin(stale: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     final = finals[0]
     if len(others) != 1:
         return None, "OTHER_SAME_ORIENTATION_FIXTURES"
-    if stale["status"] == "POSTPONED" and final["kickoff_at"] < kickoff:
+    # A provider can mark a round's undated placeholder POSTPONED while the match is
+    # played a few days before that nominal date (PitchAPI in Argentina).
+    if stale["status"] == "POSTPONED" and kickoff - final["kickoff_at"] > SCHEDULED_WINDOW:
         return None, "FINAL_BEFORE_POSTPONEMENT"
     if not final["same_season"]:
         return None, "OTHER_SEASON"
     gap = final["kickoff_at"] - kickoff
     if gap == timedelta(0):
         return None, "SAME_KICKOFF"
-    if stale["status"] == "POSTPONED":
-        if not timedelta(0) < gap <= POSTPONED_WINDOW:
+    if stale["status"] == "POSTPONED" and gap > timedelta(0):
+        if gap > POSTPONED_WINDOW:
             return None, "OUTSIDE_POSTPONED_WINDOW"
     elif abs(gap) > SCHEDULED_WINDOW:
         return None, "OUTSIDE_SCHEDULED_WINDOW"

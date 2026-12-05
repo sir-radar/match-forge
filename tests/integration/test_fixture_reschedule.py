@@ -175,7 +175,7 @@ def test_anything_that_allows_a_second_meeting_keeps_both_served(
                     round_name="Regular Season - 8" if setup == "round" else None)  # fmt: skip
     played = {
         "too_far": POSTPONED_AT + timedelta(days=8),
-        "before": POSTPONED_AT - timedelta(days=2),
+        "before": POSTPONED_AT - timedelta(days=9),
     }.get(setup, POSTPONED_AT + timedelta(days=1))
     final = _fixture(
         c, 2, played, "FINISHED", score=(2, 0),
@@ -252,3 +252,16 @@ def test_the_copys_own_native_proves_a_meeting_in_a_repeating_league(c: Connecti
 
     assert resolve_reschedules(c) == 1
     assert not _served(c, copy)
+
+
+def test_a_postponed_round_placeholder_resolves_into_the_earlier_played_match(
+    c: Connection[Any],
+) -> None:
+    copy = _fixture(c, 1, POSTPONED_AT, "POSTPONED", provider=PROVIDER_A, native="placeholder")
+    _observe(c, PROVIDER_A, "placeholder", POSTPONED_AT, "POSTPONED")
+    played = _fixture(c, 2, POSTPONED_AT - timedelta(days=2), "FINISHED", score=(1, 1),
+                      provider=PROVIDER_B)  # fmt: skip
+    c.commit()
+
+    assert resolve_reschedules(c) == 1
+    assert not _served(c, copy) and _served(c, played)

@@ -448,8 +448,9 @@ team (merge roots) in one competition and season, and only when:
   more than 7 days apart, positive proof exists: a provider native of the copy now
   sits at the final's kickoff, or both fixtures name the same structured round;
 - round evidence (number, stage, group, leg, replay) does not conflict;
-- a postponed copy's final follows it within 30 days, and a stale copy's final is
-  within 7 days either side of it;
+- a postponed copy's final follows it within 30 days or precedes its nominal date
+  within 7 days (an undated round placeholder), and a stale copy's final is within
+  7 days either side of it;
 - no provider shows the copy as live, upcoming or finished with another score;
 - no provider binds both fixtures under different native IDs, unless it declared
   the copy's native postponed, cancelled or abandoned.
