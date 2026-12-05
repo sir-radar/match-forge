@@ -16,7 +16,7 @@ import psycopg
 from tests.integration.test_team_identity_correction import isolated_database
 
 BEFORE = "20261205180000"
-VERSION = "20261205181001"
+VERSION = "20261205180001"
 ROOT, COPY = UUID(int=81200), UUID(int=81201)
 ROOT_SEASON, COPY_SEASON = UUID(int=81202), UUID(int=81203)
 HOME, AWAY = UUID(int=81204), UUID(int=81205)
