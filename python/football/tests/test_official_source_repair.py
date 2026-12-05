@@ -758,3 +758,21 @@ def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
         "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
     }
     assert repair.sibling_named(champions, "https://x.org/w-champions-cup/m") == "w_champions_cup"
+
+
+def test_a_season_too_large_to_read_whole_fails_instead_of_looking_complete(
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    import pytest
+    from football.product import official_sources
+    from football.product.external_source_http import SourceAccessError
+
+    monkeypatch.setattr(official_sources, "MAX_SWEEP_BYTES", 1)
+
+    def read(url: str) -> Page:
+        body = _round_page(int(url.rsplit("-", 1)[1]), date(2030, 9, 1), scored=True)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    with pytest.raises(SourceAccessError) as raised:
+        official_sources._read_feed(read, "https://x.org/r/2030-31/jornada-1", lambda: None)
+    assert raised.value.code == "FEED_TOO_LARGE"

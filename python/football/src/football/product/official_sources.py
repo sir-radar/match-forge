@@ -2132,6 +2132,9 @@ def _acquire_scope(
 
 
 MAX_FEED_BYTES = 16_000_000
+# A season read round by round: 42 rounds of ~0.45 MB pages (LaLiga Hypermotion)
+# with room to spare. Beyond it the sweep fails rather than store a partial season.
+MAX_SWEEP_BYTES = 64_000_000
 
 
 def _json_document(raw: bytes) -> object:
@@ -2289,8 +2292,13 @@ def _sweep_rounds(
             complete = True
             break
         pages.extend(found)
-        if not whole or sum(p.size for p in pages) >= MAX_FEED_BYTES:
-            break
+        # A season is read whole or not at all: a partial one would look settled.
+        if not whole:
+            raise SourceAccessError("FEED_INCOMPLETE", f"{target} was not read to its last page")
+        if sum(p.size for p in pages) > MAX_SWEEP_BYTES:
+            raise SourceAccessError(
+                "FEED_TOO_LARGE", f"{url}: rounds 1-{number} exceed {MAX_SWEEP_BYTES} bytes"
+            )
     if not pages:
         raise SourceAccessError("FEED_EMPTY", f"{url} has no rounds with matches")
     return _combined(pages), complete
