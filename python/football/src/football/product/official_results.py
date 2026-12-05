@@ -842,7 +842,7 @@ def apply(
     provider = f"official_{scope['publisher_code']}"[:63]
     source = _source_snapshot(connection, scope, snapshot)
     status, home, away, basis = decision.canonical
-    with fixture_attribution(connection, provider, source):
+    with fixture_attribution(connection, source):
         updated = connection.execute(
             """UPDATE football.product_fixtures
                   SET status='FINISHED', home_score=%s, away_score=%s,

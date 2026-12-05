@@ -238,7 +238,7 @@ class ProductStorageMixin(ProductIdentityMixin):
             home_score = goals.get("home") if scored else None
             away_score = goals.get("away") if scored else None
             with (
-                fixture_attribution(self.connection, PROVIDER_CODE, snapshot_id),
+                fixture_attribution(self.connection, snapshot_id),
                 self.connection.cursor() as cursor,
             ):
                 cursor.execute(
@@ -353,7 +353,7 @@ class ProductStorageMixin(ProductIdentityMixin):
             home_score = score.get("home") if status == "FINISHED" else None
             away_score = score.get("away") if status == "FINISHED" else None
             with (
-                fixture_attribution(self.connection, FALLBACK_PROVIDER_CODE, snapshot_id),
+                fixture_attribution(self.connection, snapshot_id),
                 self.connection.cursor() as cursor,
             ):
                 cursor.execute(

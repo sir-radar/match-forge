@@ -377,7 +377,7 @@ def test_attributed_writes_are_verified_and_journaled(connection: Connection[Any
     _fixture_observation(connection, code, observed, snapshot, "FINISHED", (2, 1))
     _fixture_observation(connection, code, unmatched, snapshot, "FINISHED", (0, 0))
 
-    with fixture_attribution(connection, code, snapshot):
+    with fixture_attribution(connection, snapshot):
         _finish(connection, observed, 2, 1)
         _finish(connection, unmatched, 3, 3)
         _finish(connection, raw, 1, 0)
@@ -406,7 +406,7 @@ def test_attributed_writes_are_verified_and_journaled(connection: Connection[Any
     )
     statsbomb = _world_with_fixture(connection)
     _match_observation(connection, code, statsbomb, snapshot, (5, 2))
-    with fixture_attribution(connection, code, snapshot):
+    with fixture_attribution(connection, snapshot):
         _finish(connection, history, 1, 1)
         _finish(connection, statsbomb, 5, 2)
     assert _effects(connection, history)[-1][2] == "OBSERVED"
@@ -445,11 +445,11 @@ def test_attributed_writes_need_canonical_full(connection: Connection[Any]) -> N
     _decide(connection, code, scope_kind="DATA_TYPE", scope_value="RESULT")
 
     def finish(c: Connection[Any]) -> None:
-        with fixture_attribution(c, code, snapshot):
+        with fixture_attribution(c, snapshot):
             _finish(c, world, 1, 0)
 
     def reschedule(c: Connection[Any]) -> None:
-        with fixture_attribution(c, code, snapshot):
+        with fixture_attribution(c, snapshot):
             c.execute(
                 "UPDATE football.product_fixtures SET kickoff_at=kickoff_at + interval '1 day' "
                 "WHERE fixture_id=%s",
@@ -470,7 +470,7 @@ def test_attributed_writes_need_canonical_full(connection: Connection[Any]) -> N
     fresh = _snapshot(connection, newcomer)
 
     def newcomer_write(c: Connection[Any]) -> None:
-        with fixture_attribution(c, newcomer, fresh):
+        with fixture_attribution(c, fresh):
             _finish(c, world, 2, 2)
 
     assert "NEW_PROVIDER" in _write_refused(connection, newcomer_write)
@@ -514,7 +514,7 @@ def test_previous_build_writes_continue_and_down_refuses_attributed_journal() ->
         assert result.returncode == 0, result.stderr
         assert _goose(url, "up-to", VERSION).returncode == 0
         with psycopg.connect(url) as c:
-            with fixture_attribution(c, code, snapshot):
+            with fixture_attribution(c, snapshot):
                 c.execute(
                     "UPDATE football.product_fixtures SET kickoff_at=kickoff_at + "
                     "interval '1 hour' WHERE fixture_id=%s",

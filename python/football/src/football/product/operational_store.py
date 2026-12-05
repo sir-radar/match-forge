@@ -247,7 +247,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     )
                 if order not in {"NEWER", "SAME"}:
                     return 0
-            with fixture_attribution(self.connection, self.provider_code, snapshot_id):
+            with fixture_attribution(self.connection, snapshot_id):
                 cursor.execute(
                     """UPDATE football.product_fixtures
                           SET status = %s, home_score = %s, away_score = %s, updated_at = %s
@@ -371,7 +371,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 and (existing_home, existing_away) != (row.home_score, row.away_score)
             ):
                 if self._independently_corroborated(row, fixture_id, existing_home, existing_away):
-                    with fixture_attribution(self.connection, self.provider_code, snapshot_id):
+                    with fixture_attribution(self.connection, snapshot_id):
                         cursor.execute(
                             """UPDATE football.product_fixtures
                                   SET home_score = %s, away_score = %s,
@@ -437,7 +437,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                         ),
                     )
                 return 0
-            with fixture_attribution(self.connection, self.provider_code, snapshot_id):
+            with fixture_attribution(self.connection, snapshot_id):
                 cursor.execute(
                     """
                     UPDATE football.product_fixtures
