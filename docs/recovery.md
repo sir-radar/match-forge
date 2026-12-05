@@ -429,6 +429,36 @@ uv run --locked python -m football.product.cli fixture-same-event \
   --output .local/tmp/same-event-dry-run.jsonl
 ```
 
+### Postponed and stale copies of a replayed match
+
+A provider can keep a postponed match as its own fixture and list the replay
+under a new native ID (PitchAPI does), or stop updating a fixture whose date left
+its request window while another provider records the result at the revised
+kickoff. `ProductFixtureRescheduleV1`
+([fixture_reschedule.py](../python/football/src/football/product/fixture_reschedule.py))
+resolves such a `POSTPONED` or stale `SCHEDULED` copy into the final of the same
+league match. Each result-recovery run that changes results applies it, and the
+same module's CLI gives a read-only report.
+
+The rule never infers a second meeting away. It applies only in `LEAGUE`
+competitions, to one home and one away team (merge roots) in the same season,
+and only when:
+
+- no other fixture of that orientation is served within 150 days;
+- the league never played one orientation twice in a season more than 7 days apart;
+- round numbers do not conflict;
+- a postponed copy's final follows it within 30 days, and a stale copy's final is
+  within 7 days either side of it;
+- no provider shows the copy as live, upcoming or finished with another score;
+- no provider binds both fixtures under different native IDs, unless it declared
+  the copy's native postponed, cancelled or abandoned.
+
+`reverse` restores the copy.
+
+```sh
+uv run --locked python -m football.product.fixture_reschedule
+```
+
 ### Inventory and reviewed rollout
 
 Run the fixture inventory with the application database configuration and the
