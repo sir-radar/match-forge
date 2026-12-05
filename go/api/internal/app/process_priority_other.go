@@ -8,3 +8,5 @@ import "os/exec"
 func LeaveBackgroundPriority() error { return nil }
 
 func runInBackgroundBand(*exec.Cmd) {}
+
+func stayAwake() func() { return func() {} }

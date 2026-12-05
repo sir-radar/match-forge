@@ -611,6 +611,7 @@ func (runner *CommandSyncRunner) execute(
 	if !runner.markRunning(ctx, runID) {
 		return
 	}
+	defer stayAwake()()
 	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
