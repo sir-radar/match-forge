@@ -2119,12 +2119,11 @@ def _read_feed(
     one round at a time until a round has no matches (Liga Portugal).
     """
     key = repair.round_pin(url)
-    if key is None:
-        pages, complete = _read_pages(read, url, pause)
-        return _combined(pages), complete
-    pages, complete = _read_pages(read, repair.with_query(url, key, None), pause)
-    if len(repair.round_values(_json_document(pages[0].raw))) > 1:
-        return _combined(pages), complete
+    open_url = url if key is None else repair.with_query(url, key, None)
+    pages, exhausted = _read_pages(read, open_url, pause)
+    if key is None or len(repair.round_values(_json_document(pages[0].raw))) > 1:
+        # One page without a cursor proves nothing: a full page may be truncated.
+        return _combined(pages), exhausted and len(pages) > 1
     pages, complete = [], False
     for number in range(1, repair.MAX_ROUNDS + 1):
         pause()

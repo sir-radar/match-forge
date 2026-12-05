@@ -581,7 +581,7 @@ def test_a_feed_without_a_cursor_is_read_once_and_unchanged() -> None:
 
     read, asked = _feed({"": {"data": [_match(1, "A")]}})
     page, complete = _read_feed(read, "https://api.example.org/matches", lambda: None)
-    assert complete and len(asked) == 1
+    assert not complete and len(asked) == 1  # a full page may still be truncated
     assert json.loads(page.raw) == {"data": [_match(1, "A")]}
 
 
