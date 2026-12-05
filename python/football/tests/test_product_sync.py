@@ -576,6 +576,8 @@ def test_run_uses_history_for_dates_before_live_provider_window(
     monkeypatch: pytest.MonkeyPatch, quota_exhausted: bool
 ) -> None:
     observed_at = datetime(2026, 10, 3, tzinfo=UTC)
+    # Provider permission has its own tests; this fake connection runs no SQL.
+    monkeypatch.setattr("football.product.sync.require_provider_permission", lambda *_: None)
 
     class PrimaryClient:
         def competitions(self) -> ApiResponse:

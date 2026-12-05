@@ -1372,14 +1372,6 @@ def _openfootball(
     return result
 
 
-def _unless_suspended(step: Callable[[], dict[str, object]]) -> dict[str, object]:
-    """Composite syncs skip a suspended provider; its direct command still fails."""
-    try:
-        return step()
-    except ProviderSuspendedError as error:
-        return suspended_skip(error)
-
-
 def _football_data_uk(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1419,7 +1411,7 @@ def _history_backfill(
         openfootball = _run_sync_step(
             connection,
             "openfootball",
-            lambda: _unless_suspended(lambda: _openfootball(connection, args)),
+            lambda: _openfootball(connection, args),
             errors,
         )
     if not scheduled and args.provider_only in (None, "football_data_uk"):
@@ -1577,7 +1569,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         "openfootball": _run_sync_step(
             connection,
             "openfootball",
-            lambda: _unless_suspended(lambda: _openfootball(connection, selectors)),
+            lambda: _openfootball(connection, selectors),
             errors,
         ),
         "football_data_uk": _run_sync_step(
@@ -1681,6 +1673,11 @@ def _run_sync_step[T](
         if failures:
             errors[name] = "; ".join(failures)
         return result
+    except ProviderSuspendedError as error:
+        # Composite syncs skip a provider that is not permitted, with its reasons; its
+        # direct command still fails. Earlier batches stay committed.
+        connection.rollback()
+        return cast(T, suspended_skip(error))
     except _DATA_OPERATION_ERRORS as error:
         connection.rollback()
         errors[name] = str(error)
