@@ -18,6 +18,7 @@ Both append the decision with triggers suspended (``session_replication_role = r
 superuser only), exactly as the rollout appended it before the transition trigger existed.
 Nothing here exists in an operating database.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -73,7 +74,7 @@ CREATE TRIGGER zz_test_rollout_baseline AFTER INSERT ON football.providers
 """.format(
     baseline=_BASELINE.strip()
     .replace("%(code)s", "NEW.code")
-    .replace("%(evidence)s", "'{\"basis\": \"test rollout baseline trigger\"}'")
+    .replace("%(evidence)s", '\'{"basis": "test rollout baseline trigger"}\'')
 )
 
 
