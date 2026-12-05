@@ -20,7 +20,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,7 +32,12 @@ from psycopg import Connection
 from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 
-from football.product import competition_redirects, team_admission, team_merge
+from football.product import (
+    competition_redirects,
+    schedule_corroboration,
+    team_admission,
+    team_merge,
+)
 from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -54,15 +61,22 @@ DUPLICATE_COPY_QUARANTINES = frozenset(
 # A fixture of another ID of the club within this window and competition could be the
 # same match as fixture ``f``.
 COUNTERPART_WINDOW = timedelta(hours=36)
+# Another ID's fixture in the same competition within the window. Driven from each
+# other ID, one branch per side, so each uses its (team, kickoff) index.
 _COUNTERPART = """EXISTS (
-    SELECT 1 FROM football.product_fixtures g
-    WHERE g.fixture_id<>f.fixture_id
+    SELECT 1 FROM unnest(%(others)s::uuid[]) o(team)
+    CROSS JOIN LATERAL (
+        SELECT g.fixture_id,g.competition_id FROM football.product_fixtures g
+        WHERE g.home_team_id=o.team
+          AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
+        UNION ALL
+        SELECT g.fixture_id,g.competition_id FROM football.product_fixtures g
+        WHERE g.away_team_id=o.team
+          AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s) g
+    WHERE o.team NOT IN (f.home_team_id,f.away_team_id)
+      AND g.fixture_id<>f.fixture_id
       AND football.product_competition_root(g.competition_id)
-          =football.product_competition_root(f.competition_id)
-      AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
-      AND EXISTS (SELECT 1 FROM unnest(%(others)s::uuid[]) o(team)
-                  WHERE o.team IN (g.home_team_id,g.away_team_id)
-                    AND o.team NOT IN (f.home_team_id,f.away_team_id)))"""
+          =football.product_competition_root(f.competition_id))"""
 MIN_SHARED_MATCHES = 5  # census threshold, owner-approved 17 November 2026
 MIN_PAIRS_PER_SEASON = 3  # preview gate, owner-approved 17 November 2026
 BOUNDARY_MATCHES = 3
@@ -295,11 +309,15 @@ def name_support(left: str | None, right: str | None) -> dict[str, Any]:
 
 
 def _copies(connection: Connection[Any], team: UUID) -> list[tuple[Any, ...]]:
-    return connection.execute(
-        f"""SELECT fixture_id,competition_id,kickoff_at,home_team_id,away_team_id
-            FROM ({_COPIES}) copies ORDER BY kickoff_at,fixture_id""",
-        {"team": team},
-    ).fetchall()
+    return sorted(
+        (
+            (fixture, competition, kickoff, home, away)
+            for fixture, competition, kickoff, _, _, _, home, away in team_merge.team_copies(
+                connection, team
+            )
+        ),
+        key=lambda row: (row[2], str(row[0])),
+    )
 
 
 def _upcoming_verified(connection: Connection[Any], team: UUID) -> int:
@@ -419,10 +437,15 @@ def _exclusions(
         # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: only a provisional fixture that could
         # be the same match as another ID's fixture is unresolved identity for the merge.
         provisional = connection.execute(
-            f"""SELECT 1 FROM football.product_fixtures f
-                WHERE %(team)s IN (f.home_team_id,f.away_team_id)
-                  AND f.kickoff_at > statement_timestamp()
-                  AND f.identity_status<>'VERIFIED' AND {_COUNTERPART} LIMIT 1""",
+            # One branch per side, so each uses its (team, kickoff) index.
+            f"""SELECT 1 FROM (
+                    SELECT f.* FROM football.product_fixtures f
+                    WHERE f.home_team_id=%(team)s AND f.kickoff_at > statement_timestamp()
+                    UNION ALL
+                    SELECT f.* FROM football.product_fixtures f
+                    WHERE f.away_team_id=%(team)s AND f.kickoff_at > statement_timestamp()
+                ) f
+                WHERE f.identity_status<>'VERIFIED' AND {_COUNTERPART} LIMIT 1""",
             {"team": team, "others": others[team], "window": COUNTERPART_WINDOW},
         ).fetchone()
         if provisional:
@@ -544,14 +567,57 @@ def merge_lineage_holds(
     return reasons, tuple(decision for decision, _ in lineage)
 
 
-def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
-    """Verified identity, eligible history, continuous span (days), dependents."""
-    history = connection.execute(
+# Eligible history per team, computed once per evaluation pass. The history function
+# is opaque PL/pgSQL, so a per-team filter recomputes every match's history decision
+# (about a minute per call on the operating database).
+_TEAM_HISTORY: ContextVar[dict[UUID, tuple[int, float]] | None] = ContextVar(
+    "team_history", default=None
+)
+_TEAM_HISTORY_SQL = """
+SELECT team, count(*),
+       coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
+FROM (SELECT DISTINCT h.fixture_id, side.team, h.kickoff_at
+      FROM football.product_eligible_history_at(statement_timestamp()) h
+      CROSS JOIN LATERAL (VALUES (h.home_team_id),(h.away_team_id)) side(team)) history
+GROUP BY team
+"""
+
+
+@contextmanager
+def team_history_pass(connection: Connection[Any]) -> Iterator[None]:
+    """Serve tie-break history from one set-based read for the enclosed evaluation."""
+    if _TEAM_HISTORY.get() is not None:
+        yield
+        return
+    profiles = {
+        team: (int(count), float(span))
+        for team, count, span in connection.execute(_TEAM_HISTORY_SQL).fetchall()
+    }
+    token = _TEAM_HISTORY.set(profiles)
+    try:
+        with team_merge.copies_pass():
+            yield
+    finally:
+        _TEAM_HISTORY.reset(token)
+
+
+def _team_history(connection: Connection[Any], team: UUID) -> tuple[int, float]:
+    cached = _TEAM_HISTORY.get()
+    if cached is not None:
+        return cached.get(team, (0, 0.0))
+    row = connection.execute(
         """SELECT count(*), coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
            FROM football.product_eligible_history_at(statement_timestamp())
            WHERE %s IN (home_team_id,away_team_id)""",
         (team,),
     ).fetchone()
+    assert row is not None
+    return int(row[0]), float(row[1])
+
+
+def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
+    """Verified identity, eligible history, continuous span (days), dependents."""
+    history = _team_history(connection, team)
     dependents = connection.execute(
         """SELECT (SELECT count(*) FROM football.product_fixtures
                    WHERE %(t)s IN (home_team_id,away_team_id))
@@ -560,9 +626,9 @@ def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int
                    WHERE %(t)s IN (f.home_team_id,f.away_team_id))""",
         {"t": team},
     ).fetchone()
-    assert history is not None and dependents is not None
+    assert dependents is not None
     verified = 0 if _provider_scoped(team, connection) else 1
-    return verified, int(history[0]), float(history[1]), int(dependents[0])
+    return verified, history[0], history[1], int(dependents[0])
 
 
 def _tiebreak(connection: Connection[Any], teams: Sequence[UUID]) -> UUID | None:
@@ -810,26 +876,22 @@ def evaluate_shared(
     return result
 
 
+def _copy_days(connection: Connection[Any], team: UUID) -> set[tuple[Any, Any]]:
+    """(competition root, kickoff date) of every copy, the date in the session time zone
+    as ``kickoff_at::date`` gives it."""
+    return {(row[1], row[2].date()) for row in team_merge.team_copies(connection, team)}
+
+
 def _shares_stored_matches(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
-    row = connection.execute(
-        f"""SELECT EXISTS (
-              SELECT 1 FROM ({_COPIES.replace("%(team)s", "%(a)s")}) a
-              JOIN ({_COPIES.replace("%(team)s", "%(b)s")}) b
-                ON a.competition_id=b.competition_id AND a.kickoff_at::date=b.kickoff_at::date)""",
-        {"a": teams[0], "b": teams[1]},
-    ).fetchone()
-    return bool(row and row[0])
+    return bool(_copy_days(connection, teams[0]) & _copy_days(connection, teams[1]))
 
 
 def _same_day(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
-    row = connection.execute(
-        f"""SELECT EXISTS (
-              SELECT 1 FROM ({_COPIES.replace("%(team)s", "%(a)s")}) a
-              JOIN ({_COPIES.replace("%(team)s", "%(b)s")}) b
-                ON a.kickoff_at::date=b.kickoff_at::date AND a.competition_id<>b.competition_id)""",
-        {"a": teams[0], "b": teams[1]},
-    ).fetchone()
-    return bool(row and row[0])
+    left, right = _copy_days(connection, teams[0]), _copy_days(connection, teams[1])
+    days: dict[Any, set[Any]] = {}
+    for competition, day in right:
+        days.setdefault(day, set()).add(competition)
+    return any(days.get(day, set()) - {competition} for competition, day in left)
 
 
 def _components(
@@ -998,6 +1060,13 @@ def evaluate(
 ) -> list[PairEvaluation]:
     """Classify every candidate pair or group under the contract its evidence fits."""
     names = _names(connection, {team for pair in pairs for team in pair})
+    with team_history_pass(connection):
+        return _evaluate_components(connection, pairs, names)
+
+
+def _evaluate_components(
+    connection: Connection[Any], pairs: dict[tuple[UUID, UUID], int], names: dict[UUID, str]
+) -> list[PairEvaluation]:
     results: list[PairEvaluation] = []
     for teams, members in _components(pairs):
         if len(teams) == 2:
@@ -1019,6 +1088,7 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
     proposed = [
         *team_admission.proposals(connection),
         *competition_redirects.team_pairs(connection),
+        *schedule_corroboration.split_team_pairs(connection),
     ]
     pairs = discover(connection, census, proposed)
     evaluations = evaluate(connection, pairs, census)

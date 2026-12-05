@@ -52,6 +52,8 @@ from football.providers.pitchapi import PitchApiFixture
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
+    from psycopg import Connection
+
     from football.product.operational_provider_sync import OperationalProviderSync
 
 PAIR_WINDOW = timedelta(minutes=15)
@@ -101,6 +103,24 @@ class Alignment:
     fixtures: list[tuple[Observed, Canonical]] = field(default_factory=list)
     reason: str = "NO_CANDIDATE_COMPETITION"
     evidence: dict[str, Any] = field(default_factory=dict)
+
+
+def split_team_pairs(connection: Connection[Any]) -> list[tuple[UUID, UUID]]:
+    """Canonical team pairs one aligned provider team votes for (unmerged duplicates)."""
+    return [
+        (UUID(left), UUID(right))
+        for left, right in connection.execute(
+            """SELECT DISTINCT l.team, r.team
+               FROM football.product_provider_competition_alignments a
+               CROSS JOIN LATERAL jsonb_each(
+                   coalesce(a.evidence->'canonical_duplicate_team_groups', '{}'::jsonb)
+               ) g(native, teams)
+               CROSS JOIN LATERAL jsonb_array_elements_text(g.teams) l(team)
+               CROSS JOIN LATERAL jsonb_array_elements_text(g.teams) r(team)
+               WHERE l.team < r.team
+               ORDER BY 1, 2"""
+        )
+    ]
 
 
 def category(name: str) -> frozenset[str]:
@@ -293,6 +313,11 @@ def _align_competition(
         "accepted_teams": len(teams),
         "duplicate_pairs": len(matched) - len(aligned),
         "canonical_duplicate_teams": sorted(split),
+        # The canonical teams each split provider team votes for: candidate pairs for
+        # team identity reconciliation, which decides them under its own gates.
+        "canonical_duplicate_team_groups": {
+            provider: sorted(str(team) for team in votes[provider]) for provider in sorted(split)
+        },
         "conflicting_teams": sorted(conflicted),
         "min_team_fixtures": MIN_TEAM_FIXTURES,
         "min_competition_fixtures": MIN_COMPETITION_FIXTURES,
