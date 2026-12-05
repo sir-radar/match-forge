@@ -179,3 +179,4 @@ critical tests/integration/test_migration_20261202230949.py
 critical tests/integration/test_migration_20261202232536.py
 critical tests/integration/test_migration_20261202235747.py
 critical tests/integration/test_migration_20261204072253.py
+critical tests/integration/test_migration_20261205024733.py

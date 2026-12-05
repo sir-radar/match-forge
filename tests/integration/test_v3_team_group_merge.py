@@ -20,6 +20,7 @@ from football.product import team_identity_reconciliation as reconciliation
 from football.product.team_merge import _team_pair, reverse_merge
 from psycopg.types.json import Jsonb
 
+from tests.integration.provider_control import admit_provider
 from tests.integration.test_team_identity_correction import isolated_database
 from tests.integration.test_team_merge import (
     COMPETITION,
@@ -58,6 +59,7 @@ def connection() -> Iterator[psycopg.Connection[Any]]:
                 (team, f"Team {team.int}", KICKOFF),
             )
         # A third source records the club's four matches again under its own IDs.
+        admit_provider(c, "third_test")
         for n in range(4):
             _fixture_with_history(
                 c,
