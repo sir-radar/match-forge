@@ -97,13 +97,15 @@ def test_runtime_roles_cannot_run_ddl_truncate_or_cross_domain_writes(
         if e["writer"] == "matchforge_api" and not e.get("legacy_writers")
     )
     with _connect("matchforge_api", provisioned) as api:
+        # The shard's shared database may already hold rows from earlier test files.
+        before = api.execute("SELECT count(*) FROM football.matches").fetchone()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             api.execute("CREATE TABLE football.r02_probe (id int)")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             api.execute("TRUNCATE football.matches")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             api.execute("DELETE FROM football.matches")
-        assert api.execute("SELECT count(*) FROM football.matches").fetchone() == (0,)
+        assert api.execute("SELECT count(*) FROM football.matches").fetchone() == before
     with (
         _connect("matchforge_worker", provisioned) as worker,
         pytest.raises(psycopg.errors.InsufficientPrivilege),

@@ -12,7 +12,7 @@ from email.message import Message
 from pathlib import Path
 from typing import Any, cast
 from urllib.error import HTTPError
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -32,10 +32,9 @@ from football.providers.soccerway import SoccerwayClient, SoccerwayResponse
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
 from psycopg.conninfo import make_conninfo
-from psycopg.sql import SQL, Identifier
 
 from tests.integration.historical_source_fixture import test_snapshot as _test_snapshot
-from tests.integration.test_product_identity_upgrade import _migrate
+from tests.integration.test_team_identity_correction import head_database
 
 TEAMS = ("Alpha Town", "Bravo City", "Charlie United", "Delta Rovers", "Echo Athletic")
 # Soccerway's own spelling: one club is named differently and must be proven by
@@ -55,16 +54,8 @@ def isolate_score_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def connection() -> Iterator[psycopg.Connection[Any]]:
-    name = "football_soccerway_" + uuid4().hex
-    url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=name)
-    with psycopg.connect(make_conninfo(url, dbname="postgres"), autocommit=True) as admin:
-        admin.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        try:
-            _migrate(url, "up")
-            with psycopg.connect(url) as connection:
-                yield connection
-        finally:
-            admin.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
+    with head_database("football_soccerway_") as url, psycopg.connect(url) as connection:
+        yield connection
 
 
 def _schedule(now: datetime) -> list[tuple[str, str, datetime, int, int]]:

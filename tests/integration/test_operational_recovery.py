@@ -12,28 +12,19 @@ from football.product.operational_support import DetailCounts, SyncCounts
 from football.providers.fotmob import FotmobResponse, normalize_daily_matches
 from football.providers.pitchapi import PitchApiResponse, normalize_pitchapi_matches
 from psycopg.conninfo import make_conninfo
-from psycopg.sql import SQL, Identifier
 
 from tests.integration.test_operational_provider_sync import (
     fotmob_final,
     seed_reviewed_operational_fixture,
     seed_stale_provisional_link,
 )
-from tests.integration.test_product_identity_upgrade import _migrate
+from tests.integration.test_team_identity_correction import head_database
 
 
 @pytest.fixture
 def recovery_connection() -> Iterator[psycopg.Connection[object]]:
-    name = "football_recovery_" + uuid4().hex
-    url = make_conninfo(os.environ["TEST_DATABASE_URL"], dbname=name)
-    with psycopg.connect(make_conninfo(url, dbname="postgres"), autocommit=True) as admin:
-        admin.execute(SQL("CREATE DATABASE {}").format(Identifier(name)))
-        try:
-            _migrate(url, "up")
-            with psycopg.connect(url) as connection:
-                yield connection
-        finally:
-            admin.execute(SQL("DROP DATABASE {} WITH (FORCE)").format(Identifier(name)))
+    with head_database("football_recovery_") as url, psycopg.connect(url) as connection:
+        yield connection
 
 
 def test_old_fixture_recovers_only_from_retained_source_without_guessed_regulation(

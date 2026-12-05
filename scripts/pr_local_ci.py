@@ -63,6 +63,17 @@ RECOVERY_TESTS = (
     "tests/test_release_rehearsal.py tests/test_release_backup_store.py "
     "tests/test_release_agent.py::test_configuration_repair_resumes_verified_backup_and_real_migration"
 )
+# Earlier authenticated runs searched for reusable job results.
+REUSE_CANDIDATES = 10
+# Plan flags that add commands to a job: a reused result must have run them too.
+FLAGS = ("numerical", "integration", "go_checks")
+# Jobs whose build outputs later jobs in the same checkout use.
+PRODUCERS = {
+    "go": frozenset(f"integration-{shard}" for shard in SHARDS.values()),
+    "frontend": frozenset({"browser", "integration-live"}),
+}
+# Cheap or merge-specific checks that always run.
+UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline"})
 FIXED_COMMIT = {
     "GIT_AUTHOR_NAME": "MatchForge local CI",
     "GIT_AUTHOR_EMAIL": "local-ci@matchforge.invalid",
@@ -75,6 +86,11 @@ FIXED_COMMIT = {
 
 class JobFailed(Exception):
     """A selected check exited unsuccessfully: the change is not verified."""
+
+
+def result_name(job: str) -> str:
+    """The evidence name of a plan job."""
+    return f"integration-{SHARDS[job]}" if job in SHARDS else job
 
 
 def utcnow() -> str:
@@ -176,6 +192,7 @@ class Runner:
         self.tmp = state / "tmp"
         self.stop = threading.Event()
         self.results: list[dict[str, Any]] = []
+        self.reused: dict[str, str] = {}
         self.lock = threading.Lock()
 
     # -- setup -----------------------------------------------------------
@@ -315,6 +332,9 @@ class Runner:
         if self.stop.is_set():
             self.record(name, "not_run", 0.0)
             return
+        if name in self.reused:
+            self.record(name, "reused", 0.0, self.reused[name])
+            return
         started = time.monotonic()
         try:
             with (log.parent / f"{log.stem}.{name}.log").open("w") as handle:
@@ -336,13 +356,13 @@ class Runner:
         LOG.info("%s %s in %.1fs %s", name, status, seconds, detail)
 
     # -- plan ---------------------------------------------------------------
-    def plan(self, work: Path, commit: str) -> dict[str, Any]:
+    def plan(self, work: Path, commit: str, base: str = "") -> dict[str, Any]:
         process = subprocess.run(
             [
                 sys.executable,
                 "-I",
                 str(ROOT / "scripts/ci_selection.py"),
-                self.base,
+                base or self.base,
                 "pr",
                 "--explain",
             ],
@@ -354,6 +374,56 @@ class Runner:
             check=True,
         )
         return dict(json.loads(process.stdout))
+
+    def delta_jobs(self, work: Path, commit: str, earlier: str) -> set[str]:
+        """Jobs the trusted classifier selects for the change from an earlier merge tree."""
+        plan = self.plan(work, commit, earlier)
+        return {result_name(job) for job in plan["plan"]}
+
+    def reuse(self, work: Path, commit: str, plan: dict[str, Any]) -> None:
+        """Adopt successful jobs of recent runs whose inputs this merge tree leaves unchanged.
+
+        The trusted classifier decides, as it does for every pull request, which jobs a
+        change can affect; a job it does not select for the difference between the
+        earlier merge tree and this one would produce the same result. Only authenticated
+        evidence from this host and runner, with at least this run's flags, counts.
+        """
+        flags = {key for key in FLAGS if plan[key] == "true"}
+        paths = sorted(
+            (self.state / "evidence").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+        for path in paths[:REUSE_CANDIDATES]:
+            base, _, tree = path.stem.partition("-")
+            try:
+                record = read_evidence(self.state, base, tree)
+            except (OSError, ValueError, KeyError):
+                continue
+            if (
+                not record
+                or record.get("runner") != runner_digest()
+                or record.get("host") != os.uname().nodename
+                or not flags <= set(record.get("flags", ()))
+                or not record.get("commit")
+            ):
+                continue
+            done = {
+                job["name"]
+                for job in record.get("jobs", ())
+                if job["status"] == "success" and job["name"] not in UNREUSABLE
+            } - set(self.reused)
+            if not done:
+                continue
+            try:
+                changed = self.delta_jobs(work, commit, record["commit"])
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            for name in done - changed:
+                self.reused[name] = key_for(base, tree)
+        # A job that runs needs the build outputs its producer leaves in this checkout.
+        running = {result_name(job) for job in plan["plan"]} - set(self.reused)
+        for producer, consumers in PRODUCERS.items():
+            if running & consumers:
+                self.reused.pop(producer, None)
 
     def trusted_checks(self, work: Path, commit: str) -> None:
         """Release-safety gates evaluated with host code, never the candidate's copy."""
@@ -418,29 +488,31 @@ class Runner:
             return [(name, commands[name]) for name in names if name in selected]
 
         recovery = [f"MATCHFORGE_RELEASE_REAL_TESTS=1 {uv} pytest -q {RECOVERY_TESTS}"]
-        integration = [
-            (
+        # Shards share one Compose stack: each uses its own disposable databases, and
+        # the checkout's stack is removed once with the checkout.
+        integration = {
+            job: (
                 f"integration-{shard}",
                 (recovery if shard == "recovery" else [])
-                + [
-                    f"INTEGRATION_SHARD={shard} make integration-check",
-                    "./scripts/compose.sh down --volumes --remove-orphans",
-                ],
+                + [f"INTEGRATION_SHARD={shard} make integration-check"],
             )
             for job, shard in SHARDS.items()
             if job in selected
-        ]
-        # Vitest and Playwright use every core and have wall-clock timeouts, so
-        # they run alone after the parallel Python and compiled-language lanes.
+        }
+        # Database shards overlap the Python unit lane after the Go build they need;
+        # the host's heavy-job slots still bound how much runs at once. Vitest and
+        # Playwright use every core and have wall-clock timeouts, so they and the live
+        # shard, which needs the frontend build, run alone after both lanes.
         return (
             lane(("baseline", "policy", "python")),
-            lane(("go", "rust")),
-            lane(("frontend", "browser")) + integration,
+            lane(("go", "rust")) + [v for k, v in integration.items() if k != "live"],
+            lane(("frontend", "browser"))
+            + ([integration["live"]] if "live" in integration else []),
         )
 
     def dependencies(self, work: Path, plan: dict[str, Any], log: Path) -> None:
         """Install locked dependencies with network access, outside the sandbox."""
-        selected = set(plan["plan"])
+        selected = {job for job in plan["plan"] if result_name(job) not in self.reused}
         commands = ["uv sync --locked"]
         if selected & {"go", *SHARDS}:
             commands.append("(cd go/api && go mod download)")
@@ -493,8 +565,15 @@ class Runner:
         commit, work = self.checkout(tree)
         try:
             plan = self.plan(work, commit)
-            record.update(commit=commit, plan=plan["plan"], reason=plan["reason"])
+            record.update(
+                commit=commit,
+                plan=plan["plan"],
+                reason=plan["reason"],
+                flags=sorted(key for key in FLAGS if plan[key] == "true"),
+            )
             self.trusted_checks(work, commit)
+            if not self.stop.is_set():
+                self.reuse(work, commit, plan)
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
                 python, native, serial = self.jobs(plan)
