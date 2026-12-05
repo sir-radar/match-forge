@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Grants matchforge_worker the INSERT, UPDATE and DELETE the V3 ownership matrix declares on six tables whose migrations omitted them; every PUBLIC_REPORTS run has failed with permission denied for provider_history_requalification since 5 Dec. Privileges only; no table or data changes. Releases after this one re-derive grants in the release agent."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Grants matchforge_worker the INSERT, UPDATE and DELETE the V3 ownership matrix declares on six tables whose migrations omitted them; every PUBLIC_REPORTS run has failed with permission denied for provider_history_requalification since 5 Dec. Privileges only (a DO block guards on the role existing); no table or row changes. Releases after this one re-derive grants in the release agent."}
 -- +goose Up
 -- Runs only where the V3 runtime roles exist (operating database, role rehearsals);
 -- disposable test databases have no scoped roles.
