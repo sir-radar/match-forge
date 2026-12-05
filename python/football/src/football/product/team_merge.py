@@ -35,26 +35,39 @@ SETTLED_COPIES = "SETTLED_DUPLICATE_COPIES_V1"
 _HISTORY_PAIRS = """
 WITH eligible AS MATERIALIZED (
     SELECT fixture_id,football.product_competition_root(competition_id) AS competition_id,
-           kickoff_at,home_team_id,away_team_id,home_goals,away_goals,source_provider_code
+           kickoff_at,kickoff_at::date AS day,home_team_id,away_team_id,home_goals,away_goals,
+           source_provider_code
     FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp()))
     WHERE source_kickoff_precision IN ('EXACT','DATE_ONLY')
+), matched AS (
+    -- Equi-joins only, so each branch is a hash join (a single OR-ed join compared
+    -- every pair of one competition's matches). UNION keeps each pair once.
+    SELECT a.fixture_id AS a_id,b.fixture_id AS b_id
+    FROM eligible a JOIN eligible b
+      ON (b.competition_id,b.kickoff_at)=(a.competition_id,a.kickoff_at)
+    WHERE b.fixture_id>a.fixture_id
+    UNION
+    -- A date-level pair needs one identical side: two different matches of
+    -- one matchday with the same score are a coincidence, not a duplicate.
+    SELECT a.fixture_id,b.fixture_id
+    FROM eligible a JOIN eligible b
+      ON (b.competition_id,b.day,b.home_team_id)=(a.competition_id,a.day,a.home_team_id)
+    WHERE b.fixture_id>a.fixture_id AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL
+    UNION
+    SELECT a.fixture_id,b.fixture_id
+    FROM eligible a JOIN eligible b
+      ON (b.competition_id,b.day,b.away_team_id)=(a.competition_id,a.day,a.away_team_id)
+    WHERE b.fixture_id>a.fixture_id AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL
 )
 SELECT a.fixture_id AS left_fixture,b.fixture_id AS right_fixture,a.competition_id,
        a.home_team_id AS left_home,b.home_team_id AS right_home,
        a.away_team_id AS left_away,b.away_team_id AS right_away,a.kickoff_at::date
-FROM eligible a
-JOIN eligible b
-  ON b.competition_id=a.competition_id
- AND (b.kickoff_at=a.kickoff_at
-      OR (b.kickoff_at::date=a.kickoff_at::date
-          AND a.home_goals IS NOT NULL AND a.away_goals IS NOT NULL
-          -- A date-level pair needs one identical side: two different matches of
-          -- one matchday with the same score are a coincidence, not a duplicate.
-          AND (b.home_team_id=a.home_team_id OR b.away_team_id=a.away_team_id)))
- AND b.fixture_id>a.fixture_id
- AND (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
- AND b.source_provider_code<>a.source_provider_code
-WHERE (a.home_team_id,a.away_team_id) <> (b.home_team_id,b.away_team_id)
+FROM matched m
+JOIN eligible a ON a.fixture_id=m.a_id
+JOIN eligible b ON b.fixture_id=m.b_id
+WHERE (b.home_goals,b.away_goals) IS NOT DISTINCT FROM (a.home_goals,a.away_goals)
+  AND b.source_provider_code<>a.source_provider_code
+  AND (a.home_team_id,a.away_team_id) <> (b.home_team_id,b.away_team_id)
   AND a.home_team_id <> b.away_team_id AND a.away_team_id <> b.home_team_id
 """
 

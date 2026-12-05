@@ -20,7 +20,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -419,10 +421,15 @@ def _exclusions(
         # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: only a provisional fixture that could
         # be the same match as another ID's fixture is unresolved identity for the merge.
         provisional = connection.execute(
-            f"""SELECT 1 FROM football.product_fixtures f
-                WHERE %(team)s IN (f.home_team_id,f.away_team_id)
-                  AND f.kickoff_at > statement_timestamp()
-                  AND f.identity_status<>'VERIFIED' AND {_COUNTERPART} LIMIT 1""",
+            # One branch per side, so each uses its (team, kickoff) index.
+            f"""SELECT 1 FROM (
+                    SELECT f.* FROM football.product_fixtures f
+                    WHERE f.home_team_id=%(team)s AND f.kickoff_at > statement_timestamp()
+                    UNION ALL
+                    SELECT f.* FROM football.product_fixtures f
+                    WHERE f.away_team_id=%(team)s AND f.kickoff_at > statement_timestamp()
+                ) f
+                WHERE f.identity_status<>'VERIFIED' AND {_COUNTERPART} LIMIT 1""",
             {"team": team, "others": others[team], "window": COUNTERPART_WINDOW},
         ).fetchone()
         if provisional:
@@ -544,14 +551,56 @@ def merge_lineage_holds(
     return reasons, tuple(decision for decision, _ in lineage)
 
 
-def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
-    """Verified identity, eligible history, continuous span (days), dependents."""
-    history = connection.execute(
+# Eligible history per team, computed once per evaluation pass. The history function
+# is opaque PL/pgSQL, so a per-team filter recomputes every match's history decision
+# (about a minute per call on the operating database).
+_TEAM_HISTORY: ContextVar[dict[UUID, tuple[int, float]] | None] = ContextVar(
+    "team_history", default=None
+)
+_TEAM_HISTORY_SQL = """
+SELECT team, count(*),
+       coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
+FROM (SELECT DISTINCT h.fixture_id, side.team, h.kickoff_at
+      FROM football.product_eligible_history_at(statement_timestamp()) h
+      CROSS JOIN LATERAL (VALUES (h.home_team_id),(h.away_team_id)) side(team)) history
+GROUP BY team
+"""
+
+
+@contextmanager
+def team_history_pass(connection: Connection[Any]) -> Iterator[None]:
+    """Serve tie-break history from one set-based read for the enclosed evaluation."""
+    if _TEAM_HISTORY.get() is not None:
+        yield
+        return
+    profiles = {
+        team: (int(count), float(span))
+        for team, count, span in connection.execute(_TEAM_HISTORY_SQL).fetchall()
+    }
+    token = _TEAM_HISTORY.set(profiles)
+    try:
+        yield
+    finally:
+        _TEAM_HISTORY.reset(token)
+
+
+def _team_history(connection: Connection[Any], team: UUID) -> tuple[int, float]:
+    cached = _TEAM_HISTORY.get()
+    if cached is not None:
+        return cached.get(team, (0, 0.0))
+    row = connection.execute(
         """SELECT count(*), coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
            FROM football.product_eligible_history_at(statement_timestamp())
            WHERE %s IN (home_team_id,away_team_id)""",
         (team,),
     ).fetchone()
+    assert row is not None
+    return int(row[0]), float(row[1])
+
+
+def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int, float, int]:
+    """Verified identity, eligible history, continuous span (days), dependents."""
+    history = _team_history(connection, team)
     dependents = connection.execute(
         """SELECT (SELECT count(*) FROM football.product_fixtures
                    WHERE %(t)s IN (home_team_id,away_team_id))
@@ -560,9 +609,9 @@ def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int
                    WHERE %(t)s IN (f.home_team_id,f.away_team_id))""",
         {"t": team},
     ).fetchone()
-    assert history is not None and dependents is not None
+    assert dependents is not None
     verified = 0 if _provider_scoped(team, connection) else 1
-    return verified, int(history[0]), float(history[1]), int(dependents[0])
+    return verified, history[0], history[1], int(dependents[0])
 
 
 def _tiebreak(connection: Connection[Any], teams: Sequence[UUID]) -> UUID | None:
@@ -998,6 +1047,13 @@ def evaluate(
 ) -> list[PairEvaluation]:
     """Classify every candidate pair or group under the contract its evidence fits."""
     names = _names(connection, {team for pair in pairs for team in pair})
+    with team_history_pass(connection):
+        return _evaluate_components(connection, pairs, names)
+
+
+def _evaluate_components(
+    connection: Connection[Any], pairs: dict[tuple[UUID, UUID], int], names: dict[UUID, str]
+) -> list[PairEvaluation]:
     results: list[PairEvaluation] = []
     for teams, members in _components(pairs):
         if len(teams) == 2:
