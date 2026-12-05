@@ -1149,123 +1149,58 @@ def _dependent_hold(reason: str) -> bool:
     return kind in {"GROUP_MEMBER_HELD", "GROUP_MEMBER_PENDING"}
 
 
-def _anchored(
-    connection: Connection[Any], evaluation: PairEvaluation, plan: dict[UUID, UUID]
-) -> tuple[bool, set[tuple[UUID, UUID]]]:
-    """Whether a merge's gate passes on anchored evidence alone, and the opponent pairs
-    that anchoring relied on that are not one club today.
-
-    A paired copy is anchored when both copies' opponents are one club now, or under
-    a closure admitted in an earlier round (``plan``). The pair's own closure never
-    anchors it, so no merge is evidence for itself (no circular evidence).
-    """
-    if evaluation.contract != SHARED_POLICY:
-        return True, set()  # continuity evidence uses no shared matches
-    assert evaluation.survivor is not None and evaluation.absorbed is not None
-    sides: dict[str, UUID] = {}
-    for team in (evaluation.survivor, evaluation.absorbed):
-        for row in team_merge.team_copies(connection, team):
-            sides[str(row[0])] = row[7] if row[6] == team else row[6]
-    roots = dict(
-        connection.execute(
-            """SELECT t, football.product_team_merge_at(t, statement_timestamp())
-               FROM unnest(%s::uuid[]) t""",
-            (sorted(set(sides.values())),),
-        ).fetchall()
-    )
-    exact: Counter[tuple[str, str]] = Counter()
-    anchored: Counter[tuple[str, str]] = Counter()
-    relied: set[tuple[UUID, UUID]] = set()
-    for pair in evaluation.evidence.get("pairs", []):
-        (ah, aa), (sh, sa) = pair["score"]
-        if not pair["same_side"] or ah is None or sh is None or (ah, aa) != (sh, sa):
-            continue
-        key = (pair["competition_id"], pair["season"])
-        exact[key] += 1
-        left = roots.get(sides.get(pair["absorbed_fixture_id"]))
-        right = roots.get(sides.get(pair["survivor_fixture_id"]))
-        if left is None or right is None:
-            continue
-        if left == right:
-            anchored[key] += 1
-        elif plan.get(left, left) == plan.get(right, right):
-            anchored[key] += 1
-            relied.add((left, right))
-    passed = sum(anchored.values()) >= MIN_SHARED_MATCHES and all(
-        anchored[key] >= MIN_PAIRS_PER_SEASON
-        for key, count in exact.items()
-        if count >= MIN_PAIRS_PER_SEASON
-    )
-    return passed, relied
-
-
-_Admitted = dict[int, tuple[int, list[PairEvaluation], set[tuple[UUID, UUID]]]]
-
-
 def _component_roots(components: list[set[UUID]], indexes: Iterable[int]) -> dict[UUID, UUID]:
     return {team: min(components[i]) for i in indexes for team in components[i]}
 
 
-def _enters(
-    connection: Connection[Any], items: list[PairEvaluation], anchors: dict[UUID, UUID]
-) -> set[tuple[UUID, UUID]] | None:
-    """The opponent pairs anchoring relied on, or None when a merge is not anchored."""
-    relied: set[tuple[UUID, UUID]] = set()
-    for item in items:
-        if item.survivor is None:
-            return None
-        passed, used = _anchored(connection, item, anchors)
-        if not passed:
-            return None
-        relied |= used
-    return relied
+def _gate_passed(item: PairEvaluation) -> bool:
+    """The merge's own owner-approved gate passed; only dependent holds remain.
+
+    The gate pairs the two IDs' copies of each match on their own evidence (equal
+    competition, kickoff, side and score), whatever IDs the opponents carry, so it never
+    rests on another merge. Only the quarantine holds are released jointly, and only
+    when every merge they rely on passes its own gate (no circular evidence)."""
+    if item.survivor is None or item.absorbed is None:
+        return False
+    gate = item.evidence.get("gate") if item.contract == SHARED_POLICY else None
+    return gate is None or bool(gate.get("passed"))
 
 
 def _admit(
     connection: Connection[Any],
     pairs: dict[tuple[UUID, UUID], int],
     components: list[set[UUID]],
-    by_component: dict[int, list[PairEvaluation]],
-    eligible: set[int],
     candidates: set[int],
-) -> tuple[_Admitted, int]:
-    """Rounds to a fixpoint: anchored units enter; those the joint plan settles stay."""
+    eligible: set[int],
+) -> dict[int, tuple[list[PairEvaluation], set[tuple[UUID, UUID]]]]:
+    """The candidates whose holds the joint plan settles, judged together to a fixpoint:
+    each round judges every remaining candidate as if all of them (and every eligible
+    unit) were merged, and drops any it does not settle."""
     names = _names(connection, {team for pair in pairs for team in pair})
     component_of = {team: i for i, teams in enumerate(components) for team in teams}
-    admitted: _Admitted = {}
-    rounds = 0
-    while True:
-        anchors = _component_roots(components, eligible | set(admitted))
-        entering: dict[int, set[tuple[UUID, UUID]]] = {}
-        for i in sorted(candidates - set(admitted)):
-            used = _enters(connection, by_component[i], anchors)
-            if used is not None:
-                entering[i] = used
+    entering = set(candidates)
+    while entering:
+        joint = _component_roots(components, eligible | entering)
         settled: dict[int, tuple[list[PairEvaluation], set[tuple[UUID, UUID]]]] = {}
-        while entering:
-            joint = _component_roots(components, eligible | set(admitted) | set(entering))
-            settled = {}
-            for i in sorted(entering):
-                own = {pair: n for pair, n in pairs.items() if component_of[pair[0]] == i}
-                with planned_roots(joint) as relied:
-                    judged = _evaluate_components(connection, own, names)
-                if judged and all(item.eligible for item in judged):
-                    settled[i] = (judged, relied | entering[i])
-            if len(settled) == len(entering):
-                break
-            entering = {i: entering[i] for i in settled}
-        if not entering:
-            return admitted, rounds
-        rounds += 1
-        for i, (judged, relied) in settled.items():
-            admitted[i] = (rounds, judged, relied)
+        for i in sorted(entering):
+            own = {pair: n for pair, n in pairs.items() if component_of[pair[0]] == i}
+            with planned_roots(joint) as relied:
+                judged = _evaluate_components(connection, own, names)
+            if judged and all(item.eligible for item in judged):
+                settled[i] = (judged, set(relied))
+        if len(settled) == len(entering):
+            return settled
+        entering = set(settled)
+    return {}
 
 
 def _closures(
-    components: list[set[UUID]], admitted: _Admitted, eligible: set[int]
+    components: list[set[UUID]],
+    admitted: dict[int, tuple[list[PairEvaluation], set[tuple[UUID, UUID]]]],
+    eligible: set[int],
 ) -> list[list[int]]:
     """Admitted units linked by the merges they relied on, with any already-eligible
-    unit they relied on; each list is ordered as it must apply."""
+    unit they relied on; each list in apply order (eligible units first)."""
     component_of = {team: i for i, teams in enumerate(components) for team in teams}
     parent = {i: i for i in set(admitted) | eligible}
 
@@ -1275,7 +1210,7 @@ def _closures(
             i = parent[i]
         return i
 
-    for i, (_, _, relied) in admitted.items():
+    for i, (_, relied) in admitted.items():
         for team in {team for pair in relied for team in pair}:
             other = component_of.get(team)
             if other is not None and other in parent:
@@ -1284,7 +1219,7 @@ def _closures(
     for i in parent:
         linked.setdefault(find(i), []).append(i)
     return [
-        sorted(group, key=lambda i: (admitted[i][0] if i in admitted else 0, i))
+        sorted(group, key=lambda i: (i in admitted, i))
         for group in linked.values()
         if any(i in admitted for i in group)
     ]
@@ -1296,14 +1231,14 @@ def resolve_dependent_holds(
     evaluations: list[PairEvaluation],
 ) -> tuple[list[PairEvaluation], dict[str, int]]:
     """JOINT_DEPENDENT_TEAM_MERGES: merge duplicates whose quarantines only another
-    duplicate in the same plan explains (both clubs of a match split, or longer chains).
+    duplicate in the same plan explains: both clubs of a match split, a chain of
+    clubs, or a whole league recorded under a second set of IDs.
 
-    Rounds admit units to a fixpoint. A unit enters a round only when every merge's
-    gate passes on anchored evidence (opponents one club now or after an earlier
-    round). The units entering together are judged as if all were merged, and any
-    unit whose holds that does not settle leaves, until stable. Admitted units that
-    relied on one another apply as one closure in one transaction; any refusal or
-    failed after-merge check rolls the whole closure back.
+    A unit is a candidate when every merge passes its own gate and only dependent
+    holds remain. Candidates are judged together as if all were merged, dropping any
+    not settled, until stable. Units that relied on one another apply as one closure
+    in one transaction; a refusal or failed after-merge check (including a planned
+    quarantine left unsettled) rolls back or reverses the whole closure.
     """
     components = [teams for teams, _ in _components(pairs)]
     component_of = {team: i for i, teams in enumerate(components) for team in teams}
@@ -1315,19 +1250,26 @@ def resolve_dependent_holds(
         i
         for i, items in by_component.items()
         if i not in eligible
-        and all(item.contract for item in items)
+        and all(item.contract and _gate_passed(item) for item in items)
         and all(_dependent_hold(reason) for item in items for reason in item.reasons)
     }
     with team_history_pass(connection):
-        admitted, rounds = _admit(connection, pairs, components, by_component, eligible, candidates)
-    stats = {"rounds": rounds, "closures": 0, "closure_merges": 0, "held_too_large": 0}
+        admitted = _admit(connection, pairs, components, candidates, eligible)
+    stats = {
+        "candidates": len(candidates),
+        "closures": 0,
+        "closure_merges": 0,
+        "settled_alone": 0,
+        "held_too_large": 0,
+    }
     replaced: dict[int, list[PairEvaluation]] = {}
     first: dict[int, int] = {}  # every closure member -> the closure's first component
     for order in _closures(components, admitted, eligible):
-        units = [admitted[i][1] if i in admitted else by_component[i] for i in order]
+        units = [admitted[i][0] if i in admitted else by_component[i] for i in order]
         items = [item for unit in units for item in unit]
-        if len(order) == 1 and not admitted[order[0]][2]:
+        if len(order) == 1 and not admitted[order[0]][1]:
             replaced[order[0]] = items  # settled on its own: an ordinary unit
+            stats["settled_alone"] += 1
             continue
         if len(items) > MAX_CLOSURE_MERGES:
             stats["held_too_large"] += 1

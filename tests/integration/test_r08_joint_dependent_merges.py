@@ -2,8 +2,8 @@
 
 Each club's copies of the match against the other are quarantined as an impossible
 schedule, and only the other club's duplicate explains them, so neither pair could
-merge alone. Each pair's gate passes on anchored evidence (opponents that are one
-club), the two apply as one closure, and a refusal rolls the whole closure back.
+merge alone. Each pair passes its own gate, the combined post-merge state settles the
+quarantine, the two apply as one closure, and a refusal rolls the whole closure back.
 """
 
 from __future__ import annotations
