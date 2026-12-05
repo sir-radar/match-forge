@@ -182,13 +182,23 @@ inside `sandbox-exec`: no internet, no keychain or GitHub token, no reads of
 `~/.config/matchforge`, the delivery App key or the evidence key, no writes
 outside the checkout and verifier caches, and no connections to the operating
 PostgreSQL, Redis, API or web ports. Integration shards create and drop their
-own disposable PostgreSQL. Python and native lanes run in parallel; integration
-shards follow. The first failure stops the run.
+own disposable PostgreSQL. The Python lane (baseline, policy, unit tests) runs
+beside the native lane (Go, Rust, then the core, identity, recovery and serving
+shards); the frontend, browser and live jobs follow alone. Shards share the
+checkout's Compose stack and the host's heavy-job slots bound what runs at once.
+The first failure stops the run.
 
 The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
 plan, each job's result and duration, the runner digest and the log path. A
 merge, or GitHub's branch update, that produces the same tree against the same
-`main` reuses it. Nothing else does. One runner runs at a time and a request is
+`main` reuses it whole. Otherwise the runner adopts single successful jobs
+from the ten newest authenticated records of this host and runner digest when
+the trusted classifier, applied to the change between that record's merge tree
+and this one, selects no such job, and the earlier run had at least this run's
+plan flags. The evidence marks them `reused` with their source. Baseline,
+release safety and dependencies always run, as do the Go build and frontend
+build when a running job needs their outputs. Failed, tampered or unclassifiable
+records are never reused. One runner runs at a time and a request is
 never run twice concurrently. Crashed checkouts are removed after five hours
 and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
 error is `LOCAL_CI_ERROR` and retries after ten minutes.
@@ -651,8 +661,10 @@ assigns every Python integration file once.
 
 Each runner owns its Compose project and a token-verified disposable database.
 The Python integration runner replays migrations twice. Test groups using
-shared tables remain serial within each runner. Form-policy tests migrate one
-empty disposable template and use a separate clone per test. The isolation
+shared tables remain serial within each runner. Each test process migrates one
+head database once; `isolated_database()` and `head_database()` hand every test
+a clone of it instead of replaying all migrations, while pinned-version tests
+still migrate their own. Form-policy tests clone their own empty template. The isolation
 guard verifies ownership before cloning. The release/recovery job
 installs checksum-pinned Restic and runs the existing real release rehearsal
 in addition to the recovery manifest. They cover different entrypoints:
