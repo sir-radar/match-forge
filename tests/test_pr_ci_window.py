@@ -161,9 +161,14 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     }
     python, native, serial = runner.jobs(plan)
     assert [name for name, _ in python] == ["baseline", "python"]
-    assert [name for name, _ in native] == ["go"]
-    assert [name for name, _ in serial] == ["frontend", "browser", "integration-recovery"]
+    assert [name for name, _ in native] == ["go", "integration-recovery"]
+    assert [name for name, _ in serial] == ["frontend", "browser"]
     assert "make lint-migrations" in dict(native)["go"]
+    # Shards share the checkout's Compose stack; removing the checkout removes it.
+    assert not any("down" in command for command in dict(native)["integration-recovery"])
+    live = runner.jobs(plan | {"plan": [*plan["plan"], "live", "storage"]})
+    assert [name for name, _ in live[1]] == ["go", "integration-core", "integration-recovery"]
+    assert [name for name, _ in live[2]] == ["frontend", "browser", "integration-live"]
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
     assert str(state.resolve()) in profile and "Keychains" in profile
@@ -172,6 +177,109 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     assert "(deny network-outbound)" not in browser
     assert '(deny network-outbound (remote ip "localhost:55433"))' in browser
     assert "com.apple.SecurityServer" in browser
+
+
+def reuse_runner(tmp_path: Path) -> pr_local_ci.Runner:
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": []})
+    )
+    (state / "evidence.key").write_text(os.urandom(32).hex())
+    (state / "evidence.key").chmod(0o600)
+    return pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+
+
+def earlier_run(local: pr_local_ci.Runner, tree: str, jobs: dict[str, str], **extra: Any) -> None:
+    pr_local_ci.write_evidence(
+        local.state,
+        {
+            "version": pr_local_ci.EVIDENCE_VERSION,
+            "base": "c" * 40,
+            "tree": tree,
+            "head": "d" * 40,
+            "commit": "e" * 40,
+            "status": "success",
+            "plan": sorted(jobs),
+            "flags": ["integration"],
+            "jobs": [{"name": name, "status": status} for name, status in jobs.items()],
+            "runner": pr_local_ci.runner_digest(),
+            "host": os.uname().nodename,
+        }
+        | extra,
+    )
+
+
+def test_reuses_only_unaffected_successful_jobs_with_their_producers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    jobs = {
+        "python": "success",
+        "rust": "success",
+        "go": "success",
+        "integration-core": "success",
+        "integration-identity": "failure",
+        "baseline": "success",
+    }
+    earlier_run(runner, "1" * 40, jobs)
+    earlier_run(runner, "2" * 40, {"rust": "success"}, runner="0" * 64)  # other runner
+    earlier_run(runner, "3" * 40, {"rust": "success"}, flags=[])  # fewer commands ran
+    earlier_run(runner, "4" * 40, {"rust": "success"}, host="elsewhere")
+    monkeypatch.setattr(runner, "delta_jobs", lambda *_: {"python"})
+    plan = {
+        "plan": ["go", "python", "rust", "storage", "storage-identity"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    # Python changed; the identity shard failed before; baseline always runs. The Go
+    # build stays because the identity shard runs and needs its binary.
+    assert runner.reused == {
+        "rust": f"{'c' * 40}-{'1' * 40}",
+        "integration-core": f"{'c' * 40}-{'1' * 40}",
+    }
+    runner.job(tmp_path, "rust", ["false"], tmp_path / "run")
+    assert runner.results[-1]["status"] == "reused"
+
+
+def test_tampered_or_unclassifiable_evidence_is_never_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    earlier_run(runner, "1" * 40, {"rust": "success"})
+    path = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    record = json.loads(path.read_text())
+    record["jobs"].append({"name": "python", "status": "success"})
+    path.write_text(json.dumps(record))
+    plan = {"plan": ["python", "rust"], "numerical": "false", "integration": "false"}
+    runner.reuse(tmp_path, "f" * 40, plan | {"go_checks": "false"})
+    assert runner.reused == {}
+    earlier_run(runner, "2" * 40, {"rust": "success"})
+
+    def unavailable(*_: Any) -> set[str]:
+        raise subprocess.CalledProcessError(1, "git")
+
+    monkeypatch.setattr(runner, "delta_jobs", unavailable)
+    runner.reuse(tmp_path, "f" * 40, plan | {"go_checks": "false"})
+    assert runner.reused == {}
+
+
+def test_delta_jobs_classify_the_change_between_merge_trees(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    for key, value in (("user.email", "t@example.invalid"), ("user.name", "T")):
+        git(repo, "config", key, value)
+    (repo / "rust/simulation/src").mkdir(parents=True)
+    (repo / "rust/simulation/src/lib.rs").write_text("// one\n")
+    (repo / "README.md").write_text("# Test\n")
+    earlier = commit(repo)
+    (repo / "rust/simulation/src/lib.rs").write_text("// two\n")
+    (repo / "README.md").write_text("# Changed\n")
+    later = commit(repo)
+    assert runner.delta_jobs(repo, later, earlier) == {"rust"}
 
 
 def test_github_time_uses_the_quota_free_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
