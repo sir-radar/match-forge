@@ -39,13 +39,41 @@ Never:
 
 Use a separate branch for each task.
 
+## Concurrent agents
+
+Owner authorization `AUTHORIZE_PERMANENT_CONCURRENT_AGENT_DELIVERY_V1` (5 December 2026) applies to every task, agent, chat, machine and checkout. GitHub is the only coordination mechanism (`scripts/agent_tasks.py`, standard library and `gh`).
+
+**Register before implementing.**
+
+```bash
+make agent-status                 # registrations, modes, branches, PRs, latest activity
+make agent-start TASK="<task>"    # register or resume; prints the delivery mode
+```
+
+A registration is an open Issue labelled `agent-task` whose body holds `task`, `mode`, `status`, `branch`, `pr`, `integration_branch` and `mother_pr`; its latest activity is the Issue's update time. `make agent-start` remembers the Issue in the worktree's ignored `.local/agent-task.json` (or set `MATCHFORGE_AGENT_TASK=<n>`), so a restarted session resumes it. Record meaningful checkpoints with `make agent-checkpoint NOTE="…" [STATUS=… BRANCH=… PR=…]`; this also keeps the registration active. Finish with `make agent-done`.
+
+Before implementing, check the registrations and open PRs for the same or overlapping work. Resume or adopt an equivalent change rather than duplicating it, and drop yours once an equivalent one has merged.
+
+**Delivery mode.**
+
+- `PRIMARY`: the active primary registration with the lowest Issue number. Issue numbers are assigned atomically, so simultaneous starts reach the same result; `agent-start` reads twice to confirm. The primary task follows the normal workflow below: PRs to `main`, merge, release, verification.
+- `INTEGRATION`: any other task, a task started with `INTEGRATION=1`, or any task whose ownership GitHub could not confirm. `agent-start` creates or resumes `integration/<issue>-<task>` from `main` and its draft mother PR (label `mother-pr`). Base task worktrees on `origin/<integration branch>` (`make agent-base`), open child PRs against it, and merge verified child PRs yourself. Merge `origin/main` into the integration branch at meaningful checkpoints through a child PR. Keep working independently of the primary task.
+- An integration task is never promoted when the primary task finishes; a later new task becomes primary.
+- A `PRIMARY` registration with no activity for six hours is closed as `ABANDONED` by the next `agent-start` or `agent-status`. Its branches and PRs stay for anyone to resume.
+
+**Merging.** Agents merge only with `make agent-merge PR=<n>`. It checks that a PR into `main` belongs to the current primary task, that a child PR targets the agent's own integration branch, and that the exact head contains its current base; then it runs `gh pr merge --merge --match-head-commit` and removes the merged child branch's clean worktree and branches. A mother PR merges only after the owner adds the `integration-authorized` label, later than its latest commit. Agents never add that label, mark the mother PR ready, enable auto-merge or deploy its changes otherwise.
+
+**Completion.** When the integration task's work is done, merge current `main` into the integration branch, rerun the cumulative checks (affected tests, `make migration-safety-check` for migrations), set `make agent-done` (status `READY_FOR_INTEGRATION`) and post one merge-readiness summary on the mother PR asking for the label. After the owner labels it, `make agent-merge PR=<mother>` merges it, and the existing release, verification and cleanup procedures apply.
+
+**Enforcement.** The Claude Code hook (`python3 -m scripts.agent_tasks hook`) reminds each session to register and denies raw `gh pr merge`, `gh pr ready`, merge or auto-merge API calls and adding `integration-authorized`. Draft status keeps the mother PR unmergeable on GitHub, and the release agent deploys only `main`, so integration branches and child PRs never deploy. A single agent with no concurrent work becomes `PRIMARY` and sees no other change.
+
 ## One worktree per task
 
-Start every new task in its own Git worktree, created detached from the latest `origin/main`. Do not edit, switch branches or commit in the primary checkout; it stays on `main` with the owner's local files.
+Start every new task in its own Git worktree, created detached from the latest base for its delivery mode: `origin/main` for the primary task, `origin/<integration branch>` in integration mode (`make agent-base`). Do not edit, switch branches or commit in the primary checkout; it stays on `main` with the owner's local files.
 
 ```bash
 git fetch origin
-git worktree add --detach .local/worktrees/<task> origin/main
+git worktree add --detach .local/worktrees/<task> origin/$(make -s agent-base)
 cd .local/worktrees/<task>
 git switch -c <type>/<short-name>   # before the first commit
 ```
@@ -233,7 +261,8 @@ dedicated worktree run:
 uv run --locked python -m scripts.pr_delivery sync
 ```
 
-This fetches `origin/main` once and merges its fetched SHA only when necessary.
+This fetches the task's base (`main`, or its integration branch in integration
+mode) once and merges its fetched SHA only when necessary.
 If integration conflicts, resolve both sides deliberately, commit the
 resolution, and rerun the affected tests. The saved synchronization record
 allows resumption from the same fetched base. Retry a failed fetch or an actual
@@ -355,7 +384,8 @@ Use `docs/pr-template.md`.
 
 ## Merging
 
-The coding agent merges its own validated PR with `gh pr merge --merge`
+The coding agent merges its own validated PR with `make agent-merge PR=<n>`, which
+checks the [delivery mode](#concurrent-agents) and runs `gh pr merge --merge`
 ([standing owner directive of 28 November 2026](evidence/owner-decision-agent-merge-2026-11-28.json),
 superseding the owner-only merge of
 [Issue #446](https://github.com/sir-radar/match-forge/issues/446)). It merges

@@ -47,6 +47,18 @@ def anchor() -> tuple[str, str]:
     return branch, run("git", "rev-parse", "HEAD")
 
 
+def target_base() -> str:
+    """main for the primary task, else its integration branch (docs/git-delivery.md,
+    Concurrent agents). Reads the task's GitHub registration."""
+    from scripts import agent_tasks
+
+    try:
+        agent = agent_tasks.Agent(agent_tasks.GitHubCLI(), Path.cwd())
+        return agent.current().base
+    except agent_tasks.Blocked as error:
+        raise Blocked(str(error)) from error
+
+
 def save(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     staging = path.with_suffix(".tmp")
@@ -68,8 +80,14 @@ def sync() -> None:
         if state["branch"] != branch:
             raise Blocked("The saved synchronization belongs to a different task branch.")
     else:
-        run("git", "fetch", "origin", MAIN)
-        state = {"branch": branch, "base_sha": run("git", "rev-parse", "FETCH_HEAD"), "start": head}
+        base_ref = target_base()
+        run("git", "fetch", "origin", base_ref)
+        state = {
+            "branch": branch,
+            "base_ref": base_ref,
+            "base_sha": run("git", "rev-parse", "FETCH_HEAD"),
+            "start": head,
+        }
         save(SYNC, state)
     base = state["base_sha"]
     if GitTree(Path.cwd()).merge_base(head, base) != base:
@@ -135,8 +153,9 @@ def publish(
     prior_review: tuple[int, dict[str, Any]] | None = None,
     check_live: Callable[[], None] | None = None,
 ) -> None:
-    if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", False, MAIN):
-        raise Blocked("Publication requires an open, ready PR against main.")
+    base_ref = load(SYNC).get("base_ref", MAIN) if SYNC.exists() else MAIN
+    if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", False, base_ref):
+        raise Blocked(f"Publication requires an open, ready PR against {base_ref}.")
     if (pull["head"]["ref"], pull["head"]["sha"], pull["user"]["id"]) != (
         review["branch"],
         review["head_sha"],
@@ -176,8 +195,9 @@ def deliver(title: str, body_file: Path) -> None:
     if not body_file.is_file() or not body_file.read_text().strip():
         raise Blocked("Provide a complete PR description before pushing.")
     branch = review["branch"]
+    base_ref = load(SYNC).get("base_ref", MAIN)
     query = urlencode(
-        {"head": f"{REPOSITORY.split('/')[0]}:{branch}", "base": MAIN, "state": "open"}
+        {"head": f"{REPOSITORY.split('/')[0]}:{branch}", "base": base_ref, "state": "open"}
     )
     path = f"repos/{REPOSITORY}/pulls?{query}"
     pulls = github(path)
@@ -191,7 +211,7 @@ def deliver(title: str, body_file: Path) -> None:
                 "--repo",
                 REPOSITORY,
                 "--base",
-                MAIN,
+                base_ref,
                 "--head",
                 branch,
                 "--title",

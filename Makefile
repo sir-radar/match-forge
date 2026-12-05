@@ -224,6 +224,25 @@ RETIRED_PR_COMMANDS := pr-review-refresh pr-review-status owner-approve owner-re
 $(RETIRED_PR_COMMANDS):
 	@python3 -c 'import sys; sys.path.insert(0, "."); from scripts.delivery_policy import RETIRED_COMMAND; print(RETIRED_COMMAND.format(command="make $@"))'
 
+# Concurrent agent delivery through GitHub task registrations
+# (docs/git-delivery.md, "Concurrent agents").
+AGENT_TASKS := python3 -m scripts.agent_tasks
+.PHONY: agent-status agent-start agent-checkpoint agent-done agent-base agent-merge
+agent-status:
+	@$(AGENT_TASKS) status
+agent-start:
+	@test -n "$(TASK)" || { echo 'Set TASK="<short task name>"'; exit 2; }
+	@$(AGENT_TASKS) start --task "$(TASK)" $(if $(INTEGRATION),--integration)
+agent-checkpoint:
+	@$(AGENT_TASKS) checkpoint "$(NOTE)" $(if $(STATUS),--status "$(STATUS)") $(if $(BRANCH),--branch "$(BRANCH)") $(if $(PR),--pr "$(PR)")
+agent-done:
+	@$(AGENT_TASKS) done
+agent-base:
+	@$(AGENT_TASKS) base
+agent-merge:
+	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
+	@$(AGENT_TASKS) merge "$(PR)"
+
 # Retired owner authorization tooling (Issue #413, retired by #446). Kept only
 # to inspect, revoke or roll back what was installed; no merge or release needs it.
 OWNER_CLI := $(TOOL_ENV); uv run --locked python -m scripts.pr_owner_cli --local "$(SHARED_LOCAL)"
