@@ -504,3 +504,104 @@ def test_resource_identity_ignores_window_season_and_page_size() -> None:
     cup = league.replace("competitionID=10", "competitionID=12")
     assert repair.resource_identity(league) == repair.resource_identity(trophy)
     assert repair.resource_identity(league) != repair.resource_identity(cup)
+
+
+def _feed(pages: dict[str, object]):
+    from urllib.parse import parse_qsl, urlsplit
+
+    asked: list[str] = []
+
+    def read(url: str) -> Page:
+        asked.append(url)
+        query = dict(parse_qsl(urlsplit(url).query))
+        key = next((k for k in ("_next", "page_token", "round") if k in query), "")
+        body = json.dumps(pages[f"{key}={query[key]}" if key else ""]).encode()
+        return Page(url, "application/json", "", len(body), 1, body)
+
+    return read, asked
+
+
+def _match(week: int, home: str) -> dict[str, object]:
+    return {"week": week, "home": {"name": home}, "away": {"name": "Away"}}
+
+
+def test_feeds_follow_their_pagination_cursor_to_the_last_page() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": {"data": [_match(1, "A")], "pagination": {"_next": "c2"}},
+            "_next=c2": {"data": [_match(2, "B")], "pagination": {"_next": "c3"}},
+            "_next=c3": {"data": [_match(3, "C")], "pagination": {"_next": None}},
+        }
+    )
+    page, complete = _read_feed(
+        read, "https://api.example.org/v2/matches?season=2026&_limit=200", lambda: None
+    )
+    assert complete and len(asked) == 3
+    assert [item["data"][0]["week"] for item in json.loads(page.raw)] == [1, 2, 3]
+    assert page.url == asked[0] and page.requests == 3
+
+
+def test_a_week_pinned_feed_reads_the_season_when_the_open_query_does() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": {"data": [_match(1, "A"), _match(2, "B")], "meta": {"page_token": "t2"}},
+            "page_token=t2": {"data": [_match(3, "C")], "meta": {"page_token": None}},
+        }
+    )
+    url = "https://api.example.org/v1/matches?season_id=s&week=15&per_page=100"
+    page, complete = _read_feed(read, url, lambda: None)
+    assert complete and all("week=" not in item for item in asked)
+    assert repair.round_values(json.loads(page.raw)) == {1, 2, 3}
+
+
+def test_a_round_pinned_feed_is_swept_until_a_round_has_no_matches() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": [_match(1, "A")],
+            "round=1": [_match(1, "A")],
+            "round=2": [_match(2, "B")],
+            "round=3": [],
+        }
+    )
+    page, complete = _read_feed(
+        read, "https://api.example.org/matches?season=1&round=12", lambda: None
+    )
+    assert complete and asked[-1].endswith("round=3")
+    assert repair.round_values(json.loads(page.raw)) == {1, 2}
+
+
+def test_a_feed_without_a_cursor_is_read_once_and_unchanged() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed({"": {"data": [_match(1, "A")]}})
+    page, complete = _read_feed(read, "https://api.example.org/matches", lambda: None)
+    assert complete and len(asked) == 1
+    assert json.loads(page.raw) == {"data": [_match(1, "A")]}
+
+
+def test_pagination_stops_at_the_page_bound_and_reports_it() -> None:
+    from football.product.official_sources import _read_feed
+
+    pages: dict[str, object] = {"": {"pagination": {"_next": "c1"}, "data": [_match(1, "A")]}}
+    for n in range(1, repair.MAX_PAGES + 5):
+        pages[f"_next=c{n}"] = {"pagination": {"_next": f"c{n + 1}"}, "data": [_match(1, "A")]}
+    read, asked = _feed(pages)
+    _page, complete = _read_feed(read, "https://api.example.org/matches", lambda: None)
+    assert not complete and len(asked) == repair.MAX_PAGES
+
+
+def test_a_next_link_elsewhere_is_not_followed() -> None:
+    url = "https://api.example.org/matches?page=1"
+    assert (
+        repair.next_page(url, {"links": {"next": "https://evil.example.net/matches?page=2"}})
+        is None
+    )
+    assert repair.next_page(url, {"links": {"next": "/matches?page=2"}}) == (
+        "https://api.example.org/matches?page=2"
+    )

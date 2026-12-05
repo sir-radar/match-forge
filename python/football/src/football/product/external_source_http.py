@@ -269,12 +269,14 @@ class SourceReader:
         extra_types: frozenset[str] = frozenset(),
         *,
         max_bytes: int = MAX_SAMPLE_BYTES,
+        max_requests: int = _MAX_REQUESTS,
     ) -> None:
         # extra_types admits binary formats (such as PDF) for callers that parse them;
         # robots.txt is always read with the default text types.
         self.origin = source_url(base)
         self.extra_types = extra_types
         self.max_bytes = max_bytes
+        self.max_requests = max_requests
         self.requests = 0
         self.pages = 0
         self.bytes_read = 0
@@ -331,7 +333,7 @@ class SourceReader:
         max_bytes: int = MAX_SAMPLE_BYTES,
     ) -> tuple[int, str, str, bytes]:
         for attempt in range(2):
-            if self.requests >= _MAX_REQUESTS:
+            if self.requests >= self.max_requests:
                 raise SourceAccessError("REQUEST_LIMIT", "The source exceeded the request budget")
             self.requests += 1
             try:
@@ -341,12 +343,12 @@ class SourceReader:
                     else _request(url, extra_types, max_bytes=max_bytes)
                 )
             except OSError as error:
-                if attempt or self.requests == _MAX_REQUESTS or not _transient_socket(error):
+                if attempt or self.requests == self.max_requests or not _transient_socket(error):
                     raise
             else:
                 if (
                     attempt
-                    or self.requests == _MAX_REQUESTS
+                    or self.requests == self.max_requests
                     or response[0] not in _TRANSIENT_STATUS
                 ):
                     return response
