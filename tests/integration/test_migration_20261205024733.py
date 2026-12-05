@@ -382,8 +382,10 @@ def test_intent_disables_fetching_per_channel_and_never_changes_trust(
     code = _code()
     admit_provider(connection, code)
     scheduled = connection.execute(
-        """INSERT INTO football.product_sync_runs (sync_type,status,parameters)
-           VALUES ('OFFICIAL_SOURCES','RUNNING','{"initiator": "OFFICIAL_SOURCE_SCHEDULE"}')
+        """INSERT INTO football.product_sync_runs
+           (sync_type,status,parameters,worker_id,heartbeat_at)
+           VALUES ('OFFICIAL_SOURCES','RUNNING','{"initiator": "OFFICIAL_SOURCE_SCHEDULE"}',
+                   'test-worker',clock_timestamp())
            RETURNING run_id""",
     ).fetchone()
     assert scheduled is not None
@@ -397,11 +399,17 @@ def test_intent_disables_fetching_per_channel_and_never_changes_trust(
         model_input_level=None,
     )
     _snapshot(connection, code)  # No run: MANUAL.
+    # The run owns publication as a claimed worker does, so only the channel refuses.
     connection.execute(
-        "SELECT set_config('matchforge.sync_run_id', %s, true)", (str(scheduled[0]),)
+        """SELECT set_config('matchforge.sync_run_id', %s, true),
+                  set_config('matchforge.sync_worker_id', 'test-worker', true)""",
+        (str(scheduled[0]),),
     )
     assert "disabled (OPERATIONAL)" in _write_refused(connection, _snapshot, code)
-    connection.execute("SELECT set_config('matchforge.sync_run_id', '', true)")
+    connection.execute(
+        """SELECT set_config('matchforge.sync_run_id', '', true),
+                  set_config('matchforge.sync_worker_id', '', true)"""
+    )
     assert provider_permission(connection, code, "FETCH", channel="SCHEDULED").level == "NONE"
     assert provider_permission(connection, code, "FETCH", channel="MANUAL").level == "FULL"
     assert provider_permission(connection, code, "FETCH").level == "NONE"  # unknown channel
@@ -723,7 +731,7 @@ def test_rollout_keeps_previous_build_writes_and_openfootball_suspended() -> Non
             _write_refused(c, _snapshot, "openfootball")
             other = _world(c)
             snapshot = c.execute(
-                "SELECT id FROM football.source_snapshots s JOIN football.providers p "
+                "SELECT s.id FROM football.source_snapshots s JOIN football.providers p "
                 "ON p.id = s.provider_id WHERE p.code='api_football' LIMIT 1"
             ).fetchone()
             assert snapshot is not None
