@@ -22,6 +22,8 @@ USER_AGENT = "MatchForgeExternalSources"
 _TIMEOUT = 5
 _MAX_REDIRECTS = 2
 _MAX_REQUESTS = 18
+# A robots Crawl-delay longer than this cannot be honoured within one bounded run.
+MAX_CRAWL_DELAY_SECONDS = 60.0
 _HOST = re.compile(
     r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
     r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -269,18 +271,19 @@ class SourceReader:
         extra_types: frozenset[str] = frozenset(),
         *,
         max_bytes: int = MAX_SAMPLE_BYTES,
-        max_requests: int = _MAX_REQUESTS,
+        max_requests: int | None = None,
     ) -> None:
         # extra_types admits binary formats (such as PDF) for callers that parse them;
         # robots.txt is always read with the default text types.
         self.origin = source_url(base)
         self.extra_types = extra_types
         self.max_bytes = max_bytes
-        self.max_requests = max_requests
+        self.max_requests = _MAX_REQUESTS if max_requests is None else max_requests
         self.requests = 0
         self.pages = 0
         self.bytes_read = 0
         self.policy: RobotFileParser | None = None
+        self.last_request: float | None = None
 
     def __call__(self, value: str) -> Page:
         dest = source_url(value)
@@ -290,6 +293,7 @@ class SourceReader:
             )
         with _transport():
             policy = self._robots()
+            self._pace(policy)
             before = self.requests
             page = self._record(
                 _read(
@@ -301,7 +305,25 @@ class SourceReader:
                 )
             )
             self.pages += 1
+            self.last_request = monotonic()
             return replace(page, requests=self.requests - before)
+
+    def _pace(self, policy: RobotFileParser) -> None:
+        """Wait out the origin's robots Crawl-delay since this reader's last page."""
+        stated = policy.crawl_delay(USER_AGENT)
+        if stated is None:
+            return
+        delay = float(stated)
+        if delay > MAX_CRAWL_DELAY_SECONDS:
+            raise SourceAccessError(
+                "CRAWL_DELAY_TOO_LONG",
+                f"robots.txt asks for {delay:g} s between requests; runs allow at most "
+                f"{MAX_CRAWL_DELAY_SECONDS:g} s",
+            )
+        if self.last_request is not None:
+            remaining = self.last_request + delay - monotonic()
+            if remaining > 0:
+                sleep(remaining)
 
     def allows(self, value: str) -> bool:
         """Whether the origin's robots policy lets this user agent read ``value``."""
