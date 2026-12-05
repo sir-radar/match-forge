@@ -231,7 +231,7 @@ ADAPTERS: dict[str, Adapter] = {
         configure=lambda options: official_formats.structured_matches(
             options.basis, official_formats.team_directory(options.extraction)
         ),
-        version="8",
+        version="9",
     ),
     "WELEAGUE_SCORESHEET_PDF": Adapter(
         "WELEAGUE_SCORESHEET_PDF",
@@ -1746,6 +1746,35 @@ def sync_scope(
     )
 
 
+def acquire_season(
+    connection: Connection[Any],
+    publisher: str,
+    scope_code: str,
+    data_root: Path,
+    url: str,
+    *,
+    reader: Callable[[str], Callable[[str], Page]] = official_feed_reader,
+) -> dict[str, Any]:
+    """Acquire an earlier season of a scope (its URL with the season stepped back).
+
+    The season is its own snapshot and is reconciled like any acquisition; an
+    unchanged season is recorded once.
+    """
+    summary = _acquire_scope(
+        connection,
+        publisher,
+        scope_code,
+        data_root,
+        run_id=None,
+        scheduled=False,
+        reader=reader,
+        url=url,
+    )
+    if summary.get("status") == "FAILED" or "snapshot" not in summary:
+        return summary
+    return _with_results(connection, summary, publisher, scope_code, data_root)
+
+
 MAX_WINDOW_DAYS = 31
 # Windows split while an answer fills the requested page; a day is the floor.
 MAX_WINDOW_READS = 120
@@ -1936,7 +1965,8 @@ def _acquire_scope(
         if refused is not None:
             return summary | {"status": "FAILED", "issue": refused}
     try:
-        page, complete = _fetch_resource(scope, reader, browser, url)
+        rounds = RoundStore(Path(data_root) / "official-rounds" / publisher / scope_code)
+        page, complete = _fetch_resource(scope, reader, browser, url, rounds)
     except SourceAccessError as error:
         with connection.transaction():
             _event(
@@ -2078,10 +2108,13 @@ def _json_document(raw: bytes) -> object:
 
 
 def _combined(pages: list[Page]) -> Page:
-    """One page, or the JSON array of every page's document, read as one resource."""
+    """One page, or every page read as one resource: a JSON array, or HTML pages in turn."""
     if len(pages) == 1:
         return pages[0]
-    raw = b"[" + b",".join(page.raw for page in pages) + b"]"
+    if all(page.raw.lstrip()[:1] in {b"{", b"["} for page in pages):
+        raw = b"[" + b",".join(page.raw for page in pages) + b"]"
+    else:
+        raw = b"\n".join(page.raw for page in pages)
     first = pages[0]
     return Page(first.url, first.content_type, "", len(raw), sum(p.requests for p in pages), raw)
 
@@ -2110,24 +2143,112 @@ def _read_pages(
 
 
 def _read_feed(
-    read: Callable[[str], Page], url: str, pause: Callable[[], None] = _polite_pause
+    read: Callable[[str], Page],
+    url: str,
+    pause: Callable[[], None] = _polite_pause,
+    rounds: RoundStore | None = None,
 ) -> tuple[Page, bool]:
     """The whole season a feed URL reaches, and whether every page of it was read.
 
     A feed pinned to one round ("week=15") reads the season instead: without
     the pin when the open query answers several rounds (Ekstraklasa), otherwise
-    one round at a time until a round has no matches (Liga Portugal).
+    one round at a time until a round has no matches (Liga Portugal). A page
+    whose path names its round ("/2026-27/jornada-15", LaLiga) is swept the
+    same way. Settled and future rounds are reused from ``rounds``.
     """
+    if repair.path_round(url) is not None:
+        return _sweep_rounds(
+            read, url, lambda number: repair.with_path_round(url, number), pause, rounds
+        )
     key = repair.round_pin(url)
     open_url = url if key is None else repair.with_query(url, key, None)
     pages, exhausted = _read_pages(read, open_url, pause)
     if key is None or len(repair.round_values(_json_document(pages[0].raw))) > 1:
         # One page without a cursor proves nothing: a full page may be truncated.
         return _combined(pages), exhausted and len(pages) > 1
-    pages, complete = [], False
+    return _sweep_rounds(
+        read, url, lambda number: repair.with_query(url, key, str(number)), pause, rounds
+    )
+
+
+class RoundStore:
+    """Round pages that need not be read again: settled rounds for 30 days, future ones a day.
+
+    Kept under the data root per scope, so a season sweep reads only the rounds
+    in play (LaLiga asks 30 s between requests; 38 rounds would take 19 minutes).
+    """
+
+    KEEP = {"SETTLED": timedelta(days=30), "FUTURE": timedelta(days=1)}
+
+    def __init__(self, root: Path | None, today: date | None = None) -> None:
+        self.root = root
+        self.today = today or datetime.now(UTC).date()
+
+    def _path(self, url: str) -> Path | None:
+        if self.root is None:
+            return None
+        return self.root / hashlib.sha256(url.encode()).hexdigest()
+
+    def get(self, url: str) -> Page | None:
+        path = self._path(url)
+        if path is None or not path.with_suffix(".json").is_file():
+            return None
+        try:
+            meta = json.loads(path.with_suffix(".json").read_text())
+            if datetime.fromisoformat(meta["until"]) <= datetime.now(UTC):
+                return None
+            raw = path.with_suffix(".data").read_bytes()
+        except (OSError, ValueError, KeyError):
+            return None
+        if hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
+            return None
+        return Page(url, meta.get("content_type", ""), "", len(raw), 0, raw)
+
+    def put(self, page: Page, url: str) -> None:
+        path = self._path(url)
+        keep = self.KEEP.get(official_formats.round_state(page.raw, self.today))
+        if path is None or keep is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "url": url,
+            "content_type": page.content_type,
+            "sha256": hashlib.sha256(page.raw).hexdigest(),
+            "until": (datetime.now(UTC) + keep).isoformat(),
+        }
+        for suffix, payload in ((".data", page.raw), (".json", json.dumps(meta).encode())):
+            temporary = path.with_suffix(suffix + ".tmp")
+            temporary.write_bytes(payload)
+            temporary.replace(path.with_suffix(suffix))
+
+
+def _sweep_rounds(
+    read: Callable[[str], Page],
+    url: str,
+    round_url: Callable[[int], str],
+    pause: Callable[[], None],
+    rounds: RoundStore | None,
+) -> tuple[Page, bool]:
+    """Every round from the first until one has no matches or no longer exists."""
+    pages: list[Page] = []
+    complete = False
     for number in range(1, repair.MAX_ROUNDS + 1):
-        pause()
-        found, whole = _read_pages(read, repair.with_query(url, key, str(number)), pause)
+        target = round_url(number)
+        cached = rounds.get(target) if rounds is not None else None
+        if cached is not None:
+            found, whole = [cached], True
+        else:
+            pause()
+            try:
+                found, whole = _read_pages(read, target, pause)
+            except SourceAccessError as error:
+                # A season ends where its next round page does not exist.
+                if pages and error.code == "HTTP_ERROR" and "HTTP 404" in str(error):
+                    complete = True
+                    break
+                raise
+            if rounds is not None and len(found) == 1:
+                rounds.put(found[0], target)
         if not any(_match_like(page.raw) for page in found):
             complete = True
             break
@@ -2144,6 +2265,7 @@ def _fetch_resource(
     reader: Callable[[str], Callable[[str], Page]],
     browser: Browser | None,
     url: str | None = None,
+    rounds: RoundStore | None = None,
 ) -> tuple[Page, bool]:
     """Read the scope's resource directly, or by rendering its page when it needs that.
 
@@ -2152,7 +2274,7 @@ def _fetch_resource(
     """
     if scope.get("acquisition_method") != "BROWSER":
         url = url or repair.recenter(scope["url"], datetime.now(UTC).date())
-        return _read_feed(reader(url), url)
+        return _read_feed(reader(url), url, rounds=rounds)
     page_url = (scope.get("inspection") or {}).get("browser_page")
     if browser is None or not page_url:
         raise SourceAccessError("BROWSER_UNAVAILABLE", "This scope is read by rendering its page")

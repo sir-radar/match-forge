@@ -268,3 +268,53 @@ def test_dfl_season_feed_reads_nested_teams_and_full_time_scores() -> None:
     fixtures = _of(result, FixtureObservationV2)
     assert len(fixtures) == 2
     assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 1)]
+
+
+def test_a_page_restating_its_matches_as_json_ld_yields_each_match_once() -> None:
+    # LaLiga pages carry schema.org JSON-LD (short names, no id or score) and
+    # __NEXT_DATA__ records (full names, id, score) for the same matches.
+    page = b"""<html><script type="application/ld+json">{"@type": "SportsEvent",
+      "startDate": "2030-05-23T19:00:00+00:00", "eventStatus": "EventScheduled",
+      "homeTeam": {"name": "RC Deportivo"}, "awayTeam": {"name": "Elche CF"}}</script>
+      <script type="application/ld+json">{"@type": "SportsEvent",
+      "startDate": "2030-05-23T19:00:00+00:00",
+      "homeTeam": {"name": "Athletic Club"}, "awayTeam": {"name": "Getafe CF"}}</script>
+      <script id="__NEXT_DATA__" type="application/json">{"props": {"pageProps": {"matches": [
+      {"id": 1, "date": "2030-05-23T19:00:00+00:00", "status": "FullTime",
+       "home_score": 2, "away_score": 0,
+       "home_team": {"name": "Real Club Deportivo de A Coruna SAD"},
+       "away_team": {"name": "Elche Club de Futbol SAD"}},
+      {"id": 2, "date": "2030-05-23T19:00:00+00:00", "status": "FullTime",
+       "home_score": 1, "away_score": 1,
+       "home_team": {"name": "Athletic Club"}, "away_team": {"name": "Getafe Club de Futbol SAD"}}
+      ]}}}</script></html>"""
+    result = _parse("STRUCTURED_MATCH_DATA", page)
+    assert sorted(f.provenance.provider_native_id for f in _of(result, FixtureObservationV2)) == [
+        "1",
+        "2",
+    ]
+    assert len(_of(result, ResultObservationV2)) == 2
+
+
+def test_separate_documents_are_never_pruned_by_reused_object_ids() -> None:
+    # Many small JSON-LD documents precede the page data; each is freed before
+    # the next is parsed, so their object ids recur in later documents.
+    events = "".join(
+        f'<script type="application/ld+json">{{"@type": "SportsEvent", "startDate": '
+        f'"2030-05-{day:02d}T19:00:00+00:00", "homeTeam": {{"name": "Home {day}"}}, '
+        f'"awayTeam": {{"name": "Away {day}"}}}}</script>'
+        for day in range(1, 21)
+    )
+    data = ",".join(
+        f'{{"id": {day}, "date": "2030-06-{day:02d}T19:00:00+00:00", "status": "FullTime", '
+        f'"home_score": 1, "away_score": 0, "home_team": {{"name": "Club {day}"}}, '
+        f'"away_team": {{"name": "Rival {day}"}}}}'
+        for day in range(1, 21)
+    )
+    page = (
+        f'<html>{events}<script id="__NEXT_DATA__" type="application/json">'
+        f'{{"props": {{"matches": [{data}]}}}}</script></html>'
+    ).encode()
+    result = _parse("STRUCTURED_MATCH_DATA", page)
+    assert len(_of(result, FixtureObservationV2)) == 40
+    assert len(_of(result, ResultObservationV2)) == 20
