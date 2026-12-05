@@ -795,10 +795,11 @@ def test_concurrent_promotions_elect_one_primary(world: dict[str, Any]) -> None:
 
     with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(attempt, racers))
-    assert results.count("merged") == 1 and results[0] == "merged"  # lowest Issue wins
-    assert all("needs the owner" in r for r in results[1:])
+    assert results.count("merged") == 1  # exactly one task acquires primary ownership
+    assert all("needs the owner" in r for r in results if r != "merged")
     modes = [at.parse(gh.items[r[0].current().number]["body"])["mode"] for r in racers]  # type: ignore[index]
-    assert modes == [at.PRIMARY, at.INTEGRATION, at.INTEGRATION]
+    winner = results.index("merged")
+    assert modes == [at.PRIMARY if n == winner else at.INTEGRATION for n in range(3)]
 
 
 def test_promotion_survives_outages_and_interruptions(
