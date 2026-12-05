@@ -11,7 +11,8 @@ these strings, so none of them can ask for a retired command again.
 """
 
 MERGE_ON_GITHUB = (
-    "The coding agent merges the validated PR on GitHub (gh pr merge --merge); no owner "
+    "The coding agent merges the validated PR with make agent-merge PR=<n> "
+    "(gh pr merge --merge after its delivery-mode check); no owner "
     "approval, passkey, review packet or review refresh is needed (Issues #446, #448)."
 )
 CONFLICT_REPAIR = (
