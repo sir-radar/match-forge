@@ -159,6 +159,10 @@ class PairEvaluation:
     group_teams: tuple[UUID, ...] = ()
     # Live merges the survivor already holds (LINEAGE_DECISION), revalidated at apply.
     lineage: tuple[str, ...] = ()
+    # JOINT_DEPENDENT_TEAM_MERGES: the closure applied with this merge in one
+    # transaction, and the roots its merges give their teams (judged at apply).
+    closure: str | None = None
+    closure_plan: tuple[tuple[UUID, UUID], ...] = ()
 
     @property
     def eligible(self) -> bool:
@@ -178,6 +182,8 @@ class PairEvaluation:
             "group_teams": [str(team) for team in self.group_teams],
             "superseded_quarantines": sorted(self.superseded),
             "merge_lineage": list(self.lineage),
+            "closure": self.closure,
+            "closure_plan": [[str(team), str(root)] for team, root in self.closure_plan],
         }
 
     @classmethod
@@ -200,6 +206,10 @@ class PairEvaluation:
             group=record["group"],
             group_teams=tuple(UUID(team) for team in record.get("group_teams", [])),
             lineage=tuple(record.get("merge_lineage", [])),
+            closure=record.get("closure"),
+            closure_plan=tuple(
+                (UUID(team), UUID(root)) for team, root in record.get("closure_plan", [])
+            ),
         )
 
 
@@ -333,29 +343,64 @@ def _upcoming_verified(connection: Connection[Any], team: UUID) -> int:
 # A fixture quarantined as an impossible schedule because the pair played one
 # match twice: a twin at the same competition and kickoff with the same opponent
 # on the same side and the other ID of the pair.
-_EXPLAINED_QUARANTINES = """
-SELECT f.fixture_id::text
+def _planned_root(team: str) -> str:
+    """A team's merge root, or the root a planned dependent closure gives it."""
+    now = f"football.product_team_merge_at({team}, statement_timestamp())"
+    return (
+        f"COALESCE((SELECT p.root FROM unnest(%(plan_teams)s::uuid[],%(plan_roots)s::uuid[])"
+        f" p(team, root) WHERE p.team={now}), {now})"
+    )
+
+
+# A quarantined copy is explained by the club's own duplicate when another copy shares
+# competition root, kickoff and the club's side, and the opponents on the other side
+# are one club: the same merge root, or (JOINT_DEPENDENT_TEAM_MERGES) the root a
+# dependent closure in the same plan gives them. The last two columns name the
+# opponents' current roots, so a closure knows which other merges it relies on.
+_EXPLAINED_QUARANTINES = f"""
+SELECT DISTINCT f.fixture_id::text,
+       football.product_team_merge_at(CASE WHEN side.home THEN f.away_team_id
+                                           ELSE f.home_team_id END, statement_timestamp()),
+       football.product_team_merge_at(CASE WHEN side.home THEN g.away_team_id
+                                           ELSE g.home_team_id END, statement_timestamp())
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+JOIN football.product_fixtures g
+  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+ AND football.product_competition_root(g.competition_id)
+     = football.product_competition_root(f.competition_id)
+CROSS JOIN LATERAL (VALUES (true), (false)) side(home)
 WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
   AND (f.home_team_id = ANY(%(teams)s) OR f.away_team_id = ANY(%(teams)s))
-  AND EXISTS (
-      SELECT 1 FROM football.product_fixtures g
-      WHERE g.fixture_id<>f.fixture_id
-        AND football.product_competition_root(g.competition_id)
-            = football.product_competition_root(f.competition_id)
-        AND g.kickoff_at=f.kickoff_at
-        -- RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: the opponent is the same club when
-        -- both copies resolve to one merge root (an opponent duplicate already merged).
-        AND ((football.product_team_merge_at(g.away_team_id, statement_timestamp())
-                  = football.product_team_merge_at(f.away_team_id, statement_timestamp())
-              AND g.home_team_id<>f.home_team_id
-              AND g.home_team_id = ANY(%(teams)s) AND f.home_team_id = ANY(%(teams)s))
-          OR (football.product_team_merge_at(g.home_team_id, statement_timestamp())
-                  = football.product_team_merge_at(f.home_team_id, statement_timestamp())
-              AND g.away_team_id<>f.away_team_id
-              AND g.away_team_id = ANY(%(teams)s) AND f.away_team_id = ANY(%(teams)s))))
+  -- RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: the opponent is the same club when
+  -- both copies resolve to one merge root (an opponent duplicate already merged).
+  AND ((side.home AND g.home_team_id<>f.home_team_id
+        AND g.home_team_id = ANY(%(teams)s) AND f.home_team_id = ANY(%(teams)s)
+        AND {_planned_root("g.away_team_id")} = {_planned_root("f.away_team_id")})
+    OR (NOT side.home AND g.away_team_id<>f.away_team_id
+        AND g.away_team_id = ANY(%(teams)s) AND f.away_team_id = ANY(%(teams)s)
+        AND {_planned_root("g.home_team_id")} = {_planned_root("f.home_team_id")}))
 """
+
+# JOINT_DEPENDENT_TEAM_MERGES: while a plan judges dependent closures, the roots the
+# closures being considered would give their teams, and the opponent pairs each
+# explanation relied on.
+_PLANNED: ContextVar[dict[UUID, UUID] | None] = ContextVar("planned_roots", default=None)
+_RELIED_ON: ContextVar[set[tuple[UUID, UUID]] | None] = ContextVar("relied_on", default=None)
+
+
+@contextmanager
+def planned_roots(plan: dict[UUID, UUID]) -> Iterator[set[tuple[UUID, UUID]]]:
+    """Judge quarantines as if ``plan``'s merges were applied; yields the opponent
+    pairs the explanations relied on that are not one club today."""
+    relied: set[tuple[UUID, UUID]] = set()
+    tokens = (_PLANNED.set(plan), _RELIED_ON.set(relied))
+    try:
+        yield relied
+    finally:
+        _RELIED_ON.reset(tokens[1])
+        _PLANNED.reset(tokens[0])
+
 
 # RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: an active fixture duplicate resolution
 # already decided two fixtures are one match. When the copies share competition,
@@ -390,7 +435,14 @@ def explained_quarantines(connection: Connection[Any], teams: Sequence[UUID]) ->
 
     ``teams`` are the IDs of one club: a pair, or every member of a group.
     """
-    rows = connection.execute(_EXPLAINED_QUARANTINES, {"teams": list(teams)}).fetchall()
+    plan = _PLANNED.get() or {}
+    rows = connection.execute(
+        _EXPLAINED_QUARANTINES,
+        {"teams": list(teams), "plan_teams": list(plan), "plan_roots": list(plan.values())},
+    ).fetchall()
+    relied = _RELIED_ON.get()
+    if relied is not None:
+        relied.update((left, right) for _, left, right in rows if left != right)
     return frozenset(row[0] for row in rows)
 
 
@@ -1082,6 +1134,220 @@ def _evaluate_components(
     return results
 
 
+# JOINT_DEPENDENT_TEAM_MERGES: holds a dependent closure can settle. A quarantine the
+# club's own duplicate explains once the opponents' duplicate merges too, and the group
+# holds that only follow from a member held that way. Every other hold stays.
+MAX_CLOSURE_MERGES = 64
+
+
+def _dependent_hold(reason: str) -> bool:
+    kind = reason.split(":")[0]
+    if kind == "ACTIVE_RESOLUTION":
+        return reason.startswith("ACTIVE_RESOLUTION:IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED:")
+    if kind == "RESOLUTION_HELD":
+        return reason.endswith(":IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED")
+    return kind in {"GROUP_MEMBER_HELD", "GROUP_MEMBER_PENDING"}
+
+
+def _anchored(
+    connection: Connection[Any], evaluation: PairEvaluation, plan: dict[UUID, UUID]
+) -> tuple[bool, set[tuple[UUID, UUID]]]:
+    """Whether a merge's gate passes on anchored evidence alone, and the opponent pairs
+    that anchoring relied on that are not one club today.
+
+    A paired copy is anchored when both copies' opponents are one club now, or under
+    a closure admitted in an earlier round (``plan``). The pair's own closure never
+    anchors it, so no merge is evidence for itself (no circular evidence).
+    """
+    if evaluation.contract != SHARED_POLICY:
+        return True, set()  # continuity evidence uses no shared matches
+    assert evaluation.survivor is not None and evaluation.absorbed is not None
+    sides: dict[str, UUID] = {}
+    for team in (evaluation.survivor, evaluation.absorbed):
+        for row in team_merge.team_copies(connection, team):
+            sides[str(row[0])] = row[7] if row[6] == team else row[6]
+    roots = dict(
+        connection.execute(
+            """SELECT t, football.product_team_merge_at(t, statement_timestamp())
+               FROM unnest(%s::uuid[]) t""",
+            (sorted(set(sides.values())),),
+        ).fetchall()
+    )
+    exact: Counter[tuple[str, str]] = Counter()
+    anchored: Counter[tuple[str, str]] = Counter()
+    relied: set[tuple[UUID, UUID]] = set()
+    for pair in evaluation.evidence.get("pairs", []):
+        (ah, aa), (sh, sa) = pair["score"]
+        if not pair["same_side"] or ah is None or sh is None or (ah, aa) != (sh, sa):
+            continue
+        key = (pair["competition_id"], pair["season"])
+        exact[key] += 1
+        left = roots.get(sides.get(pair["absorbed_fixture_id"]))
+        right = roots.get(sides.get(pair["survivor_fixture_id"]))
+        if left is None or right is None:
+            continue
+        if left == right:
+            anchored[key] += 1
+        elif plan.get(left, left) == plan.get(right, right):
+            anchored[key] += 1
+            relied.add((left, right))
+    passed = sum(anchored.values()) >= MIN_SHARED_MATCHES and all(
+        anchored[key] >= MIN_PAIRS_PER_SEASON
+        for key, count in exact.items()
+        if count >= MIN_PAIRS_PER_SEASON
+    )
+    return passed, relied
+
+
+_Admitted = dict[int, tuple[int, list[PairEvaluation], set[tuple[UUID, UUID]]]]
+
+
+def _component_roots(components: list[set[UUID]], indexes: Iterable[int]) -> dict[UUID, UUID]:
+    return {team: min(components[i]) for i in indexes for team in components[i]}
+
+
+def _enters(
+    connection: Connection[Any], items: list[PairEvaluation], anchors: dict[UUID, UUID]
+) -> set[tuple[UUID, UUID]] | None:
+    """The opponent pairs anchoring relied on, or None when a merge is not anchored."""
+    relied: set[tuple[UUID, UUID]] = set()
+    for item in items:
+        if item.survivor is None:
+            return None
+        passed, used = _anchored(connection, item, anchors)
+        if not passed:
+            return None
+        relied |= used
+    return relied
+
+
+def _admit(
+    connection: Connection[Any],
+    pairs: dict[tuple[UUID, UUID], int],
+    components: list[set[UUID]],
+    by_component: dict[int, list[PairEvaluation]],
+    eligible: set[int],
+    candidates: set[int],
+) -> tuple[_Admitted, int]:
+    """Rounds to a fixpoint: anchored units enter; those the joint plan settles stay."""
+    names = _names(connection, {team for pair in pairs for team in pair})
+    component_of = {team: i for i, teams in enumerate(components) for team in teams}
+    admitted: _Admitted = {}
+    rounds = 0
+    while True:
+        anchors = _component_roots(components, eligible | set(admitted))
+        entering: dict[int, set[tuple[UUID, UUID]]] = {}
+        for i in sorted(candidates - set(admitted)):
+            used = _enters(connection, by_component[i], anchors)
+            if used is not None:
+                entering[i] = used
+        settled: dict[int, tuple[list[PairEvaluation], set[tuple[UUID, UUID]]]] = {}
+        while entering:
+            joint = _component_roots(components, eligible | set(admitted) | set(entering))
+            settled = {}
+            for i in sorted(entering):
+                own = {pair: n for pair, n in pairs.items() if component_of[pair[0]] == i}
+                with planned_roots(joint) as relied:
+                    judged = _evaluate_components(connection, own, names)
+                if judged and all(item.eligible for item in judged):
+                    settled[i] = (judged, relied | entering[i])
+            if len(settled) == len(entering):
+                break
+            entering = {i: entering[i] for i in settled}
+        if not entering:
+            return admitted, rounds
+        rounds += 1
+        for i, (judged, relied) in settled.items():
+            admitted[i] = (rounds, judged, relied)
+
+
+def _closures(
+    components: list[set[UUID]], admitted: _Admitted, eligible: set[int]
+) -> list[list[int]]:
+    """Admitted units linked by the merges they relied on, with any already-eligible
+    unit they relied on; each list is ordered as it must apply."""
+    component_of = {team: i for i, teams in enumerate(components) for team in teams}
+    parent = {i: i for i in set(admitted) | eligible}
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, (_, _, relied) in admitted.items():
+        for team in {team for pair in relied for team in pair}:
+            other = component_of.get(team)
+            if other is not None and other in parent:
+                parent[find(other)] = find(i)
+    linked: dict[int, list[int]] = {}
+    for i in parent:
+        linked.setdefault(find(i), []).append(i)
+    return [
+        sorted(group, key=lambda i: (admitted[i][0] if i in admitted else 0, i))
+        for group in linked.values()
+        if any(i in admitted for i in group)
+    ]
+
+
+def resolve_dependent_holds(
+    connection: Connection[Any],
+    pairs: dict[tuple[UUID, UUID], int],
+    evaluations: list[PairEvaluation],
+) -> tuple[list[PairEvaluation], dict[str, int]]:
+    """JOINT_DEPENDENT_TEAM_MERGES: merge duplicates whose quarantines only another
+    duplicate in the same plan explains (both clubs of a match split, or longer chains).
+
+    Rounds admit units to a fixpoint. A unit enters a round only when every merge's
+    gate passes on anchored evidence (opponents one club now or after an earlier
+    round). The units entering together are judged as if all were merged, and any
+    unit whose holds that does not settle leaves, until stable. Admitted units that
+    relied on one another apply as one closure in one transaction; any refusal or
+    failed after-merge check rolls the whole closure back.
+    """
+    components = [teams for teams, _ in _components(pairs)]
+    component_of = {team: i for i, teams in enumerate(components) for team in teams}
+    by_component: dict[int, list[PairEvaluation]] = {}
+    for item in evaluations:
+        by_component.setdefault(component_of[item.teams[0]], []).append(item)
+    eligible = {i for i, items in by_component.items() if all(item.eligible for item in items)}
+    candidates = {
+        i
+        for i, items in by_component.items()
+        if i not in eligible
+        and all(item.contract for item in items)
+        and all(_dependent_hold(reason) for item in items for reason in item.reasons)
+    }
+    with team_history_pass(connection):
+        admitted, rounds = _admit(connection, pairs, components, by_component, eligible, candidates)
+    stats = {"rounds": rounds, "closures": 0, "closure_merges": 0, "held_too_large": 0}
+    replaced: dict[int, list[PairEvaluation]] = {}
+    first: dict[int, int] = {}  # every closure member -> the closure's first component
+    for order in _closures(components, admitted, eligible):
+        units = [admitted[i][1] if i in admitted else by_component[i] for i in order]
+        items = [item for unit in units for item in unit]
+        if len(order) == 1 and not admitted[order[0]][2]:
+            replaced[order[0]] = items  # settled on its own: an ordinary unit
+            continue
+        if len(items) > MAX_CLOSURE_MERGES:
+            stats["held_too_large"] += 1
+            continue
+        teams = sorted({team for i in order for team in components[i]})
+        closure = _sha256([str(team) for team in teams])[:16]
+        roots = tuple(sorted(_component_roots(components, order).items()))
+        for item in items:
+            item.closure, item.closure_plan = closure, roots
+        replaced[min(order)] = items
+        first.update((i, min(order)) for i in order)
+        stats["closures"] += 1
+        stats["closure_merges"] += len(items)
+    # A closure is emitted whole, in its apply order, where its first unit stood.
+    ordered = [
+        replaced.get(i, by_component[i]) for i in sorted(by_component) if first.get(i, i) == i
+    ]
+    return [item for unit in ordered for item in unit], stats
+
+
 def plan(connection: Connection[Any]) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome."""
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
@@ -1091,7 +1357,9 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
         *schedule_corroboration.split_team_pairs(connection),
     ]
     pairs = discover(connection, census, proposed)
-    evaluations = evaluate(connection, pairs, census)
+    evaluations, joint = resolve_dependent_holds(
+        connection, pairs, evaluate(connection, pairs, census)
+    )
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
     return {
@@ -1100,6 +1368,7 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
         "eligible": sum(item.eligible for item in evaluations),
         "counts": {f"{contract}:{status}": n for (contract, status), n in sorted(counts.items())},
         "held_reasons": dict(reasons.most_common()),
+        "joint_dependent_merges": joint,
         "evaluations": evaluations,
     }
 
@@ -1369,19 +1638,21 @@ class _GroupRefused(Exception):
 
 
 def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
-    """Eligible pairs alone and eligible groups whole, in plan order."""
+    """Eligible pairs alone, eligible groups whole and dependent closures whole, in
+    plan order."""
     units: list[list[PairEvaluation]] = []
     groups: dict[str, list[PairEvaluation]] = {}
     for item in evaluations:
         if not item.eligible:
             continue
-        if item.group is None:
+        key = f"closure:{item.closure}" if item.closure else item.group
+        if key is None:
             units.append([item])
-        elif item.group not in groups:
-            groups[item.group] = [item]
-            units.append(groups[item.group])
+        elif key not in groups:
+            groups[key] = [item]
+            units.append(groups[key])
         else:
-            groups[item.group].append(item)
+            groups[key].append(item)
     return units
 
 
@@ -1452,18 +1723,30 @@ def _replay_group(
 
 
 def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list[dict[str, Any]]:
-    """Apply a pair, or every member of a group atomically (one transaction)."""
+    """Apply a pair, or every member of a group or dependent closure atomically (one
+    transaction)."""
+    if unit[0].closure:
+        # Each member is revalidated after the earlier ones, judged with the closure's
+        # planned roots; a refusal rolls every member back.
+        with planned_roots(dict(unit[0].closure_plan)):
+            return _apply_members(connection, unit, replay=False)
     if unit[0].group is None:
         return [apply(connection, unit[0])]
+    return _apply_members(connection, unit, replay=True)
+
+
+def _apply_members(
+    connection: Connection[Any], unit: list[PairEvaluation], *, replay: bool
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     decisions: list[UUID] = []
     try:
         with connection.transaction() as transaction:
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-            replay = _replay_group(connection, unit)
-            if replay is not None:
+            replayed = _replay_group(connection, unit) if replay else None
+            if replayed is not None:
                 transaction.force_rollback = True
-                return replay
+                return replayed
             for member in unit:
                 result = apply(connection, member, decisions)
                 results.append(result)
@@ -1473,6 +1756,39 @@ def _apply_unit(connection: Connection[Any], unit: list[PairEvaluation]) -> list
     except _GroupRefused:
         return [result | {"applied": False, "group_rolled_back": True} for result in results]
     return results
+
+
+def _closure_unsettled(connection: Connection[Any], unit: list[PairEvaluation]) -> list[str]:
+    """The combined post-merge state: every quarantine the closure was planned to settle
+    is settled, so no merge stands on an explanation that did not hold."""
+    planned = sorted({fixture for member in unit for fixture in member.superseded})
+    rows = connection.execute(
+        """SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
+           WHERE active AND resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+             AND member_fixture_id::text = ANY(%s)""",
+        (planned,),
+    ).fetchall()
+    return [f"CLOSURE_QUARANTINE_UNSETTLED:{row[0]}" for row in rows]
+
+
+def _unit_failures(
+    connection: Connection[Any],
+    unit: list[PairEvaluation],
+    before: dict[str, Any],
+    existing: dict[UUID, frozenset[tuple[Any, Any]]],
+) -> list[str]:
+    """Every member's after-merge checks, and a closure's combined post-merge state."""
+    failures = [
+        failure
+        for member in unit
+        if member.survivor is not None and member.absorbed is not None
+        for failure in verify(
+            connection, member.survivor, member.absorbed, before, existing[member.absorbed]
+        )
+    ]
+    if unit[0].closure:
+        failures.extend(_closure_unsettled(connection, unit))
+    return failures
 
 
 def run_batch(
@@ -1513,18 +1829,7 @@ def run_batch(
             applied.extend(records)
             continue
         count += len(unit)
-        failures = [
-            failure
-            for member in unit
-            if member.survivor is not None and member.absorbed is not None
-            for failure in verify(
-                connection,
-                member.survivor,
-                member.absorbed,
-                before,
-                existing[member.absorbed],
-            )
-        ]
+        failures = _unit_failures(connection, unit, before, existing)
         if failures:
             contract = GROUP_CONTRACT if unit[0].group else unit[0].contract
             reason = f"{contract} after-merge check failed: {', '.join(sorted(set(failures)))}"
