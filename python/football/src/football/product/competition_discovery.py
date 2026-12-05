@@ -41,6 +41,7 @@ from football.product.competition_identity import (
     competition_name_key,
     competition_scope,
 )
+from football.product.competition_structure import split_season_stage
 from football.product.domain import sha256_json
 from football.product.external_match_context import NameForm, match_name, name_form
 from football.product.identity_admission import (
@@ -202,6 +203,10 @@ def _competition_records(
             decision, reason, target, support = decided[scope]
             write_scope = scope if scoped else ""
             existing = current.get((native, write_scope))
+            if decision == "ADMIT" and _aggregate_into_split_stage(item, target):
+                # The provider names no stage, so later rounds of the other split stage
+                # would land in this one. Needs a governed stage-scoped binding.
+                decision, reason = "REVIEW", "AGGREGATE_INTO_SPLIT_STAGE"
             if decision == "ADMIT" and existing is not None and existing.trusted:
                 decision, reason = (
                     ("CONFIRMED", "TRUSTED_MAPPING_AGREES")
@@ -226,6 +231,17 @@ def _competition_records(
                 }
             )
     return records
+
+
+def _aggregate_into_split_stage(item: ScopeEvidence, target: UUID | None) -> bool:
+    """A provider competition without a split stage landing in one that has one."""
+    names = {
+        landing.fixture.competition_name
+        for landing in item.landings
+        if landing.fixture.competition_id == target
+    }
+    stages = {split_season_stage(name) for name in names}
+    return bool(stages - {None}) and not stages & {split_season_stage(_name(item))} - {None}
 
 
 def _deduplicate_unscoped(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

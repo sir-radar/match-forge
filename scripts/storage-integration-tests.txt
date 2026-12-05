@@ -57,6 +57,7 @@ live tests/integration/test_resolution_stages.py
 recovery tests/integration/test_resolution_retirement.py
 feature tests/integration/test_live_context.py
 feature tests/integration/test_operational_provider_sync.py
+feature tests/integration/test_competition_split_stage_admission.py
 feature tests/integration/test_pitchapi_live_poll.py
 identity tests/integration/test_season_inference.py
 feature tests/integration/test_worker_publication_fencing.py

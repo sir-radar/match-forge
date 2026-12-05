@@ -13,6 +13,7 @@ from football.product.competition_discovery import (
     names_agree,
 )
 from football.product.competition_identity import competition_name_key
+from football.product.competition_structure import Stage, split_season_stage
 
 START = datetime(2026, 9, 6, 14, tzinfo=UTC)
 SERIE_C_A = uuid5(UUID(int=0), "serie-c-a")
@@ -279,3 +280,41 @@ def test_a_trusted_team_with_a_duplicate_canonical_copy_is_confirmed_not_rejecte
     assert records["t-Ascoli"]["other_canonical_targets"] == [
         str(uuid5(UUID(int=2), "Ascoli copy"))
     ]
+
+
+CLAUSURA = uuid5(UUID(int=0), "paraguay-clausura")
+
+
+@pytest.mark.parametrize(
+    ("provider_name", "target_name", "decision"),
+    [
+        ("Division Profesional", "Division Profesional - Clausura", "REVIEW"),
+        ("Division Profesional - Apertura", "Division Profesional - Clausura", "REVIEW"),
+        ("Division Profesional - Clausura", "Division Profesional - Clausura", "ADMIT"),
+        ("Division Profesional", "Division Profesional", "ADMIT"),
+    ],
+)
+def test_an_aggregate_provider_competition_never_gains_a_split_stage(
+    provider_name: str, target_name: str, decision: str
+) -> None:
+    observations, fixtures = rounds(
+        GROUP_A, competition=provider_name, target=CLAUSURA, target_name=target_name
+    )
+    (record,) = decide(observations, fixtures)
+    assert record["decision"] == decision
+    if decision == "REVIEW":
+        assert record["reason"] == "AGGREGATE_INTO_SPLIT_STAGE"
+
+
+@pytest.mark.parametrize(
+    ("name", "stage"),
+    [
+        ("Division Profesional - Clausura", Stage.CLAUSURA),
+        ("Primera División: Apertura", Stage.APERTURA),
+        ("Division Profesional", None),
+        ("Apertura y Clausura", None),
+        (None, None),
+    ],
+)
+def test_split_season_stage_reads_one_stated_stage(name: str | None, stage: Stage | None) -> None:
+    assert split_season_stage(name) == stage
