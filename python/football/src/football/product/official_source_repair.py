@@ -1264,6 +1264,73 @@ def round_pin(url: str) -> str | None:
     return pins[0] if len(pins) == 1 else None
 
 
+_PATH_ROUND = re.compile(
+    r"^(?P<word>jornada|gameweek|matchday|matchweek|round|fecha|journee|spieltag|rodada|"
+    r"giornata|speelronde|kolejka)-(?P<number>\d{1,2})$",
+    re.I,
+)
+
+
+def path_round(url: str) -> int | None:
+    """The round a page path names in its last segment ("/2026-27/jornada-15"), if any."""
+    found = _PATH_ROUND.match(urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
+    return int(found["number"]) if found else None
+
+
+def with_path_round(url: str, number: int) -> str:
+    """The same page for another round."""
+    parts = urlsplit(url)
+    head, last = parts.path.rstrip("/").rsplit("/", 1)
+    found = _PATH_ROUND.match(last)
+    if found is None:
+        return url
+    return parts._replace(path=f"{head}/{found['word']}-{number}").geturl()
+
+
+_SEASON_SEGMENT = re.compile(r"^(?P<first>\d{4})(?P<sep>[-_/]?)(?P<second>\d{2}|\d{4})$")
+
+
+def _earlier(value: str) -> str | None:
+    """The season before "2025-26", "2025-2026", "20252026" or "2026"."""
+    if re.fullmatch(r"(19|20)\d{2}", value):
+        return str(int(value) - 1)
+    found = _SEASON_SEGMENT.match(value)
+    if found is None:
+        return None
+    first, second = int(found["first"]), int(found["second"])
+    if len(found["second"]) == 2 and second != (first + 1) % 100:
+        return None
+    if len(found["second"]) == 4 and second != first + 1:
+        return None
+    later = f"{second - 1:02d}" if len(found["second"]) == 2 else str(second - 1)
+    if later == "-1":
+        later = "99"
+    return f"{first - 1}{found['sep']}{later}"
+
+
+def previous_season(url: str) -> str | None:
+    """The same resource for the season before, when the URL names its season plainly.
+
+    A path segment ("/2026-27/") or a query parameter named for the season
+    ("season=2026", "season=20262027") is stepped back; opaque season ids
+    (DFL-SEA-…, UUIDs) are not guessed.
+    """
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    segments = parts.path.split("/")
+    for index, segment in enumerate(segments):
+        if _SEASON_SEGMENT.match(segment) and (earlier := _earlier(segment)):
+            segments[index] = earlier
+            return parts._replace(path="/".join(segments)).geturl()
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    for index, (key, value) in enumerate(query):
+        if "season" in _key_words(key) and (earlier := _earlier(value)):
+            query[index] = (key, earlier)
+            return parts._replace(query=urlencode(query, safe=":[]")).geturl()
+    return None
+
+
 def round_values(document: object) -> set[int]:
     """The round or week numbers the match records of a JSON document name."""
     found: set[int] = set()
