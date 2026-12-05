@@ -23,6 +23,7 @@ from football.contracts.source import canonical_json_bytes, sha256_bytes
 from football.forecasting.postmatch_storage import MONITORING_HORIZONS
 from football.product.domain import MODEL_ARTIFACT_PATH
 from football.product.forecast_interpretation import interpret_or_explain
+from football.product.provider_requalification import requalify_provider_history
 from football.product.public_analytics import (
     POLICY_VERSION,
     PerformanceObservation,
@@ -511,6 +512,11 @@ def run_pending_public_reports(
         except (Error, ValueError, RuntimeError) as error:
             connection.rollback()
             integrity = {"error": str(error)[:500]}
+    try:
+        requalified: dict[str, Any] = requalify_provider_history(connection)
+    except (Error, ValueError, RuntimeError) as error:
+        connection.rollback()
+        requalified = {"error": str(error)[:500]}
     context = run_pending_context_reports(
         connection,
         limit=limit,
@@ -556,6 +562,9 @@ def run_pending_public_reports(
         result["status"] = "COMPLETED_WITH_ERRORS"
     if integrity is not None:
         result["integrity"] = integrity
+    result["provider_requalification"] = requalified
+    if "error" in requalified:
+        result["status"] = "COMPLETED_WITH_ERRORS"
     result["selected"] += context["selected"]
     result["context_reports_published"] = context["context_reports_published"]
     result["context_reports_pending"] = context["context_reports_pending"]

@@ -329,7 +329,14 @@ model-input read goes through that function: forecast refresh
 (`forecasting/family_views.py:235`, `:307`), derived standings
 (`product/derived_standings.py:31`) and statistics coverage
 (`product/statistics_coverage.py:42`). PR 7 ships the fence in the same migration
-as the model-input level, so it applies before requalification starts.
+as the model-input level, so it applies before requalification starts. The fence also
+covers `product_eligible_team_history_at()` and
+`product_eligible_fixture_history_at()`, which read the same decisions. Each
+`TRUST` decision queues its provider in `provider_history_requalification`, and the
+scheduled report worker re-decides that provider's history in bounded batches
+(`product/provider_requalification.py`). PR 7 lands in two parts: the migration,
+fence and requalification first, then the evaluation scripts and the architecture
+check below.
 
 Some evaluation scripts skip that function. They read the raw history table
 without decisions, quarantines or provider levels, for inputs, targets and
