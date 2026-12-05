@@ -1632,8 +1632,10 @@ def test_configuration_repair_resumes_verified_backup_and_real_migration(
 
         create = harness.backups.create
 
-        def configuration_lost(record: dict[str, Any], requirement: str) -> dict[str, Any]:
-            point = create(record, requirement)
+        def configuration_lost(
+            record: dict[str, Any], requirement: str, **options: Any
+        ) -> dict[str, Any]:
+            point = create(record, requirement, **options)
             write_runtime("invalid")
             return point
 

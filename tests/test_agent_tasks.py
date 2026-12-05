@@ -534,7 +534,7 @@ def test_programme_ownership_ignores_single_tasks_and_never_preempts_a_holder(
     assert track.mode == at.INTEGRATION and base == track.fields["integration_branch"]
     assert world["github"].items[first]["base"]["ref"] == base  # kept, now a child
     assert agent(world, 1).current().mode == at.PRIMARY
-    assert at.Agent(world["github"], world["clones"][0]).primary() == programme.number
+    assert agent(world, 0).primary() == programme.number
 
 
 def test_expansion_without_a_programme_keeps_delivering_to_main(world: dict[str, Any]) -> None:

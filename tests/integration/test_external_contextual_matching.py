@@ -439,7 +439,8 @@ def test_identity_only_resolution_wakes_legacy_prediction_without_candidates(
     assert_identity_resolution_wakes_prediction(database, legacy_version)
 
 
-def assert_identity_resolution_wakes_prediction(database, legacy_version):
+def assert_identity_resolution_wakes_prediction(database, legacy_version, *, finalized_held=True):
+    """A finalized pick keeps its settlement; only a legacy decision is also held as is."""
     finish(database, 2, 1)
     captured = KICKOFF - timedelta(hours=5)
     finalized = imported(
@@ -507,7 +508,7 @@ def assert_identity_resolution_wakes_prediction(database, legacy_version):
     assert [r["settlement_state"] for r in results(database, affected)] == ["WON"]
     assert len(decisions(database, distant)) == 1
     assert results(database, distant) == []
-    assert len(decisions(database, finalized)) == 2
+    assert len(decisions(database, finalized)) == (2 if finalized_held else 3)
     assert results(database, finalized) == final_results
     assert settle(database) == 0
 
