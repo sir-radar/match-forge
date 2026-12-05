@@ -16,6 +16,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -1865,6 +1866,24 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             (original, target[0]),
         ).fetchone():
             return
+        if self._resolves_into(target[0], original):
+            # The target is already a copy of the original. Pointing the original at it
+            # as well would hide both. The review hands representation to the target,
+            # unless that would let a non-final copy hide the final result.
+            status = self.connection.execute(
+                "SELECT status FROM football.product_fixtures WHERE fixture_id=%s",
+                (target[0],),
+            ).fetchone()
+            if provisional[2] in FINAL_STATUSES and (
+                status is None or status[0] not in FINAL_STATUSES
+            ):
+                return
+            self.connection.execute(
+                """UPDATE football.fixture_identity_resolutions SET active = false
+                   WHERE member_fixture_id = %s AND active
+                     AND resolution_status = 'DUPLICATE_RESOLVED'""",
+                (target[0],),
+            )
         self.connection.execute(
             """UPDATE football.fixture_identity_resolutions SET active = false
                WHERE member_fixture_id = %s AND active""",
@@ -1888,6 +1907,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 f"operator-review:{review}",
             ),
         )
+
+    def _resolves_into(self, fixture: UUID, other: UUID) -> bool:
+        """Whether active duplicate resolutions lead from ``fixture`` to ``other``."""
+        row = self.connection.execute(
+            """WITH RECURSIVE walk (fixture_id, depth) AS (
+                   SELECT %s::uuid, 0
+                   UNION
+                   SELECT r.representative_fixture_id, walk.depth + 1
+                   FROM walk JOIN football.fixture_identity_resolutions r
+                     ON r.member_fixture_id = walk.fixture_id AND r.active
+                    AND r.resolution_status = 'DUPLICATE_RESOLVED'
+                    AND r.representative_fixture_id <> r.member_fixture_id
+                   WHERE walk.depth < 64)
+               SELECT EXISTS (SELECT 1 FROM walk WHERE fixture_id = %s AND depth > 0)""",
+            (fixture, other),
+        ).fetchone()
+        return bool(row and row[0])
 
     def _reconcile_retained_members(
         self, row: FixtureObservation, fixture_id: UUID, snapshot: UUID
