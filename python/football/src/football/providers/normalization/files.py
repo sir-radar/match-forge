@@ -18,8 +18,7 @@ from football.contracts.observations_v2 import (
 from football.contracts.observations_v3 import PeriodScoreObservationV3, RefereeObservationV3
 from football.product import kickoff_time
 from football.product.football_data_uk import _DIVISIONS, _UK_TIME, _parse_date, csv_members
-from football.product.openfootball import _COUNTRIES, _kickoff, _team_name
-from football.product.openfootball import _TIMEZONES as OPENFOOTBALL_TIMEZONES
+from football.product.openfootball import _CLOCKS, _kickoff, _team_name
 from football.providers.football_data_uk_csv import _read_csv
 from football.providers.native.openfootball import OpenFootballMatch
 from football.providers.native.reader import native_record
@@ -59,18 +58,9 @@ def openfootball(output: ObservationCollector, payload: object) -> None:
                 output.emit(
                     TeamObservationV2, refs[i].source_record_key or path, team=refs[i], name=name
                 )
-            country = _COUNTRIES.get(competition.split(".")[0])
-            if (
-                row.get("time") is not None
-                and country not in OPENFOOTBALL_TIMEZONES
-                and competition != "uefa.cl"
-            ):
+            if row.get("time") is not None and competition.split(".")[0] not in _CLOCKS:
                 raise ValueError("OpenFootball local kickoff has no verified timezone")
-            kickoff, precision = _kickoff(
-                dict(row),
-                country or "World",
-                competition_id=competition,
-            )
+            kickoff, precision = _kickoff(dict(row), competition)
             score = row.get("score")
             goals = score.get("ft") if score else None
             if goals is not None and len(goals) != 2:
