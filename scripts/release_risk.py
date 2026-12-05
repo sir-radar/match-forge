@@ -154,6 +154,13 @@ DECLARATION_CORRECTIONS: dict[int, tuple[str, str]] = {
         "1813b9bc373a22de69af2421ba58bc4f2cce3de1",
         "6dd9bfca93364e0ee0a0efdf5c41d3194bddac6a",
     ),
+    # PR #806 declared ADDITIVE_MIGRATION; release_risk detects DATA_MUTATION (the DO
+    # block that revokes the worker's EXECUTE). On 5 December 2026 the operating
+    # ledger head was 20261205091210 and football.owner_confirmations was absent.
+    20261205180000: (
+        "7a234c7630fc212b8fa4d9b2da4f519fd230ca4a",
+        "10453d5dc569a4c8b91e32ddf562dddc0b2d6fd8",
+    ),
 }
 
 
