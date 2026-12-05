@@ -146,3 +146,25 @@ def test_official_scope_is_not_fetched_while_its_provider_is_not_permitted(
     assert refused["status"] == "FAILED"
     assert str(refused["issue"]).startswith("PROVIDER_NOT_PERMITTED")
     assert fetched == []
+
+
+def test_scope_work_is_not_claimed_while_its_provider_is_not_permitted(tmp_path: Path) -> None:
+    from football.product.provider_history_scopes import claim_scope
+
+    with isolated_database() as url, psycopg.connect(url) as c:
+        admit_provider(c, "pitchapi")
+        c.execute(
+            """INSERT INTO football.product_provider_history_scopes
+               (provider_code,provider_competition_id,season_label,status)
+               VALUES ('pitchapi','12','2026','PENDING')"""
+        )
+        c.commit()
+        sync = OperationalProviderSync(c, tmp_path, provider_code="pitchapi")
+        _decide(c, "pitchapi", **SUSPEND)
+        c.commit()
+        assert claim_scope(sync, None, None) is None
+        row = c.execute(
+            "SELECT status FROM football.product_provider_history_scopes "
+            "WHERE provider_code='pitchapi' AND provider_competition_id='12'"
+        ).fetchone()
+        assert row == ("PENDING",)  # Still queued, with its cursor, for a later decision.

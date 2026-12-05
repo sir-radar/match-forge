@@ -322,6 +322,11 @@ level and its [read fence](#where-permission-is-checked).
    to `BLOCKED` with `PROVIDER_NOT_PERMITTED` and keep their cursors. When
    permission rises they are released in bounded batches; none is released while
    an `INTEGRITY` hold remains.
+   PR 8 refuses the claim itself: the API-Football history worker and the
+   FotMob and PitchAPI scope workers claim nothing while their provider may not
+   fetch, so queued items keep their cursors and are claimed again once a
+   decision permits fetching. Marking them `BLOCKED` for the Admin view comes with
+   the Go eligibility reasons.
 
 **Read fence.** Requalifying every affected history decision after a decision
 takes time. Until it finishes, `product_eligible_history_at(knowledge_time)`
