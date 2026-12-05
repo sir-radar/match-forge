@@ -47,16 +47,28 @@ def anchor() -> tuple[str, str]:
     return branch, run("git", "rev-parse", "HEAD")
 
 
-def target_base() -> str:
-    """main for the primary task, else its integration branch (docs/git-delivery.md,
+def target_base(branch: str) -> tuple[str, bool]:
+    """PR base and draft flag: main for the primary task, a draft into main for a
+    standalone integration task, else its integration branch (docs/git-delivery.md,
     Concurrent agents). Reads the task's GitHub registration."""
     from scripts import agent_tasks
 
     try:
         agent = agent_tasks.Agent(agent_tasks.GitHubCLI(), Path.cwd())
-        return agent.current().base
+        return agent.delivery_target(branch)
     except agent_tasks.Blocked as error:
         raise Blocked(str(error)) from error
+
+
+def record_pull(branch: str, number: int) -> None:
+    """Best effort: the registration names the task's PR for agent-merge."""
+    from scripts import agent_tasks
+
+    try:
+        agent = agent_tasks.Agent(agent_tasks.GitHubCLI(), Path.cwd())
+        agent.checkpoint("", branch=branch, pr=str(number))
+    except agent_tasks.Blocked as error:
+        print(f"Registration not updated ({error}); run make agent-checkpoint PR={number}.")
 
 
 def save(path: Path, record: dict[str, Any]) -> None:
@@ -80,11 +92,12 @@ def sync() -> None:
         if state["branch"] != branch:
             raise Blocked("The saved synchronization belongs to a different task branch.")
     else:
-        base_ref = target_base()
+        base_ref, draft = target_base(branch)
         run("git", "fetch", "origin", base_ref)
         state = {
             "branch": branch,
             "base_ref": base_ref,
+            "draft": draft,
             "base_sha": run("git", "rev-parse", "FETCH_HEAD"),
             "start": head,
         }
@@ -153,9 +166,11 @@ def publish(
     prior_review: tuple[int, dict[str, Any]] | None = None,
     check_live: Callable[[], None] | None = None,
 ) -> None:
-    base_ref = load(SYNC).get("base_ref", MAIN) if SYNC.exists() else MAIN
-    if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", False, base_ref):
-        raise Blocked(f"Publication requires an open, ready PR against {base_ref}.")
+    synced = load(SYNC) if SYNC.exists() else {}
+    base_ref, draft = synced.get("base_ref", MAIN), bool(synced.get("draft"))
+    if (pull["state"], pull["draft"], pull["base"]["ref"]) != ("open", draft, base_ref):
+        kind = "draft" if draft else "ready"
+        raise Blocked(f"Publication requires an open, {kind} PR against {base_ref}.")
     if (pull["head"]["ref"], pull["head"]["sha"], pull["user"]["id"]) != (
         review["branch"],
         review["head_sha"],
@@ -195,7 +210,8 @@ def deliver(title: str, body_file: Path) -> None:
     if not body_file.is_file() or not body_file.read_text().strip():
         raise Blocked("Provide a complete PR description before pushing.")
     branch = review["branch"]
-    base_ref = load(SYNC).get("base_ref", MAIN)
+    synced = load(SYNC)
+    base_ref, draft = synced.get("base_ref", MAIN), bool(synced.get("draft"))
     query = urlencode(
         {"head": f"{REPOSITORY.split('/')[0]}:{branch}", "base": base_ref, "state": "open"}
     )
@@ -218,11 +234,14 @@ def deliver(title: str, body_file: Path) -> None:
                 title,
                 "--body-file",
                 str(body_file),
+                *(["--draft"] if draft else []),
             )
         )
         pulls = github(path)
     if len(pulls) != 1:
         raise Blocked("Could not identify exactly one open PR. Reconcile the branch on GitHub.")
+    if draft:
+        record_pull(branch, int(pulls[0]["number"]))
     publish(pulls[0], review, actor, opening=True)
 
 

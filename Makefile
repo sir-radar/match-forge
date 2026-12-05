@@ -227,12 +227,15 @@ $(RETIRED_PR_COMMANDS):
 # Concurrent agent delivery through GitHub task registrations
 # (docs/git-delivery.md, "Concurrent agents").
 AGENT_TASKS := python3 -m scripts.agent_tasks
-.PHONY: agent-status agent-start agent-checkpoint agent-done agent-base agent-merge
+.PHONY: agent-status agent-start agent-scope agent-checkpoint agent-done agent-base agent-merge
 agent-status:
 	@$(AGENT_TASKS) status
 agent-start:
 	@test -n "$(TASK)" || { echo 'Set TASK="<short task name>"'; exit 2; }
-	@$(AGENT_TASKS) start --task "$(TASK)" $(if $(INTEGRATION),--integration)
+	@$(AGENT_TASKS) start --task "$(TASK)" $(if $(INTEGRATION),--integration) $(if $(SCOPE),--scope "$(SCOPE)")
+agent-scope:
+	@test -n "$(SCOPE)" || { echo 'Set SCOPE=single|multi|unknown'; exit 2; }
+	@$(AGENT_TASKS) scope "$(SCOPE)"
 agent-checkpoint:
 	@$(AGENT_TASKS) checkpoint "$(NOTE)" $(if $(STATUS),--status "$(STATUS)") $(if $(BRANCH),--branch "$(BRANCH)") $(if $(PR),--pr "$(PR)")
 agent-done:
