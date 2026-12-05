@@ -52,6 +52,7 @@ from football.contracts.observations_v2 import (
 from football.product import result_review
 from football.product.derived_standings import recalculate_derived_standings
 from football.product.domain import sha256_json, stable_id
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_same_event import resolve_official_scheduled_duplicate
 from football.product.identity_admission import RetainedEvidenceChanged, RetainedIdentityVerifier
 from football.product.official_source_discovery import normalize
@@ -841,14 +842,15 @@ def apply(
     provider = f"official_{scope['publisher_code']}"[:63]
     source = _source_snapshot(connection, scope, snapshot)
     status, home, away, basis = decision.canonical
-    updated = connection.execute(
-        """UPDATE football.product_fixtures
-              SET status='FINISHED', home_score=%s, away_score=%s,
-                  result_score_basis='REGULATION_90', updated_at=statement_timestamp()
-            WHERE fixture_id=%s AND (status, home_score, away_score, result_score_basis)
-                  IS NOT DISTINCT FROM (%s, %s, %s, %s)""",
-        (result.home_goals, result.away_goals, fixture_id, status, home, away, basis),
-    ).rowcount
+    with fixture_attribution(connection, provider, source):
+        updated = connection.execute(
+            """UPDATE football.product_fixtures
+                  SET status='FINISHED', home_score=%s, away_score=%s,
+                      result_score_basis='REGULATION_90', updated_at=statement_timestamp()
+                WHERE fixture_id=%s AND (status, home_score, away_score, result_score_basis)
+                      IS NOT DISTINCT FROM (%s, %s, %s, %s)""",
+            (result.home_goals, result.away_goals, fixture_id, status, home, away, basis),
+        ).rowcount
     if not updated:
         connection.execute("SELECT set_config('matchforge.official_result_writer','',true)")
         return False
