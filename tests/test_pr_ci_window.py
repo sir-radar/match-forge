@@ -204,6 +204,7 @@ def earlier_run(local: pr_local_ci.Runner, tree: str, jobs: dict[str, str], **ex
             "flags": ["integration"],
             "jobs": [{"name": name, "status": status} for name, status in jobs.items()],
             "runner": pr_local_ci.runner_digest(),
+            "config": pr_local_ci.config_digest(local.state),
             "host": os.uname().nodename,
         }
         | extra,
@@ -264,6 +265,102 @@ def test_tampered_or_unclassifiable_evidence_is_never_reused(
     monkeypatch.setattr(runner, "delta_jobs", unavailable)
     runner.reuse(tmp_path, "f" * 40, plan | {"go_checks": "false"})
     assert runner.reused == {}
+
+
+def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    # The same head's earlier run is older than many unrelated newer runs.
+    earlier_run(runner, "1" * 40, {"rust": "success", "python": "success"}, head="b" * 40)
+    oldest = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    os.utime(oldest, (1, 1))
+    for index in range(15):
+        earlier_run(runner, f"{index + 2:040x}", {"go": "failure"})
+    earlier_run(runner, "a" * 40, {"frontend": "success"}, status="error")  # interrupted
+    earlier_run(runner, "b" * 40, {"frontend": "success"}, config="0" * 64)  # other tools
+    compared: list[str] = []
+
+    def delta(_work: Path, _commit: str, earlier: str) -> set[str]:
+        compared.append(earlier)
+        return set()
+
+    monkeypatch.setattr(runner, "delta_jobs", delta)
+    plan = {
+        "plan": ["frontend", "python", "rust"],
+        "numerical": "false",
+        "integration": "false",
+        "go_checks": "false",
+        "python_tests": "tests/test_a.py",
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    assert runner.reused == {"rust": f"{'c' * 40}-{'1' * 40}", "python": f"{'c' * 40}-{'1' * 40}"}
+    assert compared[0] == "e" * 40  # the same head is compared first
+    # A Python result that ran fewer tests than this run needs does not count.
+    runner.reused.clear()
+    earlier = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    earlier.unlink()
+    earlier_run(runner, "1" * 40, {"python": "success"}, python_tests="tests/test_b.py")
+    runner.reuse(tmp_path, "f" * 40, plan)
+    assert "python" not in runner.reused
+    assert pr_local_ci.python_tests_cover("all", "tests/test_a.py")
+    assert pr_local_ci.python_tests_cover("tests/test_a.py tests/test_b.py", "tests/test_a.py")
+    assert not pr_local_ci.python_tests_cover("tests/test_a.py", "all")
+    assert pr_local_ci.python_tests_cover("none", "none")
+
+
+def test_targeted_python_tests_and_reproduction_plan(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    plan = {
+        "plan": ["python"],
+        "numerical": "false",
+        "integration": "false",
+        "go_checks": "false",
+    }
+    targeted = runner.jobs(plan | {"python_tests": "tests/test_a.py tests/test_b.py"})
+    commands = dict(targeted[0])["python"]
+    assert commands[-1].endswith("pytest -q -m 'not numerical' tests/test_a.py tests/test_b.py")
+    assert not any("test-coverage" in command for command in commands)
+    assert dict(runner.jobs(plan | {"python_tests": "none"})[0])["python"][-1] == (
+        "make build-python"
+    )
+    assert "test-coverage" in dict(runner.jobs(plan)[0])["python"][-1]
+    runner.only = frozenset({"integration-identity", "browser"})
+    full = sorted(pr_local_ci.SHARDS) + ["browser", "frontend", "go", "policy", "python", "rust"]
+    assert runner.reproduction_plan(full) == ["browser", "frontend", "go", "storage-identity"]
+    runner.only = frozenset({"nonexistent"})
+    with pytest.raises(ValueError, match="Not in the full plan"):
+        runner.reproduction_plan(full)
+
+
+def test_targeted_baseline_adds_verdicts_to_the_same_runner_baseline() -> None:
+    same = {"runner": "r", "config": "c", "host": "h"}
+    existing = {
+        **same,
+        "status": "failure",
+        "mac": "x",
+        "jobs": [
+            {"name": "go", "status": "failure", "failures": ["a"]},
+            {"name": "rust", "status": "success"},
+        ],
+    }
+    record = {
+        **same,
+        "status": "success",
+        "only": ["python"],
+        "jobs": [{"name": "python", "status": "success"}],
+    }
+    merged = pr_local_ci.merged_baseline(existing, record)
+    assert [job["name"] for job in merged["jobs"]] == ["go", "rust", "python"]
+    assert merged["status"] == "failure" and "only" not in merged and "mac" not in merged
+    # A rerun replaces only its own job; another runner's verdicts are never combined.
+    fixed = pr_local_ci.merged_baseline(
+        existing, record | {"jobs": [{"name": "go", "status": "success"}], "only": ["go"]}
+    )
+    assert fixed["status"] == "success"
+    assert pr_local_ci.merged_baseline(existing, record | {"runner": "other"})["jobs"] == [
+        {"name": "python", "status": "success"}
+    ]
 
 
 def test_delta_jobs_classify_the_change_between_merge_trees(tmp_path: Path) -> None:

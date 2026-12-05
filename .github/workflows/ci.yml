@@ -7,7 +7,8 @@ on:
     branches:
       - main
   schedule:
-    - cron: '13 3 * * 0'
+    # Nightly comprehensive regression: every job plus the release rehearsal.
+    - cron: '13 3 * * *'
 
 permissions:
   contents: read
@@ -31,6 +32,7 @@ jobs:
       numerical: ${{ steps.classify.outputs.numerical }}
       reason: ${{ steps.classify.outputs.reason }}
       integration: ${{ steps.classify.outputs.integration }}
+      python_tests: ${{ steps.classify.outputs.python_tests }}
 
     steps:
       - name: Check out repository
@@ -183,9 +185,24 @@ jobs:
       - name: Run Python unit tests and enforce coverage
         env:
           NUMERICAL: ${{ needs.changes.outputs.numerical }}
+          PYTHON_TESTS: ${{ needs.changes.outputs.python_tests }}
         run: |
           set -euo pipefail
           export PYTEST_ADDOPTS='--durations=10 -rs'
+          # A pull request whose Python owners have a known import graph runs only the
+          # dependent tests (scripts/ci_selection.py); main and nightly keep the whole
+          # suite and its coverage gate.
+          case "$PYTHON_TESTS" in
+            all) ;;
+            none) exit 0 ;;
+            *)
+              marker=()
+              [[ "$NUMERICAL" == true ]] || marker=(-m 'not numerical')
+              read -r -a tests <<< "$PYTHON_TESTS"
+              uv run --locked --no-sync pytest "${marker[@]}" "${tests[@]}"
+              exit
+              ;;
+          esac
           case "$NUMERICAL" in
             false)
               export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -m 'not numerical'"

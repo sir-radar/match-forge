@@ -1,7 +1,7 @@
 # Continuous integration
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes to
-`main`, and weekly. Only newer revisions of the same PR supersede a run. The
+`main`, and nightly. Only newer revisions of the same PR supersede a run. The
 classifier checks documentation, shell syntax where applicable, migration
 release safety, and the operation declaration. The comparison is between the
 two exact Git trees: the merge preview and its first parent for PRs, and the
@@ -13,7 +13,7 @@ event's previous and current commits for pushes.
 | `AGENTS.md`, delivery controller, reconciler signal, review schema, review tests, narrowly scoped local task ignore rules | Local delivery service, review validation, Follow-Up Gate | CI and delivery policy |
 | CI performance report and workflow, selector regression tests | Actions reporting and CI policy | CI and delivery policy |
 | Required workflow, aggregate, unclassified or pinned action change | CI policy and potentially every consumer | Full CI including workflow lint and gate tests |
-| Python unit tests, normalization, reports, approved research and local scripts | Python package, unit tests and coverage | Python without the long numerical regressions |
+| Python unit tests, normalization, reports, approved research and local scripts | Python package, unit tests and coverage | Python without the long numerical regressions; on a PR, unit tests and scripts run only their dependent tests |
 | Isolated numerical modules and tests | Dixon–Coles and market model regressions | Python including numerical regressions |
 | Forecast, dataset and temporal code | Worker, stored state, API and browser | Python including numerical, Go build, storage and live/browser checks |
 | Other Python runtime code | Workers and persisted state consumed by Go and the web | Python, Go build, storage and live/browser checks |
@@ -24,8 +24,10 @@ event's previous and current commits for pushes.
 | Frontend unit and lint tooling | TypeScript, lint, unit test and production build | Frontend |
 | Next.js pages, components, styles and standalone browser specs | Next build and public/admin UI | Frontend and standalone Chromium, WebKit and accessibility |
 | Frontend live contracts, live browser specs, dependency and runtime configuration | Next build, browser scenarios and real Go API | Frontend, standalone browser, Go build and live integration |
-| Existing identity, feature or live integration test file | Stable manifest owner in both revisions | Delivery policy and the owning profile with its prerequisites |
-| Release-agent decision modules | Preflight classification, isolated recovery, real backup/restore | Python, Go build and release/recovery |
+| Existing integration test file with one stable manifest group, or a new one registered in exactly one group | Its shard (`critical`/`feature` core, `identity`, `recovery`, `live`) | Delivery policy and that shard with its prerequisites |
+| Integration manifest rows only (`group tests/integration/test_*.py`) | The shards that gain or lose a test | Delivery policy and those shards |
+| Migration whose only change is its `-- matchforge-release:` declaration line | Release agent rules, rechecked by release safety | CI and delivery policy |
+| Release-agent decision modules | Preflight classification, isolated recovery, real backup/restore | Python (dependent tests on a PR), Go build and release/recovery |
 | Migrations, backup, destructive/storage operations, deploy entrypoints, shared contracts or lockfile uncertainty | Release agent, database, workers, integration and deployed runtime | Full CI |
 | Makefile | Changed targets and their static dependents in both revisions | Owner union for known leaf targets. Global, operational, aggregate changes or uncertain parses run full CI |
 | Unknown paths, unavailable comparisons, non-prose deletions, renames or type changes | Unproven dependencies | Full CI |
@@ -37,6 +39,14 @@ both Git revisions. Entry points with constructed names, unregistered scripts,
 shared contracts, project status and decision/evaluation inputs are
 conservative. Extend the classifier and its fixtures before making a narrow
 route depend on a new dynamically constructed path.
+
+On a pull request the `python_tests` output narrows the Python unit suite when
+every Python owner is a top-level script or unit test module. The selected tests
+are those that import, run or name the changed module, transitively through
+`scripts/` and the unit test trees, plus repository-wide tests (tracked-file and
+boundary checks). Anything else in the Python scope, a non-PR run or an
+unparseable path selects `all`, which also enforces coverage. Formatting, lint,
+types and the build always cover the whole tree.
 
 The classification summary records each changed path, its owner and the
 selected jobs, plus the policy version and compared SHAs. To reproduce a plan,
@@ -54,7 +64,7 @@ never transferred to a different commit. Missing comparisons, a push that
 doesn't match the expected merge shape, CI gate changes, and release/recovery
 changes require full CI. If the comparison cannot be read, the migration gate
 also blocks the push from authorizing a release. The release agent reads only the latest
-completed push run for the exact merge SHA. The weekly full run also exercises
+completed push run for the exact merge SHA. The nightly full run also exercises
 PITR, retention and archive failure in networkless disposable PostgreSQL.
 Its result is named `Scheduled verification`.
 
@@ -191,15 +201,26 @@ The first failure stops the run.
 The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
 plan, each job's result and duration, the runner digest and the log path. A
 merge, or GitHub's branch update, that produces the same tree against the same
-`main` reuses it whole. Otherwise the runner adopts single successful jobs
-from the ten newest authenticated records of this host and runner digest when
-the trusted classifier, applied to the change between that record's merge tree
-and this one, selects no such job, and the earlier run had at least this run's
-plan flags. The evidence marks them `reused` with their source. Baseline,
-release safety and dependencies always run, as do the Go build and frontend
-build when a running job needs their outputs. Failed, tampered or unclassifiable
-records are never reused. One runner runs at a time and a request is
-never run twice concurrently. Crashed checkouts are removed after five hours
+`main` reuses it whole. Otherwise the runner adopts single successful jobs from
+any authenticated, finished record of this host, runner digest and runner
+configuration (`config.json` digest) when the trusted classifier, applied to the
+change between that record's merge tree and this one, selects no such job, and
+the earlier run had at least this run's plan flags and, for Python, at least its
+tests. Every record is screened; up to 40 are compared, the same head first, then
+the same `main`, then the newest, so a PR rebased onto a moved `main` reruns only
+what the move affected. The evidence marks them `reused` with their source.
+Baseline, release safety and dependencies always run, as do the Go build and
+frontend build when a running job needs their outputs. Failed, interrupted,
+tampered, targeted-baseline or unclassifiable records are never reused. One
+runner runs at a time and a request is never run twice concurrently.
+
+A failed PR job is accepted only as pre-existing (`make agent-ready`,
+`make agent-merge`). When `main`'s signed baseline has no verdict for that job,
+the delivery command reproduces only the failed jobs on `main`'s own tree with
+the same runner, sandbox and configuration (`make local-ci BASE=<main>
+HEAD=<main> JOBS=<job,...>`), with their build prerequisites, and adds the
+verdicts to that baseline. Concurrent requests for the same reproduction wait
+for one run. A failure with no named test or finding still blocks. Crashed checkouts are removed after five hours
 and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
 error is `LOCAL_CI_ERROR` and retries after ten minutes.
 
