@@ -209,6 +209,7 @@ func (application *App) Run(ctx context.Context) error {
 	application.startSoccerwaySchedule(ctx)
 	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
+	go application.resumeInterruptedRuns(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
 	if application.events != nil {
