@@ -24,7 +24,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -923,6 +923,31 @@ def _document_matches(
                 keys.add(match.key)
                 found.append((match, _total_score(node)))
     return found
+
+
+def round_state(raw: bytes, today: date, margin: timedelta = timedelta(days=3)) -> str:
+    """Whether a round's page can be reused: SETTLED, FUTURE, CURRENT or EMPTY.
+
+    SETTLED: every match ended (scored or not held) more than ``margin`` ago.
+    FUTURE: every match starts more than ``margin`` from now. Anything else,
+    or a page without matches, is read again on every acquisition.
+    """
+    matches = [
+        match
+        for document in json_documents(raw)
+        for node in _walk(document)
+        if (match := _structured_match(node)) is not None
+    ]
+    if not matches:
+        return "EMPTY"
+    if (
+        all((m.goals is not None or m.status is not None) for m in matches)
+        and max(m.day for m in matches) < today - margin
+    ):
+        return "SETTLED"
+    if min(m.day for m in matches) > today + margin:
+        return "FUTURE"
+    return "CURRENT"
 
 
 def structured_matches(
