@@ -907,24 +907,46 @@ class Agent:
             self.github.ready_for_review(number)
         return f"PR #{number} at {head[:12]} is ready for review. {verification}"
 
+    def local_ci_paths(self) -> tuple[Path, Path]:
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
+        state = Path(os.environ.get("CI_WINDOW_STATE") or common.parent / ".local" / "ci-window")
+        return common, state
+
     def local_ci(self, base_sha: str, head: str) -> dict[str, Any] | None:
         """Signed local CI evidence for the exact merge of ``head`` into ``base_sha``."""
         from scripts import pr_local_ci  # Python 3.11+; only the delivery commands need it
 
-        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
-        state = Path(os.environ.get("CI_WINDOW_STATE") or common.parent / ".local" / "ci-window")
+        common, state = self.local_ci_paths()
         try:
             tree = pr_local_ci.merge_tree(common, base_sha, head)
             return pr_local_ci.read_evidence(state, base_sha, tree)
         except (OSError, ValueError) as error:
             raise Blocked(f"Local CI evidence for {head[:12]} is unusable: {error}") from error
 
+    def reproduce(self, base_sha: str, jobs: set[str]) -> dict[str, Any] | None:
+        """Rerun only these jobs on the base's own tree, as a signed targeted baseline.
+
+        The same trusted runner, sandbox and configuration as the pull request's run;
+        a concurrent request for the same base waits and shares the result.
+        """
+        from scripts import pr_local_ci
+
+        common, state = self.local_ci_paths()
+        try:
+            return pr_local_ci.verify(
+                state, common, base_sha, base_sha, full=True, only=frozenset(jobs)
+            )
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            raise Blocked(f"Targeted baseline of {base_sha[:12]} failed: {error}") from error
+
     def verified(self, number: int, head: str, base_sha: str) -> str:
         """The exact integrated revision is verified: no hosted check on the head is
         failing or pending, and signed local CI evidence for head merged into the current
         base ran every applicable job. A failed job counts only when the base's own signed
-        full baseline failed the same job with every failure the PR shows (pre-existing,
-        AGENTS.md "Pull request delivery"); anything new or unattributable blocks."""
+        baseline failed the same job with every failure the PR shows (pre-existing,
+        AGENTS.md "Pull request delivery"); anything new or unattributable blocks. A base
+        without a verdict for a failed job gets one automatically: only that job reruns
+        on the base, never the whole suite."""
         checks = self.github.checks(head)
         unfinished = [f"{name}={state}" for name, state in checks if state not in PASSED]
         if unfinished:
@@ -945,12 +967,23 @@ class Agent:
         failed = [j for j in jobs if j["status"] == "failure"]
         if not failed:
             return f"Local CI passed on {head[:12]}."
-        baseline = self.local_ci(base_sha, base_sha)
-        if baseline is None:
+        # Only a failure with named signatures can be pre-existing; the rest block now.
+        unnamed = [j["name"] for j in failed if not j.get("failures")]
+        if unnamed:
             raise Blocked(
-                f"Local CI failed ({', '.join(j['name'] for j in failed)}) and {base_sha[:12]} "
-                f"has no signed baseline; run make local-ci BASE={base_sha} HEAD={base_sha} "
-                "FULL=1 to show the failures are pre-existing."
+                f"PR #{number} at {head[:12]} has failures that name no test or finding: "
+                f"{', '.join(unnamed)}."
+            )
+        baseline = self.local_ci(base_sha, base_sha)
+        ran = {j["name"] for j in (baseline or {}).get("jobs", ())}
+        missing = {j["name"] for j in failed} - ran
+        if missing or not baseline or baseline.get("status") == "error":
+            baseline = self.reproduce(base_sha, missing or {j["name"] for j in failed})
+        if baseline is None or baseline.get("status") == "error":
+            raise Blocked(
+                f"Local CI failed ({', '.join(j['name'] for j in failed)}) and "
+                f"{base_sha[:12]} has no usable baseline; run make local-ci "
+                f"BASE={base_sha} HEAD={base_sha} JOBS={','.join(sorted(missing))}."
             )
         known = {
             j["name"]: set(j.get("failures") or ())

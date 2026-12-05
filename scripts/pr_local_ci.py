@@ -64,8 +64,9 @@ RECOVERY_TESTS = (
     "tests/test_release_rehearsal.py tests/test_release_backup_store.py "
     "tests/test_release_agent.py::test_configuration_repair_resumes_verified_backup_and_real_migration"
 )
-# Earlier authenticated runs searched for reusable job results.
-REUSE_CANDIDATES = 10
+# Classifier comparisons spent searching earlier authenticated runs for reusable
+# job results. Every record is screened; the most relevant are compared first.
+REUSE_COMPARISONS = 40
 # Plan flags that add commands to a job: a reused result must have run them too.
 FLAGS = ("numerical", "integration", "go_checks")
 # Jobs whose build outputs later jobs in the same checkout use.
@@ -131,6 +132,20 @@ def runner_digest() -> str:
     for relative in RUNNER_SOURCES:
         digest.update(relative.encode() + b"\0" + (ROOT / relative).read_bytes())
     return digest.hexdigest()
+
+
+def config_digest(state: Path) -> str:
+    """The runner configuration (tool PATH, workspace, protected ports) a result used."""
+    return hashlib.sha256((state / "config.json").read_bytes()).hexdigest()
+
+
+def python_tests_cover(earlier: str, current: str) -> bool:
+    """An earlier Python result stands for this run only if it ran at least these tests."""
+    if earlier == "all" or current == "none":
+        return True
+    if current == "all" or earlier == "none":
+        return False
+    return set(current.split()) <= set(earlier.split())
 
 
 def key_for(base: str, tree: str) -> str:
@@ -208,9 +223,19 @@ def merge_tree(gitdir: Path, base: str, head: str) -> str:
 
 
 class Runner:
-    def __init__(self, state: Path, source: Path, base: str, head: str, full: bool = False) -> None:
+    def __init__(
+        self,
+        state: Path,
+        source: Path,
+        base: str,
+        head: str,
+        full: bool = False,
+        only: frozenset[str] = frozenset(),
+    ) -> None:
         self.state, self.source, self.base, self.head = state, source, base, head
         self.full = full  # a baseline: every job, as when no comparison is available
+        # A targeted baseline reproduces only these jobs (evidence names) of the full plan.
+        self.only = only
         config = json.loads((state / "config.json").read_text())
         self.workspace = Path(config["workspace"])
         self.path = config["path"]
@@ -421,50 +446,82 @@ class Runner:
         plan = self.plan(work, commit, earlier)
         return {result_name(job) for job in plan["plan"]}
 
-    def reuse(self, work: Path, commit: str, plan: dict[str, Any]) -> None:
-        """Adopt successful jobs of recent runs whose inputs this merge tree leaves unchanged.
-
-        The trusted classifier decides, as it does for every pull request, which jobs a
-        change can affect; a job it does not select for the difference between the
-        earlier merge tree and this one would produce the same result. Only authenticated
-        evidence from this host and runner, with at least this run's flags, counts.
-        """
-        flags = {key for key in FLAGS if plan[key] == "true"}
-        paths = sorted(
-            (self.state / "evidence").glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True
-        )
-        for path in paths[:REUSE_CANDIDATES]:
+    def reuse_candidates(self, flags: set[str]) -> list[tuple[str, str, dict[str, Any]]]:
+        """Authentic finished runs from this host, runner and configuration, most relevant
+        first: the same head, then the same base, then the newest."""
+        ranked = []
+        for path in (self.state / "evidence").glob("*.json"):
             base, _, tree = path.stem.partition("-")
             try:
                 record = read_evidence(self.state, base, tree)
             except (OSError, ValueError, KeyError):
-                continue
+                continue  # tampered, foreign or unreadable evidence never counts
             if (
                 not record
+                or record.get("status") not in {"success", "failure"}
                 or record.get("runner") != runner_digest()
                 or record.get("host") != os.uname().nodename
+                or record.get("config") != config_digest(self.state)
                 or not flags <= set(record.get("flags", ()))
                 or not record.get("commit")
+                or record.get("only")  # a targeted baseline is not a pull request's run
             ):
                 continue
+            rank = (record.get("head") == self.head, base == self.base, path.stat().st_mtime)
+            ranked.append((rank, base, tree, record))
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        return [(base, tree, record) for _rank, base, tree, record in ranked]
+
+    def reuse(self, work: Path, commit: str, plan: dict[str, Any]) -> None:
+        """Adopt successful jobs of earlier runs whose inputs this merge tree leaves unchanged.
+
+        The trusted classifier decides, as it does for every pull request, which jobs a
+        change can affect; a job it does not select for the difference between the
+        earlier merge tree and this one would produce the same result. Only authenticated
+        evidence from this host, runner and configuration, with at least this run's
+        flags and Python tests, from a run that finished, counts. Every record is
+        screened; the same head, then the same base, then the newest are compared first,
+        so a pull request rebased onto a moved main keeps the results main did not touch.
+        """
+        tests = plan.get("python_tests", "all")
+        needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
+        candidates = self.reuse_candidates({key for key in FLAGS if plan[key] == "true"})
+        for base, tree, record in candidates[:REUSE_COMPARISONS]:
+            if needed <= set(self.reused):
+                break
             done = {
                 job["name"]
                 for job in record.get("jobs", ())
                 if job["status"] == "success" and job["name"] not in UNREUSABLE
             } - set(self.reused)
-            if not done:
+            if "python" in done and not python_tests_cover(
+                record.get("python_tests", "all"), tests
+            ):
+                done.discard("python")
+            if not done & needed:
                 continue
             try:
                 changed = self.delta_jobs(work, commit, record["commit"])
             except (OSError, ValueError, subprocess.SubprocessError):
                 continue
-            for name in done - changed:
+            for name in (done & needed) - changed:
                 self.reused[name] = key_for(base, tree)
         # A job that runs needs the build outputs its producer leaves in this checkout.
         running = {result_name(job) for job in plan["plan"]} - set(self.reused)
         for producer, consumers in PRODUCERS.items():
             if running & consumers:
                 self.reused.pop(producer, None)
+
+    def reproduction_plan(self, jobs: list[str]) -> list[str]:
+        """The full plan's jobs a targeted baseline reruns, with the builds they need."""
+        wanted = {job for job in jobs if result_name(job) in self.only}
+        unknown = self.only - {result_name(job) for job in jobs}
+        if unknown:
+            raise ValueError(f"Not in the full plan: {', '.join(sorted(unknown))}")
+        for producer, consumers in PRODUCERS.items():
+            if {result_name(job) for job in wanted} & consumers:
+                wanted.add(producer)
+        return sorted(wanted)
 
     def trusted_checks(self, work: Path, commit: str) -> None:
         """Release-safety gates evaluated with host code, never the candidate's copy."""
@@ -505,6 +562,16 @@ class Runner:
         if selected and "python" not in selected:
             baseline.append(f"{uv} python -m scripts.check_architecture_boundaries")
         unit = "make test-coverage"
+        tests = plan.get("python_tests", "all")
+        if tests == "none":
+            unit_commands: list[str] = []
+        elif tests != "all":
+            marker = "" if flag["numerical"] else "-m 'not numerical' "
+            unit_commands = [f"{uv} pytest -q {marker}{tests}"]
+        elif flag["numerical"]:
+            unit_commands = [unit]
+        else:
+            unit_commands = [f"PYTEST_ADDOPTS=\"-m 'not numerical'\" {unit}"]
         commands = {
             "baseline": baseline,
             "policy": [
@@ -517,7 +584,7 @@ class Runner:
             "python": [
                 "make format-check-python lint-python project-status-check",
                 "make build-python",
-                unit if flag["numerical"] else f"PYTEST_ADDOPTS=\"-m 'not numerical'\" {unit}",
+                *unit_commands,
             ],
             "go": ["make build-go"]
             + (["make lint-migrations"] if flag["integration"] else [])
@@ -598,9 +665,12 @@ class Runner:
             "head": self.head,
             "tree": tree,
             "runner": runner_digest(),
+            "config": config_digest(self.state),
             "host": os.uname().nodename,
             "started_at": started_at,
         }
+        if self.only:
+            record["only"] = sorted(self.only)
         logs = self.state / "runs"
         logs.mkdir(mode=0o700, exist_ok=True)
         log = logs / key_for(self.base, tree)
@@ -609,14 +679,17 @@ class Runner:
         commit, work = self.checkout(tree)
         try:
             plan = self.plan(work, commit, NO_COMPARISON if self.full else "")
+            if self.only:
+                plan["plan"] = self.reproduction_plan(plan["plan"])
             record.update(
                 commit=commit,
                 plan=plan["plan"],
                 reason=plan["reason"],
                 flags=sorted(key for key in FLAGS if plan[key] == "true"),
+                python_tests=plan.get("python_tests", "all"),
             )
             self.trusted_checks(work, commit)
-            if not self.stop.is_set():
+            if not self.stop.is_set() and not self.only:  # a reproduction really reruns
                 self.reuse(work, commit, plan)
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
@@ -655,12 +728,52 @@ def locked(path: Path, *, wait: bool) -> Any:
     return handle
 
 
+def merged_baseline(existing: dict[str, Any] | None, record: dict[str, Any]) -> dict[str, Any]:
+    """Add a targeted reproduction's verdicts to the base's earlier baseline evidence."""
+    if (
+        not existing
+        or existing.get("status") == "error"
+        or any(existing.get(key) != record.get(key) for key in ("runner", "config", "host"))
+    ):
+        return record  # verdicts from another runner or configuration are not combined
+    rerun = {job["name"] for job in record.get("jobs", ())}
+    jobs = [job for job in existing.get("jobs", ()) if job["name"] not in rerun]
+    jobs += record.get("jobs", [])
+    merged = {**existing, "jobs": jobs, "finished_at": record.get("finished_at")}
+    merged["only"] = sorted({*existing.get("only", ()), *record.get("only", ())})
+    if not existing.get("only"):  # a full baseline stays full
+        merged.pop("only")
+    merged.pop("mac", None)
+    if record["status"] == "error":
+        merged["status"], merged["detail"] = "error", record.get("detail", "")
+    else:
+        failed = any(job["status"] == "failure" for job in jobs)
+        merged["status"] = "failure" if failed else "success"
+    return merged
+
+
 def verify(
-    state: Path, source: Path, base: str, head: str, *, rerun: bool = False, full: bool = False
+    state: Path,
+    source: Path,
+    base: str,
+    head: str,
+    *,
+    rerun: bool = False,
+    full: bool = False,
+    only: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
+    """Verify one exact merge tree, or reproduce named jobs on a base's own tree.
+
+    A targeted reproduction (`only`, with base == head) reruns just those jobs of the
+    full plan under the same runner, sandbox and configuration as a full baseline and
+    adds their verdicts to the base's signed baseline evidence. Concurrent requests for
+    the same reproduction wait for the first instead of running it twice.
+    """
+    if only and (base != head or not full):
+        raise ValueError("A targeted reproduction is a full baseline of BASE=HEAD")
     (state / "locks").mkdir(mode=0o700, exist_ok=True)
     key = hashlib.sha256(f"{base}{head}".encode()).hexdigest()[:16]
-    claim = locked(state / "locks" / f"{key}.lock", wait=False)
+    claim = locked(state / "locks" / f"{key}.lock", wait=bool(only))
     if claim is None:
         return None  # Another runner owns this exact request.
     clean(state)
@@ -669,6 +782,15 @@ def verify(
         runner.prepare_mirror()
         tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
+        if only:
+            done = {job["name"] for job in (existing or {}).get("jobs", ())}
+            missing = frozenset(only - done) if not rerun else only
+            if existing and existing.get("status") != "error" and not missing:
+                return existing
+            runner.only = missing
+            record = merged_baseline(existing, runner.run())
+            write_evidence(state, record)
+            return record
         # A recorded failure stands until an operator reruns it, like hosted CI.
         if existing and (
             existing["status"] == "success" or (existing["status"] == "failure" and not rerun)
@@ -714,6 +836,11 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     run.add_argument(
         "--full", action="store_true", help="run every job (a baseline of BASE=HEAD=main)"
     )
+    run.add_argument(
+        "--only",
+        default="",
+        help="with --full: reproduce only these comma-separated jobs (evidence names)",
+    )
     commands.add_parser("clean")
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -722,8 +849,15 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     if args.command == "clean":
         stdout(json.dumps(clean(state)))
         return 0
+    only = frozenset(name for name in args.only.split(",") if name)
     record = verify(
-        state, args.source.absolute(), args.base, args.head, rerun=args.rerun, full=args.full
+        state,
+        args.source.absolute(),
+        args.base,
+        args.head,
+        rerun=args.rerun,
+        full=args.full or bool(only),
+        only=only,
     )
     if record is None:
         stdout("Another runner is verifying this request.")
