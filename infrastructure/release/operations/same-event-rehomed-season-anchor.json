@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-same-event-rehomed-requeue",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that rehomed product fixtures were queued for same-event reassessment under the anchor-aware season check.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261205181001"
+            ],
+            "depends_on": []
+        }
+    ]
+}

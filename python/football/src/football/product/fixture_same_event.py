@@ -156,7 +156,13 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
-       e.round_name,m.season_id,
+       e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       -- A governed rehoming moves the served row to the root competition and leaves
+       -- the permanent anchor on the redirected copy and its season.
+       EXISTS (SELECT 1 FROM football.competition_fixture_moves mv
+               WHERE mv.relation='product_fixtures' AND mv.fixture_id=e.fixture_id
+                 AND mv.reversed_at IS NULL AND mv.from_competition_id=m.competition_id
+                 AND mv.to_competition_id=e.competition_id) AS anchor_rehomed,
        ARRAY(
            SELECT linked.prediction_id FROM (
                SELECT ep.prediction_id FROM football.external_predictions ep
@@ -405,6 +411,8 @@ class Member:
     providers: tuple[str, ...]
     round_name: str | None = None
     season_id: UUID | None = None
+    anchor_competition_id: UUID | None = None
+    anchor_rehomed: bool = False
     external_prediction_ids: tuple[UUID, ...] = ()
 
 
@@ -583,9 +591,7 @@ def _self_contradicting(
 
 
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
-    reasons: list[str] = []
-    if len({member.season_id for member in members}) > 1:
-        reasons.append("SEASON_CONFLICT")
+    reasons = _season_conflicts(members)
     for side in ("home", "away"):
         if len({markers(member, side) for member in members}) > 1:
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
@@ -604,6 +610,28 @@ def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
     if any(facts.elsewhere.get((team, kickoff), set()) - cluster for team in teams_in_cluster):
         reasons.append("DIFFERING_TEAM_PLAYS_ELSEWHERE_AT_KICKOFF")
     return sorted(set(reasons))
+
+
+def _season_conflicts(members: Sequence[Member]) -> list[str]:
+    """Seasons compare only within one anchor competition.
+
+    A rehomed member's anchor keeps the redirected copy's season, which never equals a
+    season of the root competition it is served in. Only an active rehoming move
+    explains an anchor in another competition.
+    """
+    reasons = []
+    if any(
+        member.anchor_competition_id not in (None, member.competition_id)
+        and not member.anchor_rehomed
+        for member in members
+    ):
+        reasons.append("ANCHOR_COMPETITION_UNRESOLVED")
+    seasons: dict[UUID | None, set[UUID | None]] = defaultdict(set)
+    for member in members:
+        seasons[member.anchor_competition_id].add(member.season_id)
+    if any(len(values) > 1 for values in seasons.values()):
+        reasons.append("SEASON_CONFLICT")
+    return reasons
 
 
 def _team_pair_conflicts(
@@ -1056,6 +1084,10 @@ def member_records(members: Sequence[Member]) -> list[dict[str, Any]]:
             "providers": list(member.providers),
             "external_prediction_ids": [str(value) for value in member.external_prediction_ids],
             "season_id": str(member.season_id) if member.season_id else None,
+            "anchor_competition_id": (
+                str(member.anchor_competition_id) if member.anchor_competition_id else None
+            ),
+            "anchor_rehomed": member.anchor_rehomed,
             "home_team_id": str(member.home_team_id),
             "home": member.home,
             "away_team_id": str(member.away_team_id),

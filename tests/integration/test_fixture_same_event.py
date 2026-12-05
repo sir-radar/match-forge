@@ -711,3 +711,67 @@ def test_prediction_ownership_applies_only_to_proven_same_events(
         ).fetchall()
         == before
     )
+
+
+COPY, COPY_SEASON, OTHER_SEASON = UUID(int=49690), UUID(int=49691), UUID(int=49692)
+
+
+def _anchor(c: Connection[Any], fixture: UUID, competition: UUID, season: UUID) -> None:
+    """Point a fixture's permanent anchor at another competition season."""
+    c.execute(
+        "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING", (competition,)
+    )
+    c.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+        (season, competition),
+    )
+    c.execute(
+        "UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+        (competition, season, fixture),
+    )
+
+
+def _classify(c: Connection[Any], fixtures: list[UUID]) -> dict[str, Any]:
+    ((decision, _),) = list(classify_clusters(c, [fixtures]))
+    return decision
+
+
+def test_rehomed_anchor_season_is_not_a_season_conflict(connection: Connection[Any]) -> None:
+    """A copy competition rehomed into its root keeps its own season on the anchor."""
+    verified = _fixture(connection, 60, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                        verified=True, provider=PROVIDER_A)  # fmt: skip
+    rehomed = _fixture(connection, 61, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                       verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, rehomed, COPY, COPY_SEASON)
+    # Without a governed move the anchor in another competition is unexplained.
+    decision = _classify(connection, [verified, rehomed])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["ANCHOR_COMPETITION_UNRESOLVED"]
+    connection.execute(
+        """INSERT INTO football.competition_fixture_moves
+               (redirect_id,relation,fixture_id,from_competition_id,to_competition_id)
+           VALUES (%s,'product_fixtures',%s,%s,%s)""",
+        (UUID(int=49693), rehomed, COPY, LEAGUE),
+    )
+    decision = _classify(connection, [verified, rehomed])
+    assert decision["classification"] == "AUTO_ELIGIBLE", decision["reasons"]
+    assert decision["representative_fixture_id"] == str(verified)
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [rehomed]) == 1
+    assert _served(connection) == 1
+
+
+def test_different_seasons_of_one_anchor_competition_still_conflict(
+    connection: Connection[Any],
+) -> None:
+    verified = _fixture(connection, 62, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                        verified=True, provider=PROVIDER_A)  # fmt: skip
+    other = _fixture(connection, 63, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
+                     verified=False, provider=PROVIDER_B)  # fmt: skip
+    _anchor(connection, other, LEAGUE, OTHER_SEASON)
+    decision = _classify(connection, [verified, other])
+    assert decision["classification"] == "CONFLICT"
+    assert decision["reasons"] == ["SEASON_CONFLICT"]
+    with connection.transaction():
+        assert resolve_new_fixtures(connection, [other]) == 0
+    assert _served(connection) == 2
