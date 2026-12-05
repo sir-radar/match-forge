@@ -1239,7 +1239,17 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         geographic_scope = self._geographic_scopes.get(row.provider_competition_id)
         if metadata is not None and metadata[2] is not None:
             if geographic_scope is not None and geographic_scope != metadata[2]:
-                raise ValueError("CONFLICTING_COMPETITION_GEOGRAPHY")
+                # A per-fixture identity conflict, not a run failure: the fixture is
+                # still refused, recorded for review, and the rest of the run proceeds.
+                self._record_mapping_decision(
+                    row,
+                    snapshot_id,
+                    None,
+                    "REVIEW_REQUIRED",
+                    "CONFLICTING_COMPETITION_GEOGRAPHY",
+                    {"provider_scope": geographic_scope, "canonical_scope": metadata[2]},
+                )
+                return None
             geographic_scope = metadata[2]
         if geographic_scope is None:
             self._record_mapping_decision(

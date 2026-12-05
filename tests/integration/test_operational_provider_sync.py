@@ -207,6 +207,47 @@ def test_geography_replay_preserves_identity_and_is_idempotent(
     assert refresh_competition_geography(connection, tmp_path, provider)["updated"] == []
 
 
+def test_conflicting_competition_geography_is_a_review_decision_not_a_run_failure(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """Provider and canonical geography disagree (PitchAPI, 271 failed runs to 5 Dec):
+    the fixture is still refused, the conflict is recorded for review, and nothing raises."""
+    competition, snapshot = geography_fixture(connection, tmp_path, "pitchapi", "MAR")
+    assert competition is not None
+    connection.execute(
+        "UPDATE football.product_competitions SET geographic_scope='Spain' WHERE competition_id=%s",
+        (competition,),
+    )
+    fixtures = connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone()
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    row = PitchApiFixture(
+        provider_match_id="m_Geo002",
+        provider_competition_id="l_Geo001",
+        provider_home_team_id="t_Geo003",
+        provider_away_team_id="t_Geo004",
+        home_team_name="Conflict Home",
+        away_team_name="Conflict Away",
+        kickoff_at=now + timedelta(days=2),
+        status="SCHEDULED",
+        provider_status="scheduled",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=now,
+        provider_competition_name="Geography League",
+    )
+    assert sync._create_provider_scoped_fixture(row, snapshot, season_label="2026") is None
+    assert connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone() == fixtures
+    assert connection.execute(
+        "SELECT disposition, reason, evidence->>'canonical_scope' "
+        "FROM football.product_provider_mapping_decisions WHERE provider_match_id='m_Geo002'"
+    ).fetchall() == [("REVIEW_REQUIRED", "CONFLICTING_COMPETITION_GEOGRAPHY", "Spain")]
+
+
 @pytest.mark.parametrize(
     "case", ["unknown", "tampered", "conflicting", "verified", "future", "wrong_id"]
 )
