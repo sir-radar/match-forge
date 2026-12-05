@@ -6,6 +6,9 @@ import argparse
 import hashlib
 import json
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -175,6 +178,38 @@ FROM football.product_eligible_fixture_history_at(statement_timestamp(), ARRAY(
 WHERE %(team)s IN (h.home_team_id,h.away_team_id)
   AND NOT EXISTS (SELECT 1 FROM football.product_fixtures f WHERE f.fixture_id=h.fixture_id)
 """
+
+
+# One read of a team's copies per reconciliation pass: evaluating a candidate pair
+# reads both teams' copies several times, and every read rescans eligible history.
+_COPIES_CACHE: ContextVar[dict[UUID, list[tuple[Any, ...]]] | None] = ContextVar(
+    "team_copies", default=None
+)
+
+
+@contextmanager
+def copies_pass() -> Iterator[None]:
+    """Serve each team's copies from one read for the enclosed evaluation."""
+    if _COPIES_CACHE.get() is not None:
+        yield
+        return
+    token = _COPIES_CACHE.set({})
+    try:
+        yield
+    finally:
+        _COPIES_CACHE.reset(token)
+
+
+def team_copies(connection: Connection[Any], team: UUID) -> list[tuple[Any, ...]]:
+    """(fixture_id, competition root, kickoff_at, status, home_score, away_score,
+    home_team_id, away_team_id) for every serving and history-only copy of ``team``."""
+    cache = _COPIES_CACHE.get()
+    if cache is not None and team in cache:
+        return cache[team]
+    rows = connection.execute(_TEAM_COPIES, {"team": team}).fetchall()
+    if cache is not None:
+        cache[team] = rows
+    return rows
 
 
 def _team_copies(role: str) -> str:
@@ -626,10 +661,7 @@ def _season_rows(connection: Connection[Any], params: dict[str, Any]) -> list[di
         lambda: {"survivor": [], "absorbed": []}
     )
     for role in ("survivor", "absorbed"):
-        for competition, kickoff in connection.execute(
-            f"SELECT competition_id,kickoff_at FROM ({_TEAM_COPIES}) copies",
-            {"team": params[role]},
-        ).fetchall():
+        for _, competition, kickoff, *_ in team_copies(connection, params[role]):
             kickoffs[(str(competition), football_season(kickoff))][role].append(kickoff)
     rows = []
     for key, value in sorted(kickoffs.items(), key=lambda item: (item[0][1], item[0][0])):

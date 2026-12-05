@@ -61,15 +61,22 @@ DUPLICATE_COPY_QUARANTINES = frozenset(
 # A fixture of another ID of the club within this window and competition could be the
 # same match as fixture ``f``.
 COUNTERPART_WINDOW = timedelta(hours=36)
+# Another ID's fixture in the same competition within the window. Driven from each
+# other ID, one branch per side, so each uses its (team, kickoff) index.
 _COUNTERPART = """EXISTS (
-    SELECT 1 FROM football.product_fixtures g
-    WHERE g.fixture_id<>f.fixture_id
+    SELECT 1 FROM unnest(%(others)s::uuid[]) o(team)
+    CROSS JOIN LATERAL (
+        SELECT g.fixture_id,g.competition_id FROM football.product_fixtures g
+        WHERE g.home_team_id=o.team
+          AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
+        UNION ALL
+        SELECT g.fixture_id,g.competition_id FROM football.product_fixtures g
+        WHERE g.away_team_id=o.team
+          AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s) g
+    WHERE o.team NOT IN (f.home_team_id,f.away_team_id)
+      AND g.fixture_id<>f.fixture_id
       AND football.product_competition_root(g.competition_id)
-          =football.product_competition_root(f.competition_id)
-      AND g.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
-      AND EXISTS (SELECT 1 FROM unnest(%(others)s::uuid[]) o(team)
-                  WHERE o.team IN (g.home_team_id,g.away_team_id)
-                    AND o.team NOT IN (f.home_team_id,f.away_team_id)))"""
+          =football.product_competition_root(f.competition_id))"""
 MIN_SHARED_MATCHES = 5  # census threshold, owner-approved 17 November 2026
 MIN_PAIRS_PER_SEASON = 3  # preview gate, owner-approved 17 November 2026
 BOUNDARY_MATCHES = 3
@@ -302,11 +309,15 @@ def name_support(left: str | None, right: str | None) -> dict[str, Any]:
 
 
 def _copies(connection: Connection[Any], team: UUID) -> list[tuple[Any, ...]]:
-    return connection.execute(
-        f"""SELECT fixture_id,competition_id,kickoff_at,home_team_id,away_team_id
-            FROM ({_COPIES}) copies ORDER BY kickoff_at,fixture_id""",
-        {"team": team},
-    ).fetchall()
+    return sorted(
+        (
+            (fixture, competition, kickoff, home, away)
+            for fixture, competition, kickoff, _, _, _, home, away in team_merge.team_copies(
+                connection, team
+            )
+        ),
+        key=lambda row: (row[2], str(row[0])),
+    )
 
 
 def _upcoming_verified(connection: Connection[Any], team: UUID) -> int:
@@ -584,7 +595,8 @@ def team_history_pass(connection: Connection[Any]) -> Iterator[None]:
     }
     token = _TEAM_HISTORY.set(profiles)
     try:
-        yield
+        with team_merge.copies_pass():
+            yield
     finally:
         _TEAM_HISTORY.reset(token)
 
@@ -864,26 +876,22 @@ def evaluate_shared(
     return result
 
 
+def _copy_days(connection: Connection[Any], team: UUID) -> set[tuple[Any, Any]]:
+    """(competition root, kickoff date) of every copy, the date in the session time zone
+    as ``kickoff_at::date`` gives it."""
+    return {(row[1], row[2].date()) for row in team_merge.team_copies(connection, team)}
+
+
 def _shares_stored_matches(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
-    row = connection.execute(
-        f"""SELECT EXISTS (
-              SELECT 1 FROM ({_COPIES.replace("%(team)s", "%(a)s")}) a
-              JOIN ({_COPIES.replace("%(team)s", "%(b)s")}) b
-                ON a.competition_id=b.competition_id AND a.kickoff_at::date=b.kickoff_at::date)""",
-        {"a": teams[0], "b": teams[1]},
-    ).fetchone()
-    return bool(row and row[0])
+    return bool(_copy_days(connection, teams[0]) & _copy_days(connection, teams[1]))
 
 
 def _same_day(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
-    row = connection.execute(
-        f"""SELECT EXISTS (
-              SELECT 1 FROM ({_COPIES.replace("%(team)s", "%(a)s")}) a
-              JOIN ({_COPIES.replace("%(team)s", "%(b)s")}) b
-                ON a.kickoff_at::date=b.kickoff_at::date AND a.competition_id<>b.competition_id)""",
-        {"a": teams[0], "b": teams[1]},
-    ).fetchone()
-    return bool(row and row[0])
+    left, right = _copy_days(connection, teams[0]), _copy_days(connection, teams[1])
+    days: dict[Any, set[Any]] = {}
+    for competition, day in right:
+        days.setdefault(day, set()).add(competition)
+    return any(days.get(day, set()) - {competition} for competition, day in left)
 
 
 def _components(
