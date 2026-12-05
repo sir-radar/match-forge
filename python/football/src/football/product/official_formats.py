@@ -826,45 +826,131 @@ def _efl_match_packet(
     )
 
 
+# Words too common in club names to tell two clubs apart.
+_TEAM_FILLER = {
+    "fc",
+    "cf",
+    "sc",
+    "ac",
+    "afc",
+    "cd",
+    "ud",
+    "sd",
+    "rcd",
+    "sad",
+    "club",
+    "de",
+    "del",
+    "la",
+    "el",
+    "the",
+    "real",
+    "deportivo",
+    "atletico",
+    "union",
+    "sporting",
+    "united",
+    "city",
+    "futbol",
+    "football",
+    "calcio",
+    "sport",
+    "sports",
+    "athletic",
+}
+
+
+def _team_words(name: str) -> tuple[set[str], set[str]]:
+    """A club name's distinctive words, and all its words."""
+    folded = unicodedata.normalize("NFKD", name.casefold())
+    plain = "".join(c for c in folded if not unicodedata.combining(c))
+    words = {w for w in re.findall(r"[a-z0-9]+", plain) if len(w) > 2}
+    # "Athletic Club" or "RC Deportivo" is all filler; then its own words identify it.
+    return (words - _TEAM_FILLER) or words, words
+
+
+def _same_side(left: str, right: str) -> bool:
+    (left_key, left_all), (right_key, right_all) = _team_words(left), _team_words(right)
+    return bool(left_key & right_all or right_key & left_all)
+
+
+def _shadowed(match: Match, records: list[Match]) -> bool:
+    """A record without a native id restating a richer record of the same match.
+
+    Pages often carry both schema.org JSON-LD and the framework's own records
+    for each match (LaLiga); the JSON-LD copy lacks the id and the score, and
+    the club names differ ("Celta" / "RC Celta de Vigo").
+    """
+    if match.native_id is not None:
+        return False
+    return any(
+        other.native_id is not None
+        and other.day == match.day
+        and (other.local_time or "")[:5] == (match.local_time or "")[:5]
+        and _same_side(other.home, match.home)
+        and _same_side(other.away, match.away)
+        for other in records
+    )
+
+
+def _document_matches(
+    output: ObservationCollector, payload: bytes, directory: Mapping[str, str] | None
+) -> list[tuple[Match, tuple[int, int] | None]]:
+    """Each distinct match record of the payload's JSON documents, with its total score."""
+    context = output.context
+    found: list[tuple[Match, tuple[int, int] | None]] = []
+    keys: set[str] = set()
+    for document in json_documents(payload):
+        # A match record's own nested records (head-to-head history, recent
+        # form) are other matches, not this feed's fixtures. Object ids are
+        # only unique while the document holds them, so the set is per document.
+        matched: set[int] = set()
+
+        def closed(item: dict[str, Any], seen: set[int] = matched) -> bool:
+            return id(item) in seen
+
+        for node in _walk(document, closed):
+            if context.provenance.provider == "official_efl" and "teamData" in node:
+                match = _efl_match_packet(
+                    node, context.competition_native_id or "", context.season_label
+                )
+            else:
+                match = _structured_match(node, directory)
+            if match is None:
+                continue
+            matched.add(id(node))
+            if match.key not in keys and len(keys) < MAX_ROWS:
+                keys.add(match.key)
+                found.append((match, _total_score(node)))
+    return found
+
+
 def structured_matches(
     score_basis: ScoreBasis, directory: Mapping[str, str] | None = None
 ) -> Callable[[ObservationCollector, object], None]:
     def normalize(output: ObservationCollector, payload: object) -> None:
         if not isinstance(payload, bytes):
             raise ValueError("Structured extraction requires source bytes")
-        emitted: set[str] = set()
-        # A match record's own nested records (head-to-head history, recent
-        # form) are other matches, not this feed's fixtures.
-        matched: set[int] = set()
-        for document in json_documents(payload):
-            for node in _walk(document, lambda item: id(item) in matched):
-                context = output.context
-                if context.provenance.provider == "official_efl" and "teamData" in node:
-                    match = _efl_match_packet(
-                        node, context.competition_native_id or "", context.season_label
+        found = _document_matches(output, payload, directory)
+        records = [match for match, _total in found]
+        for match, total in found:
+            if _shadowed(match, records):
+                continue
+            with output.record(match.key):
+                if (
+                    score_basis == "REGULATION_90"
+                    and match.goals is not None
+                    and total is not None
+                    and total != match.goals
+                ):
+                    output.finding(
+                        "OFFICIAL_SCORE_CONFLICT",
+                        match.key + "/score",
+                        "The regulation score and final total disagree",
+                        severity="WARNING",
+                        evidence={"regulation": list(match.goals), "total": list(total)},
                     )
-                else:
-                    match = _structured_match(node, directory)
-                if match is not None:
-                    matched.add(id(node))
-                if match is None or match.key in emitted or len(emitted) >= MAX_ROWS:
-                    continue
-                emitted.add(match.key)
-                with output.record(match.key):
-                    if (
-                        score_basis == "REGULATION_90"
-                        and match.goals is not None
-                        and (total := _total_score(node)) is not None
-                        and total != match.goals
-                    ):
-                        output.finding(
-                            "OFFICIAL_SCORE_CONFLICT",
-                            match.key + "/score",
-                            "The regulation score and final total disagree",
-                            severity="WARNING",
-                            evidence={"regulation": list(match.goals), "total": list(total)},
-                        )
-                        match = replace(match, goals=None)
-                    emit(output, match, score_basis)
+                    match = replace(match, goals=None)
+                emit(output, match, score_basis)
 
     return normalize
