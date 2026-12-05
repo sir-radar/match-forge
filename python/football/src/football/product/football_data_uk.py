@@ -567,5 +567,7 @@ def _count_result(summary: BackfillSummary, result: str) -> None:
         summary.result_conflicts += 1
     elif result == "identity_conflict":
         summary.identity_conflicts += 1
+    elif result == "kickoff_revision":
+        summary.kickoff_revisions += 1
     else:
         summary.mapping_failures += 1
