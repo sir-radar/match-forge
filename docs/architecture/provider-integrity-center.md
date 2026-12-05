@@ -360,6 +360,16 @@ records provider and snapshot in new columns. The guard first records
 unattributed writes; once every writer in the inventory sets them, it refuses
 unattributed changes to status, scores and kickoff.
 
+PR 6 (`20261205071015`) stages the value check the same way. It refuses a partial
+attribution, a snapshot of another provider, and a provider below `CANONICAL`
+`FULL` for the fixture's scope. The journal's `attribution` column records
+`OBSERVED` when a provider fixture observation, history row or match observation
+from the snapshot holds every changed value. It records `UNMATCHED` when such rows
+exist but none holds the values, and `SNAPSHOT` when the snapshot stored no such
+row: API-Football and football-data.org keep the value only in the raw resource.
+PR 11 refuses `UNMATCHED` and unattributed changes, using the journal's counts to
+confirm no writer still depends on them.
+
 ### Pathway inventory
 
 "Today" is the check in place at `194b2c36`. "DB" means the PR #721 trigger

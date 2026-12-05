@@ -19,6 +19,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import (
@@ -246,25 +247,26 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                     )
                 if order not in {"NEWER", "SAME"}:
                     return 0
-            cursor.execute(
-                """UPDATE football.product_fixtures
-                      SET status = %s, home_score = %s, away_score = %s, updated_at = %s
-                    WHERE fixture_id = %s AND status = %s AND updated_at = %s
-                      AND (status, home_score, away_score)
-                          IS DISTINCT FROM (%s, %s, %s)""",
-                (
-                    row.status,
-                    row.home_score,
-                    row.away_score,
-                    incoming_at,
-                    fixture_id,
-                    current[0],
-                    current[1],
-                    row.status,
-                    row.home_score,
-                    row.away_score,
-                ),
-            )
+            with fixture_attribution(self.connection, snapshot_id):
+                cursor.execute(
+                    """UPDATE football.product_fixtures
+                          SET status = %s, home_score = %s, away_score = %s, updated_at = %s
+                        WHERE fixture_id = %s AND status = %s AND updated_at = %s
+                          AND (status, home_score, away_score)
+                              IS DISTINCT FROM (%s, %s, %s)""",
+                    (
+                        row.status,
+                        row.home_score,
+                        row.away_score,
+                        incoming_at,
+                        fixture_id,
+                        current[0],
+                        current[1],
+                        row.status,
+                        row.home_score,
+                        row.away_score,
+                    ),
+                )
             if cursor.rowcount:
                 self._resolve_live_discrepancies(fixture_id)
             return cursor.rowcount
@@ -369,22 +371,23 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 and (existing_home, existing_away) != (row.home_score, row.away_score)
             ):
                 if self._independently_corroborated(row, fixture_id, existing_home, existing_away):
-                    cursor.execute(
-                        """UPDATE football.product_fixtures
-                              SET home_score = %s, away_score = %s,
-                                  result_score_basis = %s, updated_at = %s
-                            WHERE fixture_id = %s AND status = 'FINISHED'
-                              AND (home_score, away_score) = (%s, %s)""",
-                        (
-                            row.home_score,
-                            row.away_score,
-                            row.result_score_basis,
-                            incoming_at,
-                            fixture_id,
-                            existing_home,
-                            existing_away,
-                        ),
-                    )
+                    with fixture_attribution(self.connection, snapshot_id):
+                        cursor.execute(
+                            """UPDATE football.product_fixtures
+                                  SET home_score = %s, away_score = %s,
+                                      result_score_basis = %s, updated_at = %s
+                                WHERE fixture_id = %s AND status = 'FINISHED'
+                                  AND (home_score, away_score) = (%s, %s)""",
+                            (
+                                row.home_score,
+                                row.away_score,
+                                row.result_score_basis,
+                                incoming_at,
+                                fixture_id,
+                                existing_home,
+                                existing_away,
+                            ),
+                        )
                     updated = cursor.rowcount
                     corrected = correct_stale_history(self.connection, fixture_id)
                     return updated or corrected
@@ -434,27 +437,28 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                         ),
                     )
                 return 0
-            cursor.execute(
-                """
-                UPDATE football.product_fixtures
-                   SET status = 'FINISHED', home_score = %s, away_score = %s,
-                       result_score_basis = %s, updated_at = %s
-                 WHERE fixture_id = %s
-                   AND (status <> 'FINISHED' OR home_score IS NULL OR away_score IS NULL
-                        OR (result_score_basis = 'UNKNOWN' AND %s = 'REGULATION_90'
-                            AND home_score = %s AND away_score = %s))
-                """,
-                (
-                    row.home_score,
-                    row.away_score,
-                    row.result_score_basis,
-                    incoming_at,
-                    fixture_id,
-                    row.result_score_basis,
-                    row.home_score,
-                    row.away_score,
-                ),
-            )
+            with fixture_attribution(self.connection, snapshot_id):
+                cursor.execute(
+                    """
+                    UPDATE football.product_fixtures
+                       SET status = 'FINISHED', home_score = %s, away_score = %s,
+                           result_score_basis = %s, updated_at = %s
+                     WHERE fixture_id = %s
+                       AND (status <> 'FINISHED' OR home_score IS NULL OR away_score IS NULL
+                            OR (result_score_basis = 'UNKNOWN' AND %s = 'REGULATION_90'
+                                AND home_score = %s AND away_score = %s))
+                    """,
+                    (
+                        row.home_score,
+                        row.away_score,
+                        row.result_score_basis,
+                        incoming_at,
+                        fixture_id,
+                        row.result_score_basis,
+                        row.home_score,
+                        row.away_score,
+                    ),
+                )
             if cursor.rowcount:
                 self._resolve_live_discrepancies(fixture_id)
             return cursor.rowcount or correct_stale_history(self.connection, fixture_id)
