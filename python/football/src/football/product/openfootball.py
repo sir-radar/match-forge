@@ -8,7 +8,8 @@ import logging
 import re
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from datetime import timezone as dt_timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -33,6 +34,8 @@ PARSER_VERSION = "openfootball-product-v3"
 LOGGER = logging.getLogger(__name__)
 _GIT_NETWORK_TIMEOUT_SECONDS = 300.0
 _GIT_LOCAL_TIMEOUT_SECONDS = 30.0
+# "HH:MM UTC+N" (or UTC-N, UTC+H:MM), as the "-full" files state their kickoffs.
+_UTC_OFFSET_TIME = re.compile(r"(\d{1,2}):(\d{2})\s*UTC([+-])(\d{1,2})(?::(\d{2}))?")
 _SEASON = re.compile(r"^(?:19|20)\d{2}(?:[-_]\d{2,4})?$")
 _COUNTRIES = {
     "at": "Austria",
@@ -154,6 +157,11 @@ def discover_catalog(root: Path, source_revision: str) -> list[OpenFootballCatal
         if not _SEASON.fullmatch(season_dir.name):
             continue
         for source_file in sorted(season_dir.glob("*.json")):
+            # A "-full" file repeats its base file's matches with other team spellings
+            # (UPSTREAM_FULL_FILES_DUPLICATE_BASE_FILES); importing both duplicates them.
+            base = source_file.with_name(source_file.name.removesuffix("-full.json") + ".json")
+            if source_file.name.endswith("-full.json") and base.is_file():
+                continue
             try:
                 payload = json.loads(source_file.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
@@ -320,6 +328,16 @@ def run_backfill(
 def _kickoff(raw: dict[str, object], competition_id: str) -> tuple[datetime, KickoffPrecision]:
     day = datetime.strptime(str(raw["date"]), "%Y-%m-%d")
     raw_time = raw.get("time")
+    offset = _UTC_OFFSET_TIME.fullmatch(raw_time.strip()) if isinstance(raw_time, str) else None
+    if offset is not None:
+        hour, minute, sign, offset_hours, offset_minutes = offset.groups()
+        stated = timedelta(hours=int(offset_hours), minutes=int(offset_minutes or 0))
+        local = day.replace(
+            hour=int(hour),
+            minute=int(minute),
+            tzinfo=dt_timezone(stated if sign == "+" else -stated),
+        )
+        return local.astimezone(UTC), "EXACT"
     timezone = _CLOCKS.get(competition_id.split(".", 1)[0])
     if (
         timezone is not None
