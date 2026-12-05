@@ -30,6 +30,9 @@ is docs/git-delivery.md, "Concurrent agents". GitHub is the only shared state:
   marks a task's own verified standalone PR (exact head contains ``main``, no
   failing hosted check, signed local CI evidence for it) ready for review;
   mother PRs leave draft only through the owner.
+- Fair turns: ``ready`` queues a verified standalone task (``VERIFIED``). Newer
+  registrations yield to queued tasks, the queue never preempts a holder, and a
+  queue entry idle for ``STALE`` loses its priority.
 - Adoption: the current primary task may merge (``merge --programme``) a
   standalone INTEGRATION PR that this clone registered earlier for the same
   programme, once that registration is ``READY_FOR_INTEGRATION`` or stale, no
@@ -74,6 +77,8 @@ FIELDS = (
     "nonce",
 )
 PRIMARY, INTEGRATION = "PRIMARY", "INTEGRATION"
+STARTING = "STARTING"  # registered, election not yet settled: not a holder
+VERIFIED = "VERIFIED"  # a standalone task whose verified PR waits for the next primary turn
 SINGLE, MULTI, UNKNOWN = "SINGLE", "MULTI", "UNKNOWN"
 SCOPES = (SINGLE, MULTI, UNKNOWN)
 STALE = timedelta(hours=6)
@@ -365,7 +370,7 @@ class Registration:
 
 def blank(task: str, mode: str, nonce: str = "", scope: str = UNKNOWN) -> dict[str, str]:
     fields = {key: "" for key in FIELDS}
-    fields.update(task=task, mode=mode, scope=scope, status="ACTIVE", nonce=nonce)
+    fields.update(task=task, mode=mode, scope=scope, status=STARTING, nonce=nonce)
     return fields
 
 
@@ -425,8 +430,34 @@ class Agent:
             candidates.append(issue["number"])
         return candidates
 
+    def holders(self) -> list[int]:
+        """Primary registrations whose election settled. A registration still starting
+        does not hold the turn; the election that follows decides between them."""
+        active = set(self.active_primaries())
+        return [
+            issue["number"]
+            for issue, fields in self.registrations()
+            if issue["number"] in active and fields["status"] != STARTING
+        ]
+
     def primary(self) -> int | None:
         return min(self.active_primaries(), default=None)
+
+    def waiting(self, before: int) -> list[int]:
+        """Verified standalone tasks registered before ``before`` and queued for the next
+        primary turn (``agent-ready`` sets ``VERIFIED``). They never preempt a holder, but
+        a newer task yields to them; a queue entry idle for ``STALE`` loses its turn."""
+        return [
+            issue["number"]
+            for issue, fields in self.registrations()
+            if issue["number"] < before
+            and fields["mode"] == INTEGRATION
+            and fields["status"] == VERIFIED
+            and fields["pr"]
+            and not fields["integration_branch"]
+            and fields["scope"] != MULTI
+            and self.now() - stamp(issue["updated_at"]) <= STALE
+        ]
 
     def owner_for(self, number: int) -> int:
         """The primary owner as seen with registration ``number`` in the list. A list
@@ -560,13 +591,17 @@ class Agent:
 
     def select_mode(self, registration: Registration) -> None:
         """Any failure before a confirmed answer leaves GitHub's record unchanged."""
-        if registration.mode == PRIMARY and self.elect(registration.number) != registration.number:
+        if registration.mode == PRIMARY and (
+            self.elect(registration.number) != registration.number
+            or self.waiting(registration.number)  # older verified tasks take the next turn
+        ):
             registration.fields["mode"] = INTEGRATION  # another owner is confirmed
             self.save(registration)  # record the demotion before any slow step
         if registration.mode == INTEGRATION and registration.fields["scope"] == MULTI:
             self.ensure_mother(registration)  # SINGLE and UNKNOWN defer the mother PR
             self.adopt(registration)
-        registration.fields["status"] = "ACTIVE"
+        if registration.fields["status"] != VERIFIED:  # a resumed queued task keeps its turn
+            registration.fields["status"] = "ACTIVE"
         self.save(registration)
 
     # Scope -------------------------------------------------------------------
@@ -707,8 +742,9 @@ class Agent:
     def done(self) -> None:
         registration = self.confirmed()
         if registration.mode == INTEGRATION:
-            registration.fields["status"] = "READY_FOR_INTEGRATION"
-            self.save(registration)
+            if registration.fields["status"] != VERIFIED:  # keep a verified task's turn
+                registration.fields["status"] = "READY_FOR_INTEGRATION"
+                self.save(registration)
             return
         registration.fields["status"] = "DONE"
         self.github.edit_issue(registration.number, render(registration.fields), "closed")
@@ -827,8 +863,8 @@ class Agent:
         if registration.mode != INTEGRATION or not registration.standalone:
             return False
         try:
-            if self.active_primaries():
-                return False
+            if self.holders() or self.waiting(registration.number):
+                return False  # a holder, or an older verified task, has the turn
             registration.fields["mode"] = PRIMARY
             self.save(registration)
             if self.elect(registration.number) == registration.number:
@@ -860,8 +896,6 @@ class Agent:
             registration.mode == PRIMARY or registration.standalone
         ):
             raise Blocked(f"PR #{number} is not task #{registration.number}'s standalone PR.")
-        if not pull.get("draft"):
-            return f"PR #{number} is already ready for review."
         git("fetch", "--quiet", self.remote, base, cwd=self.cwd)
         base_sha = git("rev-parse", "FETCH_HEAD", cwd=self.cwd)
         git("fetch", "--quiet", self.remote, f"refs/pull/{number}/head", cwd=self.cwd)
@@ -870,7 +904,11 @@ class Agent:
         verification = self.verified(number, head, base_sha)
         if self.github.pull(number)["head"]["sha"] != head:
             raise Blocked(f"PR #{number} moved while being checked; rerun.")
-        self.github.ready_for_review(number)
+        if pull.get("draft"):
+            self.github.ready_for_review(number)
+        if registration.mode == INTEGRATION:  # queue for the next primary turn
+            registration.fields["status"] = VERIFIED
+            self.save(registration)
         return f"PR #{number} at {head[:12]} is ready for review. {verification}"
 
     def local_ci(self, base_sha: str, head: str) -> dict[str, Any] | None:
@@ -1017,7 +1055,7 @@ class Agent:
         """The task is this clone's own, finished or idle, with nothing left unpushed."""
         issue = self.github.issue(claimant.number)
         idle = self.now() - stamp(issue["updated_at"]) > STALE
-        if claimant.fields["status"] != "READY_FOR_INTEGRATION" and not idle:
+        if claimant.fields["status"] not in ("READY_FOR_INTEGRATION", VERIFIED) and not idle:
             raise Blocked(
                 f"Task #{claimant.number} is {claimant.fields['status']} and active; finish it "
                 "in its worktree with make agent-done first."

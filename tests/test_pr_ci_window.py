@@ -787,3 +787,32 @@ def test_merge_and_cutover_recheck_nonblocking_policy(monkeypatch: pytest.Monkey
     record = {"ci_workflow": {"local": {"policy": "p", "checked_at": "t", "tree": "x"}}}
     assert ci_source(record) == "nonblocking_owner_window"
     assert ci_policy(record) == {"ci_policy": "p", "ci_policy_until": "t", "tree": "x"}
+
+
+def test_failed_job_signs_its_failures_and_other_jobs_still_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    output = (
+        "FAILED tests/test_a.py::test_x - AssertionError\n"
+        "go/api/x.go:80:1: complexity is 12 (cyclop)\n"
+        "--- FAIL: TestQueue (0.1s)\nnoise\n"
+    )
+
+    def shell(work: Path, command: str, *, log: Any = None, **_: Any) -> None:
+        if command == "fail":
+            log.write(output)
+            raise pr_local_ci.JobFailed("exit 1")
+
+    monkeypatch.setattr(runner, "shell", shell)
+    runner.job(tmp_path, "policy", ["fail"], tmp_path / "run")
+    runner.job(tmp_path, "python", ["ok"], tmp_path / "run")
+    assert [(r["name"], r["status"]) for r in runner.results] == [
+        ("policy", "failure"),
+        ("python", "success"),  # a failure no longer leaves later jobs unverified
+    ]
+    assert runner.results[0]["failures"] == [
+        "go test TestQueue",
+        "go/api/x.go: complexity is 12 (cyclop)",
+        "tests/test_a.py::test_x",
+    ]

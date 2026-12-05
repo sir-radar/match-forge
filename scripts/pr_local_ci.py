@@ -101,8 +101,9 @@ def failure_signatures(text: str) -> list[str]:
     found = set()
     for line in text.splitlines():
         for pattern, replacement in FAILURE_LINES:
-            if pattern.match(line):
-                found.add(pattern.sub(replacement, line).strip())
+            matched = pattern.match(line)
+            if matched:
+                found.add(matched.expand(replacement).strip())
                 break
     return sorted(found)[:500]
 

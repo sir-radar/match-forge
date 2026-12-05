@@ -872,3 +872,88 @@ def test_agent_ready_marks_only_own_verified_standalone_prs(world: dict[str, Any
     multi = agent(world, 3).start("xg", scope=at.MULTI)
     with pytest.raises(at.Blocked, match="mother PR"):
         agent(world, 3).ready(int(multi.fields["mother_pr"]))
+
+
+PASSED_CI: dict[str, Any] = {"status": "success", "jobs": [{"name": "python", "status": "success"}]}
+
+
+def queued(world: dict[str, Any], n: int, task: str) -> tuple[at.Agent, int]:
+    """A standalone task whose verified PR waits for the next primary turn."""
+    worker, pull, _ = standalone_draft(world, n, task)
+    worker.local_ci = lambda base, sha: PASSED_CI  # type: ignore[method-assign,assignment]
+    worker.ready(pull)
+    assert worker.current().fields["status"] == at.VERIFIED
+    return worker, pull
+
+
+def test_verified_standalone_task_takes_the_next_turn_despite_new_arrivals(
+    world: dict[str, Any],
+) -> None:
+    holder = agent(world, 0)
+    holder.start("api")
+    worker, pull = queued(world, 1, "typo")
+    with pytest.raises(at.Blocked, match="needs the owner"):
+        worker.merge(pull)  # the holder is never preempted
+    holder.done()
+    for n, task in ((2, "odds"), (3, "xg")):  # continuous arrivals yield to the queue
+        assert agent(world, n).start(task).mode == at.INTEGRATION
+    worker.merge(pull)
+    assert worker.current().mode == at.PRIMARY
+    assert "typo.txt" in git(world["origin"], "ls-tree", "--name-only", "main")
+    worker.done()
+    assert agent(world, 4).start("ratings").mode == at.PRIMARY  # queue empty again
+
+
+def test_queue_never_preempts_a_newer_holder_and_idle_entries_lose_their_turn(
+    world: dict[str, Any],
+) -> None:
+    gh, clock = world["github"], world["clock"]
+    first = agent(world, 0)
+    first.start("api")
+    worker, pull, _ = standalone_draft(world, 1, "typo")
+    first.done()
+    holder = agent(world, 2)
+    assert holder.start("odds").mode == at.PRIMARY  # typo was not yet verified
+    worker.local_ci = lambda base, sha: PASSED_CI  # type: ignore[method-assign,assignment]
+    worker.ready(pull)
+    push_change(world["clones"][2], "ft/odds", "main", "odds.txt")
+    holder.merge(gh.create_pull("ft/odds", "main", "odds", "", False))  # still the owner
+    holder.done()
+    clock.at += at.STALE + timedelta(minutes=1)  # the queued agent never came back
+    assert agent(world, 3).start("xg").mode == at.PRIMARY
+
+
+def test_queued_promotion_races_simultaneous_registrations(world: dict[str, Any]) -> None:
+    holder = agent(world, 0)
+    holder.start("api")
+    worker, pull = queued(world, 1, "typo")
+    holder.done()
+
+    def promote() -> str:
+        worker.merge(pull)
+        return at.PRIMARY
+
+    def register(n: int) -> str:
+        return agent(world, n).start(f"task{n}").mode
+
+    with ThreadPoolExecutor(4) as pool:
+        jobs = [pool.submit(promote)] + [pool.submit(register, n) for n in (2, 3, 4)]
+        modes = [job.result() for job in jobs]
+    assert modes == [at.PRIMARY, at.INTEGRATION, at.INTEGRATION, at.INTEGRATION]
+    assert at.Agent(world["github"], world["clones"][0]).active_primaries() == [
+        worker.current().number
+    ]
+
+
+def test_queue_reads_survive_outages_without_changing_ownership(world: dict[str, Any]) -> None:
+    holder = agent(world, 0)
+    holder.start("api")
+    _, pull = queued(world, 1, "typo")
+    holder.done()
+    flaky = Flaky(world["github"])
+    flaky.failing = {"issues"}
+    newcomer = agent(world, 2, flaky)
+    assert newcomer.start("odds").pending  # unknown queue: nothing decided or recorded
+    flaky.failing = set()
+    assert newcomer.current().mode == at.INTEGRATION  # the recheck honours the queue
+    assert world["github"].items[pull]["state"] == "open"
