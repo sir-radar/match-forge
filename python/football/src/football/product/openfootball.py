@@ -29,7 +29,7 @@ from football.storage.transactions import require_idle_connection
 
 PROVIDER_CODE = "openfootball"
 REPOSITORY_URL = "https://github.com/openfootball/football.json.git"
-PARSER_VERSION = "openfootball-product-v2"
+PARSER_VERSION = "openfootball-product-v3"
 LOGGER = logging.getLogger(__name__)
 _GIT_NETWORK_TIMEOUT_SECONDS = 300.0
 _GIT_LOCAL_TIMEOUT_SECONDS = 30.0
@@ -87,6 +87,21 @@ _TIMEZONES = {
     "Sweden": "Europe/Stockholm",
     "Turkey": "Europe/Istanbul",
     "USA": "America/New_York",
+}
+# Kickoff clock by file prefix. The country label above stays as it is, because team
+# and competition identities derive from it; only the clock is added. A prefix whose
+# clock is unknown or spans several zones (au, mls, copa: Australia, MLS and the Copa
+# Libertadores) keeps its date only, so a local time is never read as UTC.
+_CLOCKS = {code: _TIMEZONES[country] for code, country in _COUNTRIES.items()} | {
+    "ar": "America/Argentina/Buenos_Aires",
+    "cn": "Asia/Shanghai",
+    "co": "America/Bogota",
+    "dz": "Africa/Algiers",
+    "eg": "Africa/Cairo",
+    "hu": "Europe/Budapest",
+    "ma": "Africa/Casablanca",
+    # The UEFA catalogue uses CET/CEST across host countries.
+    "uefa": "Europe/Berlin",
 }
 
 
@@ -185,7 +200,7 @@ def parse_competition(entry: OpenFootballCatalogEntry) -> list[HistoricalMatch]:
         away = _team_name(raw.get("team2"))
         if not home or not away or home == away:
             continue
-        kickoff, precision = _kickoff(raw, country, competition_id=competition_id)
+        kickoff, precision = _kickoff(raw, competition_id)
         source_path = f"{entry.season}/{entry.source_file.name}"
         parsed.append(
             HistoricalMatch(
@@ -302,22 +317,17 @@ def run_backfill(
     return summary.to_dict()
 
 
-def _kickoff(
-    raw: dict[str, object], country: str, *, competition_id: str | None = None
-) -> tuple[datetime, KickoffPrecision]:
+def _kickoff(raw: dict[str, object], competition_id: str) -> tuple[datetime, KickoffPrecision]:
     day = datetime.strptime(str(raw["date"]), "%Y-%m-%d")
     raw_time = raw.get("time")
-    if isinstance(raw_time, str) and re.fullmatch(r"\d{1,2}:\d{2}", raw_time):
+    timezone = _CLOCKS.get(competition_id.split(".", 1)[0])
+    if (
+        timezone is not None
+        and isinstance(raw_time, str)
+        and re.fullmatch(r"\d{1,2}:\d{2}", raw_time)
+    ):
         hour, minute = (int(part) for part in raw_time.split(":"))
-        # The UEFA catalogue uses CET/CEST across host countries.
-        timezone = (
-            "Europe/Berlin" if competition_id == "uefa.cl" else _TIMEZONES.get(country, "UTC")
-        )
-        local = day.replace(
-            hour=hour,
-            minute=minute,
-            tzinfo=ZoneInfo(timezone),
-        )
+        local = day.replace(hour=hour, minute=minute, tzinfo=ZoneInfo(timezone))
         return local.astimezone(UTC), "EXACT"
     return date_only_timestamp(day.replace(tzinfo=UTC)), "DATE_ONLY"
 
