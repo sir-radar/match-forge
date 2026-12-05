@@ -39,6 +39,7 @@ from football.forecasting.fresh_corpus import (
     semantic_sha256,
     target_manifest_row,
 )
+from football.product.eligible_history import run_knowledge_time
 from psycopg.rows import dict_row
 
 PROTOCOL_ID = "MATCHFORGE_FULL_COVERAGE_V2_FRESH_CORPUS_QUALIFICATION_V1"
@@ -340,7 +341,7 @@ def _load_retained_fixtures(
                h.source_provider_code,
                mapping.provider_match_id AS source_fixture_id,
                h.source_snapshot_id::text
-          FROM football.product_team_match_history h
+          FROM football.product_eligible_history_at(%s) h
           JOIN football.product_competitions pc
             ON pc.competition_id = h.competition_id
           JOIN football.product_teams home ON home.team_id = h.home_team_id
@@ -359,7 +360,9 @@ def _load_retained_fixtures(
            AND h.kickoff_at < %s
          ORDER BY h.fixture_id, h.source_snapshot_id
     """
-    rows = connection.execute(query, (list(providers_by_competition), earliest, latest)).fetchall()
+    rows = connection.execute(
+        query, (run_knowledge_time(connection), list(providers_by_competition), earliest, latest)
+    ).fetchall()
     return tuple(
         _retained_fixture(row)
         for row in rows
@@ -571,12 +574,15 @@ def _xg_coverage(database_url: str, fixture_ids: Sequence[str]) -> dict[str, obj
                     SELECT fixture_id,
                            bool_or(home_xg IS NOT NULL AND away_xg IS NOT NULL)
                                AS has_complete_xg
-                      FROM football.product_team_match_history
+                      FROM football.product_eligible_history_at(%s)
                      WHERE fixture_id = ANY(%s::uuid[])
                      GROUP BY fixture_id
               ) coverage
             """,
-            (list(fixture_ids),),
+            (
+                run_knowledge_time(connection),
+                list(fixture_ids),
+            ),
         ).fetchone()
     if row is None:
         raise RuntimeError("xG coverage query returned no row")
@@ -601,13 +607,15 @@ def _load_history(
                pc.division,
                h.home_team_id::text,
                h.away_team_id::text
-          FROM football.product_team_match_history h
+          FROM football.product_eligible_history_at(%s) h
           JOIN football.product_competitions pc
             ON pc.competition_id = h.competition_id
          WHERE (h.home_team_id = ANY(%s::uuid[]) OR h.away_team_id = ANY(%s::uuid[]))
            AND h.kickoff_at < %s
     """
-    rows = connection.execute(query, (list(team_ids), list(team_ids), research_cutoff)).fetchall()
+    rows = connection.execute(
+        query, (run_knowledge_time(connection), list(team_ids), list(team_ids), research_cutoff)
+    ).fetchall()
     result: dict[str, list[HistoryMembership]] = defaultdict(list)
     for row in rows:
         kickoff = cast(datetime, row["kickoff_at"])
