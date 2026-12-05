@@ -1,44 +1,35 @@
-"""Concurrent agent delivery through GitHub task registrations and mother PRs.
+"""Scope-based concurrent agent delivery through GitHub task registrations.
 
 Owner authorization AUTHORIZE_PERMANENT_CONCURRENT_AGENT_DELIVERY_V1; the policy
 is docs/git-delivery.md, "Concurrent agents". GitHub is the only shared state:
 
 - Each task is an open Issue labelled ``agent-task`` whose body holds a small
-  key/value block (task, mode, status, branch, PR, integration branch, mother PR).
-  Issue activity (edits and checkpoint comments) is the heartbeat.
-- The active ``PRIMARY`` registration with the lowest Issue number owns delivery
-  to ``main``. Issue numbers are assigned atomically, so simultaneous
-  registrations resolve the same way for every agent. A primary registration
-  without activity for ``STALE`` is marked abandoned (its branches and PRs stay).
-- A task becomes ``INTEGRATION`` only when GitHub confirms another active
-  primary owner (or when started with ``--integration``). Every PR it opens into
-  ``main`` starts as a draft. A standalone task is promoted to ``PRIMARY`` at
-  delivery (``merge``) when no other primary is active and its election confirms
-  it, then merges like any primary PR; otherwise the owner's
-  ``integration-authorized`` label merges it. Its shape follows its scope:
-  ``SINGLE`` and ``UNKNOWN`` deliver one standalone draft PR into ``main``;
-  ``MULTI`` uses an ``integration/<issue>-<slug>`` branch with a draft mother PR
-  (label ``mother-pr``) and child PRs. A second PR expands a standalone task into
-  a mother PR (the first PR becomes its first child); an empty mother PR
-  consolidates back to one standalone PR.
+  key/value block (task, mode, scope, status, branch, PR, integration branch,
+  mother PR). Issue activity (edits and checkpoint comments) is the heartbeat.
+- Single-PR tasks (``SINGLE`` or ``UNKNOWN`` scope) are independent: every one is
+  ``PRIMARY``, delivers one PR into ``main`` and merges it once verified, whatever
+  else is running. A single-PR task merges only its own PR; a second PR expands it.
+- Exclusive ownership applies to multi-PR programmes (``MULTI``) only. A programme
+  claims it by an election: a settled holder is never preempted, and among
+  programmes still ``STARTING`` the lowest Issue number wins, so simultaneous
+  claims resolve the same way for every agent. A losing programme is
+  ``INTEGRATION``: an ``integration/<issue>-<slug>`` branch with a draft mother PR
+  (label ``mother-pr``) and child PRs. Expansion reassesses ownership first and
+  keeps the first PR (as a child, when a mother PR is needed); an empty mother PR
+  consolidates back to a single-PR task.
+- A primary registration without activity for ``STALE`` is marked abandoned (its
+  branches and PRs stay).
 - Network failures, timeouts, rate limits and inconclusive answers are retried
   with bounded exponential backoff and jitter. If ownership is still unknown the
   task is ``PENDING``: local work may continue, nothing is delivered, and every
   later agent command (start, base, checkpoint, merge, PR delivery) rechecks.
-- ``merge`` is the agents' merge path. A mother PR merges only after the owner
-  adds the ``integration-authorized`` label after its latest commit. ``ready``
-  marks a task's own verified standalone PR (exact head contains ``main``, no
-  failing hosted check, signed local CI evidence for it) ready for review;
-  mother PRs leave draft only through the owner.
-- Fair turns: ``ready`` queues a verified standalone task (``VERIFIED``). Newer
-  registrations yield to queued tasks, the queue never preempts a holder, and a
-  queue entry idle for ``STALE`` loses its priority.
-- Adoption: the current primary task may merge (``merge --programme``) a
-  standalone INTEGRATION PR that this clone registered earlier for the same
-  programme, once that registration is ``READY_FOR_INTEGRATION`` or stale, no
-  other registration claims it, and its exact integrated head is verified. The
-  owner's label is still required for mother PRs, and PRs declaring MANUAL or
-  APPROVAL_REQUIRED release operations are never adopted.
+- ``merge`` is the agents' merge path. Every merge into ``main`` needs its exact
+  head to contain current ``main`` and to be verified: no failing hosted check and
+  signed local CI evidence for that merge, every applicable job run, failures
+  accepted only when ``main``'s own signed baseline shows them. A mother PR also
+  needs the owner's ``integration-authorized`` label after its latest commit. An
+  ambiguous merge answer is checked against GitHub before anything is retried.
+  ``ready`` marks a task's own verified PR ready for review.
 
 Standard library and the GitHub CLI only; no service, database or worker.
 """
@@ -77,17 +68,13 @@ FIELDS = (
     "nonce",
 )
 PRIMARY, INTEGRATION = "PRIMARY", "INTEGRATION"
-STARTING = "STARTING"  # registered, election not yet settled: not a holder
-VERIFIED = "VERIFIED"  # a standalone task whose verified PR waits for the next primary turn
+STARTING = "STARTING"  # registered or expanding; a programme election has not settled
 SINGLE, MULTI, UNKNOWN = "SINGLE", "MULTI", "UNKNOWN"
 SCOPES = (SINGLE, MULTI, UNKNOWN)
 STALE = timedelta(hours=6)
 CACHE = Path(".local/agent-task.json")
-OPERATIONS = "infrastructure/release/operations/"
-PROTECTED_OPERATIONS = ("MANUAL", "APPROVAL_REQUIRED")  # owner-approved release steps
 PASSED = ("success", "neutral", "skipped")
 VERDICTS = ("success", "reused", "failure")  # local CI jobs that ran (or were reused)
-DEPENDS = re.compile(r"\b(?:depends on|requires|after)\s+#(\d+)", re.IGNORECASE)
 ATTEMPTS, BACKOFF, BACKOFF_CAP = 5, 1.0, 16.0  # at most about 15 s of waiting per call
 TRANSIENT = re.compile(
     r"HTTP (?:5\d\d|429)|rate limit|abuse detection|timed? ?out|connection (?:refused|reset)"
@@ -347,12 +334,8 @@ class Registration:
 
     @property
     def standalone(self) -> bool:
-        """An integration task delivering one draft PR straight into main."""
-        return (
-            self.mode == INTEGRATION
-            and not self.fields["integration_branch"]
-            and self.fields["scope"] != MULTI
-        )
+        """A single-PR task: one PR straight into main, no integration branch."""
+        return not self.fields["integration_branch"] and self.fields["scope"] != MULTI
 
     @property
     def base(self) -> str:
@@ -430,42 +413,29 @@ class Agent:
             candidates.append(issue["number"])
         return candidates
 
-    def holders(self) -> list[int]:
-        """Primary registrations whose election settled. A registration still starting
-        does not hold the turn; the election that follows decides between them."""
+    def programmes(self) -> list[tuple[int, str]]:
+        """Active multi-PR programmes holding or claiming primary ownership."""
         active = set(self.active_primaries())
         return [
-            issue["number"]
+            (issue["number"], fields["status"])
             for issue, fields in self.registrations()
-            if issue["number"] in active and fields["status"] != STARTING
+            if issue["number"] in active and fields["scope"] == MULTI
         ]
 
     def primary(self) -> int | None:
-        return min(self.active_primaries(), default=None)
-
-    def waiting(self, before: int) -> list[int]:
-        """Verified standalone tasks registered before ``before`` and queued for the next
-        primary turn (``agent-ready`` sets ``VERIFIED``). They never preempt a holder, but
-        a newer task yields to them; a queue entry idle for ``STALE`` loses its turn."""
-        return [
-            issue["number"]
-            for issue, fields in self.registrations()
-            if issue["number"] < before
-            and fields["mode"] == INTEGRATION
-            and fields["status"] == VERIFIED
-            and fields["pr"]
-            and not fields["integration_branch"]
-            and fields["scope"] != MULTI
-            and self.now() - stamp(issue["updated_at"]) <= STALE
-        ]
+        """The primary multi-PR programme, if any."""
+        settled = [number for number, status in self.programmes() if status != STARTING]
+        return min(settled, default=None)
 
     def owner_for(self, number: int) -> int:
-        """The primary owner as seen with registration ``number`` in the list. A list
-        without it is not yet consistent, so it decides nothing."""
-        active = self.active_primaries()
-        if number not in active:
+        """The programme owner as seen with programme ``number`` in the list: a settled
+        holder is never preempted; otherwise the lowest claim wins. A list without
+        ``number`` is not yet consistent, so it decides nothing."""
+        programmes = self.programmes()
+        if number not in [n for n, _ in programmes]:
             raise Inconclusive(f"GitHub's task list does not show #{number} yet.")
-        return min(active)
+        settled = [n for n, status in programmes if status != STARTING]
+        return min(settled or [n for n, _ in programmes])
 
     def elect(self, number: int) -> int:
         owner = retrying(lambda: self.owner_for(number), self.pause, kinds=(Inconclusive,))
@@ -575,7 +545,7 @@ class Agent:
             if registration.pending:
                 return registration
         try:
-            self.select_mode(registration)
+            self.select_mode(registration, integration)
         except Blocked as error:
             if registration.mode == PRIMARY or isinstance(error, Unavailable):
                 return self.defer(registration, error)
@@ -589,30 +559,43 @@ class Agent:
         )
         return registration
 
-    def select_mode(self, registration: Registration) -> None:
-        """Any failure before a confirmed answer leaves GitHub's record unchanged."""
-        if registration.mode == PRIMARY and (
-            self.elect(registration.number) != registration.number
-            or self.waiting(registration.number)  # older verified tasks take the next turn
-        ):
-            registration.fields["mode"] = INTEGRATION  # another owner is confirmed
-            self.save(registration)  # record the demotion before any slow step
-        if registration.mode == INTEGRATION and registration.fields["scope"] == MULTI:
-            self.ensure_mother(registration)  # SINGLE and UNKNOWN defer the mother PR
+    def select_mode(self, registration: Registration, integration: bool = False) -> None:
+        """Single-PR tasks are PRIMARY; a multi-PR task is the primary programme only
+        when elected. Any failure before a confirmed answer leaves GitHub's record as
+        it was, and an interrupted claim reruns."""
+        fields = registration.fields
+        if fields["integration_branch"]:
+            fields["mode"] = INTEGRATION  # an existing mother workflow resumes
+        elif fields["scope"] != MULTI:
+            fields["mode"] = PRIMARY  # independent; also reclassifies older registrations
+        elif integration:
+            fields["mode"] = INTEGRATION  # explicitly asked for the mother workflow
+        elif fields["mode"] != PRIMARY or fields["status"] == STARTING:
+            self.claim_programme(registration)
+        if registration.mode == INTEGRATION:
+            self.ensure_mother(registration)
             self.adopt(registration)
-        if registration.fields["status"] != VERIFIED:  # a resumed queued task keeps its turn
-            registration.fields["status"] = "ACTIVE"
+        fields["status"] = "ACTIVE"
         self.save(registration)
+
+    def claim_programme(self, registration: Registration) -> None:
+        """Record the claim before electing, so every agent sees it; a lost election
+        leaves the task in INTEGRATION for the mother workflow."""
+        registration.fields.update(mode=PRIMARY, status=STARTING)
+        self.save(registration)
+        if self.elect(registration.number) != registration.number:
+            registration.fields["mode"] = INTEGRATION
+            self.save(registration)  # record the outcome before any slow step
 
     # Scope -------------------------------------------------------------------
 
     def delivery_target(self, branch: str) -> tuple[str, bool]:
-        """PR base and draft flag for delivering ``branch``. A standalone task that
+        """PR base and draft flag for delivering ``branch``. A single-PR task that
         already has another open PR needs a second one, so it expands first."""
         registration = self.confirmed()
         fields = registration.fields
         unfinished = not (fields["integration_branch"] and fields["mother_pr"])
-        if registration.mode == INTEGRATION and fields["scope"] == MULTI and unfinished:
+        if fields["scope"] == MULTI and registration.mode == INTEGRATION and unfinished:
             self.set_scope(MULTI, registration)  # complete an interrupted expansion
         second = registration.standalone and fields["pr"] and fields["branch"] not in ("", branch)
         if second and self.github.pull(int(fields["pr"]))["state"] == "open":
@@ -620,32 +603,40 @@ class Agent:
         if registration.standalone and fields["branch"] != branch:
             fields["branch"], fields["pr"] = branch, ""
             self.save(registration)
-        return registration.base, registration.standalone
+        return registration.base, False
 
     def set_scope(self, scope: str, registration: Registration | None = None) -> str:
-        """Record a scope change; expansion and consolidation are idempotent, so an
-        interrupted change completes when rerun."""
+        """Record a scope change. Expansion reassesses programme ownership first; both
+        expansion and consolidation are idempotent, so an interrupted change completes
+        when rerun."""
         registration = registration or self.confirmed()
         fields = registration.fields
-        if registration.mode == PRIMARY:
-            fields["scope"] = scope
-            self.save(registration)
-            return f"Task #{registration.number} is PRIMARY; scope {scope} changes nothing."
         if scope == MULTI:
+            claiming = fields["scope"] != MULTI or fields["status"] == STARTING
             fields["scope"] = MULTI
-            self.save(registration)  # first, so an interrupted expansion resumes
-            self.ensure_mother(registration)
-            self.adopt(registration)
+            if not fields["integration_branch"] and (claiming or registration.mode != PRIMARY):
+                self.claim_programme(registration)
+            if registration.mode == INTEGRATION:
+                self.ensure_mother(registration)
+                self.adopt(registration)
+            fields["status"] = "ACTIVE"
             self.save(registration)
+            if registration.mode == PRIMARY:
+                return f"Task #{registration.number} is the primary programme; PRs go to main."
             return (
-                f"Task #{registration.number}: mother PR #{fields['mother_pr']} on "
-                f"{fields['integration_branch']}; open child PRs against it."
+                f"Task #{registration.number}: another programme is primary; mother PR "
+                f"#{fields['mother_pr']} on {fields['integration_branch']}; open child PRs "
+                "against it."
             )
         if fields["integration_branch"]:
-            return self.consolidate(registration, scope)
-        fields["scope"] = scope
+            text = self.consolidate(registration, scope)
+            if not fields["integration_branch"]:
+                fields["mode"] = PRIMARY
+                self.save(registration)
+            return text
+        fields.update(scope=scope, mode=PRIMARY)
         self.save(registration)
-        return f"Task #{registration.number}: one standalone draft PR into main."
+        return f"Task #{registration.number}: single-PR PRIMARY task; one PR into main."
 
     def adopt(self, registration: Registration) -> None:
         """The standalone PR becomes the first child of the mother PR, keeping its
@@ -693,7 +684,7 @@ class Agent:
             self.github.close_pull(int(mother))
         fields.update(integration_branch="", mother_pr="", scope=scope)
         self.save(registration)
-        return f"Task #{registration.number}: consolidated into one standalone draft PR into main."
+        return f"Task #{registration.number}: consolidated into one PR into main."
 
     def ensure_mother(self, registration: Registration) -> None:
         """Idempotent: an existing branch, PR and label are reused after a retry."""
@@ -742,9 +733,8 @@ class Agent:
     def done(self) -> None:
         registration = self.confirmed()
         if registration.mode == INTEGRATION:
-            if registration.fields["status"] != VERIFIED:  # keep a verified task's turn
-                registration.fields["status"] = "READY_FOR_INTEGRATION"
-                self.save(registration)
+            registration.fields["status"] = "READY_FOR_INTEGRATION"
+            self.save(registration)
             return
         registration.fields["status"] = "DONE"
         self.github.edit_issue(registration.number, render(registration.fields), "closed")
@@ -753,23 +743,26 @@ class Agent:
     # Merging -------------------------------------------------------------------
 
     def revalidate(self, registration: Registration) -> None:
-        """Primary ownership, read fresh immediately before a merge into main."""
+        """Ownership, read fresh immediately before a merge into main: the task is still
+        PRIMARY, and a programme still holds primary programme ownership."""
         try:
             fresh = self.fetch(registration.number)
             if fresh.mode != PRIMARY:
                 raise Blocked(f"Task #{registration.number} is now {fresh.mode}.")
-            owner = retrying(
-                lambda: self.owner_for(registration.number), self.pause, kinds=(Inconclusive,)
-            )
+            owner = registration.number
+            if fresh.fields["scope"] == MULTI:
+                owner = retrying(
+                    lambda: self.owner_for(registration.number), self.pause, kinds=(Inconclusive,)
+                )
         except Unavailable as error:
             raise Unavailable(
-                f"Merge paused; primary ownership could not be revalidated ({error}). "
+                f"Merge paused; ownership could not be revalidated ({error}). "
                 "Nothing was merged; rerun make agent-merge when GitHub answers."
             ) from error
         except NotRegistered as error:
-            raise Blocked(f"This task no longer owns primary delivery: {error}") from error
+            raise Blocked(f"This task no longer delivers to main: {error}") from error
         if owner != registration.number:
-            raise Blocked("This task no longer owns primary delivery; retarget the PR.")
+            raise Blocked("Another programme owns primary delivery; use the mother PR workflow.")
 
     def authorized(self, number: int, pull: dict[str, Any], head: str) -> None:
         """The owner's label, added after the exact head's commit."""
@@ -780,110 +773,91 @@ class Agent:
         if labelled < self.github.commit_date(head):
             raise Blocked(f"`{AUTH_LABEL}` predates {head[:12]}; ask the owner to re-add it.")
 
-    def merge(self, number: int, programme: str = "") -> list[str]:
-        pull = self.github.pull(number)
-        if pull["state"] != "open":
-            raise Blocked(f"PR #{number} is {pull['state']}.")
-        base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
-        mother = base == MAIN and head_ref.startswith(INTEGRATION_PREFIX)
-        registration, owner_gated, claimant = None, mother, None
-        if not mother:
-            registration = self.current()
-            owner_gated, claimant = self.route(registration, number, base, programme)
-        if owner_gated:
-            self.authorized(number, pull, head)
+    def integrated(self, number: int, base: str, head: str) -> str:
+        """The current base SHA, once the exact head is known to contain it."""
         git("fetch", "--quiet", self.remote, base, cwd=self.cwd)
         base_sha = git("rev-parse", "FETCH_HEAD", cwd=self.cwd)
         git("fetch", "--quiet", self.remote, f"refs/pull/{number}/head", cwd=self.cwd)
         if git("merge-base", head, base_sha, cwd=self.cwd) != base_sha:
             raise Blocked(f"Integrate the current {base} into PR #{number} first.")
-        verification = ""
-        if registration is not None and claimant is not None:
-            pulled = {**pull, "number": number}
-            verification = self.adoptable(registration, claimant, pulled, base_sha, programme)
-        if registration is not None and base == MAIN and not owner_gated:
-            self.revalidate(registration)
-            if claimant is not None:
-                self.unchanged(registration, claimant, number, head)
-        own = registration is not None and registration.fields["pr"] == str(number)
-        ready = owner_gated or base != MAIN or claimant is not None or own
-        self.github.merge(number, head, ready=bool(pull.get("draft")) and ready)
-        report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base}."]
-        if registration is not None and claimant is not None:
-            report.append(self.record_adoption(registration, claimant, number, head))
-            report.append(verification)
-        return [*report, *self.clean(head_ref)]
+        return base_sha
 
-    def route(
-        self, registration: Registration, number: int, base: str, programme: str
-    ) -> tuple[bool, Registration | None]:
-        """(owner label required, INTEGRATION task being adopted) for a non-mother PR."""
+    def merge(self, number: int) -> list[str]:
+        pull = self.github.pull(number)
+        if pull.get("merged"):
+            return [f"PR #{number} is already merged."]
+        if pull["state"] != "open":
+            raise Blocked(f"PR #{number} is {pull['state']}.")
+        base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
+        names = {label["name"] for label in pull.get("labels", [])}
+        mother = base == MAIN and (head_ref.startswith(INTEGRATION_PREFIX) or MOTHER_LABEL in names)
+        registration = None
+        if mother:
+            self.authorized(number, pull, head)
+        else:
+            registration = self.current()
+            self.route(registration, number, base)
+        base_sha = self.integrated(number, base, head)
+        verification = self.verified(number, head, base_sha) if base == MAIN else ""
+        if registration is not None and base == MAIN:
+            self.revalidate(registration)
+        self.land(number, head, ready=bool(pull.get("draft")))
+        report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base}."]
+        return [*report, *([verification] if verification else []), *self.clean(head_ref)]
+
+    def route(self, registration: Registration, number: int, base: str) -> None:
+        """A task merges into its own base. Into main, a PR another task registered is
+        not this task's to merge, and a single-PR task merges only its own PR."""
+        fields = registration.fields
+        if registration.mode == INTEGRATION and registration.standalone:
+            fields["mode"] = PRIMARY  # reclassified: single-PR tasks are independent
+            self.save(registration)
         if registration.base != base:
             raise Blocked(
                 f"Task #{registration.number} is in {registration.mode} mode and delivers "
                 f"to {registration.base}, not {base}."
             )
         if base != MAIN:
-            return False, None
-        if registration.mode != PRIMARY:
-            if registration.fields["pr"] != str(number):
-                raise Blocked(f"PR #{number} is not task #{registration.number}'s standalone PR.")
-            # A standalone task delivers normally once it safely holds primary ownership;
-            # otherwise (and always for a mother PR) the owner's label decides.
-            return not self.promote(registration), None
+            return
         try:
-            claimant = self.claimant(number, registration.number)
+            owners = [
+                issue["number"]
+                for issue, other in self.registrations()
+                if issue["number"] != registration.number and other["pr"] == str(number)
+            ]
         except Unavailable as error:
             raise Unavailable(
                 f"Merge paused; task registrations could not be read ({error}). "
                 "Nothing was merged; rerun make agent-merge when GitHub answers."
             ) from error
-        if claimant is not None and not programme:
+        if owners:
+            raise Blocked(f"PR #{number} belongs to task #{owners[0]}; that task merges it.")
+        if registration.standalone and fields["pr"] not in ("", str(number)):
             raise Blocked(
-                f"PR #{number} belongs to INTEGRATION task #{claimant.number}; adopt it with "
-                f"make agent-merge PR={number} PROGRAMME=<programme>, or leave it to the "
-                f"owner's `{AUTH_LABEL}` label."
+                f"Single-PR task #{registration.number} delivers PR #{fields['pr']}; a second "
+                "PR expands the task (make agent-scope SCOPE=multi) and reassesses ownership."
             )
-        return False, claimant
 
-    def unchanged(
-        self, registration: Registration, claimant: Registration, number: int, head: str
-    ) -> None:
-        """Reread immediately before the merge: nothing may have moved since the checks."""
-        fresh = self.claimant(number, registration.number)
-        if fresh is None or fresh.fields != claimant.fields:
-            raise Blocked(f"Task #{claimant.number} changed during adoption; nothing merged.")
-        if self.github.pull(number)["head"]["sha"] != head:
-            raise Blocked(f"PR #{number} moved during adoption; nothing merged.")
-
-    def promote(self, registration: Registration) -> bool:
-        """Take primary ownership for a standalone INTEGRATION task when no other task
-        holds it. Elected like any start; a lost race reverts to INTEGRATION. GitHub
-        failures propagate, so nothing is delivered on an unconfirmed answer."""
-        if registration.mode != INTEGRATION or not registration.standalone:
-            return False
+    def land(self, number: int, head: str, ready: bool) -> None:
+        """Merge the exact head. An ambiguous answer (timeout, dropped response) is
+        checked against GitHub before anything is retried."""
         try:
-            if self.holders() or self.waiting(registration.number):
-                return False  # a holder, or an older verified task, has the turn
-            registration.fields["mode"] = PRIMARY
-            self.save(registration)
-            if self.elect(registration.number) == registration.number:
-                self.github.comment(
-                    registration.number, "No active primary task: primary ownership acquired."
-                )
-                return True
-            registration.fields["mode"] = INTEGRATION  # a concurrent task won the election
-            self.save(registration)
-            return False
-        except Unavailable as error:
-            raise Unavailable(
-                f"Delivery paused; primary ownership could not be confirmed ({error}). "
-                "Nothing was merged or marked ready; rerun when GitHub answers."
-            ) from error
+            self.github.merge(number, head, ready=ready)
+        except Blocked as error:
+            try:
+                pull = self.github.pull(number)
+            except Unavailable:
+                raise Unavailable(
+                    f"Merge of PR #{number} unconfirmed ({error}); rerun make agent-merge, "
+                    "which checks GitHub first."
+                ) from error
+            if pull.get("merged") and pull["head"]["sha"] == head:
+                return
+            raise
 
     def ready(self, number: int) -> str:
-        """Mark this task's own verified standalone PR ready for review: its exact head
-        contains current main and is verified. Mother PRs stay draft."""
+        """Mark this task's own verified PR into main ready for review: its exact head
+        contains current main and is verified. Mother PRs stay draft for the owner."""
         pull = self.github.pull(number)
         base, head_ref, head = pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"]
         names = {label["name"] for label in pull.get("labels", [])}
@@ -892,23 +866,13 @@ class Agent:
         if head_ref.startswith(INTEGRATION_PREFIX) or MOTHER_LABEL in names:
             raise Blocked(f"PR #{number} is a mother PR; it leaves draft only through the owner.")
         registration = self.confirmed()
-        if registration.fields["pr"] != str(number) or not (
-            registration.mode == PRIMARY or registration.standalone
-        ):
-            raise Blocked(f"PR #{number} is not task #{registration.number}'s standalone PR.")
-        git("fetch", "--quiet", self.remote, base, cwd=self.cwd)
-        base_sha = git("rev-parse", "FETCH_HEAD", cwd=self.cwd)
-        git("fetch", "--quiet", self.remote, f"refs/pull/{number}/head", cwd=self.cwd)
-        if git("merge-base", head, base_sha, cwd=self.cwd) != base_sha:
-            raise Blocked(f"Integrate the current {base} into PR #{number} first.")
-        verification = self.verified(number, head, base_sha)
+        if registration.fields["pr"] != str(number) or registration.base != MAIN:
+            raise Blocked(f"PR #{number} is not task #{registration.number}'s PR into main.")
+        verification = self.verified(number, head, self.integrated(number, base, head))
         if self.github.pull(number)["head"]["sha"] != head:
             raise Blocked(f"PR #{number} moved while being checked; rerun.")
         if pull.get("draft"):
             self.github.ready_for_review(number)
-        if registration.mode == INTEGRATION:  # queue for the next primary turn
-            registration.fields["status"] = VERIFIED
-            self.save(registration)
         return f"PR #{number} at {head[:12]} is ready for review. {verification}"
 
     def local_ci(self, base_sha: str, head: str) -> dict[str, Any] | None:
@@ -976,144 +940,6 @@ class Agent:
             f"({', '.join(j['name'] for j in failed)})."
         )
 
-    # Adoption ------------------------------------------------------------------
-
-    def claimant(self, number: int, own: int) -> Registration | None:
-        """The other open INTEGRATION registration whose standalone PR is ``number``."""
-        found = [
-            Registration(issue["number"], fields)
-            for issue, fields in self.registrations()
-            if issue["number"] != own and fields["pr"] == str(number)
-        ]
-        if len(found) > 1:
-            raise Blocked(f"PR #{number} is claimed by tasks {[r.number for r in found]}.")
-        if found and found[0].mode != INTEGRATION:
-            raise Blocked(f"PR #{number} belongs to {found[0].mode} task #{found[0].number}.")
-        return found[0] if found else None
-
-    def local_worktree(self, number: int) -> Path | None:
-        """This clone's worktree registered to task ``number``: proof the task is ours."""
-        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
-        listed = git("worktree", "list", "--porcelain", cwd=common.parent)
-        for line in listed.splitlines():
-            if not line.startswith("worktree "):
-                continue
-            path = Path(line.split(" ", 1)[1])
-            try:
-                saved = json.loads((path / CACHE).read_text())
-            except (OSError, ValueError):
-                continue
-            if str(saved.get("issue", "")) == str(number):
-                return path
-        return None
-
-    def adoptable(
-        self,
-        registration: Registration,
-        claimant: Registration,
-        pull: dict[str, Any],
-        base_sha: str,
-        programme: str,
-    ) -> str:
-        """Every condition for the primary task to deliver its own earlier standalone
-        INTEGRATION PR. Any failure leaves the owner's label as the only path."""
-        self.adoption_scope(registration, claimant, pull, programme)
-        self.adoption_owner(claimant, pull)
-        self.adoption_dependencies(pull)
-        self.adoption_operations(pull, base_sha)
-        return self.verified(pull["number"], pull["head"]["sha"], base_sha)
-
-    def adoption_scope(
-        self,
-        registration: Registration,
-        claimant: Registration,
-        pull: dict[str, Any],
-        programme: str,
-    ) -> None:
-        number, fields = pull["number"], claimant.fields
-        names = {label["name"] for label in pull.get("labels", [])}
-        if MOTHER_LABEL in names or fields["integration_branch"] or fields["mother_pr"]:
-            raise Blocked(f"PR #{number} is a mother PR; only the owner's label merges it.")
-        if not claimant.standalone:
-            raise Blocked(f"Task #{claimant.number} is not a standalone INTEGRATION task.")
-        if fields["branch"] and fields["branch"] != pull["head"]["ref"]:
-            raise Blocked(f"PR #{number} head is not task #{claimant.number}'s branch.")
-        word = re.compile(rf"(?<!\w){re.escape(programme.strip())}(?!\w)", re.IGNORECASE)
-        tasks = (registration.fields["task"], fields["task"])
-        if not programme.strip() or not all(word.search(task) for task in tasks):
-            raise Blocked(
-                f"Tasks #{registration.number} and #{claimant.number} are not both in "
-                f"programme {programme!r}."
-            )
-        for other, other_fields in self.registrations():
-            if other["number"] in (registration.number, claimant.number):
-                continue
-            if pull["head"]["ref"] in (other_fields["branch"], other_fields["integration_branch"]):
-                raise Blocked(f"Task #{other['number']} also works on {pull['head']['ref']}.")
-
-    def adoption_owner(self, claimant: Registration, pull: dict[str, Any]) -> None:
-        """The task is this clone's own, finished or idle, with nothing left unpushed."""
-        issue = self.github.issue(claimant.number)
-        idle = self.now() - stamp(issue["updated_at"]) > STALE
-        if claimant.fields["status"] not in ("READY_FOR_INTEGRATION", VERIFIED) and not idle:
-            raise Blocked(
-                f"Task #{claimant.number} is {claimant.fields['status']} and active; finish it "
-                "in its worktree with make agent-done first."
-            )
-        tree = self.local_worktree(claimant.number)
-        if tree is None:
-            raise Blocked(
-                f"No worktree of this clone registered task #{claimant.number}; only its own "
-                "registrant may adopt it."
-            )
-        if git("status", "--porcelain", cwd=tree):
-            raise Blocked(f"{tree} has uncommitted work for task #{claimant.number}.")
-        contained = ["git", "merge-base", "--is-ancestor", "HEAD", pull["head"]["sha"]]
-        if subprocess.run(contained, cwd=tree, capture_output=True, check=False).returncode:
-            raise Blocked(f"{tree} has commits that PR #{pull['number']} lacks; push them.")
-
-    def adoption_dependencies(self, pull: dict[str, Any]) -> None:
-        for dependency in sorted({int(n) for n in DEPENDS.findall(pull.get("body") or "")}):
-            if dependency != pull["number"] and not self.github.pull(dependency).get("merged"):
-                raise Blocked(
-                    f"PR #{pull['number']} depends on #{dependency}, which is not merged."
-                )
-
-    def adoption_operations(self, pull: dict[str, Any], base_sha: str) -> None:
-        """Release operations needing the owner's approval keep the owner's label."""
-        head = pull["head"]["sha"]
-        changed = git("diff", "--name-only", base_sha, head, "--", OPERATIONS, cwd=self.cwd)
-        for path in changed.splitlines():
-            text = git("show", f"{head}:{path}", cwd=self.cwd, check=False)
-            try:
-                declared = json.loads(text) if text else {}
-            except ValueError as error:
-                raise Blocked(f"{path} at {head[:12]} is not valid JSON.") from error
-            kinds = {declared.get("classification")} | {
-                op.get("classification") for op in declared.get("operations", [])
-            }
-            if kinds & set(PROTECTED_OPERATIONS):
-                raise Blocked(
-                    f"PR #{pull['number']} declares a protected release operation ({path}); "
-                    f"it needs the owner's `{AUTH_LABEL}` label."
-                )
-
-    def record_adoption(
-        self, registration: Registration, claimant: Registration, number: int, head: str
-    ) -> str:
-        note = (
-            f"Adopted by primary task #{registration.number}: PR #{number} merged into "
-            f"{MAIN} at {head[:12]}."
-        )
-        fields = {**claimant.fields, "status": "DONE"}
-        try:
-            self.github.comment(claimant.number, note)
-            self.github.edit_issue(claimant.number, body=render(fields), state="closed")
-            self.github.comment(registration.number, f"Adopted task #{claimant.number}: {note}")
-        except Unavailable as error:
-            return f"{note} Registration #{claimant.number} not yet closed ({error}); close it."
-        return note
-
     def clean(self, branch: str) -> list[str]:
         """Post-merge cleanup of a merged child branch's clean worktree and branches."""
         if branch.startswith(INTEGRATION_PREFIX):
@@ -1148,7 +974,7 @@ class Agent:
 
     def status(self) -> str:
         primary = self.primary()
-        lines = [f"Primary task: #{primary}" if primary else "Primary task: none"]
+        lines = [f"Primary programme: #{primary}" if primary else "Primary programme: none"]
         for issue, fields in self.registrations():
             lines.append(
                 f"#{issue['number']} {fields['mode']} {fields['scope'] or '-'} "
@@ -1193,10 +1019,9 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
         text = (
             "MatchForge concurrent delivery: before implementing, run "
             '`make agent-status` and `make agent-start TASK="<task>"`; follow the mode it '
-            "prints (PRIMARY targets main, INTEGRATION targets your integration branch). "
-            "Merge with `make agent-merge PR=<n>` (a standalone task is promoted there when "
-            "no primary is active; the primary adopts its own earlier standalone PRs with "
-            "PROGRAMME=<programme>) and mark verified standalone PRs ready with "
+            "prints: single-PR tasks are PRIMARY and deliver one PR to main; only a "
+            "competing multi-PR programme gets INTEGRATION and a mother PR. Merge verified "
+            "PRs with `make agent-merge PR=<n>` and mark them ready with "
             "`make agent-ready PR=<n>`. Mother PRs still need the owner's label."
         )
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
@@ -1221,14 +1046,16 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
         text = f"Task #{registration.number}: {registration.mode}; PR base {registration.base}."
         if registration.standalone:
             text += (
-                f"\nScope {registration.fields['scope']}: one standalone draft PR into main; "
-                f"it merges only after the owner's `{AUTH_LABEL}` label. A second PR "
-                "expands the task into a mother PR automatically."
+                "\nSingle-PR task: one PR into main, merged with make agent-merge once "
+                "verified. A second PR expands the task and reassesses programme ownership."
             )
         elif registration.mode == INTEGRATION:
             text += (
-                f"\nMother PR #{registration.fields['mother_pr']} (draft, owner-authorized only)."
+                f"\nAnother programme is primary. Mother PR #{registration.fields['mother_pr']} "
+                "(draft, owner-authorized only); child PRs merge into the integration branch."
             )
+        else:
+            text += "\nPrimary multi-PR programme: its PRs go to main."
         return text
     direct: dict[str, Callable[[], str]] = {
         "status": agent.status,
@@ -1249,7 +1076,7 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
     if args.action == "checkpoint":
         agent.checkpoint(args.note, args.status, args.branch, args.pr)
         return "Checkpoint recorded."
-    return "\n".join(agent.merge(args.number, args.programme))
+    return "\n".join(agent.merge(args.number))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1270,7 +1097,6 @@ def main(argv: list[str] | None = None) -> int:
     checked.add_argument("--pr", default="")
     merged = commands.add_parser("merge")
     merged.add_argument("number", type=int)
-    merged.add_argument("--programme", default="")
     commands.add_parser("ready").add_argument("number", type=int)
     args = parser.parse_args(argv)
     if args.action == "hook":

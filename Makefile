@@ -247,7 +247,7 @@ agent-base:
 	@$(AGENT_TASKS) base
 agent-merge:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
-	@$(AGENT_DELIVERY) merge "$(PR)" $(if $(PROGRAMME),--programme "$(PROGRAMME)")
+	@$(AGENT_DELIVERY) merge "$(PR)"
 agent-ready:
 	@test -n "$(PR)" || { echo 'Set PR=<number>'; exit 2; }
 	@$(AGENT_DELIVERY) ready "$(PR)"
