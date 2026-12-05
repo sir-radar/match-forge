@@ -616,6 +616,13 @@
       "kind": "evidence",
       "writer": "matchforge_worker"
     },
+    "owner_confirmations": {
+      "direct_writes": false,
+      "domain": "evidence",
+      "kind": "evidence",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "player_cards": {
       "domain": "analytics",
       "kind": "derived",
