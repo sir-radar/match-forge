@@ -99,6 +99,22 @@ class FakeGitHub:
         self.pull(number)
         return number
 
+    def pulls_into(self, base: str) -> list[dict[str, Any]]:
+        return [
+            dict(p)
+            for p in self.items.values()
+            if "head" in p and p["state"] == "open" and p["base"]["ref"] == base
+        ]
+
+    def retarget(self, number: int, base: str) -> None:
+        self.items[number]["base"] = {"ref": base}
+
+    def close_pull(self, number: int) -> None:
+        self.items[number]["state"] = "closed"
+
+    def to_draft(self, number: int) -> None:
+        self.items[number]["draft"] = True
+
     def add_label(self, number: int, label: str) -> None:
         if {"name": label} not in self.items[number]["labels"]:
             self.items[number]["labels"].append({"name": label})
@@ -175,7 +191,7 @@ def test_simultaneous_startup_elects_one_primary_and_opens_mother_prs(
 
     def begin(n: int) -> at.Registration:
         barrier.wait()
-        return agent(world, n).start(f"task {n}")
+        return agent(world, n).start(f"task {n}", scope=at.MULTI)
 
     with ThreadPoolExecutor(6) as pool:
         registrations = list(pool.map(begin, range(6)))
@@ -220,7 +236,7 @@ def test_child_merges_into_mother_and_only_primary_merges_main(world: dict[str, 
     gh = world["github"]
     primary, integration = agent(world, 0), agent(world, 1)
     primary.start("api")
-    track = integration.start("odds")
+    track = integration.start("odds", scope=at.MULTI)
     base = track.base
     clone = world["clones"][1]
     child_tree = clone.parent / "child-tree"
@@ -254,7 +270,7 @@ def test_mother_pr_merges_only_after_owner_authorization_of_its_head(world: dict
     gh, clock = world["github"], world["clock"]
     agent(world, 0).start("api")
     integration = agent(world, 1)
-    track = integration.start("xg")
+    track = integration.start("xg", scope=at.MULTI)
     mother = int(track.fields["mother_pr"])
     push_change(world["clones"][1], track.base, track.base, "xg.txt")
     with pytest.raises(at.Blocked, match="needs the owner"):
@@ -372,7 +388,7 @@ def test_lost_create_response_is_found_again_not_duplicated(world: dict[str, Any
     # Lost response and a list that is not yet consistent: pending, then found by nonce.
     flaky.hidden = {2: 10}
     worker = agent(world, 1, flaky)
-    assert worker.start("odds").pending
+    assert worker.start("odds", scope=at.MULTI).pending
     flaky.lose_create, flaky.hidden = False, {}
     assert worker.current().mode == at.INTEGRATION
     assert side_effects(world)[0] == 2  # Issues: #1, #2; the mother PR is #3
@@ -395,7 +411,7 @@ def test_confirmed_other_owner_after_recovery_means_integration(world: dict[str,
     flaky = Flaky(world["github"])
     flaky.failing = {"issues"}
     worker = agent(world, 1, flaky)
-    assert worker.start("odds").pending
+    assert worker.start("odds", scope=at.MULTI).pending
     assert side_effects(world)[1:] == (0, "")
     flaky.failing = set()
     track = worker.current()
@@ -447,7 +463,7 @@ def test_simultaneous_startup_with_flaky_reads_elects_one_primary(world: dict[st
 
     def begin(n: int) -> at.Registration:
         barrier.wait()
-        return agent(world, n, views[n]).start(f"task {n}")
+        return agent(world, n, views[n]).start(f"task {n}", scope=at.MULTI)
 
     with ThreadPoolExecutor(6) as pool:
         first = list(pool.map(begin, range(6)))
@@ -505,3 +521,142 @@ def test_cli_classifies_failures_and_backs_off_with_jitter() -> None:
     with pytest.raises(at.Unavailable):
         cli.issue(7)
     assert len(calls) == at.ATTEMPTS and sum(pauses) <= 15
+
+
+def open_draft(world: dict[str, Any], worker: at.Agent, n: int, branch: str, name: str) -> int:
+    base, draft = worker.delivery_target(branch)
+    push_change(world["clones"][n], branch, base, name)
+    number: int = world["github"].create_pull(branch, base, name, "", draft)
+    worker.checkpoint("", branch=branch, pr=str(number))
+    return number
+
+
+def test_single_pr_task_is_one_standalone_draft_pr_gated_by_the_owner(
+    world: dict[str, Any],
+) -> None:
+    gh, clock = world["github"], world["clock"]
+    agent(world, 0).start("api")
+    worker = agent(world, 1)
+    track = worker.start("typo", scope=at.SINGLE)
+    assert (track.mode, track.standalone, track.base) == (at.INTEGRATION, True, "main")
+    assert side_effects(world)[1:] == (0, "")  # no mother PR, no integration branch
+    pull = open_draft(world, worker, 1, "fix/typo", "typo.txt")
+    assert gh.items[pull]["draft"] and gh.items[pull]["base"]["ref"] == "main"
+    with pytest.raises(at.Blocked, match="needs the owner"):
+        worker.merge(pull)
+    gh.owner_authorizes(pull)
+    gh.labelled[pull] = clock.at = datetime.now(UTC) - timedelta(days=1)  # before the head
+    with pytest.raises(at.Blocked, match="predates"):
+        worker.merge(pull)
+    gh.labelled[pull] = datetime.now(UTC) + timedelta(seconds=1)
+    push_change(world["clones"][0], "ft/other", "main", "other.txt")  # main moves on
+    other = gh.create_pull("ft/other", "main", "other", "", False)
+    with pytest.raises(at.Blocked, match="not task"):
+        worker.merge(other)  # an integration task reaches main only through its own PR
+    worker.merge(pull)
+    assert "typo.txt" in git(world["origin"], "ls-tree", "--name-only", "main")
+    assert side_effects(world)[1] == 2
+
+
+def test_second_pr_expands_into_mother_pr_keeping_the_first(world: dict[str, Any]) -> None:
+    gh = world["github"]
+    agent(world, 0).start("api")
+    flaky = Flaky(gh)
+    worker = agent(world, 1, flaky)
+    assert worker.start("odds").fields["scope"] == at.UNKNOWN  # uncertain: no mother yet
+    first = open_draft(world, worker, 1, "ft/odds-a", "a.txt")
+    assert side_effects(world)[1:] == (1, "")
+    flaky.failing = {"retarget"}  # interrupted half way through the expansion
+    with pytest.raises(at.Unavailable):
+        worker.delivery_target("ft/odds-b")
+    flaky.failing = set()
+    base, draft = worker.delivery_target("ft/odds-b")
+    track = worker.current()
+    assert (track.fields["scope"], base, draft) == (at.MULTI, track.base, False)
+    assert base.startswith("integration/") and track.fields["mother_pr"]
+    assert gh.items[first]["base"]["ref"] == base and gh.items[first]["state"] == "open"
+    assert side_effects(world)[1] == 2  # the first PR and exactly one mother PR
+    # The adopted PR is a child now: sync it with its base, then the agent merges it.
+    clone = world["clones"][1]
+    git(clone, "fetch", "-q", "origin")
+    git(clone, "switch", "-q", "ft/odds-a")
+    git(clone, "merge", "-q", "--no-edit", f"origin/{base}")
+    git(clone, "push", "-q", "origin", "ft/odds-a")
+    worker.merge(first)
+    assert "a.txt" in git(world["origin"], "ls-tree", "--name-only", base)
+
+
+def test_unused_mother_pr_consolidates_into_one_standalone_pr(world: dict[str, Any]) -> None:
+    gh = world["github"]
+    agent(world, 0).start("api")
+    flaky = Flaky(gh)
+    worker = agent(world, 1, flaky)
+    track = worker.start("xg", scope=at.MULTI)
+    mother, branch = int(track.fields["mother_pr"]), track.fields["integration_branch"]
+    push_change(world["clones"][1], "ft/xg", branch, "xg.txt")
+    child = gh.create_pull("ft/xg", branch, "xg", "", False)
+    flaky.failing = {"close_pull"}  # interrupted after the child was retargeted
+    with pytest.raises(at.Unavailable):
+        worker.set_scope(at.SINGLE)
+    flaky.failing = set()
+    assert "consolidated" in worker.set_scope(at.SINGLE)
+    track = worker.current()
+    assert track.standalone and (track.fields["pr"], track.fields["branch"]) == (
+        str(child),
+        "ft/xg",
+    )
+    assert gh.items[mother]["state"] == "closed"
+    assert gh.items[child]["draft"] and gh.items[child]["base"]["ref"] == "main"
+    assert side_effects(world)[1:] == (2, "")  # no new PR, integration branch removed
+    with pytest.raises(at.Blocked, match="needs the owner"):
+        worker.merge(child)
+
+
+def test_mother_pr_with_merged_work_is_kept_as_the_single_pr(world: dict[str, Any]) -> None:
+    gh = world["github"]
+    agent(world, 0).start("api")
+    worker = agent(world, 1)
+    track = worker.start("xg", scope=at.MULTI)
+    branch = track.base
+    push_change(world["clones"][1], "ft/xg", branch, "xg.txt")
+    worker.merge(gh.create_pull("ft/xg", branch, "xg", "", False))
+    assert "already carries merged work" in worker.set_scope(at.SINGLE)
+    assert gh.items[int(track.fields["mother_pr"])]["state"] == "open"
+    assert worker.current().base == branch
+
+
+def test_simultaneous_mixed_scopes_create_mother_prs_only_for_multi(
+    world: dict[str, Any],
+) -> None:
+    barrier = threading.Barrier(6)
+    scopes = [at.SINGLE, at.MULTI, at.UNKNOWN, at.MULTI, at.SINGLE, at.UNKNOWN]
+
+    def begin(n: int) -> at.Registration:
+        barrier.wait()
+        return agent(world, n).start(f"task {n}", scope=scopes[n])
+
+    with ThreadPoolExecutor(6) as pool:
+        tracks = list(pool.map(begin, range(6)))
+    assert [t.mode for t in tracks].count(at.PRIMARY) == 1
+    mothers = [t for t in tracks if t.fields["mother_pr"]]
+    assert all(t.mode == at.INTEGRATION and t.fields["scope"] == at.MULTI for t in mothers)
+    expected = sum(1 for t in tracks if t.mode == at.INTEGRATION and t.fields["scope"] == at.MULTI)
+    assert len(mothers) == expected and side_effects(world)[1] == expected
+    assert all(t.base == "main" for t in tracks if t.fields["scope"] != at.MULTI)
+
+
+def test_pr_delivery_publishes_standalone_prs_only_as_drafts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import pr_delivery
+    from scripts.pr_assessment import Blocked
+
+    sync = tmp_path / "sync.json"
+    monkeypatch.setattr(pr_delivery, "SYNC", sync)
+    sync.write_text('{"branch": "fix/typo", "base_ref": "main", "draft": true}')
+    pull = {"state": "open", "draft": False, "base": {"ref": "main"}}
+    with pytest.raises(Blocked, match="open, draft PR against main"):
+        pr_delivery.publish(pull, {}, {}, opening=True)
+    sync.write_text('{"branch": "fix/typo", "base_ref": "main"}')
+    with pytest.raises(Blocked, match="open, ready PR against main"):
+        pr_delivery.publish({**pull, "draft": True}, {}, {}, opening=True)
