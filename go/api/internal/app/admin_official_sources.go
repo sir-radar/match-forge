@@ -1207,6 +1207,11 @@ func (store *PostgresProductStore) applyOfficialAction(
 	if err = recordOfficialEvent(ctx, transaction, publisher, scope, action, status, next, actor, reason, details); err != nil {
 		return "", err
 	}
+	if actor == "OWNER" && next != status && (next == "ADMITTED" || next == "ENABLED") {
+		if err = admitOfficialProvider(ctx, transaction, publisher, scope, next); err != nil {
+			return "", err
+		}
+	}
 	return next, transaction.Commit(ctx)
 }
 

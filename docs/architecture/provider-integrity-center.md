@@ -282,7 +282,10 @@ canonical `STAGING_ONLY` and model input `NONE`, whichever of the eight insert
 sites registers them (including `product/historical_backfill.py:919` and
 `product/official_results.py:625`). An `official_<publisher>` provider is raised
 by the first owner-approved activation of one of its official-source scopes, which
-records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8). The
+records `CONDITIONAL` with levels `FULL` in the same transaction (PR 8, through the
+owner routine `official_source_admin_admit_provider()`, which also registers the
+provider when no import has yet; a later activation leaves the provider's decision
+unchanged). The
 official-source registry still gates each scope. Any other new provider needs an
 owner-approved decision citing an assessment of its staged data.
 
