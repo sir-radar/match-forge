@@ -74,7 +74,17 @@ const (
 	// run on their own lane, independent of RESULT_RECOVERY.
 	SyncSoccerwayLive     SyncType = "SOCCERWAY_LIVE"
 	SyncSoccerwayBackfill SyncType = "SOCCERWAY_BACKFILL"
+	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
+	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
+	SyncProviderIntegrity SyncType = "PROVIDER_INTEGRITY"
 )
+
+// providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
+// TRIAL needs an operator-supplied mirror and runs from the CLI only.
+var providerIntegrityKinds = map[string]bool{"FULL": true, "VERIFICATION": true}
+
+// providerIntegrityProviders are the providers with integrity checks.
+var providerIntegrityProviders = map[string]bool{"openfootball": true}
 
 type SyncRequest struct {
 	SoccerwayManual         bool     `json:"-"`
@@ -92,6 +102,7 @@ type SyncRequest struct {
 	Season                  string   `json:"season,omitempty"`
 	Initiator               string   `json:"-"`
 	HistoryProvider         string   `json:"provider,omitempty"`
+	AssessmentKind          string   `json:"assessment_kind,omitempty"`
 	Competition             string   `json:"competition,omitempty"`
 	Country                 string   `json:"country,omitempty"`
 	RetryOf                 string   `json:"-"`
@@ -1539,10 +1550,24 @@ func syncCommandArgs(request SyncRequest) ([]string, error) {
 		return nil, nil
 	case SyncManualBackup:
 		return backupCommandArgs(request)
+	case SyncProviderIntegrity:
+		return providerIntegrityCommandArgs(request)
 	default:
 		return providerSyncCommandArgs(request)
 	}
 }
+
+// providerIntegrityCommandArgs runs one assessment of a provider with checks.
+func providerIntegrityCommandArgs(request SyncRequest) ([]string, error) {
+	if !providerIntegrityProviders[request.HistoryProvider] || !providerIntegrityKinds[request.AssessmentKind] {
+		return nil, fmt.Errorf("unsupported provider integrity assessment %q %q",
+			request.HistoryProvider, request.AssessmentKind)
+	}
+	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli",
+		"provider-integrity", "assess", "--provider", request.HistoryProvider,
+		"--kind", request.AssessmentKind, "--actor", "sync:provider-integrity"}, nil
+}
+
 func backupCommandArgs(request SyncRequest) ([]string, error) {
 	if !validBackupScope(request.BackupScope, request.BackupUnavailableSHA256, request.BackupGovernedSHA256) {
 		return nil, errWorkControlConflict

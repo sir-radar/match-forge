@@ -948,6 +948,21 @@
       "routine_writes": true,
       "writer": "routine"
     },
+    "provider_integrity_assessments": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_integrity_findings": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
+    "provider_integrity_policies": {
+      "domain": "evidence",
+      "kind": "evidence",
+      "writer": "matchforge_worker"
+    },
     "provider_mapping_history": {
       "domain": "identity",
       "kind": "identity_decision",
