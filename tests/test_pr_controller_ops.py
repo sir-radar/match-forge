@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -185,7 +186,7 @@ def test_intentionally_stopped_controller_is_not_reported_as_a_repair(
     write_state(install.state / "main-sync.json", {"outcome": "BLOCKED", "reason": "stale"})
     jobs.status(install)
     output = capsys.readouterr().out
-    assert "intentionally stopped" in output and "Merge pull request" in output
+    assert "intentionally stopped" in output and "make agent-merge" in output
     for stale in ("Restore process health", "OWNER_APPROVAL_REQUIRED", "owner-approve", "BLOCKED"):
         assert stale not in output
 
@@ -197,11 +198,20 @@ def test_missing_plist_and_operating_status_only_read_launchd(
     root = tmp_path.resolve()
     monkeypatch.setattr(operating_services, "run_launchctl", launchctl)
     monkeypatch.setattr(operating_services, "host_lines", lambda _config: [])
-    assert operating_services.status(root) == 0
+    state = root / "workspace" / ".local" / "release-agent"
+    state.mkdir(parents=True)
+    (state / "state.json").write_text("{}")
+    config = root / "release-agent.json"
+    config.write_text(json.dumps({"workspace": str(root / "workspace")}))
+    assert operating_services.status(root, config) == 0
     assert "not installed" in capsys.readouterr().out
     assert launchctl.commands == [
         ["print", f"gui/{os.getuid()}/{label}"]
-        for label in (*operating_services.SERVICES, operating_services.AGENT)
+        for label in (
+            *operating_services.SERVICES,
+            operating_services.AGENT,
+            operating_services.OPERATIONS,
+        )
     ]
 
 

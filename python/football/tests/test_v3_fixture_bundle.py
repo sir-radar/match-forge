@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -13,6 +14,7 @@ from football.forecasting.fixture_bundle import (
     SHADOW,
     UNSUPPORTED,
     BundleError,
+    FixtureBundle,
     assemble,
 )
 
@@ -23,8 +25,8 @@ CHAMPION_GOALS = {"lambda_home": 1.5, "lambda_away": 1.1}
 BLOCKED = "SUPPORT_BLOCKED:docs/evidence/v3-m07-m08-count-market-qualification-2026-11-29.json"
 
 
-def _bundle(**overrides):  # type: ignore[no-untyped-def]
-    arguments = {
+def _bundle(**overrides: Any) -> FixtureBundle:
+    arguments: dict[str, Any] = {
         "champion": {
             "1X2": ("goals", CHAMPION_1X2, "c" * 64),
             "GOALS": ("goals", CHAMPION_GOALS, "c" * 64),

@@ -77,8 +77,8 @@ def test_owner_activation_admits_official_provider_across_migration() -> None:
         # A later activation records no further decision.
         before = len(_trust(connection, code))
         _owner_event(connection, publisher, "mens", "ENABLED")
-        assert connection.execute(
-            ADMIT, (publisher, "mens", "ENABLED", uuid4())
-        ).fetchone() == (None,)
+        assert connection.execute(ADMIT, (publisher, "mens", "ENABLED", uuid4())).fetchone() == (
+            None,
+        )
         assert len(_trust(connection, code)) == before
         connection.commit()
