@@ -504,6 +504,8 @@ _STATUS_KEYS = (
     "eventStatus",
     "state",
     "statusCode",
+    # Last: some feeds state completion only as the period ("FullTime").
+    "period",
 )
 _FINISHED = {
     "finished",
