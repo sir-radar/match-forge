@@ -155,11 +155,11 @@ jobs:
           printf '::add-mask::%s\n' "$postgres_password"
           {
             printf 'POSTGRES_DB=football_ci\n'
-            printf 'POSTGRES_USER=football_ci\n'
+            printf 'POSTGRES_USER=football\n'
             printf 'POSTGRES_PASSWORD=%s\n' "$postgres_password"
             printf 'POSTGRES_PORT=55433\n'
             printf 'REDIS_PORT=56379\n'
-            printf 'DATABASE_URL=postgresql://football_ci:%s@127.0.0.1:55433/football_ci?sslmode=disable\n' "$postgres_password"
+            printf 'DATABASE_URL=postgresql://football:%s@127.0.0.1:55433/football_ci?sslmode=disable\n' "$postgres_password"
             printf 'POSTGRES_ADDR=127.0.0.1:55433\n'
             printf 'REDIS_ADDR=127.0.0.1:56379\n'
           } > .env

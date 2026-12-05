@@ -633,10 +633,13 @@ class Runner:
             commands.append("cd web && pnpm install --frozen-lockfile --prefer-offline")
         if selected & set(SHARDS):
             password = secrets.token_hex(24)
+            # The role is named like production's: its default search_path
+            # ("$user", public) resolves the football schema, which applied
+            # migrations rely on (20261123070013 names sha256_hex unqualified).
             env = (
-                "POSTGRES_DB=football_ci\nPOSTGRES_USER=football_ci\n"
+                "POSTGRES_DB=football_ci\nPOSTGRES_USER=football\n"
                 f"POSTGRES_PASSWORD={password}\nPOSTGRES_PORT=55433\nREDIS_PORT=56379\n"
-                f"DATABASE_URL=postgresql://football_ci:{password}@127.0.0.1:55433/football_ci"
+                f"DATABASE_URL=postgresql://football:{password}@127.0.0.1:55433/football_ci"
                 "?sslmode=disable\nPOSTGRES_ADDR=127.0.0.1:55433\nREDIS_ADDR=127.0.0.1:56379\n"
             )
             path = work / ".env"
