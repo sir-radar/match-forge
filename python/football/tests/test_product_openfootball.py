@@ -4,6 +4,7 @@ import json
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from football.product.openfootball import discover_catalog, parse_competition, update_mirror
@@ -181,3 +182,56 @@ def test_champions_league_uses_competition_clock(
     assert match.kickoff_precision == "EXACT"
     assert match.country == "World"
     assert match.provider_match_id == "2024-25/uefa.cl.json#1"
+
+
+def _single_match(tmp_path: Path, stem: str, day: str, clock: str) -> Any:
+    season = tmp_path / "2025-26"
+    season.mkdir()
+    (season / f"{stem}.json").write_text(
+        json.dumps(
+            {
+                "name": stem,
+                "matches": [
+                    {
+                        "date": day,
+                        "time": clock,
+                        "team1": "Home",
+                        "team2": "Away",
+                        "score": {"ft": [1, 0]},
+                    }
+                ],
+            }
+        )
+    )
+    return parse_competition(discover_catalog(tmp_path, "d" * 40)[0])[0]
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        # PARSER_MISSING_COUNTRY_TIMEZONE: these local times were read as UTC.
+        ("hu.1", datetime(2025, 10, 4, 15, 0, tzinfo=UTC)),
+        ("ar.1", datetime(2025, 10, 4, 20, 0, tzinfo=UTC)),
+        ("cn.1", datetime(2025, 10, 4, 9, 0, tzinfo=UTC)),
+        ("co.1", datetime(2025, 10, 4, 22, 0, tzinfo=UTC)),
+        ("dz.1", datetime(2025, 10, 4, 16, 0, tzinfo=UTC)),
+        ("eg.1", datetime(2025, 10, 4, 14, 0, tzinfo=UTC)),
+        ("ma.1", datetime(2025, 10, 4, 16, 0, tzinfo=UTC)),
+        ("uefa.el", datetime(2025, 10, 4, 15, 0, tzinfo=UTC)),
+    ],
+)
+def test_local_kickoffs_use_the_source_country_clock(
+    tmp_path: Path, stem: str, expected: datetime
+) -> None:
+    match = _single_match(tmp_path, stem, "2025-10-04", "17:00")
+    assert match.kickoff_precision == "EXACT"
+    assert match.kickoff_at == expected
+    # The country label (and so every derived identity) is unchanged.
+    assert match.country == "World"
+
+
+@pytest.mark.parametrize("stem", ["au.1", "mls", "copa.l", "xx.1"])
+def test_unknown_or_multi_zone_clocks_keep_the_date_only(tmp_path: Path, stem: str) -> None:
+    match = _single_match(tmp_path, stem, "2025-10-04", "17:00")
+    assert match.kickoff_precision == "DATE_ONLY"
+    assert match.kickoff_at.date().isoformat() == "2025-10-04"
