@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds the owner routine official_source_admin_admit_provider() (SECURITY DEFINER, fixed search_path) that the first owner-approved official-source activation calls in its own transaction to register official_<publisher> and record its CONDITIONAL, FULL/FULL TRUST decision (docs/architecture/provider-integrity-center.md, PR 8). No table or row changes at migration time; previous builds never call it."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds the owner routine official_source_admin_admit_provider() (SECURITY DEFINER, fixed search_path) that the first owner-approved official-source activation calls in its own transaction to register official_<publisher> and record its CONDITIONAL, FULL/FULL TRUST decision (docs/architecture/provider-integrity-center.md, PR 8). No table or row changes at migration time; previous builds never call it."}
 -- +goose Up
 -- +goose StatementBegin
 -- The first owner-approved activation (ADMITTED or ENABLED) of an official-source
