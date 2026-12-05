@@ -33,6 +33,8 @@ from football.product.external_prediction_recovery import (
     process_contextual_backfill_batch,
 )
 from football.product.fixture_date_audit import fixture_date_census
+from football.product.provider_integrity import openfootball as integrity_assessment
+from football.product.provider_integrity import policies as integrity_policies
 
 from scripts import release_operation_reports as reports
 from scripts import release_operation_resume as resumes
@@ -928,12 +930,16 @@ class Worker:
         progress["declaration_sha256"] = reference
         progress["cutoff"] = activation["cutoff"]
         handler = operations.execution_handler(operation)
-        if handler == operations.FIXTURE_KICKOFF_HANDLER:
-            return self.recover_reviewed_kickoffs(operation, progress, running)
-        if handler == operations.RESULT_REVIEW_HANDLER:
-            return self.register_reviewed_results(operation, progress, running)
-        if handler == operations.TEAM_IDENTITY_HANDLER:
-            return self.reconcile_team_identities(operation, progress, running)
+        reviewed = {
+            operations.FIXTURE_KICKOFF_HANDLER: self.recover_reviewed_kickoffs,
+            operations.RESULT_REVIEW_HANDLER: self.register_reviewed_results,
+            operations.TEAM_IDENTITY_HANDLER: self.reconcile_team_identities,
+            operations.PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
+            operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
+            operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
+        }.get(handler)
+        if reviewed is not None:
+            return reviewed(operation, progress, running)
         if handler == operations.LEDGER_HANDLER:
             with self.connect() as db:
                 return self.verify_migration_ledger(
@@ -941,8 +947,6 @@ class Worker:
                 )
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
-        if handler in (operations.PROVIDER_HOLD_HANDLER, operations.DECLARED_PROVIDER_HOLD_HANDLER):
-            return self.apply_provider_holds(operation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
 
     def reconcile_external_fixtures(
@@ -1590,6 +1594,72 @@ class Worker:
             running,
             f"Held {after['held']} fixtures out of model input; none remain eligible.",
         )
+
+    def assess_provider_integrity(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Register policy v1, then run OpenFootball FULL and VERIFICATION assessments.
+
+        Assessments read product data and write only assessment rows, so no backup is
+        taken. Each completed run is checkpointed and reused by a retry.
+        """
+        key = operation["id"]
+        policy = integrity_policies.load_policy(
+            self.reviewed_input(operation, running, integrity_policies.POLICY_V1)
+        )
+        data_root = Path(self.environment.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
+        if not data_root.is_absolute():
+            data_root = self.agent.config.workspace / data_root
+        with psycopg.connect(
+            self.environment["DATABASE_URL"],
+            connect_timeout=5,
+            options="-c statement_timeout=1800000 -c lock_timeout=1000",
+            application_name="matchforge-release-operations",
+        ) as db:
+            identity = operating_identity(db)
+            db.commit()
+            self.require_reviewed_target(running, operation)
+            with db.transaction():
+                integrity_policies.register(db, policy)
+            runs = progress.setdefault("assessments", {})
+            for kind in ("FULL", "VERIFICATION"):
+                if self.completed_assessment(db, runs.get(kind)):
+                    continue
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed during the integrity assessment.")
+                db.commit()
+                result = integrity_assessment.assess(
+                    db,
+                    kind=kind,
+                    policy=policy,
+                    data_root=data_root,
+                    actor="agent:release-operation",
+                    basis=UUID(runs["FULL"]) if kind == "VERIFICATION" else None,
+                )
+                runs[kind] = result["assessment_id"]
+                self.save(key, progress)
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(directory / "provider-integrity-assessments.json", runs)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Policy v{policy.version} registered; OpenFootball FULL {runs['FULL']} and"
+            f" VERIFICATION {runs['VERIFICATION']} completed.",
+        )
+
+    @staticmethod
+    def completed_assessment(db: psycopg.Connection[Any], assessment_id: str | None) -> bool:
+        if assessment_id is None:
+            return False
+        with db.transaction():
+            row = db.execute(
+                "SELECT status FROM football.provider_integrity_assessments"
+                " WHERE assessment_id = %s",
+                (assessment_id,),
+            ).fetchone()
+        return row == ("COMPLETED",)
 
     # -- detached command jobs ------------------------------------------------
 

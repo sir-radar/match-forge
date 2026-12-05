@@ -22,6 +22,7 @@ from football.product.domain import (
     fixture_identity,
     stable_id,
 )
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import (
     OFFICIAL_SCHEDULE_CORRECTION,
@@ -236,7 +237,10 @@ class ProductStorageMixin(ProductIdentityMixin):
             scored = status in {"FINISHED", "AWARDED"}
             home_score = goals.get("home") if scored else None
             away_score = goals.get("away") if scored else None
-            with self.connection.cursor() as cursor:
+            with (
+                fixture_attribution(self.connection, snapshot_id),
+                self.connection.cursor() as cursor,
+            ):
                 cursor.execute(
                     """
                     INSERT INTO football.matches (id, competition_id, season_id)
@@ -348,7 +352,10 @@ class ProductStorageMixin(ProductIdentityMixin):
             score = _mapping(_mapping(row, "score"), "fullTime")
             home_score = score.get("home") if status == "FINISHED" else None
             away_score = score.get("away") if status == "FINISHED" else None
-            with self.connection.cursor() as cursor:
+            with (
+                fixture_attribution(self.connection, snapshot_id),
+                self.connection.cursor() as cursor,
+            ):
                 cursor.execute(
                     """
                     INSERT INTO football.matches (id, competition_id, season_id)
