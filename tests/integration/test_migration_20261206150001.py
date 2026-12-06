@@ -1,4 +1,4 @@
-"""Fixture reference indexes (#883): built concurrently, valid, and rolled back."""
+"""Fixture reference indexes (#883): built in the migration transaction, valid, and rolled back."""
 
 from __future__ import annotations
 

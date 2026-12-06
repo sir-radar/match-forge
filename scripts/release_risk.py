@@ -17,6 +17,12 @@ from scripts.release_sql import ORDER, Analysis, SQLSyntaxError, analyze, rank
 
 SHA = re.compile(r"[0-9a-f]{40}")
 MIGRATION = re.compile(r"infrastructure/migrations/([0-9]+)_[^/]+\.sql")
+NO_TRANSACTION = "-- +goose NO TRANSACTION"
+NO_TRANSACTION_PROBLEM = (
+    "NO TRANSACTION migrations cannot be rehearsed on the restored release point, so the"
+    " release agent blocks them. Writers are fenced while migrations run: build indexes"
+    " without CONCURRENTLY inside the migration's transaction."
+)
 IDENTIFIER = r"[a-z_][a-z_0-9]*"
 NULLABLE_COLUMN = re.compile(
     rf"ALTER\s+TABLE\s+{IDENTIFIER}\.{IDENTIFIER}\s+ADD\s+COLUMN\s+"
@@ -162,6 +168,39 @@ DECLARATION_CORRECTIONS: dict[int, tuple[str, str]] = {
         "10453d5dc569a4c8b91e32ddf562dddc0b2d6fd8",
     ),
 }
+
+
+# Reviewed SQL replacements of a migration on main that the operating Goose ledger
+# never applied and the release agent cannot release as written. Same evidence rule
+# as DECLARATION_CORRECTIONS, and the replacement must leave the schema of any
+# database that ran the original unchanged. The corrected file must still satisfy
+# every rule for an added migration.
+UNRELEASED_SQL_CORRECTIONS: dict[int, tuple[str, str]] = {
+    # Issue #883: PR #902 built four indexes CONCURRENTLY under NO TRANSACTION, which
+    # the release rehearsal refuses (BLOCKED r20261206T200203-765c23dd). On 6 December
+    # 2026 the operating ledger head was 20261206120007. The replacement builds the
+    # same four index definitions inside the migration's transaction.
+    20261206150001: (
+        "4a3cf441bc97560d840d7fd7c108f13256d59955",
+        "839faab575b0a319816998d81a8fc9d6371da60b",
+    ),
+}
+
+
+def unreleased_correction(root: Path, base: str, head: str, path: str, metadata: str) -> bool:
+    """True only for a reviewed SQL replacement listed in UNRELEASED_SQL_CORRECTIONS."""
+    match = MIGRATION.fullmatch(path)
+    before_mode, after_mode, _, _, status = metadata.removeprefix(":").split()
+    pinned = UNRELEASED_SQL_CORRECTIONS.get(int(match[1])) if match else None
+    if pinned is None or status != "M" or {before_mode, after_mode} != {"100644"}:
+        return False
+    try:
+        blobs = tuple(
+            git(root, "rev-parse", f"{sha}:{path}").decode().strip() for sha in (base, head)
+        )
+    except subprocess.CalledProcessError:
+        return False
+    return blobs == pinned
 
 
 def without_declaration(sql: str) -> list[str]:
@@ -520,7 +559,14 @@ def check_migrations(
         status = metadata.removeprefix(":").split()[-1]
         if status == "D" and not MIGRATION.fullmatch(path):
             continue  # removing SQL that Goose never runs cannot change the database
-        if declaration_correction(root, base, head, path, metadata):
+        if status != "D" and MIGRATION.fullmatch(path) and NO_TRANSACTION in git(
+            root, "show", f"{head}:{path}"
+        ).decode().split("-- +goose Down", 1)[0]:
+            problems.append({"path": path, "line": 1, "message": NO_TRANSACTION_PROBLEM})
+            continue
+        if declaration_correction(root, base, head, path, metadata) or unreleased_correction(
+            root, base, head, path, metadata
+        ):
             risk, reason, declared, analysis = migration_risk(root, head, path, "A", review)
         else:
             risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
