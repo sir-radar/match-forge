@@ -93,6 +93,7 @@ identity tests/integration/test_team_merge_apply.py
 identity tests/integration/test_team_reconciliation.py
 identity tests/integration/test_fixture_duplicate_reports.py
 identity tests/integration/test_fixture_deletion.py
+critical tests/integration/test_migration_20261206150000.py
 identity tests/integration/test_fixture_lineage.py
 identity tests/integration/test_fixture_same_day.py
 identity tests/integration/test_fixture_dependents_contention.py

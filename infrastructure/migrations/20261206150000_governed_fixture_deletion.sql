@@ -247,4 +247,8 @@ $$;
 -- +goose StatementEnd
 
 DROP TABLE football.resolution_disposition_transitions;
+-- The rule table is append-only; only this rollback, before any case used the rule,
+-- removes the row it added.
+ALTER TABLE football.resolution_disposition_rules DISABLE TRIGGER resolution_disposition_rules_append_only;
 DELETE FROM football.resolution_disposition_rules WHERE rule = 'PROVIDER_INTEGRITY_DELETION_V1';
+ALTER TABLE football.resolution_disposition_rules ENABLE TRIGGER resolution_disposition_rules_append_only;
