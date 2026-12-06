@@ -8,8 +8,9 @@ evidence, never from which copy is newest or holds the score.
 Each active provider native of every member votes with its newest observation; a
 native never observed votes with its fixture row. Placeholders (date-only rows,
 ``23:59:59.999`` stamps) and slots a provider declared postponed, cancelled or
-abandoned are explained, not counted. A provider whose natives disagree with each
-other is no evidence.
+abandoned are explained, not counted. A schedule read before another provider saw
+the match played at a different kickoff is outdated, not counted (#910). A provider
+whose natives disagree with each other is no evidence.
 
 * An official schedule correction, or an earlier governed correction, on a member wins.
 * Soccerway is the primary authority: its kickoff is accepted when another provider
@@ -33,7 +34,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from psycopg import Connection
 from psycopg.rows import namedtuple_row
@@ -41,6 +42,7 @@ from psycopg.types.json import Jsonb
 
 PRIMARY_AUTHORITY = "soccerway"
 NOT_PLAYED = frozenset({"POSTPONED", "CANCELLED", "ABANDONED"})
+PLAYED = frozenset({"LIVE", "HALF_TIME", "FINISHED", "AWARDED", "SUSPENDED", "INTERRUPTED"})
 ACCEPTED, CONFIRMED, INCONCLUSIVE = "ACCEPTED", "CONFIRMED", "INCONCLUSIVE"
 OFFICIAL_SCHEDULE_CORRECTION = "official fixture schedule corrected"
 # Offsets a wrong time zone produces: whole or half hours, at most 14 hours.
@@ -112,6 +114,44 @@ def placeholder(kickoff: datetime) -> bool:
     )
 
 
+def witnessed(vote: Vote) -> bool:
+    """The provider reported the match under way or over after its kickoff had passed."""
+    return (
+        vote.source == "OBSERVATION"
+        and vote.status in PLAYED
+        and vote.observed_at is not None
+        and vote.observed_at >= vote.kickoff_at
+    )
+
+
+def _supersede_schedules(found: Sequence[Vote]) -> list[Vote]:
+    """A schedule nobody refreshed loses to a provider that watched the match played.
+
+    A scheduled report read before another provider's in-play or final report of a
+    different kickoff, and before that kickoff, is an outdated schedule: a provisional
+    date (the Saturday 15:00 placeholder before broadcast picks) is not evidence
+    against the match being played elsewhere. A fixture-row vote is never superseded:
+    a provider that writes the row directly may have refreshed it. Witnessed reports
+    that disagree with each other supersede nothing.
+    """
+    witnesses = [vote for vote in found if vote.exclusion is None and witnessed(vote)]
+    if len({vote.kickoff_at for vote in witnesses}) != 1:
+        return list(found)
+    seen = witnesses[0].kickoff_at
+    newest = max(vote.observed_at for vote in witnesses if vote.observed_at is not None)
+    return [
+        replace(vote, exclusion="OUTDATED_SCHEDULE")
+        if vote.exclusion is None
+        and vote.kickoff_at != seen
+        and vote.status not in PLAYED
+        and vote.observed_at is not None
+        and vote.observed_at < newest
+        and vote.observed_at < seen
+        else vote
+        for vote in found
+    ]
+
+
 def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
     by_id = {member.fixture_id: member for member in members}
     found: list[Vote] = []
@@ -128,6 +168,7 @@ def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
         elif state in NOT_PLAYED:
             exclusion = "SLOT_NOT_PLAYED"
         found.append(Vote(fixture, provider, native, when, state, observed, source, exclusion))
+    found = _supersede_schedules(found)
     # A provider whose own natives disagree contradicts itself and proves nothing.
     kickoffs: dict[str, set[datetime]] = defaultdict(set)
     for vote in found:
@@ -366,3 +407,237 @@ def rejects_kickoff(connection: Connection[Any], fixture: UUID, kickoff: datetim
         (fixture, kickoff),
     ).fetchone()
     return bool(row and row[0])
+
+
+REASSESSMENT_VERSION = "KickoffReassessmentV1"
+REASSESSMENT_ACTOR = "system:kickoff-reassessment"
+REASSESS_BATCH = 1000
+
+# Fixtures to weigh again: a survivor whose newest live correction left the kickoff
+# unresolved, and a served fixture whose in-play or final reports (its own natives' or
+# an absorbed copy's) all name one kickoff other than the served one. A final freezes
+# provider kickoff writes (``sync_storage``), so a placeholder that held when the result
+# landed stays wrong until the evidence is weighed here (#910). The window bounds the
+# fixtures' kickoffs; a full census passes none.
+_CANDIDATES = """
+WITH unresolved AS (
+    SELECT k.fixture_id
+    FROM (SELECT DISTINCT ON (fixture_id) fixture_id,status
+          FROM football.fixture_kickoff_corrections
+          WHERE reversed_at IS NULL
+            AND (%(fixtures)s::uuid[] IS NULL OR fixture_id=ANY(%(fixtures)s::uuid[]))
+          ORDER BY fixture_id,created_at DESC,correction_id DESC) k
+    WHERE k.status='UNRESOLVED'
+), latest AS (
+    SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
+           o.canonical_fixture_id,o.kickoff_at,o.canonical_status,o.observed_at
+    FROM football.product_provider_fixture_observations o
+    WHERE o.canonical_fixture_id IS NOT NULL
+      AND (%(start)s::timestamptz IS NULL OR o.kickoff_at>=%(start)s - interval '14 days')
+      AND (%(end)s::timestamptz IS NULL OR o.kickoff_at<%(end)s + interval '14 days')
+      AND (%(fixtures)s::uuid[] IS NULL OR o.canonical_fixture_id=ANY(%(fixtures)s::uuid[]))
+    ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id DESC
+), witnessed AS (
+    SELECT coalesce(r.representative_fixture_id,l.canonical_fixture_id) AS fixture_id,
+           l.kickoff_at
+    FROM latest l
+    LEFT JOIN football.fixture_identity_resolutions r
+      ON r.member_fixture_id=l.canonical_fixture_id AND r.active
+     AND r.resolution_status='DUPLICATE_RESOLVED'
+    WHERE l.canonical_status=ANY(%(played)s) AND l.observed_at>=l.kickoff_at
+), conflicting AS (
+    SELECT w.fixture_id
+    FROM witnessed w
+    JOIN football.product_serving_fixtures f ON f.fixture_id=w.fixture_id
+    WHERE (%(start)s::timestamptz IS NULL OR f.kickoff_at>=%(start)s)
+      AND (%(end)s::timestamptz IS NULL OR f.kickoff_at<%(end)s)
+    GROUP BY w.fixture_id,f.kickoff_at
+    HAVING count(DISTINCT w.kickoff_at)=1 AND min(w.kickoff_at)<>f.kickoff_at
+)
+SELECT c.fixture_id,
+       ARRAY(SELECT r.member_fixture_id FROM football.fixture_identity_resolutions r
+             WHERE r.representative_fixture_id=c.fixture_id AND r.active
+               AND r.resolution_status='DUPLICATE_RESOLVED'
+               AND r.member_fixture_id<>c.fixture_id
+             ORDER BY r.member_fixture_id) AS absorbed
+FROM (SELECT fixture_id FROM unresolved UNION SELECT fixture_id FROM conflicting) c
+JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
+ORDER BY c.fixture_id
+LIMIT %(limit)s
+"""
+
+
+def reassess_kickoffs(
+    connection: Connection[Any],
+    *,
+    fixture_ids: Sequence[UUID] | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    apply_changes: bool = True,
+    limit: int = REASSESS_BATCH,
+) -> list[dict[str, Any]]:
+    """Weigh doubtful kickoffs again; apply what the evidence now settles.
+
+    A conflict recorded when a stale schedule stood level with the report of the match
+    being played (#910) is settled once the evidence decides; a still-inconclusive
+    kickoff records nothing new, and an applied correction leaves the fixture agreeing
+    with its witnesses, so repeated runs stay idempotent. Each survivor is
+    written in its own savepoint: a refusal (the dependents backstop, a kickoff that
+    moved since it was read) is recorded and the others proceed.
+    """
+    from psycopg.errors import CheckViolation
+
+    from football.storage.locks import (
+        FIXTURE_CROSSWALK_LOCK,
+        IDENTITY_ADMISSION_LOCK,
+        acquire_locks,
+    )
+
+    outcomes: list[dict[str, Any]] = []
+    with connection.transaction():
+        if apply_changes:
+            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        rows = connection.execute(
+            _CANDIDATES,
+            {
+                "fixtures": list(fixture_ids) if fixture_ids else None,
+                "start": start,
+                "end": end,
+                "played": sorted(PLAYED),
+                "limit": limit,
+            },
+        ).fetchall()
+        for survivor_id, absorbed in rows:
+            found = members(connection, [survivor_id, *absorbed])
+            survivor = next(m for m in found if m.fixture_id == survivor_id)
+            ruling = decide(connection, found, survivor)
+            outcome: dict[str, Any] = {
+                "fixture_id": str(survivor_id),
+                "status": ruling["status"],
+                "authority": ruling["authority"],
+                "prior_kickoff_at": ruling["survivor_kickoff_at"],
+                "kickoff_at": ruling["recommended_kickoff_at"],
+                "applied": False,
+            }
+            if ruling["status"] == ACCEPTED and _score_disagrees(
+                connection, [survivor_id, *absorbed], ruling["recommended_kickoff_at"]
+            ):
+                outcome["refusal"] = "WITNESS_FINAL_SCORE_DISAGREES"
+                outcomes.append(outcome)
+                continue
+            if (
+                ruling["status"] == INCONCLUSIVE
+                or not apply_changes
+                or not _needs_record(connection, survivor_id, ruling)
+            ):
+                outcomes.append(outcome)
+                continue
+            try:
+                with connection.transaction():
+                    connection.execute(
+                        "SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE"
+                    )
+                    apply(
+                        connection,
+                        {**ruling, "differs": True},
+                        survivor_id,
+                        str(uuid4()),
+                        REASSESSMENT_VERSION,
+                        REASSESSMENT_ACTOR,
+                    )
+                    connection.execute(
+                        "SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED"
+                    )
+                outcome["applied"] = True
+            except (CheckViolation, ValueError) as error:
+                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+                outcome["refusal"] = str(error).splitlines()[0][:300]
+            outcomes.append(outcome)
+    return outcomes
+
+
+def _score_disagrees(connection: Connection[Any], ids: Sequence[UUID], kickoff: str) -> bool:
+    """A final reported at the accepted kickoff that is not the survivor's final.
+
+    The same pairing played at another time with another score is another match (a
+    second meeting, a mapped native gone wrong), never a reason to move this one.
+    """
+    row = connection.execute(
+        """SELECT EXISTS (
+               SELECT 1 FROM football.product_fixtures f
+               JOIN football.product_provider_fixture_observations o
+                 ON o.canonical_fixture_id=ANY(%(ids)s::uuid[])
+                AND o.kickoff_at=%(kickoff)s::timestamptz
+                AND o.canonical_status IN ('FINISHED','AWARDED')
+                AND o.home_score IS NOT NULL
+               WHERE f.fixture_id=%(survivor)s AND f.status IN ('FINISHED','AWARDED')
+                 AND (o.home_score,o.away_score)
+                     IS DISTINCT FROM (f.home_score,f.away_score))""",
+        {"ids": list(ids), "kickoff": kickoff, "survivor": ids[0]},
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def _needs_record(connection: Connection[Any], fixture: UUID, ruling: dict[str, Any]) -> bool:
+    """A move, or a confirmation that closes an open unresolved correction."""
+    if ruling["status"] == ACCEPTED:
+        return True
+    row = connection.execute(
+        """SELECT status FROM football.fixture_kickoff_corrections
+           WHERE fixture_id=%s AND reversed_at IS NULL
+           ORDER BY created_at DESC,correction_id DESC LIMIT 1""",
+        (fixture,),
+    ).fetchone()
+    return row is not None and row[0] == "UNRESOLVED"
+
+
+SYNC_LOOKBACK = timedelta(days=3)
+SYNC_LOOKAHEAD = timedelta(days=2)
+
+
+def settle_doubtful_kickoffs(connection: Connection[Any], now: datetime) -> int:
+    """Every operational sync settles what new evidence decides around today."""
+    return sum(
+        1
+        for outcome in reassess_kickoffs(
+            connection, start=now - SYNC_LOOKBACK, end=now + SYNC_LOOKAHEAD
+        )
+        if outcome["applied"]
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Census every served fixture's kickoff against its evidence; --apply corrects."""
+    import argparse
+    import json
+    import os
+
+    import psycopg
+
+    parser = argparse.ArgumentParser(description=(main.__doc__ or "").splitlines()[0])
+    parser.add_argument("--apply", action="store_true", help="write the corrections")
+    parser.add_argument("--start", type=datetime.fromisoformat)
+    parser.add_argument("--end", type=datetime.fromisoformat)
+    parser.add_argument("--limit", type=int, default=100000)
+    args = parser.parse_args(argv)
+    with psycopg.connect(os.environ["DATABASE_URL"]) as connection:
+        outcomes = reassess_kickoffs(
+            connection, start=args.start, end=args.end,
+            apply_changes=args.apply, limit=args.limit,
+        )  # fmt: skip
+    summary: dict[str, Any] = {"candidates": len(outcomes), "applied": 0, "by_status": {}}
+    for outcome in outcomes:
+        key = f"{outcome['status']}:{outcome['authority']}"
+        summary["by_status"][key] = summary["by_status"].get(key, 0) + 1
+        summary["applied"] += outcome["applied"]
+    summary["refusals"] = [o for o in outcomes if o.get("refusal")]
+    summary["changed"] = [
+        o for o in outcomes
+        if o["kickoff_at"] is not None and o["kickoff_at"] != o["prior_kickoff_at"]
+    ]  # fmt: skip
+    print(json.dumps(summary, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

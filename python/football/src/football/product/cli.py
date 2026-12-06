@@ -1260,6 +1260,8 @@ def _resolve_duplicates(
     else:
         result = resolve_matchday(connection, args.matchday, args.timezone)
     minutes = getattr(args, "governed_deletion_minutes", None)
+    connection.commit()
+    result = {**result, "kickoff_reassessment": _reassess_kickoffs(connection, args, bool(minutes))}
     if minutes:
         from football.product import fixture_deletion
 
@@ -1271,6 +1273,30 @@ def _resolve_duplicates(
             ),
         }
     return result
+
+
+def _reassess_kickoffs(
+    connection: psycopg.Connection[Any], args: argparse.Namespace, census: bool
+) -> dict[str, int]:
+    """Kickoffs the evidence now decides (#910): the matchday's, or every served
+    fixture's on the nightly run, so a wrongly dated fixture anywhere in history is
+    corrected once its in-play or final reports agree."""
+    from football.product.fixture_kickoff_authority import reassess_kickoffs
+
+    if census:
+        outcomes = reassess_kickoffs(connection, limit=100000)
+    else:
+        start = datetime.combine(args.matchday, datetime.min.time(), ZoneInfo(args.timezone))
+        last = getattr(args, "to_date", None) or args.matchday
+        end = datetime.combine(last, datetime.min.time(), ZoneInfo(args.timezone))
+        outcomes = reassess_kickoffs(connection, start=start, end=end + timedelta(days=1))
+    connection.commit()
+    return {
+        "candidates": len(outcomes),
+        "corrected": sum(1 for o in outcomes if o["applied"]),
+        "refused": sum(1 for o in outcomes if o.get("refusal")),
+        "inconclusive": sum(1 for o in outcomes if o["status"] == "INCONCLUSIVE"),
+    }
 
 
 def _fixture_deletion(
