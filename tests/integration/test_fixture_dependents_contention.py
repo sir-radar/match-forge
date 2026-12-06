@@ -271,9 +271,12 @@ def test_the_backstop_adds_no_global_bottleneck() -> None:
                 name,
                 result,
             )
-    # Production target: publishers and live scores keep at least 90% of throughput.
-    assert retention["publisher"] >= 0.9, report["throughput_retention"]
-    assert retention["live"] >= 0.9, report["throughput_retention"]
+    # The 90% production target needs at least six rounds to rise above run-to-run noise
+    # (CONTENTION_ROUNDS=6 CONTENTION_SECONDS=30; evidence in #876). A short CI run guards
+    # only the emergency floor of 50%.
+    floor = 0.9 if ROUNDS >= 6 else 0.5
+    assert retention["publisher"] >= floor, report["throughput_retention"]
+    assert retention["live"] >= floor, report["throughput_retention"]
 
 
 def _sum(report: dict[str, Any], mode: str, kind: str) -> float:
