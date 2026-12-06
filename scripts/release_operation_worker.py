@@ -65,6 +65,11 @@ from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
+# A verified-restore operation backup runs as a detached job; past this it is stopped
+# and retried. Observed: 30-90 minutes for the 52 GB operating database.
+BACKUP_JOB_LIMIT = timedelta(hours=6)
+# The job's exit code when another backup holds the repository lock (EX_TEMPFAIL).
+BACKUP_LOCK_BUSY = 75
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
@@ -194,8 +199,11 @@ def declaration_digest(operation: dict[str, Any], activation: dict[str, Any]) ->
 
 
 class Worker:
-    def __init__(self, agent: Agent, environment: dict[str, str]) -> None:
+    def __init__(
+        self, agent: Agent, environment: dict[str, str], config_path: Path | None = None
+    ) -> None:
         self.agent = agent
+        self.config_path = config_path
         self.environment = environment
         self.directory = agent.config.state_dir
         self.now = agent.clock
@@ -1829,11 +1837,7 @@ class Worker:
     ) -> dict[str, Any]:
         release = self.agent.release_dir(running["sha"])
         directory = self.job_directory(key)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         job_id = f"{self.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
-        exit_file = directory / f"{job_id}.exit.json"
-        log = directory / f"{job_id}.log"
-        python = str(release / ".venv/bin/python")
         argv = operations.command(operation)
         environment = {
             name: value
@@ -1845,37 +1849,10 @@ class Worker:
             self.environment.get("MATCHFORGE_WORKER_DATABASE_URL") or environment["DATABASE_URL"]
         )
         environment["PYTHONPATH"] = str(release / "python/football/src")
-        with log.open("ab") as output:
-            os.chmod(log, 0o600)
-            process = subprocess.Popen(
-                [
-                    python,
-                    "-m",
-                    "scripts.release_operation_job",
-                    "--exit-file",
-                    str(exit_file),
-                    "--",
-                    python,
-                    "-m",
-                    "football.product.cli",
-                    *argv,
-                ],
-                cwd=release,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        job = {
-            "job_id": job_id,
-            "pid": process.pid,
-            "started_at": iso(self.now()),
-            "release_sha": running["sha"],
-            "command": argv,
-            "exit_file": str(exit_file),
-            "log": str(log.relative_to(self.directory)),
-        }
+        job = self.spawn(
+            directory, job_id, release, ["-m", "football.product.cli", *argv], environment
+        )
+        job |= {"release_sha": running["sha"], "command": argv}
         write_private(directory / "job.json", job)
         return job
 
@@ -2165,38 +2142,169 @@ class Worker:
     def backup(
         self, key: str, identity: dict[str, Any], progress: dict[str, Any]
     ) -> dict[str, Any]:
+        """The operation's verified, restore-rehearsed point, taken by a detached job.
+
+        A verified restore of the operating database takes longer than one bounded
+        worker run (52 GB: 30-90 minutes), so taking it inline stopped the worker
+        mid-backup and every retry started again (R08_ID, 6 December 2026). The job
+        outlives worker runs and cutovers, holds the backup repository lock while it
+        works, and leaves a receipt this method adopts; a job that ends without one is
+        retried with bounded backoff and then FAILED for owner review.
+        """
         backups = self.agent.backups
         assert isinstance(backups, ResticBackups)
         if self.environment.get("POSTGRES_DB", "football") != identity["name"]:
             raise Block("The backup target differs from the protected database.")
+        # Reuse a still-retained, prior verified operation point only for the same database.
+        if previous := progress.get("backup_evidence"):
+            with resource_lock(self.directory, "release-backups") as acquired:
+                if not acquired:
+                    raise Prerequisite("Waiting for the release backup repository.")
+                return self.retained_backup(backups, previous, identity)
+        job_file = self.job_directory(f"{key}.backup") / "job.json"
+        try:
+            job = dict(json.loads(owner_only(job_file).read_text()))
+        except FileNotFoundError:
+            job = self.launch_backup_job(key, identity)
+            progress["backup_job"] = job
+            self.save(key, progress)
+            raise Prerequisite(
+                f"Taking the verified operation backup in detached job {job['job_id']}."
+            ) from None
+        if self.job_alive(job):
+            elapsed = self.now() - parse_time(job["started_at"])
+            if elapsed > BACKUP_JOB_LIMIT:
+                self.stop_job(job)
+                job_file.unlink(missing_ok=True)
+                progress.pop("backup_job", None)
+                raise Retry(f"The operation backup ran past {BACKUP_JOB_LIMIT} and was stopped.")
+            progress["backup_job"] = job
+            raise Prerequisite(
+                f"The verified operation backup (job {job['job_id']}) has run for "
+                f"{int(elapsed.total_seconds() // 60)} minutes."
+            )
+        return self.adopt_backup(key, identity, progress, job, job_file)
+
+    def adopt_backup(
+        self,
+        key: str,
+        identity: dict[str, Any],
+        progress: dict[str, Any],
+        job: dict[str, Any],
+        job_file: Path,
+    ) -> dict[str, Any]:
+        """Take the ended backup job's receipt as evidence, or retry it."""
+        backups = self.agent.backups
+        assert isinstance(backups, ResticBackups)
+        ended = job | self.job_outcome(job)
+        job_file.unlink(missing_ok=True)
+        progress.pop("backup_job", None)
+        progress["last_backup_job"] = ended
+        if ended["exit_code"] == BACKUP_LOCK_BUSY:
+            self.save(key, progress)
+            raise Prerequisite("Waiting for the release backup repository.")
+        if job["database"] != identity:
+            self.save(key, progress)
+            raise Block("The protected database changed while the operation backup ran.")
+        try:
+            point = dict(json.loads(owner_only(Path(job["receipt"])).read_text()))
+        except (FileNotFoundError, ValueError):
+            point = {}
+        if (
+            ended["exit_code"] != 0
+            or not point.get("verified_at")
+            or (point.get("restore_rehearsal") or {}).get("status") != "PASS"
+        ):
+            self.save(key, progress)
+            raise Retry(
+                f"Operation backup job {job['job_id']} ended (exit {ended['exit_code']}) without "
+                f"a verified, rehearsed point; see {job['log']}."
+            )
+        evidence = {
+            "snapshot_id": point["snapshot_id"],
+            "repository_id": point["repository_id"],
+            "verified_at": point["verified_at"],
+            "sha256": point["sha256"],
+            "restore": "PASS",
+            "database": identity,
+        }
+        progress["backup_evidence"] = evidence
+        self.save(key, progress)
         with resource_lock(self.directory, "release-backups") as acquired:
             if not acquired:
-                raise Prerequisite("Waiting for the release backup repository.")
-            # Reuse a still-retained, prior verified operation point only for the same database.
-            previous = progress.get("backup_evidence") or {}
-            if previous:
-                return self.retained_backup(backups, previous, identity)
-            point = backups.create(
-                {"release_id": f"op-{key}-{self.now():%Y%m%dT%H%M%S}"},
-                "VERIFIED_RESTORE",
-                "OPERATION",
+                raise Prerequisite("Waiting to verify the operation backup in the catalog.")
+            return self.retained_backup(backups, evidence, identity)
+
+    def launch_backup_job(self, key: str, identity: dict[str, Any]) -> dict[str, Any]:
+        if self.config_path is None:
+            raise Block("The operation backup job needs the worker configuration path.")
+        release = Path(__file__).resolve().parents[1]
+        directory = self.job_directory(f"{key}.backup")
+        job_id = f"{self.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+        receipt = directory / f"{job_id}.receipt.json"
+        job = self.spawn(
+            directory,
+            job_id,
+            release,
+            [
+                "-m",
+                "scripts.release_operation_worker",
+                str(self.config_path),
+                "--operation-backup",
+                key,
+                "--receipt",
+                str(receipt),
+            ],  # fmt: skip
+            {
+                **os.environ,
+                **self.environment,
+                "PYTHONPATH": str(release / "python/football/src"),
+            },
+        )
+        job |= {"release_sha": release.name, "receipt": str(receipt), "database": identity}
+        write_private(directory / "job.json", job)
+        return job
+
+    def spawn(
+        self,
+        directory: Path,
+        job_id: str,
+        release: Path,
+        argv: list[str],
+        environment: dict[str, str],
+    ) -> dict[str, Any]:
+        """Start ``python argv`` detached under release_operation_job, which records its exit."""
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        exit_file = directory / f"{job_id}.exit.json"
+        log = directory / f"{job_id}.log"
+        python = str(release / ".venv/bin/python")
+        with log.open("ab") as output:
+            os.chmod(log, 0o600)
+            process = subprocess.Popen(
+                [
+                    python,
+                    "-m",
+                    "scripts.release_operation_job",
+                    "--exit-file",
+                    str(exit_file),
+                    "--",
+                    python,
+                    *argv,
+                ],  # fmt: skip
+                cwd=release,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
-            if (
-                not point.get("verified_at")
-                or (point.get("restore_rehearsal") or {}).get("status") != "PASS"
-            ):
-                raise Block("The operation point lacks a verified checksum or isolated restore.")
-            evidence = {
-                "snapshot_id": point["snapshot_id"],
-                "repository_id": point["repository_id"],
-                "verified_at": point["verified_at"],
-                "sha256": point["sha256"],
-                "restore": "PASS",
-                "database": identity,
-            }
-            progress["backup_evidence"] = evidence
-            self.save(key, progress)
-            return evidence
+        return {
+            "job_id": job_id,
+            "pid": process.pid,
+            "started_at": iso(self.now()),
+            "exit_file": str(exit_file),
+            "log": str(log.relative_to(self.directory)),
+        }
 
     @staticmethod
     def retained_backup(
@@ -2376,8 +2484,14 @@ def main() -> None:
     parser.add_argument("--review-resume", metavar="OPERATION")
     parser.add_argument("--approve-resume", metavar="REVIEW_ID")
     parser.add_argument("--reason")
+    parser.add_argument("--operation-backup", metavar="OPERATION")
+    parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
     config = Config.load(args.config)
+    if args.operation_backup:
+        if args.receipt is None:
+            parser.error("--operation-backup requires --receipt")
+        raise SystemExit(operation_backup(config, args.operation_backup, args.receipt))
     if args.review_resume:
         resumes.cli(config.state_dir, args.review_resume, args.approve_resume, args.reason)
         return
@@ -2386,7 +2500,26 @@ def main() -> None:
     signal.signal(signal.SIGTERM, terminate)
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)
-    Worker(build_agent(config), environment).cycle()
+    Worker(build_agent(config), environment, args.config).cycle()
+
+
+def operation_backup(config: Config, key: str, receipt: Path) -> int:
+    """The detached job body: take one verified, restore-rehearsed operation point."""
+    signal.signal(signal.SIGTERM, terminate)
+    environment = load_environment(config.runtime_env)
+    os.environ.update(environment)
+    agent = build_agent(config)
+    assert isinstance(agent.backups, ResticBackups)
+    with resource_lock(config.state_dir, "release-backups") as acquired:
+        if not acquired:
+            return BACKUP_LOCK_BUSY
+        point = agent.backups.create(
+            {"release_id": f"op-{key}-{agent.clock():%Y%m%dT%H%M%S}"},
+            "VERIFIED_RESTORE",
+            "OPERATION",
+        )
+    write_private(receipt, point)
+    return 0
 
 
 if __name__ == "__main__":
