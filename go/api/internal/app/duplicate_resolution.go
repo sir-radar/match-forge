@@ -25,6 +25,66 @@ const (
 	duplicateResolutionReuseWindow = 15 * time.Second
 )
 
+// The daily incremental run (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1): yesterday to
+// two days ahead, so new copies, late results and evidence that arrived since the
+// last run are settled without a click. One day at a time on the same lane.
+const (
+	duplicateResolutionScheduleInitiator = "scheduled-duplicate-resolution"
+	duplicateResolutionScheduleTimezone  = "UTC"
+	duplicateResolutionScheduleRetry     = time.Minute
+	duplicateResolutionScheduleAttempts  = 120
+)
+
+var duplicateResolutionScheduleDays = []int{-1, 0, 1, 2}
+
+func (application *App) runDuplicateResolutionSchedule(ctx context.Context) {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); !durable {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	swept := ""
+	for {
+		if today := time.Now().UTC().Format("2006-01-02"); today != swept {
+			application.sweepRecentDuplicates(ctx)
+			swept = today
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// sweepRecentDuplicates starts each day's run once the lane is free; a day still
+// busy after the bounded retries waits for tomorrow's sweep or a click.
+func (application *App) sweepRecentDuplicates(ctx context.Context) {
+	now := time.Now().UTC()
+	for _, offset := range duplicateResolutionScheduleDays {
+		day := now.AddDate(0, 0, offset).Format("2006-01-02")
+		for attempt := 0; attempt < duplicateResolutionScheduleAttempts && ctx.Err() == nil; attempt++ {
+			_, err := application.syncRunner.Start(ctx, SyncRequest{
+				Type: SyncResultRecovery, Initiator: duplicateResolutionScheduleInitiator,
+				DuplicateResolutionMatchday: day, DuplicateResolutionTimezone: duplicateResolutionScheduleTimezone,
+			})
+			if err == nil {
+				break
+			}
+			var conflict syncConflictError
+			if !errors.As(err, &conflict) && !errors.Is(err, errSyncAlreadyRunning) {
+				application.logger.Warn("scheduled duplicate resolution failed to start", "date", day, "error", err)
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(duplicateResolutionScheduleRetry):
+			}
+		}
+	}
+}
+
 var errDuplicateResolutionBusy = errors.New("another matchday's duplicates are being resolved; try again shortly")
 
 type duplicateResolutionStatus struct {
@@ -158,7 +218,8 @@ func duplicateResolutionView(run SyncRun, reused bool) duplicateResolutionStatus
 	if _, ok := run.Summary["policy_version"]; ok {
 		view.Result = map[string]interface{}{}
 		for _, key := range []string{"status", "resolved", "outcomes", "kickoff_corrections", "aliases",
-			"remaining", "unexamined_clusters", "cluster_errors", "duration_ms", "affected_dates", "window"} {
+			"remaining", "dismissed", "dispositions", "team_identity", "unexamined_clusters",
+			"cluster_errors", "duration_ms", "affected_dates", "window"} {
 			if value, ok := run.Summary[key]; ok {
 				view.Result[key] = value
 			}

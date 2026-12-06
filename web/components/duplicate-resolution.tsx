@@ -101,9 +101,10 @@ export function DuplicateResolutionStatus({ control }: { control: DuplicateResol
     <p role="status" aria-live="polite">{control.message}</p>
     {watch.needsOwner && <OwnerUnlock onUnlocked={control.unlocked} />}
     {remaining.length > 0 && <details open={remaining.length <= 5}>
-      <summary>{remaining.length} {remaining.length === 1 ? "conflict needs" : "conflicts need"} review</summary>
+      <summary>{remaining.length} {remaining.length === 1 ? "conflict" : "conflicts"} left: {remaining.filter((c) => c.disposition === "OWNER_DECISION").length} need your decision, the rest await evidence and are rechecked automatically</summary>
       <ul className="text-xs">
         {remaining.map((conflict) => <li key={conflict.fixture_ids.join(",")} className="my-1">
+          <strong>{conflict.disposition === "OWNER_DECISION" ? "Needs your decision" : "Awaiting evidence"}: </strong>
           {conflict.fixtures.map((f) => `${f.home} vs ${f.away} · ${f.competition} · ${when.format(new Date(f.kickoff_at))}`).join("  |  ")}
           <div className="mf-muted">{[conflict.refusal && !conflict.blockers.length ? conflict.refusal : null, ...conflict.blockers].filter(Boolean).map((code) => explainReason(String(code))).join("; ")}</div>
           <button type="button" className="mark-duplicate" onClick={() => {
