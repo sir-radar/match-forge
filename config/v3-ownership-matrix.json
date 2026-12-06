@@ -276,6 +276,11 @@
       "kind": "scientific",
       "writer": "matchforge_worker"
     },
+    "deleted_fixtures": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "dependency_edges": {
       "domain": "analytics",
       "kind": "derived",
@@ -407,6 +412,11 @@
       "kind": "evidence",
       "routine_writes": true,
       "writer": "matchforge_api"
+    },
+    "fixture_deletion_manifests": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
     },
     "fixture_identity_ingestion_conflicts": {
       "domain": "identity",
@@ -1089,6 +1099,11 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "resolution_disposition_transitions": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_owner"
+    },
     "resolution_file_recovery_work": {
       "domain": "operations",
       "kind": "operational",
@@ -1234,6 +1249,11 @@
       "domain": "science",
       "kind": "scientific",
       "writer": "matchforge_worker"
+    },
+    "standing_deletion_authorizations": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_owner"
     },
     "storage_approvals": {
       "domain": "operations",
