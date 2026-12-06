@@ -38,8 +38,8 @@ from psycopg import Error
 
 from football.product.domain import normalize_team_name, stable_id
 from football.product.fixture_reconciliation import (
-    drain_same_event_queue,
     reconcile_product_fixtures,
+    settle_fixture_identity,
 )
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_support import SyncCounts
@@ -329,7 +329,7 @@ def backfill_soccerway_history(
     ):
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
-        drain_same_event_queue(sync.connection)
+        settle_fixture_identity(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
     elapsed = max(clock() - started, 1e-9)
