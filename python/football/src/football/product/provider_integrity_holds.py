@@ -76,7 +76,10 @@ def preview(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str, 
     ids = [hold["fixture_id"] for hold in manifest["holds"]]
     row = connection.execute(
         """
-        WITH target AS (SELECT unnest(%s::uuid[]) AS fixture_id)
+        WITH target AS (SELECT unnest(%s::uuid[]) AS fixture_id),
+        eligible AS (
+            SELECT fixture_id
+            FROM football.product_eligible_fixture_history_at(statement_timestamp(), %s::uuid[]))
         SELECT count(*),
                count(*) FILTER (WHERE EXISTS (
                    SELECT 1 FROM football.product_team_match_history h
@@ -86,11 +89,10 @@ def preview(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str, 
                    WHERE q.fixture_id = t.fixture_id AND q.reason = %s
                      AND q.released_at IS NULL)),
                count(*) FILTER (WHERE EXISTS (
-                   SELECT 1 FROM football.product_eligible_match_history e
-                   WHERE e.fixture_id = t.fixture_id))
+                   SELECT 1 FROM eligible e WHERE e.fixture_id = t.fixture_id))
         FROM target t
         """,
-        (ids, HOLD_REASON),
+        (ids, ids, HOLD_REASON),
     ).fetchone()
     assert row is not None
     return {"fixtures": row[0], "with_history": row[1], "held": row[2], "eligible": row[3]}
