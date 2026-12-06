@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds football.product_duplicate_served_end, product_unresolved_hidden_fixtures, product_visible_fixtures (LEGACY) and fixture_visible_read_model (V2). product_serving_fixtures, fixture_read_model and every internal reader are unchanged; only the new build's public fixture list reads the new view, so the previous build keeps serving exactly what it served."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds football.product_duplicate_served_end, product_unresolved_hidden_fixtures, product_visible_fixtures (LEGACY) and fixture_visible_read_model (V2); product_serving_fixtures, fixture_read_model and every internal reader are unchanged. Restores the same-kickoff guard in football.external_fixture_representative that 20261206043000 dropped; its signature and result type are unchanged."}
 -- +goose Up
 
 -- The served end of a fixture's active DUPLICATE_RESOLVED chain, in any season or
@@ -75,7 +75,31 @@ UNION ALL
 SELECT h.* FROM football.product_unresolved_hidden_fixtures h
 WHERE NOT EXISTS (SELECT 1 FROM football.fixture_read_model m WHERE m.fixture_id = h.fixture_id);
 
+-- A governed merge into a fixture at another kickoff is not proof of the same occurrence,
+-- so it never redirects an accepted external prediction (test_external_contextual_matching
+-- test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction).
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION football.external_fixture_representative(member_fixture uuid)
+RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
+    SELECT s.successor_fixture_id
+    FROM football.product_fixture_successors s
+    JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
+    JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+    WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
+      AND target.kickoff_at=member.kickoff_at
+$$;
+-- +goose StatementEnd
+
 -- +goose Down
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION football.external_fixture_representative(member_fixture uuid)
+RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
+    SELECT s.successor_fixture_id
+    FROM football.product_fixture_successors s
+    JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+    WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
+$$;
+-- +goose StatementEnd
 DROP VIEW football.fixture_visible_read_model;
 DROP VIEW football.product_visible_fixtures;
 DROP VIEW football.product_unresolved_hidden_fixtures;

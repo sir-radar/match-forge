@@ -16,6 +16,7 @@ import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesSt
 import { FixtureFilters } from "@/components/fixture-filters";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
+import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateButton } from "@/components/fixture-duplicates";
 import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
 
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
@@ -52,6 +53,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   };
 
   return (
+    <DuplicateSelectionProvider onChanged={fixtures.retry}>
     <div className="workspace">
       <h1 className="sr-only">MatchForge fixtures</h1>
       <section className="fixture-workbench" aria-label="Football fixtures">
@@ -63,10 +65,12 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
         <FixtureFilters filters={filters} setFilters={setFilters} competitions={competitions.data ?? []} reset={reset} />
         {competitions.error && <ResourceError message={`Competition filters unavailable: ${competitions.error}`} retry={competitions.retry} />}
         <FixtureCount groups={groups} state={fixtures} />
+        <DuplicateWorkbenchLauncher />
         <div className="engine-strip"><Icon name="monitoring" /><b>Probability engine</b><i>Real published MatchForge forecast data · no bookmaker odds</i></div>
         <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} />
       </section>
     </div>
+    </DuplicateSelectionProvider>
   );
 }
 
@@ -197,6 +201,7 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
           </li>)}
         </ul>
       </section>}
+      <div className="mx-3 my-2"><MarkDuplicateButton candidate={{ id: fixture.id, label: `${fixture.home.name} vs ${fixture.away.name}`, kickoff_at: fixture.kickoff_at, competition: competition.name }} /></div>
       <ExpandedFixture fixture={fixture} competition={competition} changes={changes} />
     </div>}
   </article>;

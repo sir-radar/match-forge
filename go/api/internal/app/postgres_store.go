@@ -16,6 +16,45 @@ import (
 
 // Match clocks order football observations; HTTP acquisition only breaks otherwise
 // equivalent ties. Provider timestamps are compared after the provider priority.
+// servedResourceJoin joins, as alias, the provider resource a served fixture shows for
+// one resource type: its own newest non-empty uncontested resource; else one from a
+// copy a governed duplicate decision hides behind it (product_fixture_successors),
+// used only while no exact mapping routes that native to another served fixture (the
+// contest rule of product_uncontested_provider_resources); else its own empty one.
+// COALESCE evaluates lazily, so hidden copies are read only when the fixture has no
+// content of its own.
+func servedResourceJoin(alias, resourceType, key string) string {
+	order := `ORDER BY (resource.provider_code='soccerway'), resource.observed_at DESC,
+	             resource.resource_observation_id DESC LIMIT 1`
+	content := `resource.payload->'` + key + `' <> '[]'::jsonb`
+	own := `SELECT resource.resource_observation_id
+	        FROM football.product_uncontested_provider_resources resource
+	        WHERE resource.canonical_fixture_id = pf.fixture_id
+	          AND resource.resource_type = '` + resourceType + `'`
+	hidden := `SELECT resource.resource_observation_id
+	        FROM football.product_fixture_successors successor
+	        JOIN football.product_provider_resource_observations resource
+	          ON resource.canonical_fixture_id = successor.member_fixture_id
+	        WHERE successor.successor_fixture_id = pf.fixture_id
+	          AND resource.resource_type = '` + resourceType + `' AND ` + content + `
+	          AND NOT EXISTS (
+	              SELECT 1 FROM football.match_provider_mappings mapping
+	              JOIN football.providers provider ON provider.id = mapping.provider_id
+	              LEFT JOIN football.product_fixture_successors routed
+	                ON routed.member_fixture_id = mapping.match_id
+	              WHERE provider.code = resource.provider_code
+	                AND mapping.provider_match_id = resource.provider_match_id
+	                AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1
+	                AND mapping.mapping_method IN ('explicit_crosswalk','manual','deterministic')
+	                AND coalesce(routed.successor_fixture_id, mapping.match_id) <> pf.fixture_id)`
+	return `LEFT JOIN LATERAL (SELECT COALESCE(
+	            (` + own + ` AND ` + content + ` ` + order + `),
+	            (` + hidden + ` ` + order + `),
+	            (` + own + ` ` + order + `)) AS id) ` + alias + `_pick ON true
+	        LEFT JOIN football.product_provider_resource_observations ` + alias + `
+	          ON ` + alias + `.resource_observation_id = ` + alias + `_pick.id`
+}
+
 const liveObservationOrder = `live.match_minute DESC NULLS LAST,
     live.added_time DESC NULLS LAST,
     (live.stale_after >= clock_timestamp()) DESC NULLS LAST,
@@ -175,15 +214,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 			ORDER BY ` + liveObservationOrder + `
 			LIMIT 1
 		) observation ON true
-		LEFT JOIN LATERAL (
-			SELECT resource.payload, resource.provider_code
-			FROM football.product_uncontested_provider_resources resource
-			WHERE resource.canonical_fixture_id = pf.fixture_id
-			  AND resource.resource_type = 'NORMALIZED_EVENTS'
-			ORDER BY (resource.payload->'events' = '[]'::jsonb),
-			         (resource.provider_code='soccerway'),
-			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
-		) event_resource ON true
+		` + servedResourceJoin("event_resource", "NORMALIZED_EVENTS", "events") + `
 		` + rivalryJoin + `
 		LEFT JOIN LATERAL (` + recoverySignalSQL + `) recovery
 		  ON pf.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
@@ -206,10 +237,6 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
-	if relation != "football.product_visible_fixtures" && relation != "football.fixture_visible_read_model" {
-		// The V2 read model serves only consolidated fixtures.
-		query = strings.Replace(query, "pf.visibility_status", "'SERVED'::text", 1)
-	}
 	args := []any{filters.Start, filters.End}
 	if len(filters.dayWindows) > 1 {
 		// Keep the indexed outer bound and exclude any intervening prior-day times.
@@ -315,20 +342,8 @@ func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID st
 			  AND live.away_score IS NOT DISTINCT FROM pf.away_score
 			ORDER BY `+liveObservationOrder+` LIMIT 1
 		) score ON true
-		LEFT JOIN LATERAL (
-			SELECT resource.* FROM football.product_uncontested_provider_resources resource
-			WHERE resource.canonical_fixture_id = pf.fixture_id AND resource.resource_type = 'NORMALIZED_EVENTS'
-			ORDER BY (resource.payload->'events' = '[]'::jsonb),
-			         (resource.provider_code='soccerway'),
-			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
-		) events ON true
-		LEFT JOIN LATERAL (
-			SELECT resource.* FROM football.product_uncontested_provider_resources resource
-			WHERE resource.canonical_fixture_id = pf.fixture_id AND resource.resource_type = 'NORMALIZED_STATISTICS'
-			ORDER BY (resource.payload->'statistics' = '[]'::jsonb),
-			         (resource.provider_code='soccerway'),
-			         resource.observed_at DESC, resource.resource_observation_id DESC LIMIT 1
-		) stats ON true
+		`+servedResourceJoin("events", "NORMALIZED_EVENTS", "events")+`
+		`+servedResourceJoin("stats", "NORMALIZED_STATISTICS", "statistics")+`
 		WHERE pf.fixture_id::text = $1`, fixtureID,
 	).Scan(
 		&item.FixtureID, &item.Status,
