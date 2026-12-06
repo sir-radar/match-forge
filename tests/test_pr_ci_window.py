@@ -235,7 +235,7 @@ def test_reuses_only_unaffected_successful_jobs_with_their_producers(
     earlier_run(runner, "2" * 40, {"rust": "success"}, runner="0" * 64)  # other runner
     earlier_run(runner, "3" * 40, {"rust": "success"}, flags=[])  # fewer commands ran
     earlier_run(runner, "4" * 40, {"rust": "success"}, host="elsewhere")
-    monkeypatch.setattr(runner, "delta_jobs", lambda *_: {"python"})
+    monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": ["python"]})
     plan = {
         "plan": ["go", "python", "rust", "storage", "storage-identity"],
         "numerical": "false",
@@ -261,7 +261,7 @@ def test_focused_shard_results_stand_only_for_the_tests_they_ran(
     earlier_run(
         runner, "1" * 40, {"go": "success", "integration-core": "success"}, integration_tests=focus
     )
-    monkeypatch.setattr(runner, "delta_jobs", lambda *_: set())
+    monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": []})
     plan = {
         "plan": ["go", "storage"],
         "numerical": "false",
@@ -273,6 +273,93 @@ def test_focused_shard_results_stand_only_for_the_tests_they_ran(
     runner.reused.clear()
     runner.reuse(tmp_path, "f" * 40, plan)  # the whole shard: a focused run cannot stand in
     assert "integration-core" not in runner.reused
+
+
+def test_each_shard_runs_its_own_focus_and_the_core_shard_its_go_suites(
+    tmp_path: Path,
+) -> None:
+    runner = reuse_runner(tmp_path)
+    plan = {
+        "plan": ["go", "storage", "storage-identity", "storage-recovery"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+        "go_database": "true",
+        "integration_tests": "all",
+        "integration_focus": json.dumps(
+            {
+                "storage": "tests/integration/test_a.py",
+                "storage-identity": "all",
+                "storage-recovery": "none",
+            }
+        ),
+    }
+    native = dict(runner.jobs(plan)[1])
+    assert native["integration-core"][-1] == (
+        "INTEGRATION_TESTS='tests/integration/test_a.py' GO_DATABASE_TESTS=1 "
+        "INTEGRATION_SHARD=core make integration-check"
+    )
+    # A shard another change widens runs in full without widening the others.
+    assert native["integration-identity"][-1] == "INTEGRATION_SHARD=identity make integration-check"
+    assert native["integration-recovery"][-1].startswith("INTEGRATION_TESTS='none' ")
+    text = pr_local_ci.describe(plan | {"reason": "component-selection", "wide_reasons": ["x: y"]})
+    assert "integration-core: 1 file(s) + Go database suites" in text
+    assert "integration-identity: all" in text and "    x: y" in text
+
+
+def test_a_later_change_reruns_only_the_tests_it_can_affect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    earlier_run(
+        runner,
+        "1" * 40,
+        {"go": "success", "python": "success", "integration-core": "success"},
+        python_tests="all",
+        integration_tests="all",
+    )
+    monkeypatch.setattr(
+        runner,
+        "delta_plan",
+        lambda *_: {
+            "plan": ["go", "python", "storage"],
+            "python_tests": "tests/test_x.py",
+            "integration_focus": json.dumps({"storage": "tests/integration/test_b.py"}),
+        },
+    )
+    plan = {
+        "plan": ["go", "python", "storage"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+        "python_tests": "all",
+        "integration_focus": json.dumps(
+            {"storage": "tests/integration/test_a.py tests/integration/test_b.py"}
+        ),
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    key = f"{'c' * 40}-{'1' * 40}"
+    assert runner.partial == {
+        "python": (key, "tests/test_x.py"),
+        "integration-core": (key, "tests/integration/test_b.py"),
+    }
+    python, native, _serial = runner.jobs(plan)
+    assert "pytest -q -m 'not numerical' tests/test_x.py" in dict(python)["python"][-1]
+    assert dict(native)["integration-core"][-1].startswith(
+        "INTEGRATION_TESTS='tests/integration/test_b.py' "
+    )
+    # A shard the later change leaves alone is reused whole.
+    runner = pr_local_ci.Runner(runner.state, tmp_path, "a" * 40, "b" * 40)
+    monkeypatch.setattr(
+        runner,
+        "delta_plan",
+        lambda *_: {"plan": ["go", "storage"], "integration_focus": '{"storage":"none"}'},
+    )
+    runner.reuse(tmp_path, "f" * 40, plan)
+    assert "integration-core" in runner.reused
+    assert pr_local_ci.narrowed("all", "tests/a.py") == "tests/a.py"
+    assert pr_local_ci.narrowed("tests/a.py tests/b.py", "tests/b.py tests/c.py") == "tests/b.py"
+    assert pr_local_ci.narrowed("tests/a.py", "all") == "tests/a.py"
 
 
 def test_tampered_or_unclassifiable_evidence_is_never_reused(
@@ -292,7 +379,7 @@ def test_tampered_or_unclassifiable_evidence_is_never_reused(
     def unavailable(*_: Any) -> set[str]:
         raise subprocess.CalledProcessError(1, "git")
 
-    monkeypatch.setattr(runner, "delta_jobs", unavailable)
+    monkeypatch.setattr(runner, "delta_plan", unavailable)
     runner.reuse(tmp_path, "f" * 40, plan | {"go_checks": "false"})
     assert runner.reused == {}
 
@@ -311,11 +398,11 @@ def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
     earlier_run(runner, "b" * 40, {"frontend": "success"}, config="0" * 64)  # other tools
     compared: list[str] = []
 
-    def delta(_work: Path, _commit: str, earlier: str) -> set[str]:
+    def delta(_work: Path, _commit: str, earlier: str) -> dict[str, Any]:
         compared.append(earlier)
-        return set()
+        return {"plan": []}
 
-    monkeypatch.setattr(runner, "delta_jobs", delta)
+    monkeypatch.setattr(runner, "delta_plan", delta)
     plan = {
         "plan": ["frontend", "python", "rust"],
         "numerical": "false",
@@ -393,7 +480,7 @@ def test_targeted_baseline_adds_verdicts_to_the_same_runner_baseline() -> None:
     ]
 
 
-def test_delta_jobs_classify_the_change_between_merge_trees(tmp_path: Path) -> None:
+def test_delta_plan_classifies_the_change_between_merge_trees(tmp_path: Path) -> None:
     runner = reuse_runner(tmp_path)
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", repo], check=True)
@@ -406,7 +493,7 @@ def test_delta_jobs_classify_the_change_between_merge_trees(tmp_path: Path) -> N
     (repo / "rust/simulation/src/lib.rs").write_text("// two\n")
     (repo / "README.md").write_text("# Changed\n")
     later = commit(repo)
-    assert runner.delta_jobs(repo, later, earlier) == {"rust"}
+    assert runner.delta_plan(repo, later, earlier)["plan"] == ["rust"]
 
 
 def test_github_time_uses_the_quota_free_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
