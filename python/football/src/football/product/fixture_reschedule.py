@@ -55,6 +55,7 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 
 RESOLUTION_VERSION = "ProductFixtureRescheduleV1"
 RESOLUTION_REASON = "Unfinished fixture played on another date in the same league"
+FORECASTS_ON_COPY = "FORECASTS_ON_COPY_FINAL_UNVERIFIED"
 SETTLE = timedelta(hours=24)
 LOOKBACK = timedelta(days=400)
 SPAN = timedelta(days=150)
@@ -152,6 +153,19 @@ LEFT JOIN LATERAL (
     WHERE o.provider_code=p.code AND o.provider_match_id=m.provider_match_id
     ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1) o ON true
 WHERE m.match_id=ANY(%s::uuid[]) AND m.valid_to IS NULL
+"""
+
+# Copies holding published forecasts whose final twin is not VERIFIED. Forecasts follow
+# a resolution to its served fixture (product_forecast_lineage), but are evaluated and
+# settled only on a verified one; such a copy is kept and the twin's result consolidated
+# onto it instead.
+_FORECAST_HOLDERS = """
+SELECT DISTINCT f.fixture_id FROM football.product_forecasts f
+WHERE f.fixture_id=ANY(%(ids)s::uuid[])
+"""
+_VERIFIED = """
+SELECT fixture_id FROM football.product_fixtures
+WHERE fixture_id=ANY(%s::uuid[]) AND identity_status='VERIFIED'
 """
 
 _PLAYED_OBSERVATIONS = """
@@ -280,6 +294,30 @@ def _native_refusal(
     return None
 
 
+def _paired_refusal(
+    row: dict[str, Any],
+    twin: dict[str, Any],
+    natives: dict[UUID, list[Native]],
+    proof: str | None,
+    now: datetime,
+    played: set[UUID],
+    holders: set[UUID],
+    repeating: set[UUID],
+) -> str | None:
+    """Why a copy that has a final twin still stays served, or None when it resolves."""
+    if row["fixture_id"] in played:
+        return "COPY_OBSERVED_PLAYED"
+    if row["fixture_id"] in holders:
+        return FORECASTS_ON_COPY
+    if refusal := _native_refusal(row, twin, natives, now):
+        return refusal
+    if row["competition_type"] != "LEAGUE" and proof is None:
+        return "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
+    if row["competition_id"] in repeating and proof is None:
+        return "COMPETITION_REPEATS_MEETINGS"
+    return None
+
+
 def assess(
     connection: Connection[Any],
     *,
@@ -305,6 +343,7 @@ def assess(
     repeating: set[UUID] = set()
     natives: dict[UUID, list[Native]] = defaultdict(list)
     played: set[UUID] = set()
+    holders: set[UUID] = set()
     if paired:
         repeating = {
             row[0]
@@ -329,6 +368,25 @@ def assess(
                 _PLAYED_OBSERVATIONS, ([row["fixture_id"] for row, _ in paired], sorted(PLAYED))
             )
         }
+        verified = {
+            row[0]
+            for row in connection.execute(
+                _VERIFIED, ([UUID(str(twin["fixture_id"])) for _, twin in paired],)
+            )
+        }
+        holders = {
+            row[0]
+            for row in connection.execute(
+                _FORECAST_HOLDERS,
+                {
+                    "ids": [
+                        row["fixture_id"]
+                        for row, twin in paired
+                        if UUID(str(twin["fixture_id"])) not in verified
+                    ]
+                },
+            )
+        }
     decisions = []
     now = datetime.now(UTC)
     for row in rows:
@@ -338,14 +396,7 @@ def assess(
         if twin is not None:
             twin["id"] = final
             proof = _proof(row, twin, natives)
-            if row["fixture_id"] in played:
-                refusal = "COPY_OBSERVED_PLAYED"
-            elif refusal := _native_refusal(row, twin, natives, now):
-                pass
-            elif row["competition_type"] != "LEAGUE" and proof is None:
-                refusal = "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
-            elif row["competition_id"] in repeating and proof is None:
-                refusal = "COMPETITION_REPEATS_MEETINGS"
+            refusal = _paired_refusal(row, twin, natives, proof, now, played, holders, repeating)
         evidence = {
             "rule": RESOLUTION_VERSION,
             "member_fixture_id": str(row["fixture_id"]),

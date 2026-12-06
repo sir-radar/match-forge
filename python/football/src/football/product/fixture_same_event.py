@@ -157,6 +157,8 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
        e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       EXISTS (SELECT 1 FROM football.product_forecasts pf
+               WHERE pf.fixture_id=e.fixture_id) AS has_forecasts,
        season.start_date AS season_start,season.end_date AS season_end,
        -- A governed rehoming moves the served row to the root competition and leaves
        -- the permanent anchor on the redirected copy and its season.
@@ -418,6 +420,12 @@ class Member:
     season_start: date | None = None
     season_end: date | None = None
     external_prediction_ids: tuple[UUID, ...] = ()
+    has_forecasts: bool = False
+
+    @property
+    def holds_predictions(self) -> bool:
+        """Published forecasts or qualified external predictions are bound to this copy."""
+        return self.has_forecasts or bool(self.external_prediction_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,13 +568,13 @@ def representative(members: Sequence[Member]) -> Member:
     verified = [member for member in members if member.identity_status == "VERIFIED"] or list(
         members
     )
-    owned = [member for member in verified if member.external_prediction_ids]
+    owned = [member for member in verified if member.holds_predictions]
     return min(
         verified,
         key=lambda m: (
             m.status not in FINAL_STATUSES,
             not m.has_history,
-            len(owned) == 1 and not m.external_prediction_ids,
+            len(owned) == 1 and not m.holds_predictions,
             -len(m.providers),
             str(m.fixture_id),
         ),
