@@ -79,12 +79,13 @@ def test_history_backfill_includes_soccerway(monkeypatch: pytest.MonkeyPatch) ->
             pass
 
     seen: list[argparse.Namespace] = []
+
+    def soccerway(_connection: object, args: argparse.Namespace) -> dict[str, object]:
+        seen.append(args)
+        return {"ended": "NOTHING_DUE"}
+
     monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
-    monkeypatch.setattr(
-        cli,
-        "_soccerway_backfill",
-        lambda _connection, args: seen.append(args) or {"ended": "NOTHING_DUE"},
-    )
+    monkeypatch.setattr(cli, "_soccerway_backfill", soccerway)
     args = cli.build_parser().parse_args(["backfill-history", "--provider-only", "soccerway"])
 
     result = cli._history_backfill(cast(Any, Connection()), args)
