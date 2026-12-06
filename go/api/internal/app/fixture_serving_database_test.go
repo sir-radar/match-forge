@@ -47,6 +47,71 @@ func TestServingDatabaseHonorsFixtureMerges(t *testing.T) {
 	}
 }
 
+// TestServingDatabaseListsUnresolvedHiddenFixtures: an accepted merge that reaches a
+// served fixture stays out of the list; a quarantined copy and a merge whose chain
+// ends in a quarantine are listed with the reason, never as ordinary fixtures.
+func TestServingDatabaseListsUnresolvedHiddenFixtures(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Visibility reasons")
+	start, ids := seedServingFixtureRepresentatives(t, pool, competition, home, away, season, "2026-10-16")
+	// ids[0] merges into served ids[1] (consolidated); ids[1] is quarantined but served;
+	// ids[2] is provisional with no live mapping; ids[3] merges into ids[2], which is
+	// not served, so ids[3] stays listed until it is consolidated.
+	mustExec(t, pool, `UPDATE football.product_fixtures SET identity_status='PROVISIONAL' WHERE fixture_id=$1`, ids[2])
+	insertFixtureResolution(t, pool, ids[1], ids[1], "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED")
+	insertFixtureResolution(t, pool, ids[3], ids[2], "DUPLICATE_RESOLVED")
+	store := NewPostgresProductStore(pool)
+	groups, err := store.Fixtures(ctx, FixtureFilters{Start: start, End: start.Add(24 * time.Hour), CompetitionID: competition})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFixtureVisibility(t, groups, map[string]string{ids[1]: "", ids[2]: "PROVISIONAL_UNMAPPED", ids[3]: "DUPLICATE_UNCONSOLIDATED"})
+	// Serving and its internal readers are unchanged.
+	if served := queryInt(t, pool, `SELECT count(*) FROM football.product_serving_fixtures WHERE fixture_id = ANY($1::uuid[])`, ids[:4]); served != 1 {
+		t.Fatalf("serving view changed: %d", served)
+	}
+	// V2 lists exactly what LEGACY lists, with the same reasons.
+	mustExec(t, pool, `REFRESH MATERIALIZED VIEW football.fixture_read_model`)
+	const differ = `SELECT count(*) FROM ((
+		SELECT fixture_id, visibility_status FROM football.product_visible_fixtures WHERE fixture_id = ANY($1::uuid[])
+		EXCEPT SELECT fixture_id, visibility_status FROM football.fixture_visible_read_model WHERE fixture_id = ANY($1::uuid[]))
+		UNION ALL (
+		SELECT fixture_id, visibility_status FROM football.fixture_visible_read_model WHERE fixture_id = ANY($1::uuid[])
+		EXCEPT SELECT fixture_id, visibility_status FROM football.product_visible_fixtures WHERE fixture_id = ANY($1::uuid[]))) d`
+	if n := queryInt(t, pool, differ, ids); n != 0 {
+		t.Fatalf("V2 visibility differs from LEGACY in %d rows", n)
+	}
+}
+
+func insertFixtureResolution(t *testing.T, pool *pgxpool.Pool, member, representative, status string) {
+	t.Helper()
+	mustExec(t, pool, `INSERT INTO football.fixture_identity_resolutions(
+		canonical_real_fixture_id,member_fixture_id,representative_fixture_id,resolution_status,
+		resolution_reason,evidence_json,evidence_sha256,resolution_version,created_at)
+		VALUES($2,$1,$2,$3,'test','{}',repeat('b',64),'test',now())`, member, representative, status)
+}
+
+// assertFixtureVisibility requires one group listing exactly want, each once.
+func assertFixtureVisibility(t *testing.T, groups []FixtureGroup, want map[string]string) {
+	t.Helper()
+	if len(groups) != 1 {
+		t.Fatalf("expected one group, got %+v", groups)
+	}
+	got := map[string]string{}
+	for _, fixture := range groups[0].Fixtures {
+		got[fixture.ID] = fixture.Visibility
+	}
+	if len(got) != len(want) || len(groups[0].Fixtures) != len(want) {
+		t.Fatalf("listed %v (%d rows), want %v", got, len(groups[0].Fixtures), want)
+	}
+	for id, visibility := range want {
+		if reason, listed := got[id]; !listed || reason != visibility {
+			t.Fatalf("fixture %s listed=%v visibility=%q, want %q", id, listed, reason, visibility)
+		}
+	}
+}
+
 func TestServingDatabaseFixtureScoreBasis(t *testing.T) {
 	pool := servingDatabasePool(t)
 	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Score basis")
@@ -386,18 +451,18 @@ func assertServingRepresentatives(t *testing.T, store *PostgresProductStore, fil
 func TestServingDatabaseRequiresFixtureServingView(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `ALTER VIEW football.product_serving_fixtures RENAME TO unavailable_fixture_serving`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, `ALTER VIEW football.unavailable_fixture_serving RENAME TO product_serving_fixtures`); err != nil {
+	for _, view := range []string{"product_serving_fixtures", "product_visible_fixtures"} {
+		if _, err := pool.Exec(ctx, `ALTER VIEW football.`+view+` RENAME TO unavailable_fixture_serving`); err != nil {
 			t.Fatal(err)
 		}
-	})
-	redis := protocolListener(t, "+PONG\r\n")
-	readiness := NewDependencyReadiness(Config{RedisAddress: redis, DependencyTimeout: time.Second}, pool)
-	if readiness.Ready(ctx) == nil {
-		t.Fatal("missing fixture-serving view accepted as ready")
+		readiness := NewDependencyReadiness(Config{RedisAddress: protocolListener(t, "+PONG\r\n"), DependencyTimeout: time.Second}, pool)
+		missing := readiness.Ready(ctx)
+		if _, err := pool.Exec(ctx, `ALTER VIEW football.unavailable_fixture_serving RENAME TO `+view); err != nil {
+			t.Fatal(err)
+		}
+		if missing == nil {
+			t.Fatalf("missing %s accepted as ready", view)
+		}
 	}
 }
 

@@ -45,7 +45,7 @@ $$;
 SELECT football.refresh_fixture_successors(NULL);
 
 -- An accepted external prediction names a kickoff. It moves only to a verified copy at
--- the same kickoff (the rule before 20261206043000), or across a reschedule the owner
+-- the same kickoff (restored by 20261206120001), or across a reschedule the owner
 -- proved: every resolution on the chain is an evidence-checked Mark as Duplicate
 -- (OwnerFixtureDuplicateV1, #882). A stale-schedule resolution never redirects it.
 -- +goose StatementBegin
@@ -378,7 +378,9 @@ RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
     SELECT s.successor_fixture_id
     FROM football.product_fixture_successors s
     JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+    JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
     WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
+      AND target.kickoff_at=member.kickoff_at
 $$;
 -- +goose StatementEnd
 DROP TRIGGER enforce_fixture_dependents ON football.external_prediction_bindings;

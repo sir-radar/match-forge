@@ -29,9 +29,11 @@ func fixtureServingRelation(ctx context.Context, querier productQuerier) (string
 func fixtureRouteRelation(route string) (string, error) {
 	switch route {
 	case "LEGACY":
-		return "football.product_serving_fixtures", nil
+		// Served fixtures plus every unresolved hidden copy, each with its reason.
+		return "football.product_visible_fixtures", nil
 	case "V2":
-		return "football.fixture_read_model", nil
+		// The same contract over the V2 read model; V2 never reintroduces suppression.
+		return "football.fixture_visible_read_model", nil
 	default:
 		return "", errProductUnavailable
 	}
@@ -41,7 +43,7 @@ func validateFixtureRoute(ctx context.Context, querier productQuerier, relation 
 	if queryErr != nil {
 		return queryErr
 	}
-	if relation != "football.fixture_read_model" {
+	if relation != "football.fixture_visible_read_model" {
 		return nil
 	}
 	current, err := fixtureServingRelation(ctx, querier)

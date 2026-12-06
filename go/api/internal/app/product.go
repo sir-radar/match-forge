@@ -255,6 +255,9 @@ type Fixture struct {
 	Version int64 `json:"version"`
 	// StaleAfter is the served observation's freshness deadline, when known.
 	StaleAfter *time.Time `json:"stale_after"`
+	// Visibility names why a record the serving view hides is listed:
+	// DUPLICATE_UNCONSOLIDATED or PROVISIONAL_UNMAPPED. Omitted for served fixtures.
+	Visibility string `json:"visibility,omitempty"`
 }
 
 // FixtureRivalry is display-only registry membership. It is never read by

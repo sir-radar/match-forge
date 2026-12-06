@@ -21,15 +21,14 @@ VERSION = "20261202235747"
 
 
 def test_scoreless_final_observations_are_retained_without_displacing_a_score(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # This schema predates product_fixture_successors (20261206043000). With no
+    # successors, routing returns the fixture itself and nothing is consolidated.
+    monkeypatch.setattr(operational_store, "served_fixture_for", lambda _c, fixture, _k: fixture)
+    monkeypatch.setattr(fixture_reconciliation, "consolidate_hidden_finals", lambda *_a, **_k: [])
     with isolated_database(PREVIOUS) as url:
-        with psycopg.connect(url) as connection, monkeypatch.context() as patch:
-            # Seeding runs today's writer on the old schema: before fixture lineage
-            # (20261206043000) every fixture served itself.
-            patch.setattr(operational_store, "served_fixture_for", lambda _c, f, _k: f)
-            patch.setattr(fixture_reconciliation, "consolidate_hidden_finals", lambda *_a, **_k: [])
+        with psycopg.connect(url) as connection:
             _, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
             assert _quarantine_state(connection, fixture_id) == (False, True)
         _migrate(url, "up-to", VERSION)

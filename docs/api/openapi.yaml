@@ -2306,6 +2306,7 @@ components:
         rivalry: { anyOf: [ { $ref: '#/components/schemas/FixtureRivalry' }, { type: 'null' } ] }
         version: { type: integer, minimum: 0, description: 'Committed event version of this fixture; 0 before its first event. A client never replaces a newer version with an older response.' }
         stale_after: { type: [string, 'null'], format: date-time, description: 'Freshness deadline of the served live observation. Null is unknown.' }
+        visibility: { type: string, enum: [DUPLICATE_UNCONSOLIDATED, PROVISIONAL_UNMAPPED], description: 'Present only on a record the serving view hides that the list keeps visible: an accepted merge whose surviving fixture is not served, or a provisional record no provider currently maps. Such a record is never verified and is never a forecast, settlement or model input because it is listed.' }
     FixtureRivalry:
       type: object
       additionalProperties: false

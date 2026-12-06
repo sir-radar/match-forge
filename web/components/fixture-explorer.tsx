@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FixtureGroup, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, FixtureVisibility, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
@@ -119,6 +119,16 @@ function StatusFilters({ groups, value, onChange }: { groups: FixtureGroup[]; va
 }
 
 // These are candidates for inspection only. The server owns identity decisions.
+// Unconsolidated records stay listed with their reason; none is presented as verified.
+const VISIBILITY_LABEL: Record<FixtureVisibility, string> = {
+  DUPLICATE_UNCONSOLIDATED: "Duplicate pending consolidation",
+  PROVISIONAL_UNMAPPED: "Unconfirmed record",
+};
+const VISIBILITY_DETAIL: Record<FixtureVisibility, string> = {
+  DUPLICATE_UNCONSOLIDATED: "Marked as a duplicate, but its surviving fixture is not available yet.",
+  PROVISIONAL_UNMAPPED: "No provider currently reports this record; it awaits identity confirmation.",
+};
+
 function possibleFixtureDuplicates(groups: FixtureGroup[]) {
   const bySlot = new Map<string, Map<string, Fixture>>();
   for (const { competition, fixtures } of groups) {
@@ -174,7 +184,7 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
   return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
-      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-[var(--high)] px-1.5 py-0.5 text-xs text-[var(--warning)]">Possible duplicate</span>}</span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-[var(--high)] px-1.5 py-0.5 text-xs text-[var(--warning)]">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-[var(--high)] px-1.5 py-0.5 text-xs text-[var(--warning)]" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>

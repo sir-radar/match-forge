@@ -1572,13 +1572,21 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         """Move a stale verified kickoff when Soccerway independently reports the new one.
 
         The incoming provider's teams, competition and season already identify the one
-        nearby verified fixture; only the kickoff differs. The kickoff moves only when
+        nearby verified fixture; only the kickoff differs. A final qualifies when Soccerway
+        reports the same final, so a match played before this rule saw it is not stranded
+        on its placeholder. The kickoff moves only when
         every observation mapped to that fixture is older than both reports, a validated
         Soccerway observation of the same pairing in the same competition gives the same
         kickoff, and nothing else (history, a duplicate resolution, another fixture of
         the pairing, a conflicting mapping) is at stake. Anything else stays in review.
         """
-        if self.provider_code not in CORROBORATED_REVISION_PROVIDERS or row.status != "SCHEDULED":
+        if self.provider_code not in CORROBORATED_REVISION_PROVIDERS or row.status not in {
+            "SCHEDULED",
+            "FINISHED",
+        }:
+            return None
+        final = row.status == "FINISHED"
+        if final and (row.home_score is None or row.away_score is None):
             return None
         candidates = fixture_schedule_candidates(
             self.connection, occurrence, row.kickoff_at, None,
@@ -1629,9 +1637,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         if len(pairing) != 1:
             return None
         report = pairing[0]
+        # A final reported after the stale placeholder moves only when Soccerway
+        # independently reports the same final: same kickoff, status and score.
         if (
             report[3] != row.kickoff_at
-            or report[4] != "SCHEDULED"
+            or report[4] != row.status
+            or (final and (report[10], report[11]) != (row.home_score, row.away_score))
             or report[2] <= mapped_latest
             or report[5] not in {None, fixture}
         ):
@@ -1660,6 +1671,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "soccerway_snapshot_id": str(report[1]),
                 "soccerway_observed_at": report[2].isoformat(),
                 "season_id": str(season),
+                "status": row.status,
             },
         )
         return fixture
@@ -1716,7 +1728,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                        FROM football.team_provider_mappings m JOIN football.providers p
                          ON p.id=m.provider_id AND p.code='soccerway'
                        WHERE m.provider_team_id=o.provider_away_team_id
-                         AND m.valid_to IS NULL LIMIT 1)
+                         AND m.valid_to IS NULL LIMIT 1),
+                      o.home_score,o.away_score
                FROM latest o ORDER BY o.provider_match_id""",
             {"start": span[0] - REVISED_KICKOFF_WINDOW,
              "end": span[1] + REVISED_KICKOFF_WINDOW,
