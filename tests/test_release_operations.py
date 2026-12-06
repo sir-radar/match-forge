@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -539,6 +539,9 @@ class FakeWritableConnection(FakeConnection):
     def commit(self) -> None:
         return None
 
+    def rollback(self) -> None:
+        return None
+
 
 def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -563,6 +566,8 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         progress["backup_evidence"] = {"snapshot_id": f"s{len(backups)}"}
 
     monkeypatch.setattr(worker, "backup", backup)
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: [])
+    monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", lambda db, teams: [])
     pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
     for pair in pairs:
         pair.status, pair.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
@@ -645,6 +650,70 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
+
+
+def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#900: the whole history once, then the days of the teams each batch merged."""
+    from football.product import team_identity_reconciliation as team_identity
+
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
+    resolved: list[tuple[date, bool]] = []
+
+    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
+        resolved.append((day, prerequisites))
+        if day.year == 2020:
+            raise ValueError("cluster vanished")
+        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1}}
+
+    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
+    progress: dict[str, Any] = {}
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    # Team merges stay in the backup-gated batches: the sweep never merges teams.
+    assert resolved == [(day, False) for day in days]
+    sweep = progress["duplicate_sweep"]
+    assert sweep["days_done"] == 3 and sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
+    assert sweep["failed"][0]["date"] == "2020-01-01" and sweep["completed_at"]
+    assert progress["duplicate_days"] == []
+
+    # A planned batch is never interrupted by the sweep; its merges queue their days.
+    merged = team_identity.PairEvaluation((UUID(int=1), UUID(int=2)))
+    merged.status, merged.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
+    merged.survivor, merged.absorbed = UUID(int=1), UUID(int=2)
+    progress["team_cycle"] = {"planned_at": NOW.isoformat(), "eligible": 1,
+                              "identity": {"database": "football"}}  # fmt: skip
+    progress["backup_evidence"] = {"snapshot_id": "s1"}
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "team-identity-plan.json").write_text(
+        json.dumps({"evaluations": [merged.record()]})
+    )
+    monkeypatch.setattr(
+        team_identity, "run_batch",
+        lambda db, eligible, limit, budget: {
+            "applied": [r.record() | {"apply": {"applied": True}} for r in eligible],
+            "stopped": None},
+    )  # fmt: skip
+    teams: list[set[UUID]] = []
+    monkeypatch.setattr(
+        module.matchday_duplicates, "days_for_teams",
+        lambda db, found: teams.append(set(found)) or [date(2026, 12, 6)],
+    )  # fmt: skip
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert teams == [{UUID(int=1), UUID(int=2)}]
+    assert progress["duplicate_days"] == ["2026-12-06"] and "team_cycle" not in progress
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert resolved[-1] == (date(2026, 12, 6), False) and progress["duplicate_days"] == []
 
 
 @pytest.mark.parametrize("prior_counted", [False, True])

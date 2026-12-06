@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -26,6 +26,7 @@ from football.product import (
     team_admission,
 )
 from football.product import external_fixture_reconciliation as external_fixtures
+from football.product import fixture_matchday_duplicates as matchday_duplicates
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import sha256_json
 from football.product.external_prediction_matching import POLICY_VERSION
@@ -37,6 +38,7 @@ from football.product.fixture_date_audit import fixture_date_census
 from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
+from football.product.resolution_errors import ResolutionError
 
 from scripts import release_operation_reports as reports
 from scripts import release_operation_resume as resumes
@@ -67,6 +69,8 @@ REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
+# Duplicate days reassessed per worker step after team merges (#900).
+DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -1346,6 +1350,10 @@ class Worker:
                 "The pending team identity batch already has counts for its backup. "
                 "Reconcile its committed decisions before retrying."
             )
+        # Between batches (never between a plan and its batch) the days the merges can
+        # settle are reassessed first.
+        if not cycle.get("eligible") and self.reassess_duplicates(key, directory, progress):
+            return False
         # A plan survives later releases (each merge still rebuilds and compares its
         # evidence under the identity fence); it is redone only once it is old, so
         # frequent releases no longer restart the 25-minute plan before every batch.
@@ -1402,6 +1410,21 @@ class Worker:
                 "lock_waits": result.get("lock_waits", 0),
             }
         )
+        merged_teams = {
+            UUID(row[side])
+            for row in applied
+            if not row.get("reversed")
+            for side in ("survivor_team_id", "absorbed_team_id")
+            if row.get(side)
+        }
+        if merged_teams:
+            with self.connect() as db:
+                found = matchday_duplicates.days_for_teams(db, merged_teams)
+            queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
+            progress["duplicate_days"] = [
+                day.isoformat()
+                for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
+            ]
         # The next batch needs a fresh plan and a backup captured after these decisions.
         progress.pop("backup_evidence", None)
         progress.pop("team_cycle", None)
@@ -1413,6 +1436,61 @@ class Worker:
         progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
         self.save(key, progress)
         return False
+
+    def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
+        """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
+
+        Resolve Duplicates (``fixture_matchday_duplicates``) runs, without its own team
+        merges, on every candidate day of the whole history once, and afterwards on the
+        candidate days of the teams each batch merged, so fixture copies a team
+        identity held apart are consolidated as soon as the identity is settled. Days
+        are checkpointed one by one; returns True while days remain for later steps.
+        """
+        sweep = progress.setdefault("duplicate_sweep", {})
+        if "duplicate_days" not in progress and not sweep.get("completed_at"):
+            with self.connect() as db:
+                found = matchday_duplicates.history_candidate_days(db)
+            progress["duplicate_days"] = [
+                day.isoformat() for day in matchday_duplicates.sweep_order(found, self.now().date())
+            ]
+            sweep.update(started_at=iso(self.now()), discovered=len(found))
+        queue: list[str] = progress.get("duplicate_days") or []
+        if not queue:
+            return False
+        left = self.timeout - (time.monotonic() - self.started) - 600
+        deadline = time.monotonic() + min(DUPLICATE_SWEEP_BUDGET.total_seconds(), max(left, 60))
+        totals: dict[str, int] = dict(sweep.get("totals") or {})
+        failed: list[dict[str, str]] = list(sweep.get("failed") or [])
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '15min'")
+            db.execute("SET lock_timeout = '30s'")
+            while queue and time.monotonic() < deadline:
+                day = queue[0]
+                try:
+                    result = matchday_duplicates.resolve_matchday(
+                        db, date.fromisoformat(day), "UTC", prerequisites=False
+                    )
+                except (psycopg.Error, ValueError, ResolutionError) as error:
+                    db.rollback()
+                    failed = (failed + [{"date": day, "error": str(error)[:300]}])[-50:]
+                else:
+                    for name, count in result["dispositions"].items():
+                        totals[name] = totals.get(name, 0) + int(count)
+                queue.pop(0)
+                sweep.update(
+                    days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
+                )
+                progress["duplicate_days"] = queue
+                self.save(key, progress)
+        if not queue:
+            sweep["completed_at"] = iso(self.now())
+            write_private(directory / "duplicate-reassessment.json", sweep)
+        progress.update(
+            status="RUNNING",
+            reason=f"Reassessed {sweep.get('days_done', 0)} duplicate days; {len(queue)} left.",
+        )
+        self.save(key, progress)
+        return True
 
     def plan_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
