@@ -25,5 +25,29 @@
     "reason": "Recorded applied in the operating Goose ledger without running, under owner authorization (29-30 November 2026), because its row trigger ran the history-decision query once per row: release 028f3395 kept the API stopped for 49 minutes before the statement was cancelled and rolled back. Its repair is performed once by the set-based 20261130041139, which skips any fixture whose lineage already shows the correction. The ledger row carries no effects of its own.",
     "superseded_by": 20261130041139,
     "reference": "docs/evidence/migration-supersession-20261129155821-2026-11-30.json"
+  },
+  {
+    "version": 20261206120004,
+    "disposition": "OWNER_DIRECTED_OUT_OF_BAND_APPLY_RETAINED",
+    "reason": "Applied to the operating database with Goose outside the release agent, by owner direction on 6 December 2026, to run the #887 duplicate remediation before its release. It ran as the bootstrap role; the new objects were re-owned to matchforge_owner with sibling ACLs and the grants check was clean. Applied at 2026-12-06T12:41:11Z (fixture_kickoff_corrections table, guard and append-only trigger). The SQL is the file merged in #889 (d95ae868) and ships unchanged in every later source; the serving build 8f9f064a predates it, so the release agent saw it as applied-only. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/889"
+  },
+  {
+    "version": 20261206120005,
+    "disposition": "OWNER_DIRECTED_OUT_OF_BAND_APPLY_RETAINED",
+    "reason": "Applied to the operating database with Goose outside the release agent, by owner direction on 6 December 2026, to run the #887 duplicate remediation before its release. It ran as the bootstrap role; the new objects were re-owned to matchforge_owner with sibling ACLs and the grants check was clean. Applied at 2026-12-06T12:41:12Z (same-match lineage functions). The SQL is the file merged in #889 (d95ae868) and ships unchanged in every later source; the serving build 8f9f064a predates it, so the release agent saw it as applied-only. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/889"
+  },
+  {
+    "version": 20261206120006,
+    "disposition": "OWNER_DIRECTED_OUT_OF_BAND_APPLY_RETAINED",
+    "reason": "Applied to the operating database with Goose outside the release agent, by owner direction on 6 December 2026, to run the #887 duplicate remediation before its release. It ran as the bootstrap role; the new objects were re-owned to matchforge_owner with sibling ACLs and the grants check was clean. Applied at 2026-12-06T12:41:20Z (DUPLICATE_RESOLUTION sync lane). The SQL is the file merged in #889 (d95ae868) and ships unchanged in every later source; the serving build 8f9f064a predates it, so the release agent saw it as applied-only. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/889"
+  },
+  {
+    "version": 20261206120007,
+    "disposition": "OWNER_DIRECTED_OUT_OF_BAND_APPLY_RETAINED",
+    "reason": "Applied to the operating database with Goose outside the release agent, by owner direction on 6 December 2026, to run the #887 duplicate remediation before its release. It ran as the bootstrap role; the new objects were re-owned to matchforge_owner with sibling ACLs and the grants check was clean. Applied at 2026-12-06T12:49:40Z (successor refresh trigger running as its owner). The SQL is the file merged in #893 (d975eba2) and ships unchanged in every later source; the serving build 8f9f064a predates it, so the release agent saw it as applied-only. The ledger row and its effects are kept.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/893"
   }
 ]
