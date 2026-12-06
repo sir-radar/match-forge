@@ -676,7 +676,10 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
             raise ValueError("cluster vanished")
         if day == date(2026, 12, 7) and resolved.count((day, False)) == 1:
             raise psycopg.errors.LockNotAvailable("lock timeout")
-        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1}}
+        remaining = [{"fixture_ids": ["f1", "f2"], "disposition": "AWAITING_EVIDENCE",
+                      "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
+        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1},
+                "remaining": remaining if day.year == 2026 and day.day == 6 else []}  # fmt: skip
 
     monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
     progress: dict[str, Any] = {}
@@ -688,6 +691,9 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     assert sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
     assert [item["date"] for item in sweep["failed"]] == ["2020-01-01"]
     assert sweep["completed_at"] and "attempts" not in sweep
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    register = json.loads((directory / "duplicate-unresolved.json").read_text())
+    assert list(register) == ["2026-12-06"] and sweep["unresolved_days"] == 1
     assert progress["duplicate_days"] == []
 
     # A planned batch is never interrupted by the sweep; its merges queue their days.
@@ -697,8 +703,6 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     progress["team_cycle"] = {"planned_at": NOW.isoformat(), "eligible": 1,
                               "identity": {"database": "football"}}  # fmt: skip
     progress["backup_evidence"] = {"snapshot_id": "s1"}
-    directory = worker.directory / "operation-evidence" / operation["id"]
-    directory.mkdir(parents=True, exist_ok=True)
     (directory / "team-identity-plan.json").write_text(
         json.dumps({"evaluations": [merged.record()]})
     )
@@ -718,6 +722,15 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     assert progress["duplicate_days"] == ["2026-12-06"] and "team_cycle" not in progress
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert resolved[-1] == (date(2026, 12, 6), False) and progress["duplicate_days"] == []
+
+    # A day later the whole history is reassessed again (nightly), then nothing more.
+    monkeypatch.setattr(worker, "now", lambda: NOW + module.DUPLICATE_RESWEEP_AFTER * 2)
+    resolved.clear()
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert {day for day, _ in resolved} == set(days)
+    resolved.clear()
+    assert worker.reassess_duplicates(operation["id"], directory, progress) is False
+    assert resolved == []
 
 
 @pytest.mark.parametrize("prior_counted", [False, True])

@@ -72,6 +72,8 @@ TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
+# The whole history is swept again after this long (nightly reassessment).
+DUPLICATE_RESWEEP_AFTER = timedelta(hours=24)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -1442,19 +1444,26 @@ class Worker:
         """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
 
         Resolve Duplicates (``fixture_matchday_duplicates``) runs, without its own team
-        merges, on every candidate day of the whole history once, and afterwards on the
-        candidate days of the teams each batch merged, so fixture copies a team
-        identity held apart are consolidated as soon as the identity is settled. Days
-        are checkpointed one by one; returns True while days remain for later steps.
+        merges, on every candidate day of the whole history every
+        ``DUPLICATE_RESWEEP_AFTER`` (new provider evidence, schedule corrections and
+        days a failed attempt left are picked up there), and after each batch on the
+        candidate days of the teams it merged, so copies a team identity held apart are
+        consolidated as soon as the identity is settled. Days are checkpointed one by
+        one and a rerun of a day is a no-op for what it settled; returns True while
+        days remain for later steps. The clusters each day leaves are kept, with their
+        blockers, in ``duplicate-unresolved.json``.
         """
         sweep = progress.setdefault("duplicate_sweep", {})
-        if "duplicate_days" not in progress and not sweep.get("completed_at"):
+        started = sweep.get("history_started_at")
+        if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
             with self.connect() as db:
                 found = matchday_duplicates.history_candidate_days(db)
+            queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
             progress["duplicate_days"] = [
-                day.isoformat() for day in matchday_duplicates.sweep_order(found, self.now().date())
+                day.isoformat()
+                for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
             ]
-            sweep.update(started_at=iso(self.now()), discovered=len(found))
+            sweep.update(history_started_at=iso(self.now()), discovered=len(found))
         queue: list[str] = progress.get("duplicate_days") or []
         if not queue:
             return False
@@ -1462,6 +1471,8 @@ class Worker:
         deadline = time.monotonic() + min(DUPLICATE_SWEEP_BUDGET.total_seconds(), max(left, 60))
         totals: dict[str, int] = dict(sweep.get("totals") or {})
         failed: list[dict[str, str]] = list(sweep.get("failed") or [])
+        register = directory / "duplicate-unresolved.json"
+        unresolved: dict[str, Any] = json.loads(register.read_text()) if register.exists() else {}
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '15min'")
             db.execute("SET lock_timeout = '30s'")
@@ -1489,11 +1500,22 @@ class Worker:
                     queue.pop(0)
                     for name, count in result["dispositions"].items():
                         totals[name] = totals.get(name, 0) + int(count)
+                    left_over = [
+                        {field: cluster.get(field) for field in (
+                            "fixture_ids", "disposition", "refusal", "blockers")}
+                        for cluster in result.get("remaining", [])
+                    ]  # fmt: skip
+                    if left_over:
+                        unresolved[day] = left_over
+                    else:
+                        unresolved.pop(day, None)
                 sweep.update(
                     days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
                 )
                 progress["duplicate_days"] = queue
                 self.save(key, progress)
+        write_private(register, unresolved)
+        sweep["unresolved_days"] = len(unresolved)
         if not queue:
             sweep.pop("attempts", None)
             sweep["completed_at"] = iso(self.now())
