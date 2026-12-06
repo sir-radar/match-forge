@@ -580,6 +580,22 @@ def test_a_third_ids_representative_settles_the_pair_only_with_its_history(
     assert team_merge._blocking_resolutions(connection, evidence["pairs"])[0] == []
 
 
+def test_both_copies_served_as_a_third_ids_copy_settle_the_pair(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """SHARED_REPRESENTATIVE_SETTLES_PAIR_V1: a club split over three IDs whose two
+    copies of a match already resolve into the third ID's copy is not held."""
+    third = UUID(int=9352)
+    _bare_fixture(
+        connection, third, THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF + timedelta(days=7), (2, 1)
+    )
+    _duplicate(connection, _fixture_id("operational", 1), third)
+    _duplicate(connection, _fixture_id("historical", 1), third)
+    connection.commit()
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    assert team_merge._blocking_resolutions(connection, evidence["pairs"])[0] == []
+
+
 def test_seasons_ask_for_pairs_only_where_both_ids_play(
     connection: psycopg.Connection[Any],
 ) -> None:

@@ -832,7 +832,20 @@ def _blocking_resolutions(
     ).fetchall()
     blocked: list[str] = []
     done: set[str] = set(settled)
+    served = {member: representative for member, representative, _ in rows}
     for member, representative, status in rows:
+        # SHARED_REPRESENTATIVE_SETTLES_PAIR_V1: when a club is split over three or more
+        # IDs, both copies of this pair can already resolve into a third copy of the
+        # same match. Both are served as that one record, which is the decision this
+        # merge would make; it is kept, not overwritten.
+        target = expected.get(member)
+        if (
+            status == "DUPLICATE_RESOLVED"
+            and target is not None
+            and served.get(target, target) == representative
+        ):
+            done.add(member)
+            continue
         if status in {"UNIQUE", "DUPLICATE_RESOLVED"} and representative == member:
             continue
         if status == "DUPLICATE_RESOLVED" and expected.get(member) == representative:
