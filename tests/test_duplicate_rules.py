@@ -8,6 +8,7 @@ from uuid import UUID
 
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_matchday_duplicates as matchday
+from football.product.domain import similar_names
 from football.product.fixture_same_event import Facts, Member, TeamEvidence
 
 same_day = reports._shared_team_same_day
@@ -47,9 +48,9 @@ def _evidence(*members: Member, season: UUID = SEASON, kind: str = "LEAGUE",
 
 
 def test_names_are_similar_by_containment_or_shared_long_token() -> None:
-    assert reports.similar_names({"brest"}, {"brest"})
-    assert reports.similar_names({"stade brestois"}, {"stade brestois 29"})
-    assert not reports.similar_names({"brest"}, {"lorient"})
+    assert similar_names({"brest"}, {"brest"})
+    assert similar_names({"stade brestois"}, {"stade brestois 29"})
+    assert not similar_names({"brest"}, {"lorient"})
 
 
 def test_one_shared_team_on_one_day_proves_one_occurrence() -> None:

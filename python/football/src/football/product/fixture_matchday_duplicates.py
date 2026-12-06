@@ -54,7 +54,7 @@ from psycopg.rows import dict_row
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
-from football.product.domain import normalize_team_name
+from football.product.domain import normalize_team_name, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_same_day import SERVED
 from football.product.fixture_same_event import clusters
@@ -108,7 +108,7 @@ def _names(name: str, aliases: Sequence[str]) -> set[str]:
     return {n for n in (normalize_team_name(name), *aliases) if n}
 
 
-_similar = reports.similar_names
+_similar = similar_names
 
 
 def _side(left: dict[str, Any], right: dict[str, Any], side: str) -> str:
