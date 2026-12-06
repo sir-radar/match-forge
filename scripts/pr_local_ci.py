@@ -67,6 +67,8 @@ RECOVERY_TESTS = (
 # Classifier comparisons spent searching earlier authenticated runs for reusable
 # job results. Every record is screened; the most relevant are compared first.
 REUSE_COMPARISONS = 40
+# Plan jobs whose shard ci_selection can narrow to a focused integration test list.
+FOCUSED_SHARDS = ("storage", "storage-identity", "storage-recovery", "live")
 # Plan flags that add commands to a job: a reused result must have run them too.
 FLAGS = ("numerical", "integration", "go_checks")
 # Jobs whose build outputs later jobs in the same checkout use.
@@ -497,6 +499,7 @@ class Runner:
         so a pull request rebased onto a moved main keeps the results main did not touch.
         """
         tests = plan.get("python_tests", "all")
+        focus = plan.get("integration_tests", "all")
         needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
         candidates = self.reuse_candidates({key for key in FLAGS if plan[key] == "true"})
         for base, tree, record in candidates[:REUSE_COMPARISONS]:
@@ -511,6 +514,9 @@ class Runner:
                 record.get("python_tests", "all"), tests
             ):
                 done.discard("python")
+            # A focused shard result stands only for the integration tests it ran.
+            if not python_tests_cover(record.get("integration_tests", "all"), focus):
+                done -= {f"integration-{SHARDS[job]}" for job in FOCUSED_SHARDS}
             if not done & needed:
                 continue
             try:
@@ -612,13 +618,18 @@ class Runner:
             return [(name, commands[name]) for name in names if name in selected]
 
         recovery = [f"MATCHFORGE_RELEASE_REAL_TESTS=1 {uv} pytest -q {RECOVERY_TESTS}"]
+        # Focused verification: shards run only the affected tests ci_selection lists.
+        focus = plan.get("integration_tests", "all")
+        if focus != "all" and not re.fullmatch(r"[A-Za-z0-9_./ -]+", focus):
+            raise ValueError("Invalid focused integration test list")
+        tests_env = "" if focus == "all" else f"INTEGRATION_TESTS='{focus}' "
         # Shards share one Compose stack: each uses its own disposable databases, and
         # the checkout's stack is removed once with the checkout.
         integration = {
             job: (
                 f"integration-{shard}",
                 (recovery if shard == "recovery" else [])
-                + [f"INTEGRATION_SHARD={shard} make integration-check"],
+                + [f"{tests_env}INTEGRATION_SHARD={shard} make integration-check"],
             )
             for job, shard in SHARDS.items()
             if job in selected
@@ -703,6 +714,7 @@ class Runner:
                 reason=plan["reason"],
                 flags=sorted(key for key in FLAGS if plan[key] == "true"),
                 python_tests=plan.get("python_tests", "all"),
+                integration_tests=plan.get("integration_tests", "all"),
             )
             self.trusted_checks(work, commit)
             if not self.stop.is_set() and not self.only:  # a reproduction really reruns
@@ -807,14 +819,52 @@ def verify(
             record = merged_baseline(existing, runner.run())
             write_evidence(state, record)
             return record
-        # A recorded failure stands until an operator reruns it, like hosted CI.
-        if existing and (
-            existing["status"] == "success" or (existing["status"] == "failure" and not rerun)
+        # A recorded failure stands until an operator reruns it, like hosted CI. A
+        # targeted reproduction never stands in for a full baseline.
+        if (
+            existing
+            and not (full and existing.get("only"))
+            and (existing["status"] == "success" or (existing["status"] == "failure" and not rerun))
         ):
             return existing
         record = runner.run()
         write_evidence(state, record)
         return record
+
+
+NIGHTLY = "nightly-regression.json"
+
+
+def nightly(state: Path, source: Path, main: str) -> dict[str, Any] | None:
+    """Comprehensive regression of one main commit: every job, every integration test.
+
+    Pull requests run focused verification; this full baseline of main catches what
+    the focused selection could miss. It is recorded as main's signed baseline
+    evidence (reused while main is unchanged), and its outcome is summarized in
+    ``nightly-regression.json``, which ``make agent-status`` and every agent session
+    report until a later run of main passes.
+    """
+    record = verify(state, source, main, main, full=True)
+    if record is None:
+        return None  # Another runner is already verifying main.
+    summary = {
+        "main": main,
+        "tree": record.get("tree"),
+        "status": record["status"],
+        "finished_at": record.get("finished_at"),
+        "detail": record.get("detail", ""),
+        "log": record.get("log"),
+        "failed": [
+            {"job": job["name"], "failures": job.get("failures", [])[:50]}
+            for job in record.get("jobs", ())
+            if job["status"] == "failure"
+        ],
+    }
+    path = state / NIGHTLY
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(summary, indent=2) + "\n")
+    temporary.replace(path)
+    return summary
 
 
 def clean(state: Path) -> list[str]:
@@ -857,6 +907,9 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
         default="",
         help="with --full: reproduce only these comma-separated jobs (evidence names)",
     )
+    scheduled = commands.add_parser("nightly", help="full regression of a main commit")
+    scheduled.add_argument("--source", type=Path, required=True)
+    scheduled.add_argument("main")
     commands.add_parser("clean")
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -865,6 +918,10 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     if args.command == "clean":
         stdout(json.dumps(clean(state)))
         return 0
+    if args.command == "nightly":
+        summary = nightly(state, args.source.absolute(), args.main)
+        stdout(json.dumps(summary) if summary else "Another runner is verifying main.")
+        return 0 if summary is None or summary["status"] == "success" else 1
     only = frozenset(name for name in args.only.split(",") if name)
     record = verify(
         state,

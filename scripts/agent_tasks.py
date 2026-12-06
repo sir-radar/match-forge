@@ -1020,7 +1020,8 @@ class Agent:
 
     def status(self) -> str:
         primary = self.primary()
-        lines = [f"Primary programme: #{primary}" if primary else "Primary programme: none"]
+        lines = nightly_regression(self.local_ci_paths()[1])
+        lines.append(f"Primary programme: #{primary}" if primary else "Primary programme: none")
         for issue, fields in self.registrations():
             lines.append(
                 f"#{issue['number']} {fields['mode']} {fields['scope'] or '-'} "
@@ -1029,6 +1030,34 @@ class Agent:
                 f"mother={fields['mother_pr'] or '-'} active={issue['updated_at']}"
             )
         return "\n".join(lines)
+
+
+def nightly_regression(state: Path) -> list[str]:
+    """The latest comprehensive regression of main, when it did not pass.
+
+    Pull requests merge on focused verification; the nightly full run is the safety
+    net. Its failures are P0: the next agent investigates and fixes them first.
+    """
+    try:
+        report = json.loads((state / "nightly-regression.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(report, dict) or report.get("status") == "success":
+        return []
+    main = str(report.get("main", ""))[:12]
+    failed = report.get("failed") or []
+    lines = [
+        f"NIGHTLY REGRESSION {str(report.get('status', 'unknown')).upper()} on main {main} "
+        f"({report.get('finished_at')}): remediate before other work "
+        "(AGENTS.md, Pull request delivery)."
+    ]
+    for item in failed[:10]:
+        failures = item.get("failures") or []
+        lines.append(f"  {item.get('job')}: {'; '.join(failures[:5]) or 'see log'}")
+    if report.get("detail"):
+        lines.append(f"  detail: {str(report['detail'])[:200]}")
+    lines.append(f"  log: {report.get('log')}.*.log")
+    return lines
 
 
 # Claude Code guard (no network) ------------------------------------------------
@@ -1070,6 +1099,13 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             "PRs with `make agent-merge PR=<n>` and mark them ready with "
             "`make agent-ready PR=<n>`. Mother PRs still need the owner's label."
         )
+        try:
+            cwd = Path(str(payload.get("cwd") or "."))
+            common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+            state = os.environ.get("CI_WINDOW_STATE") or Path(common).parent / ".local/ci-window"
+            text = "\n".join([*nightly_regression(Path(state)), text])
+        except (Blocked, OSError, subprocess.SubprocessError):
+            pass  # The reminder never depends on local CI state.
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     if event == "PreToolUse" and payload.get("tool_name") == "Bash":
         reason = guard(str((payload.get("tool_input") or {}).get("command", "")))
