@@ -3,8 +3,10 @@
 A provider native stays bound to the copy it was first admitted to. When that copy is
 absorbed into a served fixture (``football.product_fixture_successors``), the native's
 later state belongs to the served fixture, so a result can never land only on a hidden
-copy. Routing requires the observation to sit at the served fixture's kickoff: a native
-reporting another kickoff is not proven to be the same occurrence and stays on its copy.
+copy. Routing requires the observation to describe the served fixture's occurrence
+(``SAME_OCCURRENCE``): its kickoff, or the same UTC day with the same home and away
+teams (one pair of teams cannot meet twice in a day). A native reporting another day is
+not proven to be the same occurrence and stays on its copy.
 """
 
 from __future__ import annotations
@@ -19,23 +21,36 @@ from psycopg.errors import CheckViolation
 from football.product.fixture_attribution import fixture_attribution
 from football.product.history_corrections import correct_stale_history
 
+# One real match: the same kickoff, or the same UTC day with the same home and away
+# teams. Format with the target and member aliases.
+SAME_OCCURRENCE = (
+    "({t}.kickoff_at={m}.kickoff_at OR "
+    "(({t}.kickoff_at AT TIME ZONE 'UTC')::date=({m}.kickoff_at AT TIME ZONE 'UTC')::date "
+    "AND ({t}.home_team_id,{t}.away_team_id)=({m}.home_team_id,{m}.away_team_id)))"
+)
+
 _SERVED = """
 SELECT s.successor_fixture_id FROM football.product_fixture_successors s
 JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
-WHERE s.member_fixture_id=%s AND target.kickoff_at=%s
+JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
+WHERE s.member_fixture_id=%(member)s
+  AND (target.kickoff_at=%(kickoff)s
+       OR ((target.kickoff_at AT TIME ZONE 'UTC')::date=(%(kickoff)s AT TIME ZONE 'UTC')::date
+           AND (target.home_team_id,target.away_team_id)
+               =(member.home_team_id,member.away_team_id)))
 """
 
 
 def served_fixture_for(connection: Connection[Any], fixture_id: UUID, kickoff: datetime) -> UUID:
     """The served fixture a hidden copy's observation at ``kickoff`` updates."""
-    row = connection.execute(_SERVED, (fixture_id, kickoff)).fetchone()
+    row = connection.execute(_SERVED, {"member": fixture_id, "kickoff": kickoff}).fetchone()
     return row[0] if row is not None else fixture_id
 
 
-# A hidden copy holding a final the served fixture at the same kickoff lacks: the
+# A hidden copy holding a final its served occurrence lacks: the
 # copy's newest final observation is the evidence. Open quarantines and recorded
 # result conflicts on either fixture keep the case for review.
-_HIDDEN_FINALS = """
+_HIDDEN_FINALS = f"""
 SELECT s.member_fixture_id, s.successor_fixture_id, member.status, member.home_score,
        member.away_score, member.result_score_basis, evidence.source_snapshot_id,
        evidence.provider_code
@@ -53,7 +68,7 @@ JOIN LATERAL (
 WHERE member.status IN ('FINISHED','AWARDED')
   AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
   AND target.status NOT IN ('FINISHED','AWARDED','CANCELLED','ABANDONED')
-  AND target.kickoff_at=member.kickoff_at
+  AND {SAME_OCCURRENCE.format(t="target", m="member")}
   AND (%(fixtures)s::uuid[] IS NULL OR s.successor_fixture_id=ANY(%(fixtures)s::uuid[])
        OR s.member_fixture_id=ANY(%(fixtures)s::uuid[]))
   AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
@@ -111,11 +126,11 @@ def consolidate_hidden_finals(
 
 
 # A hidden copy holding the only final that consolidation cannot carry: lineage does not
-# reach a served fixture at the copy's kickoff (another season and kickoff, or none).
-# The served fixture's unplayed kickoff contradicts the copy's played one, so the copy
+# reach a served fixture of the copy's occurrence (another day or teams, or none). The
+# served fixture's unplayed occurrence contradicts the copy's played one, so the copy
 # is shown again rather than hiding the result. Same evidence as consolidation; open
 # quarantines and recorded conflicts stay in review.
-_UNCONSOLIDATED_FINALS = """
+_UNCONSOLIDATED_FINALS = f"""
 SELECT r.member_fixture_id, served.fixture_id, member.status, member.home_score,
        member.away_score, member.result_score_basis
 FROM football.fixture_identity_resolutions r
@@ -128,7 +143,7 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
   AND member.status IN ('FINISHED','AWARDED')
   AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
   AND served.status NOT IN ('FINISHED','AWARDED')
-  AND (s.member_fixture_id IS NULL OR served.kickoff_at<>member.kickoff_at)
+  AND (s.member_fixture_id IS NULL OR NOT {SAME_OCCURRENCE.format(t="served", m="member")})
   AND EXISTS (
       SELECT 1 FROM football.product_provider_fixture_observations o
       WHERE o.canonical_fixture_id=member.fixture_id AND o.kickoff_at=member.kickoff_at
