@@ -305,6 +305,33 @@ def write_grant_drift(
     return drift
 
 
+def reconcile_write_grants(
+    conn: psycopg.Connection[Any], matrix: Mapping[str, Any], prefix: str
+) -> dict[str, dict[str, list[str]]]:
+    """Grant or revoke only the drifted runtime writes, in one transaction; return the drift.
+
+    Migrations that add a worker-written table without its GRANT left the scoped
+    worker failing with permission denied until someone ran `grants` by hand. The
+    release agent calls this after every migration so the matrix stays authoritative.
+    """
+    drift = write_grant_drift(conn, matrix, prefix)
+    statements: list[Statement] = []
+    for table, changes in drift.items():
+        for change, privileges in sorted(changes.items()):
+            action, runtime = change.split(":", 1)
+            template = "GRANT {} ON {} TO {}" if action == "grant" else "REVOKE {} ON {} FROM {}"
+            statements.append(
+                sql.SQL(template).format(
+                    sql.SQL(", ").join(sql.SQL(p) for p in privileges),
+                    _table(table),
+                    _ident(prefix + runtime),
+                )
+            )
+    if statements:
+        run(conn, statements)
+    return drift
+
+
 def science_tables(matrix: Mapping[str, Any]) -> list[str]:
     """Tables the evaluation role may read: its science domain plus outcome-free metadata."""
     readable = {

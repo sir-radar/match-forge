@@ -678,6 +678,7 @@ class Database(Protocol):
     def applied(self) -> list[int]: ...
     def busy(self) -> bool: ...
     def migrate(self, release: Path) -> None: ...
+    def reconcile_grants(self, release: Path) -> dict[str, Any]: ...
     def observe(self) -> dict[str, Any]: ...
 
 
@@ -766,6 +767,32 @@ class PostgresDatabase:
             ) from error
         except (OSError, subprocess.SubprocessError) as error:
             raise Fail("Migration command could not complete.") from error
+
+    def reconcile_grants(self, release: Path) -> dict[str, Any]:
+        """Re-derive runtime table write grants from the release's ownership matrix.
+
+        Only with the V3 role split (a migration URL): the migrate role belongs to the
+        owner, so it can grant on owner objects. Returns the drift it repaired.
+        """
+        url = self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+        if not url:
+            return {}
+        import psycopg
+
+        from scripts.v3_roles import load_matrix, reconcile_write_grants
+
+        try:
+            matrix = load_matrix(release / "config/v3-ownership-matrix.json")
+            with psycopg.connect(
+                url,
+                autocommit=True,
+                connect_timeout=5,
+                options="-c lock_timeout=5000 -c statement_timeout=60000",
+                application_name="matchforge-release-agent-grants",
+            ) as conn:
+                return reconcile_write_grants(conn, matrix, "")
+        except (OSError, ValueError, psycopg.Error) as error:
+            raise Fail(f"Runtime grant reconciliation failed: {str(error)[:300]}") from error
 
     def observe(self) -> dict[str, Any]:
         with self.connect() as conn:
@@ -3598,6 +3625,14 @@ class Agent:
             record["gates"]["migration"] = "PASS"
             self.state["schema_sha"] = record["sha"]
         record["migration_version"] = max(self.database.applied(), default=None)
+        # Every release, not only migration releases: a matrix change alone can drift too.
+        repaired = self.database.reconcile_grants(self.release_dir(record["sha"]))
+        if repaired:
+            self.event(
+                record,
+                "GRANTS_RECONCILED",
+                "Runtime write grants re-derived for " + ", ".join(sorted(repaired)) + ".",
+            )
 
     def rehearsal_migrations(self, record: dict[str, Any]) -> list[Path]:
         release = self.release_dir(record["sha"]) / "infrastructure/migrations"

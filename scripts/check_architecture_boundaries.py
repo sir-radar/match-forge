@@ -166,6 +166,13 @@ _WORKER_SOURCE_CONTRACTS = {
         "signalLiveRecovery(liveWake)",
         "signalLiveRecovery(resultWake)",
     ),
+    # The restart resume submits only through the sync runner, so the sync-run
+    # trigger opens its work item like any other start.
+    "go/api/internal/app/shutdown_resume.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "football.product_sync_runs",
+        "runner.Start(ctx, request)",
+    ),
     # The stale-run sweep starts no work: it fails runs whose lease expired, and
     # the status change settles their shared work item through the sync-run trigger.
     "go/api/internal/app/sync_run_reaper.go": (
