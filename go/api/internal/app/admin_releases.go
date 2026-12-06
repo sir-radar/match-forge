@@ -417,8 +417,14 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 	}
 	compareReleaseRestores(state.Releases)
 	view.Queue = projectReleaseQueue(state.Releases, state.Running, state.Agent)
-	for index := len(state.Releases) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
-		record := state.Releases[index]
+	view.projectHistory(state.Releases)
+	return view
+}
+
+// projectHistory lists the newest releases first and remembers the latest merge.
+func (view *ReleaseView) projectHistory(records []ReleaseRecord) {
+	for index := len(records) - 1; index >= 0 && len(view.Releases) < releaseHistoryLimit; index-- {
+		record := records[index]
 		boundFindings(record.MigrationAnalysis)
 		view.Releases = append(view.Releases, record)
 		if view.LatestMerged == nil && record.Kind == "MERGE" {
@@ -426,7 +432,6 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 			view.LatestMerged = &latest
 		}
 	}
-	return view
 }
 
 func projectReleaseQueue(records []ReleaseRecord, running *ReleaseRunning, agent ReleaseAgentStatus) *ReleaseQueue {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -114,25 +115,41 @@ func officialActions(state officialScopeState) []officialActionGuidance {
 	for _, action := range order {
 		transition := officialTransitions[action]
 		guidance := officialActionGuidance{Action: action, Label: officialActionLabels[action], Approval: transition.approval, Confirm: transition.confirm}
-		switch {
-		case !transition.allows(state.Status):
-			guidance.Reason = officialStateReason(action, state.Status)
-		case action == "admit" && state.Adapter == nil:
-			guidance.Reason = "Inspect the resource first; admission needs a supported adapter"
-		case action == "admit" && state.CompetitionID == nil:
-			guidance.Reason = "Map the scope to a MatchForge competition first"
-		case action == "admit" && state.ScoreBasis == nil:
-			guidance.Reason = "Record the score basis the publisher reports first"
-		case action == "admit" && len(state.Evidence) == 0:
-			guidance.Reason = "Add official ownership or resource evidence first"
-		case (action == "inspect" || action == "map" || action == "run" || action == "backfill" || action == "timezone") && state.Active:
-			guidance.Reason = "A job for this scope is already queued or running"
-		default:
-			guidance.Enabled = true
-		}
+		guidance.Reason = officialBlockedReason(action, transition, state)
+		guidance.Enabled = guidance.Reason == ""
 		result = append(result, guidance)
 	}
 	return result
+}
+
+// officialJobActions start a job, so they wait for a queued or running one.
+var officialJobActions = map[string]bool{"inspect": true, "map": true, "run": true, "backfill": true, "timezone": true}
+
+// officialBlockedReason is why the backend would refuse the action now, or "".
+func officialBlockedReason(action string, transition officialTransition, state officialScopeState) string {
+	switch {
+	case !transition.allows(state.Status):
+		return officialStateReason(action, state.Status)
+	case action == "admit":
+		return officialAdmitReason(state)
+	case officialJobActions[action] && state.Active:
+		return "A job for this scope is already queued or running"
+	}
+	return ""
+}
+
+func officialAdmitReason(state officialScopeState) string {
+	switch {
+	case state.Adapter == nil:
+		return "Inspect the resource first; admission needs a supported adapter"
+	case state.CompetitionID == nil:
+		return "Map the scope to a MatchForge competition first"
+	case state.ScoreBasis == nil:
+		return "Record the score basis the publisher reports first"
+	case len(state.Evidence) == 0:
+		return "Add official ownership or resource evidence first"
+	}
+	return ""
 }
 
 func officialStateReason(action, status string) string {
@@ -259,16 +276,25 @@ func readOfficialFilter(request *http.Request) (officialScopeFilter, error) {
 	if len(filter.Query) > 100 {
 		return filter, errors.New("search is limited to 100 characters")
 	}
-	for key, target := range map[string]*int{"page": &filter.Page, "page_size": &filter.PageSize} {
-		if raw := query.Get(key); raw != "" {
-			value, err := strconv.Atoi(raw)
-			if err != nil || value < 1 || (key == "page_size" && value > 100) {
-				return filter, errors.New(key + " is out of range")
-			}
-			*target = value
-		}
+	var err error
+	if filter.Page, err = officialPageParameter(query, "page", 1, 0); err != nil {
+		return filter, err
 	}
-	return filter, nil
+	filter.PageSize, err = officialPageParameter(query, "page_size", 25, 100)
+	return filter, err
+}
+
+// officialPageParameter reads a positive integer, at most limit when limit is set.
+func officialPageParameter(query url.Values, key string, fallback, limit int) (int, error) {
+	raw := query.Get(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 1 || (limit > 0 && value > limit) {
+		return fallback, errors.New(key + " is out of range")
+	}
+	return value, nil
 }
 
 func (application *App) officialSources(response http.ResponseWriter, request *http.Request) {
@@ -545,8 +571,7 @@ func officialHTTPS(raw string) (*url.URL, error) {
 		return nil, errors.New("Enter an HTTPS URL without spaces")
 	}
 	value, err := url.Parse(raw)
-	if err != nil || value.Scheme != "https" || value.Hostname() == "" || value.User != nil ||
-		value.Fragment != "" || (value.Port() != "" && value.Port() != "443") {
+	if err != nil || !officialPlainHTTPS(value) {
 		return nil, errors.New("Use a public HTTPS URL on the default port without credentials or fragments")
 	}
 	host := strings.ToLower(value.Hostname())
@@ -559,6 +584,13 @@ func officialHTTPS(raw string) (*url.URL, error) {
 		}
 	}
 	return value, nil
+}
+
+// officialPlainHTTPS: https on the default port, with a host and no credentials or fragment.
+func officialPlainHTTPS(value *url.URL) bool {
+	port := value.Port()
+	return value.Scheme == "https" && value.Hostname() != "" && value.User == nil && value.Fragment == "" &&
+		(port == "" || port == "443")
 }
 
 func officialDomain(value *url.URL) string {
@@ -583,6 +615,16 @@ func (proposal *officialProposal) validate() error {
 	proposal.PublisherName = strings.TrimSpace(proposal.PublisherName)
 	proposal.ScopeName = strings.TrimSpace(proposal.ScopeName)
 	proposal.SeasonLabel = strings.TrimSpace(proposal.SeasonLabel)
+	// Each step reports the first field it cannot accept, in the form's order.
+	for _, step := range []func() error{proposal.validateScope, proposal.validatePublisher, proposal.validateLinks, proposal.validateCodes} {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (proposal *officialProposal) validateScope() error {
 	if proposal.PublisherCode != "" && !officialCode.MatchString(proposal.PublisherCode) {
 		return errors.New("Publisher code must be lowercase letters, digits and underscores")
 	}
@@ -592,20 +634,30 @@ func (proposal *officialProposal) validate() error {
 	if _, err := officialHTTPS(proposal.URL); err != nil {
 		return errors.New("Resource URL: " + err.Error())
 	}
-	if proposal.PublisherCode == "" {
-		if proposal.PublisherName == "" || len(proposal.PublisherName) > 200 {
-			return errors.New("Enter the publisher name (up to 200 characters)")
-		}
-		if _, err := officialHTTPS(proposal.Website); err != nil {
-			return errors.New("Publisher website: " + err.Error())
-		}
-		if !officialRegions[proposal.Region] {
-			return errors.New("Choose the organizer region")
-		}
-		if proposal.CountryCode != "" && !officialCountryCode.MatchString(proposal.CountryCode) {
-			return errors.New("Country code must be two uppercase letters, for example GB")
-		}
+	return nil
+}
+
+// validatePublisher checks the new publisher a proposal without a publisher code creates.
+func (proposal *officialProposal) validatePublisher() error {
+	if proposal.PublisherCode != "" {
+		return nil
 	}
+	if proposal.PublisherName == "" || len(proposal.PublisherName) > 200 {
+		return errors.New("Enter the publisher name (up to 200 characters)")
+	}
+	if _, err := officialHTTPS(proposal.Website); err != nil {
+		return errors.New("Publisher website: " + err.Error())
+	}
+	if !officialRegions[proposal.Region] {
+		return errors.New("Choose the organizer region")
+	}
+	if proposal.CountryCode != "" && !officialCountryCode.MatchString(proposal.CountryCode) {
+		return errors.New("Country code must be two uppercase letters, for example GB")
+	}
+	return nil
+}
+
+func (proposal *officialProposal) validateLinks() error {
 	if proposal.TermsURL != "" {
 		if _, err := officialHTTPS(proposal.TermsURL); err != nil {
 			return errors.New("Terms URL: " + err.Error())
@@ -619,6 +671,10 @@ func (proposal *officialProposal) validate() error {
 			return errors.New("Evidence link " + link + ": " + err.Error())
 		}
 	}
+	return nil
+}
+
+func (proposal *officialProposal) validateCodes() error {
 	if proposal.ScoreBasis != "" && !officialScoreBases[proposal.ScoreBasis] {
 		return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
 	}
@@ -695,62 +751,14 @@ func (store *PostgresProductStore) applyOfficialProposal(ctx context.Context, pr
 	if _, err = transaction.Exec(ctx, `LOCK TABLE football.official_source_publishers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return plan, err
 	}
-	if proposal.PublisherCode != "" {
-		var domain string
-		err = transaction.QueryRow(ctx, `SELECT canonical_domain FROM football.official_source_publishers WHERE publisher_code=$1`,
-			proposal.PublisherCode).Scan(&domain)
-		if errors.Is(err, pgx.ErrNoRows) {
-			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "UNKNOWN_PUBLISHER", PublisherCode: proposal.PublisherCode,
-				Message: "No publisher has this code", Blocking: true})
-			return plan, nil
-		}
-		if err != nil {
-			return plan, err
-		}
-		plan.PublisherAction, plan.PublisherCode, plan.CanonicalDomain = "EXTEND", proposal.PublisherCode, domain
-	} else {
-		website, _ := officialHTTPS(proposal.Website)
-		plan.CanonicalDomain = officialDomain(website)
-		var existing string
-		err = transaction.QueryRow(ctx, `SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=$1`,
-			plan.CanonicalDomain).Scan(&existing)
-		switch {
-		case err == nil:
-			plan.PublisherAction, plan.PublisherCode = "EXTEND", existing
-			plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "DOMAIN", PublisherCode: existing,
-				Message: plan.CanonicalDomain + " already belongs to " + existing + "; the scope will be added to that publisher"})
-		case errors.Is(err, pgx.ErrNoRows):
-			plan.PublisherAction = "CREATE"
-			plan.PublisherCode = officialSlug(strings.NewReplacer(".", "_", "-", "_").Replace(plan.CanonicalDomain), "publisher")
-			var taken bool
-			if err = transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.official_source_publishers WHERE publisher_code=$1)`,
-				plan.PublisherCode).Scan(&taken); err != nil {
-				return plan, err
-			}
-			if taken {
-				digest := sha256.Sum256([]byte(plan.CanonicalDomain))
-				plan.PublisherCode = plan.PublisherCode[:min(len(plan.PublisherCode), 50)] + "_" + hex.EncodeToString(digest[:4])
-			}
-		default:
-			return plan, err
-		}
-		names, err := nameDuplicates(ctx, transaction, proposal.PublisherName, plan.PublisherCode)
-		if err != nil {
-			return plan, err
-		}
-		plan.Duplicates = append(plan.Duplicates, names...)
-	}
-	if err = scopeDuplicates(ctx, transaction, proposal, &plan); err != nil {
+	if stop, err := officialProposalPublisher(ctx, transaction, proposal, &plan); stop || err != nil {
 		return plan, err
 	}
 	plan.ScopeCode, err = nextScopeCode(ctx, transaction, plan.PublisherCode, proposal.ScopeName)
 	if err != nil {
 		return plan, err
 	}
-	plan.Accepted = true
-	for _, duplicate := range plan.Duplicates {
-		plan.Accepted = plan.Accepted && !duplicate.Blocking
-	}
+	plan.Accepted = !slices.ContainsFunc(plan.Duplicates, func(duplicate officialDuplicate) bool { return duplicate.Blocking })
 	if proposal.Preview || !plan.Accepted {
 		return plan, nil
 	}
@@ -758,6 +766,72 @@ func (store *PostgresProductStore) applyOfficialProposal(ctx context.Context, pr
 		return plan, err
 	}
 	return plan, transaction.Commit(ctx)
+}
+
+// officialProposalPublisher resolves the publisher, then reports scope duplicates under it.
+func officialProposalPublisher(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan *officialPlan) (bool, error) {
+	resolve := officialDomainPublisher
+	if proposal.PublisherCode != "" {
+		resolve = officialKnownPublisher
+	}
+	if stop, err := resolve(ctx, transaction, proposal, plan); stop || err != nil {
+		return stop, err
+	}
+	return false, scopeDuplicates(ctx, transaction, proposal, plan)
+}
+
+// officialKnownPublisher extends the publisher the proposal names; stop is set
+// when no publisher has that code.
+func officialKnownPublisher(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan *officialPlan) (stop bool, err error) {
+	var domain string
+	err = transaction.QueryRow(ctx, `SELECT canonical_domain FROM football.official_source_publishers WHERE publisher_code=$1`,
+		proposal.PublisherCode).Scan(&domain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "UNKNOWN_PUBLISHER", PublisherCode: proposal.PublisherCode,
+			Message: "No publisher has this code", Blocking: true})
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	plan.PublisherAction, plan.PublisherCode, plan.CanonicalDomain = "EXTEND", proposal.PublisherCode, domain
+	return false, nil
+}
+
+// officialDomainPublisher extends the publisher that owns the website's domain or
+// plans a new one with a unique code.
+func officialDomainPublisher(ctx context.Context, transaction pgx.Tx, proposal officialProposal, plan *officialPlan) (stop bool, err error) {
+	website, _ := officialHTTPS(proposal.Website)
+	plan.CanonicalDomain = officialDomain(website)
+	var existing string
+	err = transaction.QueryRow(ctx, `SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=$1`,
+		plan.CanonicalDomain).Scan(&existing)
+	switch {
+	case err == nil:
+		plan.PublisherAction, plan.PublisherCode = "EXTEND", existing
+		plan.Duplicates = append(plan.Duplicates, officialDuplicate{Kind: "DOMAIN", PublisherCode: existing,
+			Message: plan.CanonicalDomain + " already belongs to " + existing + "; the scope will be added to that publisher"})
+	case errors.Is(err, pgx.ErrNoRows):
+		plan.PublisherAction = "CREATE"
+		plan.PublisherCode = officialSlug(strings.NewReplacer(".", "_", "-", "_").Replace(plan.CanonicalDomain), "publisher")
+		var taken bool
+		if err = transaction.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.official_source_publishers WHERE publisher_code=$1)`,
+			plan.PublisherCode).Scan(&taken); err != nil {
+			return false, err
+		}
+		if taken {
+			digest := sha256.Sum256([]byte(plan.CanonicalDomain))
+			plan.PublisherCode = plan.PublisherCode[:min(len(plan.PublisherCode), 50)] + "_" + hex.EncodeToString(digest[:4])
+		}
+	default:
+		return false, err
+	}
+	names, err := nameDuplicates(ctx, transaction, proposal.PublisherName, plan.PublisherCode)
+	if err != nil {
+		return false, err
+	}
+	plan.Duplicates = append(plan.Duplicates, names...)
+	return false, nil
 }
 
 // nameDuplicates warns about publishers with the same name on another domain.
@@ -940,34 +1014,50 @@ func validOfficialExtraction(raw json.RawMessage) error {
 	if err := decoder.Decode(&mapping); err != nil || mapping.Version != 1 {
 		return errors.New("Extraction mapping must be version 1 with columns, date_formats and an optional table_index")
 	}
-	for field, header := range mapping.Columns {
+	if err := officialExtractionColumns(mapping.Columns); err != nil {
+		return err
+	}
+	if err := officialDateFormats(mapping.DateFormats); err != nil {
+		return err
+	}
+	return officialTableIndex(mapping.TableIndex)
+}
+
+func officialTableIndex(index *int) error {
+	if index != nil && (*index < 0 || *index > 49) {
+		return errors.New("table_index must be between 0 and 49")
+	}
+	return nil
+}
+
+func officialExtractionColumns(columns map[string]string) error {
+	for field, header := range columns {
 		if !officialExtractionFields[field] || strings.TrimSpace(header) == "" || len([]rune(header)) > 80 {
 			return errors.New("Map only date, time, home, away, score, home_goals, away_goals, match_id or round to a header of up to 80 characters")
 		}
 	}
-	columns := mapping.Columns
 	_, score := columns["score"]
 	_, home := columns["home_goals"]
 	_, away := columns["away_goals"]
 	if columns["date"] == "" || columns["home"] == "" || columns["away"] == "" || score == (home && away) {
 		return errors.New("Map date, home and away, and either a score column or both goal columns")
 	}
-	if len(mapping.DateFormats) == 0 || len(mapping.DateFormats) > 5 {
+	return nil
+}
+
+func officialDateFormats(formats []string) error {
+	if len(formats) == 0 || len(formats) > 5 {
 		return errors.New("Give one to five date formats")
 	}
-	for _, format := range mapping.DateFormats {
+	for _, format := range formats {
 		directives := officialDateDirective.FindAllString(format, -1)
 		if len(directives) == 0 || len(format) > 30 {
 			return errors.New("Date format " + format + " needs strftime directives")
 		}
-		for _, directive := range directives {
-			if !officialDateDirectives[directive] {
-				return errors.New("Date format " + format + " may use only %d %m %y %Y %b %B %j")
-			}
+		if !slices.ContainsFunc(directives, func(directive string) bool { return !officialDateDirectives[directive] }) {
+			continue
 		}
-	}
-	if mapping.TableIndex != nil && (*mapping.TableIndex < 0 || *mapping.TableIndex > 49) {
-		return errors.New("table_index must be between 0 and 49")
+		return errors.New("Date format " + format + " may use only %d %m %y %Y %b %B %j")
 	}
 	return nil
 }
@@ -996,53 +1086,63 @@ func (input *officialActionInput) validate() error {
 			return errors.New("Choose an interval between 1 and 720 hours")
 		}
 	case "map":
-		if input.CompetitionID != "" {
-			var id pgtype.UUID
-			if id.Scan(input.CompetitionID) != nil || !id.Valid {
-				return errors.New("Competition ID must be a UUID")
-			}
-		}
-		if input.ScoreBasis != "" && !officialScoreBases[input.ScoreBasis] {
-			return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
-		}
-		if input.SourceCompetitionCode != "" && !officialSourceCompCode.MatchString(input.SourceCompetitionCode) {
-			return errors.New("Source competition code may use letters, digits, dot, dash and underscore")
-		}
-		if len(input.SeasonLabel) > 40 || len(input.EvidenceURLs) > 20 {
-			return errors.New("Season label or evidence list is too long")
-		}
-		for _, link := range input.EvidenceURLs {
-			if _, err := officialHTTPS(link); err != nil {
-				return errors.New("Evidence link " + link + ": " + err.Error())
-			}
-		}
-		if err := validOfficialExtraction(input.Extraction); err != nil {
-			return err
-		}
+		return input.validateMapping()
 	case "timezone":
-		if input.KickoffTimezone == "" {
-			if strings.TrimSpace(input.Note) == "" {
-				return errors.New("Explain why the verified timezone is being removed")
-			}
-			return nil
-		}
-		if !validOfficialTimezone(input.KickoffTimezone) {
-			return errors.New("Use an IANA timezone such as Europe/Madrid")
-		}
-		authority := strings.TrimSpace(input.TimezoneAuthority)
-		if authority == "" || len(authority) > 200 {
-			return errors.New("Name the authority that establishes the kickoff timezone")
-		}
-		if _, err := officialHTTPS(input.TimezoneEvidenceURL); err != nil {
-			return errors.New("Timezone evidence link: " + err.Error())
-		}
+		return input.validateTimezone()
 	case "backfill":
 		if input.FromDate == "" || input.Date == "" {
 			return errors.New("Historical backfill needs a start and end date")
 		}
-		if _, err := validateSyncDateRange(input.Date, input.FromDate); err != nil {
-			return err
+		_, err := validateSyncDateRange(input.Date, input.FromDate)
+		return err
+	}
+	return nil
+}
+
+func (input *officialActionInput) validateMapping() error {
+	if input.CompetitionID != "" {
+		var id pgtype.UUID
+		if id.Scan(input.CompetitionID) != nil || !id.Valid {
+			return errors.New("Competition ID must be a UUID")
 		}
+	}
+	if input.ScoreBasis != "" && !officialScoreBases[input.ScoreBasis] {
+		return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
+	}
+	if input.SourceCompetitionCode != "" && !officialSourceCompCode.MatchString(input.SourceCompetitionCode) {
+		return errors.New("Source competition code may use letters, digits, dot, dash and underscore")
+	}
+	return input.validateMappingEvidence()
+}
+
+func (input *officialActionInput) validateMappingEvidence() error {
+	if len(input.SeasonLabel) > 40 || len(input.EvidenceURLs) > 20 {
+		return errors.New("Season label or evidence list is too long")
+	}
+	for _, link := range input.EvidenceURLs {
+		if _, err := officialHTTPS(link); err != nil {
+			return errors.New("Evidence link " + link + ": " + err.Error())
+		}
+	}
+	return validOfficialExtraction(input.Extraction)
+}
+
+func (input *officialActionInput) validateTimezone() error {
+	if input.KickoffTimezone == "" {
+		if strings.TrimSpace(input.Note) == "" {
+			return errors.New("Explain why the verified timezone is being removed")
+		}
+		return nil
+	}
+	if !validOfficialTimezone(input.KickoffTimezone) {
+		return errors.New("Use an IANA timezone such as Europe/Madrid")
+	}
+	authority := strings.TrimSpace(input.TimezoneAuthority)
+	if authority == "" || len(authority) > 200 {
+		return errors.New("Name the authority that establishes the kickoff timezone")
+	}
+	if _, err := officialHTTPS(input.TimezoneEvidenceURL); err != nil {
+		return errors.New("Timezone evidence link: " + err.Error())
 	}
 	return nil
 }
@@ -1055,29 +1155,8 @@ func (application *App) officialSourceAction(response http.ResponseWriter, reque
 		return
 	}
 	publisher, scope := request.PathValue("publisher"), request.PathValue("scope")
-	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
-		application.publicError(response, http.StatusBadRequest, "Invalid official source")
-		return
-	}
-	var input officialActionInput
-	if !application.decodeResolution(response, request, &input) {
-		return
-	}
-	transition, known := officialTransitions[input.Action]
-	if !known {
-		application.publicError(response, http.StatusBadRequest, "Unknown official source action")
-		return
-	}
-	if err := input.validate(); err != nil {
-		application.publicError(response, http.StatusBadRequest, err.Error())
-		return
-	}
-	if transition.approval && !application.ownerApproved(request) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
-		return
-	}
-	if transition.confirm && !input.Confirmed {
-		application.publicError(response, http.StatusBadRequest, "Confirm this decision before continuing")
+	input, transition, ok := application.officialActionRequest(response, request, publisher, scope)
+	if !ok {
 		return
 	}
 	actor := adminInitiator(request)
@@ -1085,38 +1164,84 @@ func (application *App) officialSourceAction(response http.ResponseWriter, reque
 		actor = "OWNER"
 	}
 	status, err := store.applyOfficialAction(request.Context(), publisher, scope, input, transition.to, actor)
-	if errors.Is(err, errOfficialConflict) {
-		application.publicError(response, http.StatusConflict, err.Error())
-		return
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		application.publicError(response, http.StatusNotFound, "Official source not found")
-		return
-	}
 	if err != nil {
-		var pgError *pgconn.PgError
-		if errors.As(err, &pgError) && pgError.Code == "23514" {
-			application.publicError(response, http.StatusConflict, "Admission needs official evidence, a supported adapter, a mapped competition and a score basis")
-			return
-		}
-		application.respondProduct(response, nil, err)
+		application.officialActionError(response, err)
 		return
 	}
 	body := map[string]any{"status": status}
-	if operation := map[string]string{"inspect": "inspect", "map": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}[input.Action]; operation != "" {
-		run, startErr := runner.Start(request.Context(), SyncRequest{
-			Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
-			Initiator: actor, FromDate: input.FromDate, Date: input.Date,
-		})
-		if startErr != nil {
-			application.writeSyncError(response, startErr)
-			return
-		}
-		body["run"] = run
-		application.writeJSON(response, http.StatusAccepted, body)
+	operation := officialActionOperations[input.Action]
+	if operation == "" {
+		application.writeJSON(response, http.StatusOK, body)
 		return
 	}
-	application.writeJSON(response, http.StatusOK, body)
+	run, startErr := runner.Start(request.Context(), SyncRequest{
+		Type: SyncOfficialSources, ExternalOperation: operation, ExternalSource: publisher, OfficialScope: scope,
+		Initiator: actor, FromDate: input.FromDate, Date: input.Date,
+	})
+	if startErr != nil {
+		application.writeSyncError(response, startErr)
+		return
+	}
+	body["run"] = run
+	application.writeJSON(response, http.StatusAccepted, body)
+}
+
+// officialActionOperations are the jobs an accepted action starts.
+var officialActionOperations = map[string]string{"inspect": "inspect", "map": "inspect", "run": "sync", "backfill": "sync", "timezone": "reparse"}
+
+// officialActionRequest decodes and authorizes the action; it has responded when ok is false.
+func (application *App) officialActionRequest(response http.ResponseWriter, request *http.Request, publisher, scope string) (officialActionInput, officialTransition, bool) {
+	var input officialActionInput
+	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
+		application.publicError(response, http.StatusBadRequest, "Invalid official source")
+		return input, officialTransition{}, false
+	}
+	if !application.decodeResolution(response, request, &input) {
+		return input, officialTransition{}, false
+	}
+	transition, known := officialTransitions[input.Action]
+	if !known {
+		application.publicError(response, http.StatusBadRequest, "Unknown official source action")
+		return input, transition, false
+	}
+	if err := input.validate(); err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return input, transition, false
+	}
+	return input, transition, application.officialActionAllowed(response, request, input, transition)
+}
+
+func (application *App) officialActionAllowed(response http.ResponseWriter, request *http.Request, input officialActionInput, transition officialTransition) bool {
+	if transition.approval && !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
+		return false
+	}
+	if transition.confirm && !input.Confirmed {
+		application.publicError(response, http.StatusBadRequest, "Confirm this decision before continuing")
+		return false
+	}
+	return true
+}
+
+func (application *App) officialActionError(response http.ResponseWriter, err error) {
+	var pgError *pgconn.PgError
+	switch {
+	case errors.Is(err, errOfficialConflict):
+		application.publicError(response, http.StatusConflict, err.Error())
+	case errors.Is(err, pgx.ErrNoRows):
+		application.publicError(response, http.StatusNotFound, "Official source not found")
+	case errors.As(err, &pgError) && pgError.Code == "23514":
+		application.publicError(response, http.StatusConflict, "Admission needs official evidence, a supported adapter, a mapped competition and a score basis")
+	default:
+		application.respondProduct(response, nil, err)
+	}
+}
+
+// officialLockedScope is the scope row applyOfficialAction holds locked.
+type officialLockedScope struct {
+	publisher, scope, status string
+	revision                 int
+	adapter, competition     *string
 }
 
 // applyOfficialAction checks the current state and the caller's revision under a
@@ -1129,64 +1254,72 @@ func (store *PostgresProductStore) applyOfficialAction(
 		return "", err
 	}
 	defer func() { _ = transaction.Rollback(ctx) }()
-	var status string
-	var revision int
-	var adapter, competition *string
-	err = transaction.QueryRow(ctx, `SELECT * FROM football.official_source_admin_lock_scope($1,$2)`, publisher, scope).Scan(&status, &revision, &adapter, &competition)
+	locked, err := lockOfficialScope(ctx, transaction, publisher, scope, input)
 	if err != nil {
 		return "", err
 	}
-	if input.Revision != revision || !officialTransitions[input.Action].allows(status) {
-		return "", errOfficialConflict
-	}
-	next := status
+	next := locked.status
 	if to != "" {
 		next = to
 	}
-	details := map[string]any{"revision": revision}
+	details := map[string]any{"revision": locked.revision}
 	reason := strings.TrimSpace(officialActionLabels[input.Action] + ". " + input.Note)
+	if next, err = writeOfficialAction(ctx, transaction, locked, input, next, actor, details); err != nil {
+		return "", err
+	}
+	if err = recordOfficialEvent(ctx, transaction, publisher, scope, officialEventAction(input.Action), locked.status, next, actor, reason, details); err != nil {
+		return "", err
+	}
+	if officialAdmits(actor, locked.status, next) {
+		if err = admitOfficialProvider(ctx, transaction, publisher, scope, next); err != nil {
+			return "", err
+		}
+	}
+	return next, transaction.Commit(ctx)
+}
+
+// lockOfficialScope locks the scope row and refuses a stale revision or a transition its status does not allow.
+func lockOfficialScope(ctx context.Context, transaction pgx.Tx, publisher, scope string, input officialActionInput) (officialLockedScope, error) {
+	locked := officialLockedScope{publisher: publisher, scope: scope}
+	err := transaction.QueryRow(ctx, `SELECT * FROM football.official_source_admin_lock_scope($1,$2)`, publisher, scope).Scan(&locked.status, &locked.revision, &locked.adapter, &locked.competition)
+	if err != nil {
+		return locked, err
+	}
+	if input.Revision != locked.revision || !officialTransitions[input.Action].allows(locked.status) {
+		return locked, errOfficialConflict
+	}
+	return locked, nil
+}
+
+// officialAdmits: the owner's action newly admits or enables the scope.
+func officialAdmits(actor, status, next string) bool {
+	return actor == "OWNER" && next != status && (next == "ADMITTED" || next == "ENABLED")
+}
+
+// officialEventAction names the event an action records.
+func officialEventAction(action string) string {
+	switch action {
+	case "run", "backfill", "inspect":
+		return strings.ToUpper(action) + "_REQUESTED"
+	case "timezone":
+		return "KICKOFF_TIMEZONE_SET"
+	}
+	return strings.ToUpper(action)
+}
+
+// writeOfficialAction applies the action through the owner routines and returns the next status.
+func writeOfficialAction(ctx context.Context, transaction pgx.Tx, locked officialLockedScope, input officialActionInput, next, actor string, details map[string]any) (string, error) {
+	var err error
+	publisher, scope := locked.publisher, locked.scope
 	switch input.Action {
 	case "map":
-		// A changed mapping is re-verified: the scope returns to EXTRACTABLE and the
-		// inspection started below admits it again when its evidence is complete.
-		if officialRunnable[status] || status == "MAPPING_REQUIRED" {
-			next = "EXTRACTABLE"
-		}
-		if adapter == nil && next == "EXTRACTABLE" {
-			next = "INSPECTION_REQUIRED"
-		}
-		details["competition_id"], details["score_basis"] = input.CompetitionID, input.ScoreBasis
-		details["source_competition_code"], details["season_label"] = input.SourceCompetitionCode, input.SeasonLabel
-		var extraction any
-		if len(input.Extraction) > 0 && string(input.Extraction) != "null" {
-			extraction = input.Extraction
-			details["extraction"] = input.Extraction
-		}
-		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_map_scope($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-			publisher, scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
-			nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
-			"Admin mapped the scope. "+officialMappingNext(next), extraction, len(input.Extraction) > 0)
+		return writeOfficialMapping(ctx, transaction, locked, input, next, details)
 	case "enable", "schedule":
 		details["interval_hours"] = input.IntervalHours
 		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_schedule_scope($1,$2,$3,$4,$5,$6)`, publisher, scope, next, input.IntervalHours,
 			officialReasonCode(next), officialStatusReason(next, input.IntervalHours))
 	case "timezone":
-		var previous *string
-		if err = transaction.QueryRow(ctx, `SELECT kickoff_timezone FROM football.official_source_scopes
-			WHERE publisher_code=$1 AND scope_code=$2`, publisher, scope).Scan(&previous); err != nil {
-			return "", err
-		}
-		details["kickoff_timezone"], details["previous_timezone"] = nullable(input.KickoffTimezone), previous
-		details["authority"], details["evidence_url"] = nullable(strings.TrimSpace(input.TimezoneAuthority)), nullable(input.TimezoneEvidenceURL)
-		var evidence any
-		if input.KickoffTimezone != "" {
-			evidence = map[string]any{
-				"authority": strings.TrimSpace(input.TimezoneAuthority), "evidence_url": input.TimezoneEvidenceURL,
-				"recorded_by": actor, "note": strings.TrimSpace(input.Note),
-			}
-		}
-		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_set_timezone($1,$2,$3,$4)`,
-			publisher, scope, nullable(input.KickoffTimezone), evidence)
+		err = writeOfficialTimezone(ctx, transaction, locked, input, actor, details)
 	case "inspect", "run", "backfill":
 		details["from_date"], details["date"] = input.FromDate, input.Date
 	default:
@@ -1194,25 +1327,50 @@ func (store *PostgresProductStore) applyOfficialAction(
 		_, err = transaction.Exec(ctx, `SELECT football.official_source_admin_set_status($1,$2,$3,$4,$5)`, publisher, scope, next,
 			officialReasonCode(next), strings.TrimSpace(officialStatusReason(next, 0)+" "+input.Note))
 	}
-	if err != nil {
-		return "", err
+	return next, err
+}
+
+func writeOfficialMapping(ctx context.Context, transaction pgx.Tx, locked officialLockedScope, input officialActionInput, next string, details map[string]any) (string, error) {
+	// A changed mapping is re-verified: the scope returns to EXTRACTABLE and the
+	// inspection started below admits it again when its evidence is complete.
+	if officialRunnable[locked.status] || locked.status == "MAPPING_REQUIRED" {
+		next = "EXTRACTABLE"
 	}
-	action := strings.ToUpper(input.Action)
-	if action == "RUN" || action == "BACKFILL" || action == "INSPECT" {
-		action += "_REQUESTED"
+	if locked.adapter == nil && next == "EXTRACTABLE" {
+		next = "INSPECTION_REQUIRED"
 	}
-	if action == "TIMEZONE" {
-		action = "KICKOFF_TIMEZONE_SET"
+	details["competition_id"], details["score_basis"] = input.CompetitionID, input.ScoreBasis
+	details["source_competition_code"], details["season_label"] = input.SourceCompetitionCode, input.SeasonLabel
+	var extraction any
+	if len(input.Extraction) > 0 && string(input.Extraction) != "null" {
+		extraction = input.Extraction
+		details["extraction"] = input.Extraction
 	}
-	if err = recordOfficialEvent(ctx, transaction, publisher, scope, action, status, next, actor, reason, details); err != nil {
-		return "", err
+	_, err := transaction.Exec(ctx, `SELECT football.official_source_admin_map_scope($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		locked.publisher, locked.scope, nullable(input.CompetitionID), nullable(input.SourceCompetitionCode),
+		nullable(input.ScoreBasis), nullable(input.SeasonLabel), nonNil(input.EvidenceURLs), next,
+		"Admin mapped the scope. "+officialMappingNext(next), extraction, len(input.Extraction) > 0)
+	return next, err
+}
+
+func writeOfficialTimezone(ctx context.Context, transaction pgx.Tx, locked officialLockedScope, input officialActionInput, actor string, details map[string]any) error {
+	var previous *string
+	if err := transaction.QueryRow(ctx, `SELECT kickoff_timezone FROM football.official_source_scopes
+		WHERE publisher_code=$1 AND scope_code=$2`, locked.publisher, locked.scope).Scan(&previous); err != nil {
+		return err
 	}
-	if actor == "OWNER" && next != status && (next == "ADMITTED" || next == "ENABLED") {
-		if err = admitOfficialProvider(ctx, transaction, publisher, scope, next); err != nil {
-			return "", err
+	details["kickoff_timezone"], details["previous_timezone"] = nullable(input.KickoffTimezone), previous
+	details["authority"], details["evidence_url"] = nullable(strings.TrimSpace(input.TimezoneAuthority)), nullable(input.TimezoneEvidenceURL)
+	var evidence any
+	if input.KickoffTimezone != "" {
+		evidence = map[string]any{
+			"authority": strings.TrimSpace(input.TimezoneAuthority), "evidence_url": input.TimezoneEvidenceURL,
+			"recorded_by": actor, "note": strings.TrimSpace(input.Note),
 		}
 	}
-	return next, transaction.Commit(ctx)
+	_, err := transaction.Exec(ctx, `SELECT football.official_source_admin_set_timezone($1,$2,$3,$4)`,
+		locked.publisher, locked.scope, nullable(input.KickoffTimezone), evidence)
+	return err
 }
 
 func officialMappingNext(status string) string {
@@ -1275,18 +1433,7 @@ func (application *App) officialSourceDiscovery(response http.ResponseWriter, re
 		return
 	}
 	if input.Action == "configure" {
-		if input.Enabled == nil || input.IntervalHours < 1 || input.IntervalHours > 2160 || input.MaxCandidates < 1 || input.MaxCandidates > 200 {
-			application.publicError(response, http.StatusBadRequest, "Choose an interval of 1–2160 hours and 1–200 candidates per run")
-			return
-		}
-		_, err := store.pool.Exec(request.Context(), `UPDATE football.official_source_settings SET discovery_enabled=$1,
-			discovery_interval_hours=$2, discovery_max_candidates=$3, updated_at=statement_timestamp()`,
-			*input.Enabled, input.IntervalHours, input.MaxCandidates)
-		if err != nil {
-			application.respondProduct(response, nil, err)
-			return
-		}
-		application.writeJSON(response, http.StatusOK, map[string]any{"status": "UPDATED"})
+		application.configureOfficialDiscovery(response, request, store, input)
 		return
 	}
 	operation := map[string]string{"run": "discover", "reconcile": "reconcile"}[input.Action]
@@ -1296,6 +1443,21 @@ func (application *App) officialSourceDiscovery(response http.ResponseWriter, re
 		return
 	}
 	application.writeJSON(response, http.StatusAccepted, map[string]any{"run": run})
+}
+
+func (application *App) configureOfficialDiscovery(response http.ResponseWriter, request *http.Request, store *PostgresProductStore, input officialDiscoveryInput) {
+	if input.Enabled == nil || input.IntervalHours < 1 || input.IntervalHours > 2160 || input.MaxCandidates < 1 || input.MaxCandidates > 200 {
+		application.publicError(response, http.StatusBadRequest, "Choose an interval of 1–2160 hours and 1–200 candidates per run")
+		return
+	}
+	_, err := store.pool.Exec(request.Context(), `UPDATE football.official_source_settings SET discovery_enabled=$1,
+		discovery_interval_hours=$2, discovery_max_candidates=$3, updated_at=statement_timestamp()`,
+		*input.Enabled, input.IntervalHours, input.MaxCandidates)
+	if err != nil {
+		application.respondProduct(response, nil, err)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, map[string]any{"status": "UPDATED"})
 }
 
 // officialCompetitions lists MatchForge competitions for the mapping picker.

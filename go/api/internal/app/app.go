@@ -392,10 +392,7 @@ func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
 		scheduled = ticker.C
 	}
 	runner, durable := application.syncRunner.(*CommandSyncRunner)
-	var liveHandoff <-chan struct{}
-	if durable && application.config.SoccerwayLiveEnabled && application.config.OperationalSyncInterval > 0 {
-		liveHandoff = runner.soccerwayLiveHandoff
-	}
+	liveHandoff := application.soccerwayLiveHandoff(runner, durable)
 	dispatch := time.NewTicker(2 * time.Second)
 	defer dispatch.Stop()
 	automaticDue := scheduled != nil
@@ -416,6 +413,14 @@ func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
 			application.enqueueOperationalProvider(ctx, SyncSoccerwayLive)
 		}
 	}
+}
+
+// soccerwayLiveHandoff signals scheduled live turns; nil (never ready) when live sync is off.
+func (application *App) soccerwayLiveHandoff(runner *CommandSyncRunner, durable bool) <-chan struct{} {
+	if durable && application.config.SoccerwayLiveEnabled && application.config.OperationalSyncInterval > 0 {
+		return runner.soccerwayLiveHandoff
+	}
+	return nil
 }
 
 func (application *App) tickScheduledSoccerwayBackfill(ctx context.Context, runner *CommandSyncRunner, due bool) bool {
