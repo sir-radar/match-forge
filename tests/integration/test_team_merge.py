@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -922,11 +923,34 @@ def test_a_concurrent_commit_cannot_leave_lineage_stale(
         "UPDATE football.product_fixtures SET away_score=0 WHERE fixture_id=%s", (downstream,)
     )
     connection.commit()
-    with psycopg.connect(make_conninfo(DATABASE_URL, dbname=connection.info.dbname)) as other:
+    errors: list[BaseException] = []
+
+    def resolve_upstream() -> None:
+        # Started while the other writer is uncommitted; it waits for that commit and
+        # must then judge the chain that commit created.
+        try:
+            _resolve_into(connection, upstream, middle)
+            connection.commit()
+        except psycopg.Error as error:
+            connection.rollback()
+            errors.append(error)
+
+    url = make_conninfo(DATABASE_URL, dbname=connection.info.dbname)
+    with psycopg.connect(url) as other:
         _resolve_into(other, middle, downstream)  # nothing on middle to hide
-        _resolve_into(connection, upstream, middle)  # served under the verified middle
-        connection.commit()
-        _refused(other, "FORECASTS_UNVERIFIED")  # sees the committed chain at commit
+        writer = threading.Thread(target=resolve_upstream)
+        writer.start()
+        writer.join(timeout=2)  # usually blocked behind the uncommitted writer
+        try:
+            other.commit()
+        except psycopg.Error as error:  # the writer committed first: this one is judged
+            other.rollback()
+            errors.append(error)
+        writer.join(timeout=60)
+    assert not writer.is_alive()
+    # Whichever commits second sees the other's chain and is refused.
+    assert len(errors) == 1 and isinstance(errors[0], psycopg.errors.CheckViolation)
+    assert "FORECASTS_UNVERIFIED" in str(errors[0])
 
 
 def test_a_resolution_never_hides_a_contradicting_final(
@@ -959,6 +983,13 @@ def test_crosswalk_keeps_verified_forecasts_off_unverified_copies(
         _unverify(connection, other)
         kept = _without_new_forecast_absorption(cursor, rows)
     assert [(row[0], row[1]) for row in kept] == [(other, held), plain]
+    # A final the representative contradicts is never hidden either.
+    connection.execute(
+        "UPDATE football.product_fixtures SET away_score=5 WHERE fixture_id=%s", (plain[1],)
+    )
+    with connection.cursor() as cursor:
+        assert _without_new_forecast_absorption(cursor, [rows[2]]) == []
+    connection.rollback()
 
 
 def test_a_resolution_never_strands_the_only_final(connection: psycopg.Connection[Any]) -> None:

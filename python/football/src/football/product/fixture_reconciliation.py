@@ -322,13 +322,14 @@ def _crosswalk_representative(pair: tuple[Any, ...]) -> Any:
 def _without_new_forecast_absorption(
     cursor: Any, pairs: list[tuple[Any, ...]]
 ) -> list[tuple[Any, ...]]:
-    """Drop pairs whose resolution would leave a copy's forecasts unevaluated.
+    """Drop pairs whose resolution would leave a copy's forecasts or final unserved.
 
     Both copies share competition, season and kickoff, so forecast lineage (#869)
     serves a resolved copy's forecasts under the representative. Evaluation and
     settlement read only VERIFIED fixtures, so a verified forecast-bearing copy is never
     newly resolved into an unverified one; such a pair stays unresolved and both copies
-    stay served. A copy that already carries an active crosswalk resolution keeps it.
+    stay served. A copy's final must also be the representative's. A copy that already
+    carries an active crosswalk resolution keeps it.
     """
     members = {pair[0] for pair in pairs} | {pair[1] for pair in pairs}
     if not members:
@@ -339,17 +340,24 @@ def _without_new_forecast_absorption(
                   AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
                                   WHERE r.member_fixture_id=f.id AND r.active
                                     AND r.resolution_version='ProductFixtureCrosswalkV1'),
-                  COALESCE(p.identity_status='VERIFIED', false)
+                  COALESCE(p.identity_status='VERIFIED', false),
+                  CASE WHEN p.status IN ('FINISHED','AWARDED') AND p.home_score IS NOT NULL
+                       THEN ARRAY[p.home_score,p.away_score] END
            FROM unnest(%s::uuid[]) AS f(id)
            LEFT JOIN football.product_fixtures p ON p.fixture_id=f.id""",
         (list(members),),
     ).fetchall()
     holds = {row[0]: bool(row[1]) for row in rows}
     verified = {row[0]: bool(row[2]) for row in rows}
+    finals = {row[0]: row[3] for row in rows}
 
     def safe(pair: tuple[Any, ...]) -> bool:
         representative = _crosswalk_representative(pair)
         member = pair[1] if representative == pair[0] else pair[0]
-        return not (holds[member] and verified[member] and not verified[representative])
+        if holds[member] and verified[member] and not verified[representative]:
+            return False
+        # Never hide a final the representative lacks or contradicts: the database
+        # refuses it (RESULT_STRANDED / RESULT_CONFLICT) and the sync would fail.
+        return finals[member] is None or finals[member] == finals[representative]
 
     return [pair for pair in pairs if safe(pair)]

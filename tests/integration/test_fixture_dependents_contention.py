@@ -177,7 +177,8 @@ def _steps(pairs: list[tuple[UUID, UUID]]) -> dict[str, Step]:
     return {
         **{f"publisher-{n}": publisher for n in range(4)},
         **{f"live-{n}": live for n in range(2)},
-        "reconcile": reconcile,
+        "reconcile-0": reconcile,
+        "reconcile-1": reconcile,
         "correct": correct,
     }
 
@@ -207,19 +208,35 @@ def _total(results: dict[str, Any], prefix: str) -> float:
 
 def test_the_backstop_adds_no_global_bottleneck() -> None:
     random.seed(7)
-    report: dict[str, Any] = {"seconds": SECONDS, "pairs": PAIRS}
-    for mode, version in (("without", PREVIOUS), ("with", VERSION)):
+    report: dict[str, Any] = {"seconds": SECONDS, "pairs": PAIRS, "runs": []}
+    # Alternate the modes twice so host load drifts affect both alike.
+    for mode, version in (("without", PREVIOUS), ("with", VERSION)) * 2:
         with isolated_database(PREVIOUS) as url:
             if version == VERSION:
                 _migrate(url, "up-to", VERSION)
-            report[mode] = _run(url, _seed(url))
+            report["runs"].append({"mode": mode, "workers": _run(url, _seed(url))})
+    retention = {
+        kind: _sum(report, "with", kind) / max(_sum(report, "without", kind), 1e-9)
+        for kind in ("publisher", "live", "reconcile", "correct")
+    }
+    report["throughput_retention"] = {kind: round(value, 3) for kind, value in retention.items()}
     path = Path(__file__).resolve().parents[2] / ".local/logs/fixture-dependents-contention.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2) + "\n")
-    with_, without = report["with"], report["without"]
-    for name, result in with_.items():
-        assert result["error_count"] == 0, (name, result)
-    # Publishers share the lock and live scores never take it: neither loses more than
-    # half its throughput to the backstop, even beside continuous graph commits.
-    assert _total(with_, "publisher") >= 0.5 * _total(without, "publisher"), report
-    assert _total(with_, "live") >= 0.5 * _total(without, "live"), report
+    for run in report["runs"]:
+        for name, result in run["workers"].items():
+            # No deadlock, lock timeout or refusal in any worker, with or without.
+            assert result["error_count"] == 0, (run["mode"], name, result)
+            # Bounded waiting: no commit waits on the lock for long, writers included.
+            assert result["commit_max_ms"] is None or result["commit_max_ms"] < 5000, (
+                run["mode"],
+                name,
+                result,
+            )
+    # Production target: publishers and live scores keep at least 90% of throughput.
+    assert retention["publisher"] >= 0.9, report["throughput_retention"]
+    assert retention["live"] >= 0.9, report["throughput_retention"]
+
+
+def _sum(report: dict[str, Any], mode: str, kind: str) -> float:
+    return sum(_total(run["workers"], kind) for run in report["runs"] if run["mode"] == mode)

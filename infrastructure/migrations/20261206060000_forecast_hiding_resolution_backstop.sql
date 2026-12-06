@@ -207,7 +207,10 @@ $$;
 -- judged, so lineage cannot be left stale.
 -- +goose StatementBegin
 CREATE FUNCTION football.enforce_fixture_dependents() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+-- Bounded waiting: a commit never waits longer than this for the lock; it fails with
+-- lock_not_available and the caller retries, instead of queueing without limit.
+SET lock_timeout = '30s' AS $$
 DECLARE pending boolean; exclusive boolean; refused record;
 BEGIN
     IF to_regclass('pg_temp.fixture_dependents_watch') IS NULL THEN

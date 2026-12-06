@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.errors import CheckViolation
 
 from football.product.fixture_attribution import fixture_attribution
 from football.product.history_corrections import correct_stale_history
@@ -103,5 +104,82 @@ def consolidate_hidden_finals(
             decision["applied"] = bool(updated)
             if updated:
                 correct_stale_history(connection, target)
+        decisions.append(decision)
+    if apply:
+        decisions += reveal_unconsolidated_finals(connection, fixture_ids=fixture_ids)
+    return decisions
+
+
+# A hidden copy holding the only final that consolidation cannot carry: lineage does not
+# reach a served fixture at the copy's kickoff (another season and kickoff, or none).
+# The served fixture's unplayed kickoff contradicts the copy's played one, so the copy
+# is shown again rather than hiding the result. Same evidence as consolidation; open
+# quarantines and recorded conflicts stay in review.
+_UNCONSOLIDATED_FINALS = """
+SELECT r.member_fixture_id, served.fixture_id, member.status, member.home_score,
+       member.away_score, member.result_score_basis
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures member ON member.fixture_id=r.member_fixture_id
+LEFT JOIN football.product_fixture_successors s ON s.member_fixture_id=r.member_fixture_id
+JOIN football.product_fixtures served
+  ON served.fixture_id=COALESCE(s.successor_fixture_id,r.representative_fixture_id)
+WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+  AND r.member_fixture_id<>r.representative_fixture_id
+  AND member.status IN ('FINISHED','AWARDED')
+  AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
+  AND served.status NOT IN ('FINISHED','AWARDED')
+  AND (s.member_fixture_id IS NULL OR served.kickoff_at<>member.kickoff_at)
+  AND EXISTS (
+      SELECT 1 FROM football.product_provider_fixture_observations o
+      WHERE o.canonical_fixture_id=member.fixture_id AND o.kickoff_at=member.kickoff_at
+        AND o.canonical_status=member.status
+        AND (o.home_score,o.away_score)=(member.home_score,member.away_score))
+  AND (%(fixtures)s::uuid[] IS NULL OR served.fixture_id=ANY(%(fixtures)s::uuid[])
+       OR member.fixture_id=ANY(%(fixtures)s::uuid[]))
+  AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                  WHERE q.fixture_id IN (member.fixture_id,served.fixture_id)
+                    AND q.released_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
+                  WHERE c.canonical_match_id IN (member.fixture_id,served.fixture_id))
+ORDER BY r.member_fixture_id
+"""
+
+
+def reveal_unconsolidated_finals(
+    connection: Connection[Any], *, fixture_ids: list[UUID] | None = None
+) -> list[dict[str, Any]]:
+    """Show again each hidden copy whose late final consolidation cannot carry.
+
+    The hiding resolution is deactivated, so the copy and its final are served. The
+    dependents backstop is checked inside a savepoint: a reveal it refuses (it would
+    unserve an upstream copy's forecasts) is rolled back alone and left for review.
+    """
+    rows = connection.execute(_UNCONSOLIDATED_FINALS, {"fixtures": fixture_ids}).fetchall()
+    decisions = []
+    for member, served, status, home, away, basis in rows:
+        decision = {
+            "served_fixture_id": str(served),
+            "hidden_fixture_ids": [str(member)],
+            "result": [status, home, away, basis],
+            "action": "REVEAL_UNCONSOLIDATED_FINAL",
+            "applied": False,
+            "refusal": None,
+        }
+        try:
+            with connection.transaction():
+                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
+                connection.execute(
+                    """UPDATE football.fixture_identity_resolutions SET active=false
+                       WHERE member_fixture_id=%s AND active
+                         AND resolution_status='DUPLICATE_RESOLVED'
+                         AND representative_fixture_id<>member_fixture_id""",
+                    (member,),
+                )
+                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+            decision["applied"] = True
+        except CheckViolation as error:
+            decision["refusal"] = f"BACKSTOP_REFUSED:{error.diag.message_primary}"
+        finally:
+            connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
         decisions.append(decision)
     return decisions
