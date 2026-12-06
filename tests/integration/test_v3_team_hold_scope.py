@@ -184,6 +184,8 @@ def test_a_provisional_identity_quarantine_the_pair_explains_is_superseded(
     connection: psycopg.Connection[Any],
 ) -> None:
     held = _fixture_id("operational", 1)
+    # The twin's opponent is an already merged copy of the same club.
+    _merge(connection, HISTORICAL_OPPONENTS[1], OPERATIONAL_OPPONENTS[1])
     _resolution(connection, held, held, *PROVISIONAL)
     # A provisional copy of another match, which no copy under the other ID explains.
     alone = UUID(int=9731)
