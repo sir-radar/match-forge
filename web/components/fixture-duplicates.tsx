@@ -17,7 +17,7 @@ export type DuplicateCandidate = { id: string; label: string; kickoff_at: string
 
 type Selection = {
   items: DuplicateCandidate[]; open: boolean; setOpen: (open: boolean) => void;
-  toggle: (item: DuplicateCandidate) => void; has: (id: string) => boolean; clear: () => void; remove: (id: string) => void;
+  toggle: (item: DuplicateCandidate) => void; replace: (items: DuplicateCandidate[]) => void; has: (id: string) => boolean; clear: () => void; remove: (id: string) => void;
   changed: number; notifyChanged: () => void;
 };
 
@@ -52,7 +52,7 @@ export function DuplicateSelectionProvider({ children, onChanged }: { children: 
   }, []);
   const notifyChanged = useCallback(() => { setChanged((value) => value + 1); onChanged?.(); }, [onChanged]);
   const value = useMemo<Selection>(() => ({
-    items, open, setOpen, toggle, has: (id) => items.some((item) => item.id === id), clear: () => save([]),
+    items, open, setOpen, toggle, replace: (next) => save(next.slice(0, MAX_SELECTION)), has: (id) => items.some((item) => item.id === id), clear: () => save([]),
     remove: (id) => save(items.filter((item) => item.id !== id)), changed, notifyChanged,
   }), [items, open, toggle, save, changed, notifyChanged]);
   return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
@@ -256,7 +256,7 @@ function retainedCount(outcome: DuplicateOutcome) {
   return (outcome.cleanup ?? []).filter((entry) => entry.retention?.startsWith("RETAINED")).length;
 }
 
-function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {
+export function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {
   const [credential, setCredential] = useState("");
   const [error, setError] = useState<string | null>(null);
   const unlock = async (event: FormEvent) => {

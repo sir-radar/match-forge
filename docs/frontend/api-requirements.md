@@ -107,6 +107,17 @@ until it finishes. Scores arrive through the fixture-day events as they commit; 
 finished report (recovered count and per-state counts) is shown only for the day it
 was started on, and the day reloads once at the end. Future days disable the control.
 
+### Resolve Duplicates
+
+Beside "Refresh scores", "Resolve Duplicates" (owner only, any day) posts
+`POST /v1/admin/duplicate-resolution` with the selected `date` and `DISPLAY_TIME_ZONE`
+through the Admin bridge and follows `GET /v1/admin/duplicate-resolution/{run_id}`. The
+run ID is kept per day in session storage, so navigation and reloads rejoin it.
+Corrected fixtures arrive through the fixture-day events; at the end the day reloads and
+the report lists resolved conflicts, corrected and unresolved kickoffs, reconciled
+aliases, duration and every remaining conflict with a "Review in Mark as Duplicate"
+action that preselects its fixtures.
+
 ### Implemented live match extension
 
 `GET /v1/fixtures` accepts `date=YYYY-MM-DD` and an optional IANA `timezone`.

@@ -1718,6 +1718,38 @@ paths:
       responses:
         '200': { description: items. }
         '400': { $ref: '#/components/responses/BadRequest' }
+  /v1/admin/duplicate-resolution:
+    post:
+      operationId: startDuplicateResolution
+      description: >-
+        Owner only. Body date (YYYY-MM-DD, any past, current or future day) and an IANA
+        timezone. Starts, joins (202, reused) or returns a run finished within 15 seconds
+        (200, reused) that resolves every safely identifiable duplicate of that local
+        day plus 36 hours either side, across all competitions: the same-day rule, the
+        cross-kickoff sweep and Mark as Duplicate's assessment of alias, identifier and
+        competition-identity candidates (actor system:matchday-duplicate-resolution).
+        It claims its own DUPLICATE_RESOLUTION lane.
+      security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
+      responses:
+        '200': { description: A recent run of the same day. }
+        '202': { description: 'run_id, status, date, timezone, reused.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Another day is being resolved; Retry-After is set. }
+  /v1/admin/duplicate-resolution/{run_id}:
+    get:
+      operationId: getDuplicateResolution
+      description: >-
+        The run's status and, once finished, result: resolved, outcomes,
+        kickoff_corrections (APPLIED or UNRESOLVED), aliases, remaining conflicts (fixture
+        IDs, fixtures, blockers, refusal) for Mark as Duplicate, unexamined_clusters,
+        cluster_errors, duration_ms and affected_dates.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: The run. }
+        '404': { description: No duplicate resolution has that run ID. }
   /v1/admin/resolution/{view}:
     get:
       operationId: getResolutionView
