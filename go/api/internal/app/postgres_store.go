@@ -148,7 +148,8 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		       COALESCE(recovery.identity, false), COALESCE(recovery.window_expired, false),
 		       COALESCE(recovery.exhausted, false),
 		       coverage.identity_status, coverage.live_provider_bound,
-		       COALESCE(event_version.version, 0), observation.stale_after
+		       COALESCE(event_version.version, 0), observation.stale_after,
+		       pf.visibility_status
 		FROM football.product_serving_fixtures pf
 		JOIN football.product_competitions pc ON pc.competition_id = pf.competition_id
 		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
@@ -205,6 +206,10 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
+	if relation != "football.product_visible_fixtures" && relation != "football.fixture_visible_read_model" {
+		// The V2 read model serves only consolidated fixtures.
+		query = strings.Replace(query, "pf.visibility_status", "'SERVED'::text", 1)
+	}
 	args := []any{filters.Start, filters.End}
 	if len(filters.dayWindows) > 1 {
 		// Keep the indexed outer bound and exclude any intervening prior-day times.
@@ -861,6 +866,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 	var recovery RecoverySignal
 	var signals fixtureSignals
 	var rivalry rivalryRow
+	var visibility string
 	err := row.Scan(
 		&competition.ID, &competition.Name, &competition.Country, &competition.Continent,
 		&competition.Division, &competition.Type, &competition.Season,
@@ -880,7 +886,7 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 		&overdue, &recovery.Verified, &recovery.Routed, &recovery.Checks, &recovery.Active,
 		&recovery.Conflict, &recovery.Identity, &recovery.Window, &recovery.Exhausted,
 		&signals.identityStatus, &signals.liveProviderBound,
-		&fixture.Version, &fixture.StaleAfter,
+		&fixture.Version, &fixture.StaleAfter, &visibility,
 	)
 	if err == nil {
 		err = decodeFixture(&competition, &fixture, sourceJSON, forecastID, homeMean, awayMean, probabilities, eventJSON, eventProvider)
@@ -889,6 +895,9 @@ func scanFixture(row pgx.Row) (Competition, Fixture, fixtureSignals, error) {
 		return Competition{}, Fixture{}, fixtureSignals{}, err
 	}
 	fixture.Rivalry = rivalry.value()
+	if visibility != "SERVED" {
+		fixture.Visibility = visibility
+	}
 	if overdue {
 		signals.recovery = &recovery
 	}

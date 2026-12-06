@@ -103,6 +103,8 @@ func (readiness DependencyReadiness) Ready(ctx context.Context) error {
 	err := readiness.pool.QueryRow(ctx, `SELECT
    to_regclass('football.product_forecasts') IS NOT NULL
    AND to_regclass('football.product_serving_fixtures') IS NOT NULL
+   AND to_regclass('football.product_visible_fixtures') IS NOT NULL
+   AND to_regclass('football.fixture_visible_read_model') IS NOT NULL
    AND to_regclass('football.product_context_report_refresh_work') IS NOT NULL
    AND to_regclass('football.product_report_refresh_work') IS NOT NULL
    AND to_regclass('football.product_sync_runs') IS NOT NULL
