@@ -21,3 +21,10 @@ export function dayLabel(value: string): string {
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   return `${weekdays[date.getUTCDay()]}, ${value.slice(8)} ${months[date.getUTCMonth()]} ${value.slice(0, 4)}`;
 }
+
+// A fixture known only by its date is stored at the end of that UTC day
+// (23:59:59.999999Z). It is not a kickoff time: show it as to be confirmed.
+export function isDateOnlyKickoff(value: string): boolean {
+  const instant = new Date(value);
+  return Number.isFinite(instant.getTime()) && instant.toISOString().slice(11, 23) === "23:59:59.999";
+}

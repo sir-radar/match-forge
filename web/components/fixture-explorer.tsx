@@ -8,7 +8,7 @@ import { EmptyState, ResourceError, ResourceLoading } from "@/components/resourc
 import { ProbabilityBar } from "@/components/probability-bar";
 import { ExpandedFixture } from "@/components/expanded-fixture";
 import { MissingLiveScore } from "@/components/missing-live-score";
-import { DISPLAY_TIME_ZONE, dayLabel, validDay } from "@/lib/display-date";
+import { DISPLAY_TIME_ZONE, dayLabel, isDateOnlyKickoff, validDay } from "@/lib/display-date";
 import { useFixtureDay } from "@/hooks/use-fixture-day";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { Icon } from "@/components/icon";
@@ -278,6 +278,6 @@ function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" })
 }
 
 function metadataLabel(value: string, kind: string) { return value.trim().toUpperCase() === "UNKNOWN" ? `${kind} unavailable` : value; }
-function timeLabel(value: string) { return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)); }
+function timeLabel(value: string) { if (isDateOnlyKickoff(value)) return "TBC"; return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)); }
 function availabilityLabel(value: string) { return value === "NOT_ENOUGH_HISTORY" ? "Not enough history" : value === "SOURCE_DATA_INCOMPLETE" ? "Source incomplete" : value === "TEMPORARILY_UNAVAILABLE" ? "Temporarily unavailable" : "Forecast unavailable"; }
 function fixtureCount(groups: FixtureGroup[] | null) { return groups?.reduce((total, group) => total + group.fixtures.length, 0) ?? "—"; }

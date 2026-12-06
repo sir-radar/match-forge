@@ -233,11 +233,21 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		) coverage ON true
 		LEFT JOIN football.product_event_entities event_version
 		  ON event_version.entity_type = 'fixture' AND event_version.entity_id = pf.fixture_id
-		WHERE pf.kickoff_at >= $1 AND pf.kickoff_at < $2
+		WHERE ((pf.kickoff_at >= $1 AND pf.kickoff_at < $2
+		        AND to_char(pf.kickoff_at AT TIME ZONE 'UTC','HH24:MI:SS.US') <> '23:59:59.999999'
+		        /*DAY_WINDOWS*/)
+		       OR pf.kickoff_at = $3::timestamptz)
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
-	args := []any{filters.Start, filters.End}
+	// A date-only stamp is not an instant: it belongs to its calendar date in every
+	// zone, never to the next local day (#910).
+	var dateOnly any
+	if !filters.dateOnly.IsZero() {
+		dateOnly = filters.dateOnly
+	}
+	args := []any{filters.Start, filters.End, dateOnly}
+	windowClause := ""
 	if len(filters.dayWindows) > 1 {
 		// Keep the indexed outer bound and exclude any intervening prior-day times.
 		windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
@@ -248,8 +258,9 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 			})
 		}
 		args = append(args, windows)
-		query += fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
+		windowClause = fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
 	}
+	query = strings.Replace(query, "/*DAY_WINDOWS*/", windowClause, 1)
 	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)

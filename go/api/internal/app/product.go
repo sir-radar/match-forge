@@ -36,6 +36,9 @@ type FixtureFilters struct {
 	// FixtureIDs narrows a day to the fixtures a change named.
 	FixtureIDs []string
 	dayWindows []fixtureDayWindow
+	// dateOnly is the stored stamp of a fixture known only by its date on the
+	// requested day (end of that UTC day): served on that day in every time zone.
+	dateOnly time.Time
 }
 
 type fixtureDayWindow struct{ start, end time.Time }
@@ -73,6 +76,7 @@ func (filters *FixtureFilters) setMatchday(day time.Time, location *time.Locatio
 		filters.Start, filters.End = windows[0].start, windows[len(windows)-1].end
 	}
 	filters.dayWindows = windows
+	filters.dateOnly = time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 59, 999999000, time.UTC)
 }
 
 func fixtureZoneEnd(local, last time.Time) time.Time {
