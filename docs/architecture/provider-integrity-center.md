@@ -817,6 +817,19 @@ empty `from_rule` for a case's first disposition. Seeded pairs:
 | `APPROVED_DELETION_MANIFEST_V1`, `PROVIDER_INTEGRITY_DELETION_V1` | `NEW_EVIDENCE_REOPEN_V1` |
 | `NEW_EVIDENCE_REOPEN_V1` | `REVIEWED_INVALID_RECORD_V1`, `REASSESSMENT_EXHAUSTED_V1`, `CONSOLIDATED_DUPLICATE_V1` |
 
+`CONSOLIDATED_DUPLICATE_V1` is installed (migration `20261206120000`) and
+recorded by owner Mark as Duplicate for each hidden record, with its `retention`
+(`fixture_duplicate_reports.retention`): `RETAINED_EVIDENCE` when an append-only
+table, a forecast or match history refers to the record, `RETAINED_UNVERIFIED_REFERENCES`
+when a reference cannot be checked through an index, otherwise `DELETION_ELIGIBLE`.
+Reversal reopens the case with `NEW_EVIDENCE_REOPEN_V1`. Until the transitions
+table and `PROVIDER_INTEGRITY_DELETION_V1` exist, the validator allows such a case
+only to reopen, so no consolidated record can be deleted. On 6 December 2026, 58,396
+of the 58,736 hidden duplicate records in production held such evidence, and two
+fixture references (`product_provider_mapping_decisions.candidate_fixture_id`,
+`event_catalog.match_id`) have no index, so deleting any fixture row would scan
+those tables.
+
 The pairs that use only the existing rules reproduce today's disposition
 transitions, so existing chains still validate. `PROVIDER_INTEGRITY_DELETION_V1`
 can follow only a proven-invalid or consolidated-duplicate case, and

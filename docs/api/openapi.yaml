@@ -1651,11 +1651,15 @@ paths:
     post:
       operationId: previewFixtureDuplicates
       description: >-
-        Read-only comparison of 2 to 6 fixtures from any dates or competitions:
-        kickoffs, scores, mappings, forecasts, external predictions, history and
-        serving state; recommended and chosen survivor; blockers no confirmation can
-        override; warnings the owner confirms; evidence_version for submission.
-        Body fixture_ids (array) and optional preferred_fixture_id.
+        Read-only comparison of 2 to 12 fixtures from any dates or competitions.
+        The cluster is completed with fixtures the reconciliation backend ties to the
+        selection when they add no contradiction (added_fixtures). Returns kickoffs,
+        scores, mappings, forecasts, external predictions, history and serving state;
+        recommended and chosen survivor; blockers no confirmation can override;
+        warnings the owner confirms; kickoff_proof for kickoffs more than 60 days
+        apart; aliases (schedule-corroborated) and alias_candidates (sent to team
+        review, never stored); evidence_version for submission. Body fixture_ids
+        (array) and optional preferred_fixture_id.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
         '200': { description: 'status QUALIFIED, BLOCKED or ALREADY_RESOLVED with the comparison.' }
@@ -1670,8 +1674,10 @@ paths:
         preferred_fixture_id, reason, evidence_version, request_id and
         confirm_same_occurrence true. Re-assesses under identity locks; a changed
         selection answers 409. A qualified selection is consolidated immediately with
-        governed DUPLICATE_RESOLVED rows and verified; a blocked one is recorded with
-        its blockers and changes nothing. request_id replays return the recorded outcome.
+        governed DUPLICATE_RESOLVED rows and verified, and each hidden record is
+        recorded with disposition rule CONSOLIDATED_DUPLICATE_V1 for governed cleanup
+        (cleanup); a blocked one is recorded with its blockers and changes nothing.
+        request_id replays return the recorded outcome.
       security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
       responses:
         '200': { description: 'status CONSOLIDATED, BLOCKED or ALREADY_RESOLVED with survivor, hidden fixtures, preserved counts, aliases and verification.' }
@@ -1683,7 +1689,10 @@ paths:
       operationId: reverseFixtureDuplicates
       description: >-
         Owner only. Body submission_request_id, reason and request_id. Restores the
-        resolutions and aliases one consolidation replaced and records the reversal.
+        resolutions, aliases and any final carried onto the survivor that one
+        consolidation changed, reopens the cleanup cases with NEW_EVIDENCE_REOPEN_V1,
+        verifies the members are served again and records the reversal. Refused for
+        a record governed cleanup already deleted.
       security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
       responses:
         '200': { description: 'status REVERSED.' }

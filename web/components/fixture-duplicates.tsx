@@ -23,7 +23,7 @@ type Selection = {
 
 const SelectionContext = createContext<Selection | null>(null);
 const STORAGE_KEY = "mf-duplicate-selection";
-const MAX_SELECTION = 6;
+const MAX_SELECTION = 12;
 
 export function DuplicateSelectionProvider({ children, onChanged }: { children: ReactNode; onChanged?: () => void }) {
   const [items, setItems] = useState<DuplicateCandidate[]>([]);
@@ -200,6 +200,9 @@ function Comparison() {
         <td>{member.forecasts}</td><td>{member.external_prediction_ids.length}</td><td>{member.has_history ? "Yes" : "No"}</td><td>{member.served ? "Yes" : "No"}</td>
       </tr>)}</tbody>
     </table></div>
+    {assessment.added_fixtures && assessment.added_fixtures.length > 0 && <div data-testid="duplicate-added"><b className="text-sm">Added by MatchForge:</b><ul className="text-sm list-disc pl-5">{assessment.added_fixtures.map((item) => <li key={item.fixture_id}><code>{item.fixture_id}</code> · {explainReason(item.reason)}</li>)}</ul></div>}
+    {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && <p className="text-sm">Kickoff change confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>}
+    {assessment.alias_candidates && assessment.alias_candidates.length > 0 && <p className="text-sm">Team names sent to team review instead of stored as aliases: {assessment.alias_candidates.map((entry) => entry.name).join(", ")}</p>}
     {assessment.blockers.length > 0 && <div role="alert"><b className="text-sm">Blocked:</b><ul className="text-sm list-disc pl-5">{assessment.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
     {assessment.warnings.length > 0 && <div><b className="text-sm">Check before confirming:</b><ul className="text-sm list-disc pl-5">{assessment.warnings.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
     {assessment.status === "QUALIFIED" && <div className="space-y-2">
@@ -220,10 +223,17 @@ function OutcomeView({ outcome }: { outcome: DuplicateOutcome }) {
     {outcome.hidden_fixture_ids && outcome.hidden_fixture_ids.length > 0 && <p>Merged into it: {outcome.hidden_fixture_ids.map((id) => <code key={id} className="mr-1">{id}</code>)}</p>}
     {outcome.preserved && <p>Kept with the surviving fixture: {outcome.preserved.forecasts} forecasts, {outcome.preserved.external_predictions} external predictions, {outcome.preserved.provider_mappings} provider mappings.</p>}
     {outcome.aliases && outcome.aliases.length > 0 && <p>Stored team aliases: {outcome.aliases.map((alias) => alias.name).join(", ")}</p>}
+    {outcome.alias_candidates && outcome.alias_candidates.length > 0 && <p>Sent to team review: {outcome.alias_candidates.map((entry) => entry.refusal ? `${entry.name} (${explainReason(entry.refusal)})` : entry.name).join(", ")}</p>}
+    {outcome.cleanup && outcome.cleanup.length > 0 && <p>Closed in governed cleanup: {outcome.cleanup.filter((entry) => entry.status === "TERMINAL_REJECTED").length} of {outcome.cleanup.length} merged records{retainedCount(outcome) > 0 && <>; {retainedCount(outcome)} kept because published predictions or evidence still refer to them</>}.</p>}
+    {outcome.reopened_cleanup && outcome.reopened_cleanup.length > 0 && <p>Removed from cleanup: {outcome.reopened_cleanup.length} records.</p>}
     {outcome.verification && <p>Verification: {outcome.verification.status}</p>}
     {outcome.blockers && outcome.blockers.length > 0 && <ul className="list-disc pl-5">{outcome.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul>}
     {outcome.status === "BLOCKED" && <p>The fixtures stay visible. The report is recorded in the Resolution Center history.</p>}
   </div>;
+}
+
+function retainedCount(outcome: DuplicateOutcome) {
+  return (outcome.cleanup ?? []).filter((entry) => entry.retention?.startsWith("RETAINED")).length;
 }
 
 function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {

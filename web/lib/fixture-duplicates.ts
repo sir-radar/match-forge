@@ -19,10 +19,16 @@ export type DuplicateMember = {
   resolution_status: string | null; representative_fixture_id: string | null; round: string | null;
 };
 
+export type AliasPlanEntry = { fixture_id: string; side: "home" | "away"; name: string; team_id: string; source_team_id: string; refusal?: string };
+
 export type DuplicateAssessment = {
   case_key: string; fixture_ids: string[]; status: "QUALIFIED" | "BLOCKED" | "ALREADY_RESOLVED";
   recommended_survivor_id: string; survivor_id: string; preferred_survivor_id: string | null;
   blockers: string[]; warnings: string[]; members: DuplicateMember[]; evidence_version: string;
+  // Fixtures the backend added because they are tied to the selection.
+  added_fixtures?: { fixture_id: string; reason: string }[];
+  kickoff_proof?: string[]; aliases?: AliasPlanEntry[]; alias_candidates?: AliasPlanEntry[];
+  unexamined_fixture_ids?: string[];
 };
 
 export type DuplicateOutcome = {
@@ -32,6 +38,10 @@ export type DuplicateOutcome = {
   aliases?: { team_id: string; alias_of: string; name: string }[];
   finals?: { served_fixture_id: string; applied: boolean; refusal: string | null }[];
   verification?: { status: string; failures: string[] };
+  added_fixtures?: { fixture_id: string; reason: string }[];
+  alias_candidates?: AliasPlanEntry[];
+  cleanup?: { fixture_id: string; status: string; rule?: string; retention?: string }[];
+  reopened_cleanup?: string[];
 };
 
 export type DuplicateSubmission = DuplicateOutcome & {
@@ -86,7 +96,22 @@ export function duplicateSubmissions(filter: { request_id?: string; fixture_id?:
 const REASONS: Record<string, string> = {
   SCORE_CONFLICT: "The fixtures have different final scores, so they are different matches.",
   REVERSED_PAIRING_IS_ANOTHER_MEETING: "Home and away are swapped: that is the other meeting between these teams.",
-  KICKOFFS_MORE_THAN_60_DAYS_APART: "The kickoffs are more than 60 days apart, so these are separate meetings.",
+  KICKOFFS_MORE_THAN_150_DAYS_APART: "The kickoffs are more than 150 days apart and no provider shows this match moving between them, so these are separate meetings.",
+  OCCURRENCE_UNPROVEN: "Nothing but closeness in time ties these fixtures: they need the same kickoff, the same numbered round, or a provider showing the match moved.",
+  CLUSTER_EXCEEDS_LIMIT: "More fixtures are tied to this match than one decision can examine. They stay visible; merge this group, then report the rest.",
+  SAME_ROUND: "The fixtures share a numbered round of one competition.",
+  KICKOFF_DIFFERENCE_UNPROVEN: "The kickoffs are more than 60 days apart and no provider shows the match moving. Wait for the provider to confirm the new date.",
+  ANOTHER_MEETING_BETWEEN_KICKOFFS: "The same teams have another listed meeting between these kickoffs, so they are separate meetings.",
+  DIFFERENT_SEASONS: "The fixtures belong to different seasons, so forecasts and results cannot follow the merge.",
+  DIFFERENT_COMPETITION_ROOTS: "The fixtures belong to unrelated competitions, so forecasts and results cannot follow the merge.",
+  RESULT_ONLY_ON_SPLIT_TEAM_COPY: "Only a copy with unconfirmed team records has the final result. Team reconciliation must link the teams first.",
+  EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR: "External predictions follow only a verified survivor. Choose the verified fixture.",
+  SAME_TEAMS_AND_KICKOFF: "Same teams and kickoff as a selected fixture.",
+  SERVES_SELECTED_FIXTURE: "Already serves a selected fixture.",
+  SAME_EVENT_CLUSTER: "Linked to the selection by the same-event rule.",
+  PROVIDER_MOVED_THE_MATCH: "A provider listed the match at the other kickoff before moving it.",
+  RESCHEDULE_RULE: "The reschedule rule pairs the copies.",
+  NAME_BELONGS_TO_ANOTHER_TEAM: "That name already belongs to another team, so it was not stored.",
   ROUND_CONFLICT: "The fixtures belong to different rounds.",
   SEASON_CONFLICT: "The fixtures belong to different seasons.",
   ANCHOR_COMPETITION_UNRESOLVED: "A fixture's competition copy is not yet redirected to its main competition.",
@@ -103,7 +128,7 @@ const REASONS: Record<string, string> = {
   SURVIVOR_NOT_VERIFIED: "The chosen survivor is provisional while another fixture is verified.",
   DIFFERENT_KICKOFFS: "Kickoffs differ; the survivor's kickoff is kept.",
   DIFFERENT_COMPETITIONS: "Competitions differ; the survivor's competition is kept.",
-  SPLIT_TEAM_IDENTITY: "A team appears under two records; the other names are stored as aliases.",
+  SPLIT_TEAM_IDENTITY: "A team appears under two records. Names are stored as aliases only when the team schedules confirm they are one club.",
   DATE_ONLY_KICKOFF: "A fixture has only a kickoff date, not a time.",
   UNSETTLED_FIXTURE_STATUS: "A fixture is postponed, cancelled or abandoned.",
   EXISTING_QUARANTINE: "A fixture is in an identity quarantine; this decision replaces it.",
