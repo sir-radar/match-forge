@@ -39,6 +39,41 @@ paths:
         '200': { description: Fixtures grouped by competition, content: { application/json: { schema: { $ref: '#/components/schemas/FixturePage' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/score-refresh:
+    post:
+      operationId: startScoreRefresh
+      description: >-
+        Recover missing scores of one local matchday now (Fixtures "Refresh scores"). Runs result
+        recovery limited to past fixtures of the day whose result is incomplete: no fixture import,
+        correction recheck or unrelated acquisition. Every provider route, identity rule and conflict
+        rule is unchanged. Scores arrive through /v1/events as each provider date commits. A refresh
+        of the same matchday that is running or finished within 30 seconds is returned instead of a
+        new one (reused true); another matchday's refresh in progress answers 409 with Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [date]
+              properties:
+                date: { type: string, format: date }
+                timezone: { type: string, default: UTC, description: 'IANA zone that defines the matchday.' }
+      responses:
+        '200': { description: Recent refresh of the same matchday, content: { application/json: { schema: { $ref: '#/components/schemas/ScoreRefresh' } } } }
+        '202': { description: Refresh started or joined, content: { application/json: { schema: { $ref: '#/components/schemas/ScoreRefresh' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: Another matchday's refresh is running }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/score-refresh/{run_id}:
+    get:
+      operationId: getScoreRefresh
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Refresh state and, when finished, where each fixture stands, content: { application/json: { schema: { $ref: '#/components/schemas/ScoreRefresh' } } } }
+        '404': { description: No score refresh with this id }
   /v1/international-break:
     get:
       operationId: getInternationalBreak
@@ -1725,6 +1760,26 @@ components:
     AdminCLI: { type: http, scheme: bearer, description: Owner configured credential for origin-less automation; server binding, Host and peer must also be loopback. }
     AdminBrowserOrigin: { type: apiKey, in: header, name: Origin, description: Must exactly match the configured trusted browser Origin; server binding, Host and peer must also be loopback. }
   pathItems:
+    ScoreRefresh:
+      type: object
+      required: [run_id, status, date, timezone, reused, requested_at, finished_at]
+      properties:
+        run_id: { type: string, format: uuid }
+        status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }
+        date: { type: string, format: date }
+        timezone: { type: string }
+        reused: { type: boolean }
+        requested_at: { type: string, format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        recovered: { type: integer, minimum: 0, description: Fixtures whose result this refresh recovered. }
+        states:
+          type: object
+          description: Fixture counts per state after the refresh.
+          additionalProperties: { type: integer }
+        fixture_states:
+          type: object
+          description: 'Per fixture id: VERIFIED, UNRESOLVED, CONFLICTING, TEMPORARILY_UNAVAILABLE, IN_PROGRESS (within four hours of kickoff, live synchronization), UPCOMING or NOT_PLAYED.'
+          additionalProperties: { type: string, enum: [VERIFIED, UNRESOLVED, CONFLICTING, TEMPORARILY_UNAVAILABLE, IN_PROGRESS, UPCOMING, NOT_PLAYED] }
     StartSync:
       post:
         summary: Local operational/admin endpoint

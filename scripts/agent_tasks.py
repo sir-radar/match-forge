@@ -148,11 +148,43 @@ def parse(body: str | None) -> dict[str, str] | None:
     return {key: ("" if found.get(key, "-") == "-" else found[key]) for key in FIELDS}
 
 
+# Some connections to github.com hang until curl's 75 s connect timeout while an
+# immediate retry succeeds. Reads are bounded and retried; a push is retried only when
+# it never connected, so a retry can never repeat a push that reached the remote.
+READ_ONLY_GIT, READ_TIMEOUT = frozenset({"fetch", "ls-remote"}), 60.0
+NEVER_CONNECTED = re.compile(
+    r"failed to connect|couldn't connect|could not resolve|connection refused", re.IGNORECASE
+)
+
+
+class _Retry(Unavailable):
+    """A git network call that is safe to repeat."""
+
+
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=False)
+    if args and (args[0] in READ_ONLY_GIT or args[0] == "push"):
+        return retrying(lambda: _git(args, cwd, check), time.sleep, kinds=(_Retry,))
+    return _git(args, cwd, check)
+
+
+def _git(args: tuple[str, ...], cwd: Path | None, check: bool) -> str:
+    read_only = bool(args) and args[0] in READ_ONLY_GIT
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=READ_TIMEOUT if read_only else None,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise _Retry(f"git {' '.join(args[:2])} timed out after {READ_TIMEOUT:.0f} s") from error
     if check and result.returncode:
         detail = result.stderr.strip()[-300:]
-        kind = Unavailable if TRANSIENT.search(detail) else Blocked
+        kind: type[Blocked] = Blocked
+        if TRANSIENT.search(detail):
+            kind = _Retry if read_only or NEVER_CONNECTED.search(detail) else Unavailable
         raise kind(f"git {' '.join(args[:2])} failed: {detail}")
     return result.stdout.strip()
 

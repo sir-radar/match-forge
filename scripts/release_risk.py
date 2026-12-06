@@ -416,6 +416,23 @@ def version_problem(version: int, path: str, now: dt.datetime) -> str | None:
     return None
 
 
+def future_successor(newest: int, version: int, now: dt.datetime) -> bool:
+    """A version one second after an already merged future-dated head.
+
+    `make migration-new` yields exactly this when the head is ahead of the clock, and
+    the head's own date was checked when it was added. Any other future date, including
+    one further ahead, is still refused.
+    """
+    if not (TIMESTAMP_VERSION.fullmatch(str(newest)) and TIMESTAMP_VERSION.fullmatch(str(version))):
+        return False
+    try:
+        head = dt.datetime.strptime(str(newest), "%Y%m%d%H%M%S").replace(tzinfo=dt.UTC)
+    except ValueError:
+        return False
+    successor = int((head + dt.timedelta(seconds=1)).strftime("%Y%m%d%H%M%S"))
+    return head > now and version == successor
+
+
 def ordering_problem(before: dict[int, str], added: list[int]) -> str | None:
     head = max(before, default=0)
     if added and added[0] <= head:
@@ -433,11 +450,13 @@ def added_version_problems(
     added_paths = {
         int(m[1]): p for p in paths if (m := MIGRATION.fullmatch(p)) and int(m[1]) in added
     }
-    problems = [
-        {"path": added_paths[version], "line": 1, "message": problem}
-        for version in added
-        if (problem := version_problem(version, added_paths[version], now))
-    ]
+    problems = []
+    newest = max(before, default=0)
+    for version in added:
+        problem = version_problem(version, added_paths[version], now)
+        if problem and not future_successor(newest, version, now):
+            problems.append({"path": added_paths[version], "line": 1, "message": problem})
+        newest = max(newest, version)
     if problem := ordering_problem(before, added):
         problems.append({"path": added_paths[added[0]], "line": 1, "message": problem})
     return problems
