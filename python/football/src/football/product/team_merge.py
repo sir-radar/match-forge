@@ -25,6 +25,15 @@ CONTRACT = "ProductTeamMergeV1"
 # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: copies of one match that active resolutions
 # already settle into one representative count as one copy, not a one-to-one failure.
 SETTLED_COPIES = "SETTLED_DUPLICATE_COPIES_V1"
+# Quarantines a duplicate team identity can cause, which the merge that removes the
+# duplicate supersedes (APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1).
+# AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 (owner directive 6 December 2026): a provisional
+# provider-identity quarantine on a copy of a match another ID of the club also holds is
+# the same kind of duplicate-caused hold.
+SUPERSEDABLE_QUARANTINES = """(resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+    OR (resolution_status='AMBIGUOUS_QUARANTINED'
+        AND resolution_reason='PROVISIONAL_PROVIDER_IDENTITY'))"""
+SUPERSEDABLE_STATUSES = frozenset({"IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED", "AMBIGUOUS_QUARANTINED"})
 
 # Eligible history rows recording one real match twice: same competition, exact
 # kickoff and score, different source provider, and at least one split side.
@@ -837,7 +846,7 @@ def _blocking_resolutions(
             continue
         # APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1: a
         # quarantine the pair itself caused is superseded by this merge.
-        if status == "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED" and member in superseded:
+        if status in SUPERSEDABLE_STATUSES and member in superseded:
             continue
         blocked.append(f"RESOLUTION_HELD:{member}:{status}")
     return blocked, done
@@ -902,10 +911,9 @@ def _release_superseded_representatives(
         if representative not in superseded:
             continue
         row = connection.execute(
-            """UPDATE football.fixture_identity_resolutions SET active=false
-               WHERE member_fixture_id=%s AND active
-                 AND resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
-               RETURNING member_fixture_id""",
+            f"""UPDATE football.fixture_identity_resolutions SET active=false
+               WHERE member_fixture_id=%s AND active AND {SUPERSEDABLE_QUARANTINES}
+               RETURNING member_fixture_id,resolution_status""",
             (representative,),
         ).fetchone()
         if row is None:
@@ -913,7 +921,7 @@ def _release_superseded_representatives(
         evidence = {
             "contract": CONTRACT,
             "team_merge_decision_id": str(decision),
-            "superseded_quarantine": "IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED",
+            "superseded_quarantine": row[1],
             "pair": pair,
         }
         connection.execute(
@@ -1112,7 +1120,7 @@ def reverse_merge(
         ).fetchall()
         # A quarantine the merge superseded applies again (copied, never reactivated).
         restored = connection.execute(
-            """INSERT INTO football.fixture_identity_resolutions (
+            f"""INSERT INTO football.fixture_identity_resolutions (
                    canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
                    resolution_status,selected_competition_id,resolution_reason,
                    evidence_json,evidence_sha256,resolution_version,active,created_at)
@@ -1122,7 +1130,7 @@ def reverse_merge(
                       q.evidence_json,q.evidence_sha256,%s,true,clock_timestamp()
                FROM football.fixture_identity_resolutions q
                WHERE q.member_fixture_id = ANY(%s::uuid[]) AND NOT q.active
-                 AND q.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+                 AND {SUPERSEDABLE_QUARANTINES.replace("resolution_", "q.resolution_")}
                  AND q.created_at < (SELECT decided_at FROM football.product_team_merge_decisions
                                      WHERE decision_id=%s)
                  AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions a
