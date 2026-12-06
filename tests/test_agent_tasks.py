@@ -534,7 +534,7 @@ def test_programme_ownership_ignores_single_tasks_and_never_preempts_a_holder(
     assert track.mode == at.INTEGRATION and base == track.fields["integration_branch"]
     assert world["github"].items[first]["base"]["ref"] == base  # kept, now a child
     assert agent(world, 1).current().mode == at.PRIMARY
-    assert at.Agent(world["github"], world["clones"][0]).primary() == programme.number
+    assert agent(world, 0).primary() == programme.number
 
 
 def test_expansion_without_a_programme_keeps_delivering_to_main(world: dict[str, Any]) -> None:
@@ -688,6 +688,12 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     unnamed = {"name": "go", "status": "failure", "failures": []}
     ci[(main, head)] = {"status": "failure", "jobs": [unnamed]}
     with pytest.raises(at.Blocked, match="name no test or finding"):
+        worker.merge(pull)
+    # A failed migration on both sides never counts as pre-existing: no test ran.
+    setup = {"name": "integration-core", "status": "failure", "failures": ["migration 1_a.sql"]}
+    ci[(main, head)] = {"status": "failure", "jobs": [setup]}
+    ci[(main, main)] = {"status": "failure", "jobs": [setup]}
+    with pytest.raises(at.Blocked, match="did not run its tests"):
         worker.merge(pull)
     ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}

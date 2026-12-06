@@ -1,6 +1,7 @@
 """The previous alias writer can wake the original date of a verified postponement."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -21,6 +22,17 @@ from tests.integration.test_team_identity_correction import isolated_database
 
 BEFORE = "20261202122241"
 VERSION = "20261202172513"
+# Today's settlement code reads accepted fixtures through a function added after VERSION;
+# the database gets that function alone so the old alias writer is what is under test.
+SETTLEMENT = (
+    Path(__file__).parents[2]
+    / "infrastructure/migrations/20261202230949_external_settlement_accepted_fixture.sql"
+)
+
+
+def _settlement_functions(db: psycopg.Connection) -> None:
+    up = SETTLEMENT.read_text().split("-- +goose Up", 1)[1].split("-- +goose Down", 1)[0]
+    db.execute(up.replace("-- +goose StatementBegin", "").replace("-- +goose StatementEnd", ""))
 
 
 @pytest.mark.parametrize(
@@ -36,6 +48,7 @@ def test_alias_writer_resumes_postponed_picks_across_upgrade(change: str, merged
     alias = "town athletic"
     with isolated_database(BEFORE) as url:
         with psycopg.connect(url) as db:
+            _settlement_functions(db)
             _seed_fixture(db)
             db.execute(
                 "UPDATE football.product_fixtures SET kickoff_at=%s,identity_status='VERIFIED' "
