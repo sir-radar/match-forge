@@ -563,6 +563,18 @@ def _pair_proofs(evidence: Evidence, left: Member, right: Member) -> set[str]:
     return proofs
 
 
+def _one_season(
+    evidence: Evidence, left: Member, right: Member, left_at: datetime, right_at: datetime
+) -> bool:
+    """PARALLEL_SEASON_ROWS_V1: providers keep separate season rows of one competition,
+    so two rows of one competition root are one season for copies at one kickoff, as
+    ``product_fixture_successor_chain`` treats them; another kickoff needs one row."""
+    a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    return a["competition_root"] == b["competition_root"] and (
+        a["season_id"] == b["season_id"] or left_at == right_at
+    )
+
+
 def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bool:
     """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: one team plays one match a day in one
     competition. Copies of one competition root and season on one UTC day with one side
@@ -575,7 +587,7 @@ def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bo
     Only the copies are tied; the team IDs stay for R08 to judge.
     """
     a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
-    if (a["competition_root"], a["season_id"]) != (b["competition_root"], b["season_id"]):
+    if not _one_season(evidence, left, right, left.kickoff_at, right.kickoff_at):
         return False
     # Across midnight only in a league (one home meeting per opponent in a round),
     # within the cross-kickoff window and with no other meeting of the pairing.
@@ -694,8 +706,12 @@ def _blockers(evidence: Evidence) -> list[str]:
     if _round_conflict(members):
         reasons.append("ROUND_CONFLICT")
     # Forecasts, external predictions and results follow a decision only within one
-    # season of one competition root (product_fixture_successor_chain).
-    if len({evidence.support[m.fixture_id]["season_id"] for m in members}) > 1:
+    # season of one competition root, or across its parallel season rows at the same
+    # kickoff (product_fixture_successor_chain, 20261206120002).
+    if any(
+        not _one_season(evidence, left, right, left.kickoff_at, right.kickoff_at)
+        for left, right in combinations(members, 2)
+    ):
         reasons.append("DIFFERENT_SEASONS")
     if len({evidence.support[m.fixture_id]["competition_root"] for m in members}) > 1:
         reasons.append("DIFFERENT_COMPETITION_ROOTS")
@@ -956,6 +972,13 @@ def assess(
                  "teams": [chosen.home_team_id, chosen.away_team_id]},
             )
         ]  # fmt: skip
+    # A corrected survivor kickoff must keep every parallel-season copy at its slot.
+    if corrected is not None and any(
+        not _one_season(evidence, member, chosen, member.kickoff_at, corrected)
+        for member in members
+        if member.fixture_id != chosen.fixture_id
+    ):
+        blockers.append("DIFFERENT_SEASONS")
     survivor_blockers = _survivor_blockers(chosen, evidence, corrected)
     support = evidence.support
     resolved = all(

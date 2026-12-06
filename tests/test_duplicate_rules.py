@@ -160,3 +160,17 @@ def test_sweep_takes_current_days_first_then_history_backwards() -> None:
         date(2026, 12, 4), date(2026, 12, 5), date(2026, 12, 7), date(2025, 5, 1),
         date(2024, 1, 1),
     ]  # fmt: skip
+
+
+def test_parallel_season_rows_are_one_season_only_at_one_kickoff() -> None:
+    """Beerschot VA v Gent, 3 November 2024: API-Football and Football-Data UK keep
+    separate season rows of the Jupiler Pro League for the same slot."""
+    left = _member(1, AWAY, "Stade Brestois")
+    same_slot = _member(2, AWAY_COPY, "Stade Brestois 29")
+    later = _member(3, AWAY_COPY, "Stade Brestois 29", KICKOFF + timedelta(hours=2))
+    evidence = _evidence(left, same_slot, season=OTHER_SEASON)
+    assert reports._one_season(evidence, left, same_slot, KICKOFF, KICKOFF)
+    assert same_day(evidence, left, same_slot)
+    moved = _evidence(left, later, season=OTHER_SEASON)
+    assert not reports._one_season(moved, left, later, KICKOFF, later.kickoff_at)
+    assert not same_day(moved, left, later)
