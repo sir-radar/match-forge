@@ -1060,7 +1060,12 @@ JSON file next to the trusted runtime environment at
 The worker confirms the primary `football` database against the Compose
 transport and authoritative storage protection record. For V4 it takes a
 checksum-verified, isolated-restore-tested operation point using the existing
-Restic procedure. It reuses the point for subsequent batches while its repository
+Restic procedure. The point is taken by a detached job under
+`operation-jobs/<operation-id>.backup/` that holds the backup repository lock and
+writes a receipt, because a verified restore of the operating database can outlast
+one worker run. Later worker runs follow the job, adopt only a receipt with a
+verified checksum and a passing restore, and retry a job that ends without one with
+bounded backoff; the operation then fails with an Admin retry. It reuses the point for subsequent batches while its repository
 identity, checksum, restore receipt and retention remain valid. A release's
 checksum-only backup cannot satisfy the V4 restore gate. Remove the approval
 file to revoke future writes. The worker rechecks it before each prediction transaction. Use

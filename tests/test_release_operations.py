@@ -16,7 +16,7 @@ from football.product import external_fixture_reconciliation as external_fixture
 from football.product import provider_integrity_holds as provider_holds
 
 from scripts import release_operations as operations
-from scripts.release_agent import Block, write_private
+from scripts.release_agent import Block, ResticBackups, Retry, write_private
 from scripts.release_operation_worker import Prerequisite, Worker, declaration_digest, retryable
 
 VERSION = "20261118231118"
@@ -195,6 +195,66 @@ def test_retained_backup_requires_isolated_restore_and_identity() -> None:
             },
             {"name": "football"},
         )
+
+
+def test_operation_backup_runs_detached_and_survives_worker_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R08_ID, 6 December 2026: a 52 GB verified restore outlived the 3600 s worker
+    run, so the inline backup was stopped and restarted on every run."""
+    worker = stub_worker(tmp_path, {})
+    identity = {"name": "football", "oid": 1, "system_identifier": "x"}
+    point = {
+        "snapshot_id": "a",
+        "repository_id": "r",
+        "sha256": "s",
+        "verified_at": "2026-12-06T23:00:00Z",
+        "restore_rehearsal": {"status": "PASS"},
+    }
+    backups = ResticBackups.__new__(ResticBackups)
+    monkeypatch.setattr(backups, "catalog", lambda: {"points": [point]}, raising=False)
+    worker.agent.backups = backups  # type: ignore[attr-defined]
+    # The catalog check has its own test above.
+    monkeypatch.setattr(Worker, "retained_backup", staticmethod(lambda _b, kept, _i: kept))
+    launched: list[str] = []
+    alive = {"value": True}
+    exit_code = {"value": 0}
+
+    def launch(key: str, database: dict[str, Any]) -> dict[str, Any]:
+        directory = worker.job_directory(f"{key}.backup")
+        directory.mkdir(parents=True, exist_ok=True)
+        job = {"job_id": f"j{len(launched)}", "pid": 1, "started_at": "2026-12-06T22:00:00Z",
+               "exit_file": str(directory / "exit.json"), "log": "log",
+               "receipt": str(directory / "receipt.json"), "database": database}  # fmt: skip
+        write_private(directory / "job.json", job)
+        launched.append(job["job_id"])
+        return job
+
+    monkeypatch.setattr(worker, "launch_backup_job", launch)
+    monkeypatch.setattr(worker, "job_alive", lambda job: alive["value"])
+    monkeypatch.setattr(worker, "job_outcome", lambda job: {"exit_code": exit_code["value"]})
+    progress: dict[str, Any] = {}
+    # Started once; a later worker run finds it still running and starts nothing.
+    for _ in range(2):
+        with pytest.raises(Prerequisite):
+            worker.backup("op", identity, progress)
+    assert launched == ["j0"] and progress["backup_job"]["job_id"] == "j0"
+    # Ended without a verified receipt: retried, not adopted.
+    alive["value"], exit_code["value"] = False, 1
+    with pytest.raises(Retry, match="without a verified"):
+        worker.backup("op", identity, progress)
+    assert "backup_evidence" not in progress and "backup_job" not in progress
+    # The retry starts one new job, whose verified receipt becomes the evidence.
+    alive["value"], exit_code["value"] = True, 0
+    with pytest.raises(Prerequisite):
+        worker.backup("op", identity, progress)
+    write_private(Path(progress["backup_job"]["receipt"]), point)
+    alive["value"] = False
+    evidence = worker.backup("op", identity, progress)
+    assert launched == ["j0", "j1"] and evidence["snapshot_id"] == "a"
+    assert progress["backup_evidence"]["restore"] == "PASS"
+    # Kept evidence is reused: no further backup.
+    assert worker.backup("op", identity, progress)["snapshot_id"] == "a" and len(launched) == 2
 
 
 class StubAgent:
