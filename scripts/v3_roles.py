@@ -208,10 +208,16 @@ def provision_statements(
     # if nothing it depends on, directly or through other views, is an outcome-bearing table
     # or a function (function bodies are not tracked as dependencies); all others are revoked.
     out.extend(evaluation_access_statements(matrix, role["matchforge_evaluation"]))
+    # A database at an earlier migration may not have the routine yet; revoke it if present.
     for routine in API_ONLY_ROUTINES:
         out.append(
-            sql.SQL("REVOKE EXECUTE ON FUNCTION {}.{} FROM {}").format(
-                _ident(SCHEMA), sql.SQL(routine), _ident(role["matchforge_worker"])
+            sql.SQL(
+                "DO $revoke$ BEGIN IF to_regprocedure({sig}) IS NOT NULL THEN"
+                " EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I', {sig}, {role});"
+                " END IF; END $revoke$"
+            ).format(
+                sig=sql.Literal(f"{SCHEMA}.{routine}"),
+                role=sql.Literal(role["matchforge_worker"]),
             )
         )
     # Objects created by later migrations get read access; writes need a matrix entry.

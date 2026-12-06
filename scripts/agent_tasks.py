@@ -974,6 +974,19 @@ class Agent:
                 f"PR #{number} at {head[:12]} has failures that name no test or finding: "
                 f"{', '.join(unnamed)}."
             )
+        # A failed migration or a test job that never reached its test summary
+        # (initialization, empty or skipped suite) verified nothing: the change is
+        # unverified even when the base fails the same way, so it is never pre-existing.
+        setup = [
+            j["name"]
+            for j in failed
+            if any(f.startswith(("migration ", "setup ")) for f in j["failures"])
+        ]
+        if setup:
+            raise Blocked(
+                f"PR #{number} at {head[:12]} did not run its tests in {', '.join(setup)}; "
+                "fix the test setup on the base first."
+            )
         baseline = self.local_ci(base_sha, base_sha)
         ran = {j["name"] for j in (baseline or {}).get("jobs", ())}
         missing = {j["name"] for j in failed} - ran
