@@ -11,6 +11,7 @@ import secrets
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from football.product.external_prediction_recovery import (
     process_contextual_backfill_batch,
 )
 from football.product.fixture_date_audit import fixture_date_census
+from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 
@@ -386,8 +388,12 @@ class Worker:
         self.save(key, progress)
 
     def audit_fixture_dates(self) -> None:
-        """Keep the latest daily census using the operating worker's idle cycles."""
-        path = self.directory / "operation-evidence" / "fixture-date-census.json"
+        """Keep the latest daily censuses using the operating worker's idle cycles."""
+        self.daily_census("fixture-date-census.json", fixture_date_census)
+        self.daily_census("prediction-integrity-census.json", prediction_integrity_census)
+
+    def daily_census(self, name: str, census: Callable[[Any], dict[str, Any]]) -> None:
+        path = self.directory / "operation-evidence" / name
         try:
             previous = json.loads(owner_only(path).read_text())
         except FileNotFoundError:
@@ -399,7 +405,7 @@ class Worker:
             with self.connect() as db:
                 db.autocommit = True
                 operating_identity(db)
-                report = fixture_date_census(db)
+                report = census(db)
         except (Block, psycopg.Error, OSError, ValueError, subprocess.SubprocessError) as error:
             # Do not make releases or operations back off for a read-only census.
             self.record_census(path, now, {"error": type(error).__name__})

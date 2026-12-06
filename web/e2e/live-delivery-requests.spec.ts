@@ -4,7 +4,8 @@ import { expect, test, type Page } from "@playwright/test";
 // (fixtures 3.0, Data Sync 21.4, performance 0.9 data requests per minute).
 // Ten simulated minutes on a visible tab: the fixture page with one live and one
 // upcoming match (live match expanded), the Data Sync page with one running job,
-// and the performance page. With no committed change, nothing is requested.
+// and the performance page. With no committed change, only the fixture page's
+// live safety snapshot is requested.
 // The event stream runs through the real Next bridge to the mock API.
 const competition = { id: "31ba91ba-d228-41f7-b5fd-dd9222aa95dc", name: "Premier League", country: "England", continent: "Europe", division: 1, type: "LEAGUE", season: "2026", availability: { fixtures: true, results: true, standings: true, h2h: true, forecast: true, xg: false, team_stats: false }, availability_status: "FORECAST_AVAILABLE", sources: { fixtures: ["api_football"] } };
 const team = (id: string, name: string) => ({ id, name, crest_url: null });
@@ -20,8 +21,9 @@ function dataRequest(url: string) {
 
 async function countRequests(page: Page, open: () => Promise<void>) {
   let count = 0, streams = 0;
+  const urls: string[] = [];
   page.on("request", (request) => {
-    if (dataRequest(request.url())) count++;
+    if (dataRequest(request.url())) { count++; urls.push(new URL(request.url()).pathname); }
     if (request.url().includes("/api/events?")) streams++;
   });
   await page.clock.install();
@@ -34,7 +36,7 @@ async function countRequests(page: Page, open: () => Promise<void>) {
   await expect.poll(() => { const settled = count === last; last = count; return settled; }, { intervals: [1_500], timeout: 15_000 }).toBe(true);
   const initial = count;
   await page.clock.runFor(10 * 60_000);
-  return { initial, recurringPerMinute: (count - initial) / 10, streamRequests: streams };
+  return { initial, recurringPerMinute: (count - initial) / 10, streamRequests: streams, recurring: urls.slice(initial) };
 }
 
 test.beforeEach(async ({ page }) => {
@@ -70,9 +72,15 @@ const workloads: Record<string, (page: Page) => Promise<void>> = {
 for (const [name, open] of Object.entries(workloads)) {
   test(`records recurring browser API requests for the ${name} workload`, async ({ page }, info) => {
     test.skip(info.project.name !== "desktop", "one measurement per workload");
-    const measured = await countRequests(page, () => open(page));
+    const { recurring, ...measured } = await countRequests(page, () => open(page));
     info.annotations.push({ type: "requests", description: JSON.stringify(measured) });
     console.log(`P04_REQUESTS ${name} ${JSON.stringify(measured)}`);
-    expect(measured.recurringPerMinute).toBe(0);
+    if (name !== "fixtures") return expect(recurring).toEqual([]);
+    // A visible live fixture keeps the documented low-frequency safety snapshot
+    // (docs/frontend/api-requirements.md): the day's fixtures plus the open
+    // fixture's details, at most once per 30 s whether or not the stream is live.
+    const snapshot = ["/v1/fixtures", `/v1/fixtures/${live.id}/context`, `/v1/fixtures/${live.id}/live`];
+    expect(recurring.filter((path) => !snapshot.includes(path))).toEqual([]);
+    expect(recurring.filter((path) => path === "/v1/fixtures").length).toBeLessThanOrEqual(10 * 60 / 30);
   });
 }

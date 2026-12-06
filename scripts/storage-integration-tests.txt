@@ -91,6 +91,7 @@ feature tests/integration/test_affected_only_enqueue.py
 identity tests/integration/test_team_merge.py
 identity tests/integration/test_team_merge_apply.py
 identity tests/integration/test_team_reconciliation.py
+identity tests/integration/test_fixture_lineage.py
 identity tests/integration/test_fixture_reschedule.py
 identity tests/integration/test_fixture_same_event.py
 recovery tests/integration/test_fixture_date_census.py

@@ -282,6 +282,11 @@ func TestServingDatabaseOfficialOutcomesAndAutomation(t *testing.T) {
 	if len(repairing) != 1 || repairing[0]["scope_code"] != "womens" {
 		t.Fatalf("repairing: %+v", repairing)
 	}
+	assertOfficialAutomation(t, read("")["automation"].(json.RawMessage))
+}
+
+func assertOfficialAutomation(t *testing.T, raw json.RawMessage) {
+	t.Helper()
 	var automation struct {
 		Working          map[string]int `json:"working"`
 		ScheduledRetries *int           `json:"scheduled_retries"`
@@ -291,7 +296,7 @@ func TestServingDatabaseOfficialOutcomesAndAutomation(t *testing.T) {
 			Scopes    int    `json:"scopes"`
 		} `json:"exceptions"`
 	}
-	if err := json.Unmarshal(read("")["automation"].(json.RawMessage), &automation); err != nil {
+	if err := json.Unmarshal(raw, &automation); err != nil {
 		t.Fatal(err)
 	}
 	if automation.Outcomes["EXCEPTION"] < 1 || automation.Outcomes["REPAIRING"] < 1 ||

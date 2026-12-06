@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"strings"
 	"sync"
@@ -31,25 +32,10 @@ func TestProductEventStreamDatabaseCatchUpDeliversChangesMissedByNotify(t *testi
 	}
 }
 
-// V3 R06: retention pruning while publishers commit never skips silently. A
-// client behind the retained window gets an explicit reset, then live changes,
-// and the retained log stays gapless.
-func TestProductEventStreamDatabaseResetUnderConcurrentPublishers(t *testing.T) {
-	pool := servingDatabasePool(t)
-	kickoff := time.Date(2033, 5, 8, 15, 0, 0, 0, time.UTC)
-	scope := dayScope(kickoff)
-	fixtures := []string{
-		eventFixture(t, pool, "Reset load A", kickoff),
-		eventFixture(t, pool, "Reset load B", kickoff.Add(time.Hour)),
-		eventFixture(t, pool, "Reset load C", kickoff.Add(2*time.Hour)),
-	}
-	_, server, _ := databaseEventServer(t, pool)
-	_, first := openStream(t, server, "/v1/events?scopes="+scope, nil)
-	first.next("ready")
-	mustExec(t, pool, `UPDATE football.product_fixtures SET status='LIVE',home_score=0,away_score=0 WHERE fixture_id=$1`, fixtures[0])
-	behind := first.next("change")
-	first.closing()
-
+// publishAndPruneConcurrently commits score changes on every fixture while
+// retention repeatedly ages and prunes the scope's events.
+func publishAndPruneConcurrently(t *testing.T, pool *pgxpool.Pool, scope string, fixtures []string) {
+	t.Helper()
 	var wg sync.WaitGroup
 	for _, fixture := range fixtures {
 		wg.Add(1)
@@ -82,6 +68,28 @@ func TestProductEventStreamDatabaseResetUnderConcurrentPublishers(t *testing.T) 
 		}
 	}()
 	wg.Wait()
+}
+
+// V3 R06: retention pruning while publishers commit never skips silently. A
+// client behind the retained window gets an explicit reset, then live changes,
+// and the retained log stays gapless.
+func TestProductEventStreamDatabaseResetUnderConcurrentPublishers(t *testing.T) {
+	pool := servingDatabasePool(t)
+	kickoff := time.Date(2033, 5, 8, 15, 0, 0, 0, time.UTC)
+	scope := dayScope(kickoff)
+	fixtures := []string{
+		eventFixture(t, pool, "Reset load A", kickoff),
+		eventFixture(t, pool, "Reset load B", kickoff.Add(time.Hour)),
+		eventFixture(t, pool, "Reset load C", kickoff.Add(2*time.Hour)),
+	}
+	_, server, _ := databaseEventServer(t, pool)
+	_, first := openStream(t, server, "/v1/events?scopes="+scope, nil)
+	first.next("ready")
+	mustExec(t, pool, `UPDATE football.product_fixtures SET status='LIVE',home_score=0,away_score=0 WHERE fixture_id=$1`, fixtures[0])
+	behind := first.next("change")
+	first.closing()
+
+	publishAndPruneConcurrently(t, pool, scope, fixtures)
 
 	retainedAfter := queryInt(t, pool, `SELECT retained_after FROM football.product_event_streams WHERE scope=$1`, scope)
 	if retainedAfter < 2 {

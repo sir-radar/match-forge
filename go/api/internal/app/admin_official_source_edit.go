@@ -152,6 +152,21 @@ func (state *officialSourceState) normalize() error {
 		&state.AcquisitionMethod, &state.SourceCompetitionCode, &state.CompetitionID, &state.KickoffTimezone,
 		&state.TimezoneAuthority, &state.TimezoneEvidenceURL)
 	state.CountryCode = strings.ToUpper(state.CountryCode)
+	// Each step reports the first field it cannot save, in the editor's order.
+	steps := []func() error{state.normalizePublisher, state.normalizeScope, state.normalizeCodes,
+		state.normalizeLinks, state.normalizeTimezone, state.normalizeExtraction}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+	if state.OwnershipEvidenceURLs == nil {
+		state.OwnershipEvidenceURLs = []string{}
+	}
+	return nil
+}
+
+func (state *officialSourceState) normalizePublisher() error {
 	if state.PublisherName == "" || len(state.PublisherName) > 200 {
 		return errors.New("Enter the publisher name (up to 200 characters)")
 	}
@@ -171,9 +186,11 @@ func (state *officialSourceState) normalize() error {
 			return errors.New("Terms URL: " + err.Error())
 		}
 	}
-	if state.OwnershipEvidenceURLs, err = officialCanonicalList(state.OwnershipEvidenceURLs, "Ownership evidence"); err != nil {
-		return err
-	}
+	state.OwnershipEvidenceURLs, err = officialCanonicalList(state.OwnershipEvidenceURLs, "Ownership evidence")
+	return err
+}
+
+func (state *officialSourceState) normalizeScope() error {
 	if state.Name == "" || len(state.Name) > 200 {
 		return errors.New("Enter the competition or scope name (up to 200 characters)")
 	}
@@ -188,6 +205,10 @@ func (state *officialSourceState) normalize() error {
 	if len(state.SeasonLabel) > 40 || len(state.AcquisitionMethod) > 200 {
 		return errors.New("Keep the season under 40 and the acquisition route under 200 characters")
 	}
+	return nil
+}
+
+func (state *officialSourceState) normalizeCodes() error {
 	if state.ScoreBasis != "" && !officialScoreBases[state.ScoreBasis] {
 		return errors.New("Score basis must be REGULATION_90, EXTRA_TIME or PENALTY_SHOOTOUT")
 	}
@@ -200,32 +221,15 @@ func (state *officialSourceState) normalize() error {
 			return errors.New("Competition ID must be a UUID")
 		}
 	}
-	if len(state.Resources) == 0 || len(state.Resources) > officialMaxResources {
-		return errors.New("Give between 1 and " + strconv.Itoa(officialMaxResources) + " resource URLs")
-	}
-	primaries, seen := 0, map[string]bool{}
-	for index := range state.Resources {
-		link := &state.Resources[index]
-		link.Note = strings.TrimSpace(link.Note)
-		if link.URL, err = officialCanonicalURL(link.URL); err != nil {
-			return errors.New("Resource " + strconv.Itoa(index+1) + ": " + err.Error())
-		}
-		if seen[link.URL] {
-			return errors.New("Resource " + link.URL + " is listed twice")
-		}
-		seen[link.URL] = true
-		if _, known := officialResourceRoles[link.Role]; !known {
-			return errors.New("Choose a purpose for resource " + link.URL)
-		}
-		if len(link.Note) > 200 {
-			return errors.New("Keep resource notes under 200 characters")
-		}
-		if link.Primary {
-			primaries++
-		}
-	}
-	if primaries != 1 {
-		return errors.New("Mark exactly one resource as the primary resource that inspection and acquisition read")
+	return nil
+}
+
+// normalizeLinks canonicalizes the resources, then the evidence links that are
+// not already resources.
+func (state *officialSourceState) normalizeLinks() error {
+	seen, err := state.normalizeResources()
+	if err != nil {
+		return err
 	}
 	if state.EvidenceURLs, err = officialCanonicalList(state.EvidenceURLs, "Evidence link"); err != nil {
 		return err
@@ -234,34 +238,79 @@ func (state *officialSourceState) normalize() error {
 	if len(state.EvidenceURLs)+len(state.OwnershipEvidenceURLs) > officialMaxEvidenceLinks {
 		return errors.New("Add at most " + strconv.Itoa(officialMaxEvidenceLinks) + " evidence links")
 	}
+	return nil
+}
+
+func (state *officialSourceState) normalizeResources() (map[string]bool, error) {
+	if len(state.Resources) == 0 || len(state.Resources) > officialMaxResources {
+		return nil, errors.New("Give between 1 and " + strconv.Itoa(officialMaxResources) + " resource URLs")
+	}
+	primaries, seen := 0, map[string]bool{}
+	for index := range state.Resources {
+		link := &state.Resources[index]
+		if err := link.normalize(index, seen); err != nil {
+			return nil, err
+		}
+		if link.Primary {
+			primaries++
+		}
+	}
+	if primaries != 1 {
+		return nil, errors.New("Mark exactly one resource as the primary resource that inspection and acquisition read")
+	}
+	return seen, nil
+}
+
+func (link *officialResourceLink) normalize(index int, seen map[string]bool) error {
+	var err error
+	link.Note = strings.TrimSpace(link.Note)
+	if link.URL, err = officialCanonicalURL(link.URL); err != nil {
+		return errors.New("Resource " + strconv.Itoa(index+1) + ": " + err.Error())
+	}
+	if seen[link.URL] {
+		return errors.New("Resource " + link.URL + " is listed twice")
+	}
+	seen[link.URL] = true
+	if _, known := officialResourceRoles[link.Role]; !known {
+		return errors.New("Choose a purpose for resource " + link.URL)
+	}
+	if len(link.Note) > 200 {
+		return errors.New("Keep resource notes under 200 characters")
+	}
+	return nil
+}
+
+func (state *officialSourceState) normalizeTimezone() error {
 	if state.KickoffTimezone == "" {
 		state.TimezoneAuthority, state.TimezoneEvidenceURL = "", ""
-	} else {
-		if !validOfficialTimezone(state.KickoffTimezone) {
-			return errors.New("Use an IANA timezone such as Asia/Thimphu")
-		}
-		if state.TimezoneAuthority == "" || len(state.TimezoneAuthority) > 200 {
-			return errors.New("Name the authority that establishes the kickoff timezone")
-		}
-		if state.TimezoneEvidenceURL, err = officialCanonicalURL(state.TimezoneEvidenceURL); err != nil {
-			return errors.New("Timezone evidence link: " + err.Error())
-		}
+		return nil
 	}
+	if !validOfficialTimezone(state.KickoffTimezone) {
+		return errors.New("Use an IANA timezone such as Asia/Thimphu")
+	}
+	if state.TimezoneAuthority == "" || len(state.TimezoneAuthority) > 200 {
+		return errors.New("Name the authority that establishes the kickoff timezone")
+	}
+	var err error
+	if state.TimezoneEvidenceURL, err = officialCanonicalURL(state.TimezoneEvidenceURL); err != nil {
+		return errors.New("Timezone evidence link: " + err.Error())
+	}
+	return nil
+}
+
+func (state *officialSourceState) normalizeExtraction() error {
 	if len(state.Extraction) == 0 || string(state.Extraction) == "null" {
 		state.Extraction = nil
-	} else {
-		if err = validOfficialExtraction(state.Extraction); err != nil {
-			return err
-		}
-		var compact map[string]any
-		if json.Unmarshal(state.Extraction, &compact) != nil {
-			return errors.New("The extraction mapping must be a JSON object")
-		}
-		state.Extraction, _ = json.Marshal(compact)
+		return nil
 	}
-	if state.OwnershipEvidenceURLs == nil {
-		state.OwnershipEvidenceURLs = []string{}
+	if err := validOfficialExtraction(state.Extraction); err != nil {
+		return err
 	}
+	var compact map[string]any
+	if json.Unmarshal(state.Extraction, &compact) != nil {
+		return errors.New("The extraction mapping must be a JSON object")
+	}
+	state.Extraction, _ = json.Marshal(compact)
 	return nil
 }
 
@@ -484,44 +533,63 @@ func officialPlanImpact(current officialCurrent, changes []officialChange) offic
 	if officialChanged(changes, officialPublisherFields) {
 		impact.PublisherScopes = current.PublisherScopes
 	}
-	frozen := current.Status == "REJECTED" || current.Status == "RETIRED" || current.Status == "BLOCKED"
-	resourceChanged := slices.ContainsFunc(changes, func(change officialChange) bool {
+	impact.plan(current, changes)
+	impact.Schedule = officialSchedule(current, impact.StatusAfter)
+	return impact
+}
+
+// officialResourceChanged: the primary resource or the extraction mapping changed.
+func officialResourceChanged(changes []officialChange) bool {
+	return slices.ContainsFunc(changes, func(change officialChange) bool {
 		if change.Field == "extraction" {
 			return true
 		}
-		if change.Field != "resources" {
-			return false
-		}
-		return officialPrimaryOf(change.Before) != officialPrimaryOf(change.After)
+		return change.Field == "resources" && officialPrimaryOf(change.Before) != officialPrimaryOf(change.After)
 	})
+}
+
+func officialTimezoneChanged(changes []officialChange) bool {
+	return slices.ContainsFunc(changes, func(change officialChange) bool {
+		return strings.HasPrefix(change.Field, "kickoff_") || strings.HasPrefix(change.Field, "timezone_")
+	})
+}
+
+// officialFrozen statuses keep their status through an edit until reopened.
+var officialFrozen = map[string]bool{"REJECTED": true, "RETIRED": true, "BLOCKED": true}
+
+func (impact *officialImpact) plan(current officialCurrent, changes []officialChange) {
+	frozen := officialFrozen[current.Status]
+	verification := officialChanged(changes, officialVerificationFields)
 	switch {
 	case len(changes) == 0:
 		impact.Summary = "Nothing changes."
-	case frozen && officialChanged(changes, officialVerificationFields):
+	case frozen && verification:
 		impact.Summary = "The scope stays " + current.Status + ". Reopen it to inspect the revised resource."
-	case officialChanged(changes, officialVerificationFields):
-		impact.StatusAfter, impact.Operation, impact.AdapterReset = "INSPECTION_REQUIRED", "inspect", resourceChanged && current.Adapter != nil
+	case verification:
+		impact.StatusAfter, impact.Operation = "INSPECTION_REQUIRED", "inspect"
+		impact.AdapterReset = officialResourceChanged(changes) && current.Adapter != nil
 		impact.Summary = "Re-inspection starts after saving. It records an evidence-backed status; the scope is admitted again only if a supported adapter parses fixtures for the mapped competition."
-	case slices.ContainsFunc(changes, func(change officialChange) bool {
-		return strings.HasPrefix(change.Field, "kickoff_") || strings.HasPrefix(change.Field, "timezone_")
-	}) && !frozen:
+	case officialTimezoneChanged(changes) && !frozen:
 		impact.Operation = "reparse"
 		impact.Summary = "Retained snapshots are re-extracted under the new kickoff timezone; earlier extractions are kept."
 	default:
 		impact.Summary = "Descriptive metadata only. Status, schedule and evidence are unchanged; no job runs."
 	}
-	if officialRunnable[current.Status] && impact.StatusAfter != current.Status {
+}
+
+func officialSchedule(current officialCurrent, statusAfter string) string {
+	switch {
+	case officialRunnable[current.Status] && statusAfter != current.Status:
 		interval := 24
 		if current.Interval != nil {
 			interval = *current.Interval
 		}
-		impact.Schedule = "Scheduled acquisition stops until re-inspection admits the scope again; it then resumes every " + strconv.Itoa(interval) + " hours."
-	} else if current.Status == "ENABLED" {
-		impact.Schedule = "Scheduled acquisition continues unchanged."
-	} else {
-		impact.Schedule = "Not scheduled."
+		return "Scheduled acquisition stops until re-inspection admits the scope again; it then resumes every " + strconv.Itoa(interval) + " hours."
+	case current.Status == "ENABLED":
+		return "Scheduled acquisition continues unchanged."
+	default:
+		return "Not scheduled."
 	}
-	return impact
 }
 
 func officialPrimaryOf(value any) string {
@@ -548,112 +616,169 @@ func officialPublicAddress(address netip.Addr) bool {
 		!netip.MustParsePrefix("198.18.0.0/15").Contains(address) && !netip.MustParsePrefix("fc00::/7").Contains(address)
 }
 
+// officialFound runs a single-row lookup: found, not found, or a database error.
+func officialFound(row pgx.Row, destination ...any) (bool, error) {
+	err := row.Scan(destination...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+type officialIssueCheck struct {
+	ctx              context.Context
+	db               officialQuerier
+	publisher, scope string
+	current          officialCurrent
+	next             officialSourceState
+	primary          officialResourceLink
+	website          *url.URL
+	domain           string
+	issues           []officialIssue
+}
+
+func (check *officialIssueCheck) add(kind, severity, field, message string) {
+	check.issues = append(check.issues, officialIssue{Kind: kind, Severity: severity, Field: field, Message: message})
+}
+
 // officialIssues runs the checks a valid state still needs: duplicates,
 // ownership, relevance and the network destination of every new resource host.
 func officialIssues(ctx context.Context, db officialQuerier, publisher, scope string, current officialCurrent, next officialSourceState) ([]officialIssue, error) {
-	issues := []officialIssue{}
-	add := func(kind, severity, field, message string) {
-		issues = append(issues, officialIssue{Kind: kind, Severity: severity, Field: field, Message: message})
-	}
-	var duplicate string
-	err := db.QueryRow(ctx, `SELECT scope_code FROM football.official_source_scopes
-		WHERE publisher_code=$1 AND scope_code<>$2 AND lower(name)=lower($3) AND coalesce(season_label,'')=$4 LIMIT 1`,
-		publisher, scope, next.Name, next.SeasonLabel).Scan(&duplicate)
-	if err == nil {
-		add("DUPLICATE_SCOPE", "BLOCKING", "name", publisher+"/"+duplicate+" already registers this competition and season; edit that scope instead")
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	primary := next.primary()
-	var owner string
-	err = db.QueryRow(ctx, `SELECT publisher_code || '/' || scope_code FROM football.official_source_scopes
-		WHERE url=$1 AND NOT (publisher_code=$2 AND scope_code=$3) LIMIT 1`, primary.URL, publisher, scope).Scan(&owner)
-	if err == nil {
-		add("DUPLICATE_RESOURCE", "WARNING", "resources", "The primary resource is also the primary resource of "+owner+"; confirm it really covers this competition")
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if next.CompetitionID != "" && next.CompetitionID != current.State.CompetitionID {
-		err = db.QueryRow(ctx, `SELECT publisher_code || '/' || scope_code FROM football.official_source_scopes
-			WHERE competition_id::text=$1 AND NOT (publisher_code=$2 AND scope_code=$3) LIMIT 1`, next.CompetitionID, publisher, scope).Scan(&owner)
-		if err == nil {
-			add("DUPLICATE_COMPETITION", "WARNING", "competition_id", "This competition is already mapped from "+owner)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		var exists bool
-		if err = db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM football.product_competitions WHERE competition_id::text=$1)`, next.CompetitionID).Scan(&exists); err != nil {
-			return nil, err
-		}
-		if !exists {
-			add("UNKNOWN_COMPETITION", "BLOCKING", "competition_id", "No MatchForge competition has this ID")
-		}
-	}
 	website, _ := url.Parse(next.Website)
-	domain := officialDomain(website)
-	if domain != current.CanonicalDomain {
-		err = db.QueryRow(ctx, `SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=$1 AND publisher_code<>$2`,
-			domain, publisher).Scan(&owner)
-		if err == nil {
-			add("DUPLICATE_PUBLISHER", "BLOCKING", "website", domain+" already belongs to publisher "+owner+"; one publisher per domain")
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+	check := &officialIssueCheck{ctx: ctx, db: db, publisher: publisher, scope: scope, current: current, next: next,
+		primary: next.primary(), website: website, domain: officialDomain(website), issues: []officialIssue{}}
+	for _, step := range []func() error{check.duplicates, check.competition, check.publisherDomain} {
+		if err := step(); err != nil {
 			return nil, err
 		}
-		add("PUBLISHER_DOMAIN", "WARNING", "website", "The publisher's canonical domain changes from "+current.CanonicalDomain+" to "+domain+" for all its scopes")
 	}
+	check.hosts()
+	check.relevance()
+	if current.Active {
+		check.add("JOB_ACTIVE", "BLOCKING", "", "A job for this scope is queued or running; save after it finishes")
+	}
+	return check.issues, nil
+}
+
+func (check *officialIssueCheck) duplicates() error {
+	var duplicate, owner string
+	found, err := officialFound(check.db.QueryRow(check.ctx, `SELECT scope_code FROM football.official_source_scopes
+		WHERE publisher_code=$1 AND scope_code<>$2 AND lower(name)=lower($3) AND coalesce(season_label,'')=$4 LIMIT 1`,
+		check.publisher, check.scope, check.next.Name, check.next.SeasonLabel), &duplicate)
+	if err != nil {
+		return err
+	}
+	if found {
+		check.add("DUPLICATE_SCOPE", "BLOCKING", "name", check.publisher+"/"+duplicate+" already registers this competition and season; edit that scope instead")
+	}
+	found, err = officialFound(check.db.QueryRow(check.ctx, `SELECT publisher_code || '/' || scope_code FROM football.official_source_scopes
+		WHERE url=$1 AND NOT (publisher_code=$2 AND scope_code=$3) LIMIT 1`, check.primary.URL, check.publisher, check.scope), &owner)
+	if found {
+		check.add("DUPLICATE_RESOURCE", "WARNING", "resources", "The primary resource is also the primary resource of "+owner+"; confirm it really covers this competition")
+	}
+	return err
+}
+
+func (check *officialIssueCheck) competition() error {
+	id := check.next.CompetitionID
+	if id == "" || id == check.current.State.CompetitionID {
+		return nil
+	}
+	var owner string
+	found, err := officialFound(check.db.QueryRow(check.ctx, `SELECT publisher_code || '/' || scope_code FROM football.official_source_scopes
+		WHERE competition_id::text=$1 AND NOT (publisher_code=$2 AND scope_code=$3) LIMIT 1`, id, check.publisher, check.scope), &owner)
+	if err != nil {
+		return err
+	}
+	if found {
+		check.add("DUPLICATE_COMPETITION", "WARNING", "competition_id", "This competition is already mapped from "+owner)
+	}
+	var exists bool
+	if err = check.db.QueryRow(check.ctx, `SELECT EXISTS (SELECT 1 FROM football.product_competitions WHERE competition_id::text=$1)`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		check.add("UNKNOWN_COMPETITION", "BLOCKING", "competition_id", "No MatchForge competition has this ID")
+	}
+	return nil
+}
+
+func (check *officialIssueCheck) publisherDomain() error {
+	domain, previous := check.domain, check.current.CanonicalDomain
+	if domain == previous {
+		return nil
+	}
+	var owner string
+	found, err := officialFound(check.db.QueryRow(check.ctx, `SELECT publisher_code FROM football.official_source_publishers WHERE canonical_domain=$1 AND publisher_code<>$2`,
+		domain, check.publisher), &owner)
+	if err != nil {
+		return err
+	}
+	if found {
+		check.add("DUPLICATE_PUBLISHER", "BLOCKING", "website", domain+" already belongs to publisher "+owner+"; one publisher per domain")
+	}
+	check.add("PUBLISHER_DOMAIN", "WARNING", "website", "The publisher's canonical domain changes from "+previous+" to "+domain+" for all its scopes")
+	return nil
+}
+
+// hosts checks ownership of every resource and the public DNS of each new host.
+func (check *officialIssueCheck) hosts() {
 	known := map[string]bool{}
-	for _, link := range current.State.Resources {
+	for _, link := range check.current.State.Resources {
 		known[link.URL] = true
 	}
 	hosts := map[string]bool{}
-	for _, link := range next.Resources {
+	for _, link := range check.next.Resources {
 		parsed, _ := url.Parse(link.URL)
-		if !officialHostWithin(parsed.Hostname(), domain) {
-			add("OWNERSHIP", "WARNING", "resources", link.URL+" is not on the publisher's domain "+domain+
+		if !officialHostWithin(parsed.Hostname(), check.domain) {
+			check.add("OWNERSHIP", "WARNING", "resources", link.URL+" is not on the publisher's domain "+check.domain+
 				". Inspection reads it, but it does not prove the publisher's ownership; add official ownership evidence.")
 		}
 		if !known[link.URL] {
 			hosts[parsed.Hostname()] = true
 		}
 	}
-	if next.Website != current.State.Website {
-		hosts[website.Hostname()] = true
+	if check.next.Website != check.current.State.Website {
+		hosts[check.website.Hostname()] = true
 	}
 	for host := range hosts {
-		addresses, err := officialResolve(ctx, host)
-		switch {
-		case err != nil || len(addresses) == 0:
-			add("NETWORK", "BLOCKING", "resources", host+" does not resolve in public DNS; check the address")
-		case !slices.ContainsFunc(addresses, officialPublicAddress):
-			add("NETWORK", "BLOCKING", "resources", host+" resolves only to private or reserved addresses; official sources must be public")
-		case slices.ContainsFunc(addresses, func(address netip.Addr) bool { return !officialPublicAddress(address) }):
-			add("NETWORK", "WARNING", "resources", host+" also resolves to non-public addresses; the reader refuses those at fetch time")
-		}
+		check.network(host)
 	}
+}
+
+func (check *officialIssueCheck) network(host string) {
+	addresses, err := officialResolve(check.ctx, host)
+	switch {
+	case err != nil || len(addresses) == 0:
+		check.add("NETWORK", "BLOCKING", "resources", host+" does not resolve in public DNS; check the address")
+	case !slices.ContainsFunc(addresses, officialPublicAddress):
+		check.add("NETWORK", "BLOCKING", "resources", host+" resolves only to private or reserved addresses; official sources must be public")
+	case slices.ContainsFunc(addresses, func(address netip.Addr) bool { return !officialPublicAddress(address) }):
+		check.add("NETWORK", "WARNING", "resources", host+" also resolves to non-public addresses; the reader refuses those at fetch time")
+	}
+}
+
+func (check *officialIssueCheck) relevance() {
+	next, primary := check.next, check.primary
 	if !officialFeedRoles[primary.Role] {
-		add("RESOURCE_ROLE", "WARNING", "resources", "The primary resource is marked "+officialResourceRoles[primary.Role]+
+		check.add("RESOURCE_ROLE", "WARNING", "resources", "The primary resource is marked "+officialResourceRoles[primary.Role]+
 			". Only fixture, result or archive pages can carry match-level data; inspection will verify, and a page without fixtures stays Adapter required.")
 	}
-	if next.Gender == "WOMEN" {
-		for _, link := range next.Resources {
-			if officialFeedRoles[link.Role] && !officialWomenToken.MatchString(link.URL) {
-				add("RELEVANCE", "WARNING", "resources", link.URL+" does not name a women's competition. Do not use a men's feed as women's evidence; confirm it covers this competition.")
-			}
+	for _, link := range next.Resources {
+		if !officialFeedRoles[link.Role] {
+			continue
 		}
-	} else if next.Gender == "MEN" {
-		for _, link := range next.Resources {
-			if officialFeedRoles[link.Role] && officialWomenToken.MatchString(link.URL) {
-				add("RELEVANCE", "WARNING", "resources", link.URL+" looks like a women's competition page, but this scope is for men.")
-			}
+		women := officialWomenToken.MatchString(link.URL)
+		switch {
+		case next.Gender == "WOMEN" && !women:
+			check.add("RELEVANCE", "WARNING", "resources", link.URL+" does not name a women's competition. Do not use a men's feed as women's evidence; confirm it covers this competition.")
+		case next.Gender == "MEN" && women:
+			check.add("RELEVANCE", "WARNING", "resources", link.URL+" looks like a women's competition page, but this scope is for men.")
 		}
 	}
-	if current.State.Gender != "" && next.Gender != current.State.Gender {
-		add("RELEVANCE", "WARNING", "gender", "Changing the gender relabels this scope; earlier snapshots keep the gender they were acquired under in the revision history.")
+	if check.current.State.Gender != "" && next.Gender != check.current.State.Gender {
+		check.add("RELEVANCE", "WARNING", "gender", "Changing the gender relabels this scope; earlier snapshots keep the gender they were acquired under in the revision history.")
 	}
-	if current.Active {
-		add("JOB_ACTIVE", "BLOCKING", "", "A job for this scope is queued or running; save after it finishes")
-	}
-	return issues, nil
 }
 
 // --- Saving --------------------------------------------------------------------
@@ -674,26 +799,8 @@ func (application *App) officialSourceEdit(response http.ResponseWriter, request
 		return
 	}
 	publisher, scope := request.PathValue("publisher"), request.PathValue("scope")
-	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
-		application.publicError(response, http.StatusBadRequest, "Invalid official source")
-		return
-	}
-	var input officialEditInput
-	if !application.decodeResolution(response, request, &input) {
-		return
-	}
-	if len(input.Note) > 1000 {
-		application.publicError(response, http.StatusBadRequest, "Keep the note under 1000 characters")
-		return
-	}
-	if input.RollbackTo == nil {
-		if err := input.State.normalize(); err != nil {
-			application.publicError(response, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if !input.Preview && !application.ownerApproved(request) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
+	input, ok := application.officialEditInput(response, request, publisher, scope)
+	if !ok {
 		return
 	}
 	actor := "OWNER"
@@ -701,33 +808,8 @@ func (application *App) officialSourceEdit(response http.ResponseWriter, request
 		actor = adminInitiator(request)
 	}
 	plan, current, err := store.applyOfficialEdit(request.Context(), publisher, scope, input, actor)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		application.publicError(response, http.StatusNotFound, "Official source or revision not found")
-		return
-	case errors.Is(err, errOfficialStale):
-		application.writeJSON(response, http.StatusConflict, map[string]any{"code": "stale_revision", "current_revision": current.Revision,
-			"error": "This source changed since you opened it (now revision " + strconv.Itoa(current.Revision) + "). Reload to see the latest values, then edit again."})
-		return
-	case errors.Is(err, errOfficialJobActive):
-		body := map[string]any{"code": "job_active", "error": "A job for this scope is queued or running; save after it finishes"}
-		if current.ActiveRun != nil {
-			body["active_run"] = map[string]string{"run_id": *current.ActiveRun}
-		}
-		application.writeJSON(response, http.StatusConflict, body)
-		return
-	case err != nil:
-		var pgError *pgconn.PgError
-		var invalid officialInvalidState
-		if errors.As(err, &invalid) {
-			application.publicError(response, http.StatusBadRequest, invalid.Error())
-			return
-		}
-		if errors.As(err, &pgError) && (pgError.Code == "23514" || pgError.Code == "23505" || pgError.Code == "23503") {
-			application.publicError(response, http.StatusConflict, "The registry refused this change: "+pgError.Message)
-			return
-		}
-		application.respondProduct(response, nil, err)
+	if err != nil {
+		application.officialEditError(response, err, current)
 		return
 	}
 	if input.Preview || !plan.Accepted {
@@ -738,9 +820,14 @@ func (application *App) officialSourceEdit(response http.ResponseWriter, request
 		application.writeJSON(response, status, map[string]any{"plan": plan})
 		return
 	}
+	application.writeJSON(response, http.StatusOK, officialSavedBody(request.Context(), runner, plan, publisher, scope, actor))
+}
+
+// officialSavedBody starts the re-inspection or reparse a saved edit needs.
+func officialSavedBody(ctx context.Context, runner *CommandSyncRunner, plan officialEditPlan, publisher, scope, actor string) map[string]any {
 	body := map[string]any{"plan": plan, "status": plan.Impact.StatusAfter, "revision": plan.NextRevision}
 	if plan.Impact.Operation != "none" && len(plan.Changes) > 0 {
-		run, startErr := runner.Start(request.Context(), SyncRequest{
+		run, startErr := runner.Start(ctx, SyncRequest{
 			Type: SyncOfficialSources, ExternalOperation: plan.Impact.Operation, ExternalSource: publisher,
 			OfficialScope: scope, Initiator: actor,
 		})
@@ -750,8 +837,62 @@ func (application *App) officialSourceEdit(response http.ResponseWriter, request
 			body["run_error"] = "Saved, but re-inspection did not start: " + startErr.Error() + ". The scheduler inspects it automatically."
 		}
 	}
-	application.writeJSON(response, http.StatusOK, body)
+	return body
 }
+
+// officialEditInput decodes and validates the request; it has responded when ok is false.
+func (application *App) officialEditInput(response http.ResponseWriter, request *http.Request, publisher, scope string) (officialEditInput, bool) {
+	var input officialEditInput
+	if !officialCode.MatchString(publisher) || !officialCode.MatchString(scope) {
+		application.publicError(response, http.StatusBadRequest, "Invalid official source")
+		return input, false
+	}
+	if !application.decodeResolution(response, request, &input) {
+		return input, false
+	}
+	if len(input.Note) > 1000 {
+		application.publicError(response, http.StatusBadRequest, "Keep the note under 1000 characters")
+		return input, false
+	}
+	if input.RollbackTo == nil {
+		if err := input.State.normalize(); err != nil {
+			application.publicError(response, http.StatusBadRequest, err.Error())
+			return input, false
+		}
+	}
+	if !input.Preview && !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Unlock owner actions to continue", false, "")
+		return input, false
+	}
+	return input, true
+}
+
+func (application *App) officialEditError(response http.ResponseWriter, err error, current officialCurrent) {
+	var pgError *pgconn.PgError
+	var invalid officialInvalidState
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		application.publicError(response, http.StatusNotFound, "Official source or revision not found")
+	case errors.Is(err, errOfficialStale):
+		application.writeJSON(response, http.StatusConflict, map[string]any{"code": "stale_revision", "current_revision": current.Revision,
+			"error": "This source changed since you opened it (now revision " + strconv.Itoa(current.Revision) + "). Reload to see the latest values, then edit again."})
+	case errors.Is(err, errOfficialJobActive):
+		body := map[string]any{"code": "job_active", "error": "A job for this scope is queued or running; save after it finishes"}
+		if current.ActiveRun != nil {
+			body["active_run"] = map[string]string{"run_id": *current.ActiveRun}
+		}
+		application.writeJSON(response, http.StatusConflict, body)
+	case errors.As(err, &invalid):
+		application.publicError(response, http.StatusBadRequest, invalid.Error())
+	case errors.As(err, &pgError) && officialRegistryRefusal[pgError.Code]:
+		application.publicError(response, http.StatusConflict, "The registry refused this change: "+pgError.Message)
+	default:
+		application.respondProduct(response, nil, err)
+	}
+}
+
+// officialRegistryRefusal: check, unique and foreign-key violations the registry reports to the editor.
+var officialRegistryRefusal = map[string]bool{"23514": true, "23505": true, "23503": true}
 
 type officialInvalidState struct{ message string }
 
@@ -771,32 +912,15 @@ func (store *PostgresProductStore) applyOfficialEdit(ctx context.Context, publis
 	if err != nil {
 		return plan, current, err
 	}
-	if input.Revision != current.Revision {
-		return plan, current, errOfficialStale
-	}
-	if current.Active && !input.Preview {
-		return plan, current, errOfficialJobActive
-	}
-	next := input.State
-	if input.RollbackTo != nil {
-		next, err = officialRecordedState(ctx, transaction, publisher, scope, *input.RollbackTo)
-		if err != nil {
-			return plan, current, err
-		}
-		if err = next.normalize(); err != nil {
-			return plan, current, officialInvalidState{"Revision " + strconv.Itoa(*input.RollbackTo) + " cannot be restored: " + err.Error()}
-		}
-		plan.RollbackTo = input.RollbackTo
-	}
-	plan.Revision, plan.NextRevision, plan.State = current.Revision, current.Revision+1, next
-	plan.Changes = officialDiff(current.State, next)
-	plan.Impact = officialPlanImpact(current, plan.Changes)
-	if plan.Issues, err = officialIssues(ctx, transaction, publisher, scope, current, next); err != nil {
+	if err = officialEditAllowed(current, input); err != nil {
 		return plan, current, err
 	}
-	plan.Accepted = len(plan.Changes) > 0 && !slices.ContainsFunc(plan.Issues, func(issue officialIssue) bool { return issue.Severity == "BLOCKING" })
-	if len(plan.Changes) == 0 {
-		plan.Issues = append(plan.Issues, officialIssue{Kind: "NO_CHANGE", Severity: "BLOCKING", Message: "Nothing to save; the values match the current revision"})
+	next, err := officialEditTarget(ctx, transaction, publisher, scope, input, &plan)
+	if err != nil {
+		return plan, current, err
+	}
+	if err = plan.evaluate(ctx, transaction, publisher, scope, current, next); err != nil {
+		return plan, current, err
 	}
 	if input.Preview || !plan.Accepted {
 		return plan, current, nil
@@ -805,6 +929,47 @@ func (store *PostgresProductStore) applyOfficialEdit(ctx context.Context, publis
 		return plan, current, err
 	}
 	return plan, current, transaction.Commit(ctx)
+}
+
+func officialEditAllowed(current officialCurrent, input officialEditInput) error {
+	if input.Revision != current.Revision {
+		return errOfficialStale
+	}
+	if current.Active && !input.Preview {
+		return errOfficialJobActive
+	}
+	return nil
+}
+
+// officialEditTarget is the submitted state, or the recorded state a rollback restores.
+func officialEditTarget(ctx context.Context, db officialQuerier, publisher, scope string, input officialEditInput, plan *officialEditPlan) (officialSourceState, error) {
+	if input.RollbackTo == nil {
+		return input.State, nil
+	}
+	next, err := officialRecordedState(ctx, db, publisher, scope, *input.RollbackTo)
+	if err != nil {
+		return next, err
+	}
+	if err = next.normalize(); err != nil {
+		return next, officialInvalidState{"Revision " + strconv.Itoa(*input.RollbackTo) + " cannot be restored: " + err.Error()}
+	}
+	plan.RollbackTo = input.RollbackTo
+	return next, nil
+}
+
+func (plan *officialEditPlan) evaluate(ctx context.Context, db officialQuerier, publisher, scope string, current officialCurrent, next officialSourceState) error {
+	var err error
+	plan.Revision, plan.NextRevision, plan.State = current.Revision, current.Revision+1, next
+	plan.Changes = officialDiff(current.State, next)
+	plan.Impact = officialPlanImpact(current, plan.Changes)
+	if plan.Issues, err = officialIssues(ctx, db, publisher, scope, current, next); err != nil {
+		return err
+	}
+	plan.Accepted = len(plan.Changes) > 0 && !slices.ContainsFunc(plan.Issues, func(issue officialIssue) bool { return issue.Severity == "BLOCKING" })
+	if len(plan.Changes) == 0 {
+		plan.Issues = append(plan.Issues, officialIssue{Kind: "NO_CHANGE", Severity: "BLOCKING", Message: "Nothing to save; the values match the current revision"})
+	}
+	return nil
 }
 
 // officialRecordedState returns the state recorded for a revision: the after
@@ -828,45 +993,11 @@ func officialRecordedState(ctx context.Context, db officialQuerier, publisher, s
 
 func writeOfficialEdit(ctx context.Context, transaction pgx.Tx, publisher, scope string, current officialCurrent, next officialSourceState, plan officialEditPlan, actor, note string) error {
 	if officialChanged(plan.Changes, officialPublisherFields) {
-		website, _ := url.Parse(next.Website)
-		// The worker owns the registry tables (V3 R13); Admin writes through owner routines.
-		if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_edit_publisher($1,$2,$3,$4,$5,$6,$7,$8)`, publisher, next.PublisherName, next.Website, officialDomain(website), next.Region,
-			nullable(next.CountryCode), nullable(next.TermsURL), next.OwnershipEvidenceURLs); err != nil {
-			return err
-		}
-		// Catalog reconciliation leaves a publisher alone once this event exists.
-		fields := []string{}
-		for _, change := range plan.Changes {
-			if officialPublisherFields[change.Field] {
-				fields = append(fields, change.Field)
-			}
-		}
-		if err := recordOfficialEvent(ctx, transaction, publisher, "", "PUBLISHER_EDITED", "", "", actor,
-			strings.TrimSpace("Admin edited the publisher via "+scope+". "+note), map[string]any{"fields": fields, "scope": scope}); err != nil {
+		if err := writeOfficialPublisher(ctx, transaction, publisher, scope, next, plan, actor, note); err != nil {
 			return err
 		}
 	}
-	primary := next.primary()
-	kinds := []string{}
-	evidence := []string{}
-	for _, link := range next.Resources {
-		if link.Role != "UNSPECIFIED" && !slices.Contains(kinds, link.Role) {
-			kinds = append(kinds, link.Role)
-		}
-		evidence = append(evidence, link.URL)
-	}
-	slices.Sort(kinds)
-	evidence = append(evidence, next.EvidenceURLs...)
-	var timezoneEvidence any
-	switch {
-	case next.KickoffTimezone == "":
-	case next.KickoffTimezone == current.State.KickoffTimezone && next.TimezoneAuthority == current.State.TimezoneAuthority &&
-		next.TimezoneEvidenceURL == current.State.TimezoneEvidenceURL:
-		timezoneEvidence = current.TimezoneRaw
-	default:
-		timezoneEvidence = map[string]any{"authority": next.TimezoneAuthority, "evidence_url": next.TimezoneEvidenceURL,
-			"recorded_by": actor, "note": strings.TrimSpace(note), "recorded_at": time.Now().UTC().Format(time.RFC3339)}
-	}
+	kinds, evidence := officialScopeLinks(next)
 	var extraction any
 	if next.Extraction != nil {
 		extraction = next.Extraction
@@ -881,10 +1012,63 @@ func writeOfficialEdit(ctx context.Context, transaction pgx.Tx, publisher, scope
 		$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
 		publisher, scope, next.Name, nullable(next.CompetitionType), nullable(next.Gender), nullable(next.AgeCategory),
 		nullable(next.SeasonLabel), nullable(next.ScoreBasis), nullable(next.AcquisitionMethod), nullable(next.SourceCompetitionCode),
-		nullable(next.CompetitionID), primary.URL, kinds, evidence, nullable(next.KickoffTimezone), timezoneEvidence, extraction,
+		nullable(next.CompetitionID), next.primary().URL, kinds, evidence, nullable(next.KickoffTimezone),
+		officialTimezoneEvidence(current, next, actor, note), extraction,
 		plan.Impact.AdapterReset, status, reasonCode, reason); err != nil {
 		return err
 	}
+	message, details := officialRevisionEvent(current, next, plan)
+	return recordOfficialEvent(ctx, transaction, publisher, scope, "SOURCE_REVISED", current.Status, status, actor,
+		strings.TrimSpace(message+". "+note), details)
+}
+
+func writeOfficialPublisher(ctx context.Context, transaction pgx.Tx, publisher, scope string, next officialSourceState, plan officialEditPlan, actor, note string) error {
+	website, _ := url.Parse(next.Website)
+	// The worker owns the registry tables (V3 R13); Admin writes through owner routines.
+	if _, err := transaction.Exec(ctx, `SELECT football.official_source_admin_edit_publisher($1,$2,$3,$4,$5,$6,$7,$8)`, publisher, next.PublisherName, next.Website, officialDomain(website), next.Region,
+		nullable(next.CountryCode), nullable(next.TermsURL), next.OwnershipEvidenceURLs); err != nil {
+		return err
+	}
+	// Catalog reconciliation leaves a publisher alone once this event exists.
+	fields := []string{}
+	for _, change := range plan.Changes {
+		if officialPublisherFields[change.Field] {
+			fields = append(fields, change.Field)
+		}
+	}
+	return recordOfficialEvent(ctx, transaction, publisher, "", "PUBLISHER_EDITED", "", "", actor,
+		strings.TrimSpace("Admin edited the publisher via "+scope+". "+note), map[string]any{"fields": fields, "scope": scope})
+}
+
+// officialScopeLinks returns the sorted resource kinds and every evidence link.
+func officialScopeLinks(next officialSourceState) ([]string, []string) {
+	kinds := []string{}
+	evidence := []string{}
+	for _, link := range next.Resources {
+		if link.Role != "UNSPECIFIED" && !slices.Contains(kinds, link.Role) {
+			kinds = append(kinds, link.Role)
+		}
+		evidence = append(evidence, link.URL)
+	}
+	slices.Sort(kinds)
+	return kinds, append(evidence, next.EvidenceURLs...)
+}
+
+// officialTimezoneEvidence keeps the recorded evidence when nothing about the timezone changed.
+func officialTimezoneEvidence(current officialCurrent, next officialSourceState, actor, note string) any {
+	switch {
+	case next.KickoffTimezone == "":
+		return nil
+	case next.KickoffTimezone == current.State.KickoffTimezone && next.TimezoneAuthority == current.State.TimezoneAuthority &&
+		next.TimezoneEvidenceURL == current.State.TimezoneEvidenceURL:
+		return current.TimezoneRaw
+	default:
+		return map[string]any{"authority": next.TimezoneAuthority, "evidence_url": next.TimezoneEvidenceURL,
+			"recorded_by": actor, "note": strings.TrimSpace(note), "recorded_at": time.Now().UTC().Format(time.RFC3339)}
+	}
+}
+
+func officialRevisionEvent(current officialCurrent, next officialSourceState, plan officialEditPlan) (string, map[string]any) {
 	kind := "EDIT"
 	message := "Admin edited the source"
 	if plan.RollbackTo != nil {
@@ -900,8 +1084,7 @@ func writeOfficialEdit(ctx context.Context, transaction pgx.Tx, publisher, scope
 	if plan.RollbackTo != nil {
 		details["rolled_back_to"] = *plan.RollbackTo
 	}
-	return recordOfficialEvent(ctx, transaction, publisher, scope, "SOURCE_REVISED", current.Status, status, actor,
-		strings.TrimSpace(message+" ("+strings.Join(fields, ", ")+"). "+note), details)
+	return message + " (" + strings.Join(fields, ", ") + ")", details
 }
 
 // --- Workspace guidance ------------------------------------------------------------
@@ -1035,58 +1218,72 @@ func officialReadinessFor(current officialCurrent, inspection map[string]any, ha
 	return items
 }
 
+// officialFixedSteps are the next steps that depend on the status alone.
+var officialFixedSteps = map[string]officialNextStep{
+	"MAPPING_REQUIRED": {Code: "MAP", Title: "Map to a MatchForge competition", Detail: "The adapter parses fixtures; choose the competition they belong to.", Action: "map", Tab: "configuration"},
+	"ADMITTED":         {Code: "ENABLE", Title: "Enable scheduled acquisition", Detail: "The scope runs on demand until a schedule is enabled.", Action: "enable", Tab: "acquisition"},
+	"PAUSED":           {Code: "RESUME", Title: "Resume scheduled acquisition", Action: "resume", Tab: "acquisition"},
+	"ENABLED":          {Code: "NONE", Title: "Nothing to do", Detail: "The API acquires this scope on schedule; no browser needs to stay open.", Action: "none", Tab: "acquisition"},
+	"REJECTED":         {Code: "REOPEN", Title: "Reopen to inspect again", Detail: "Correct the resource first if it was wrong; reopening queues it for inspection.", Action: "reopen", Tab: "overview"},
+	"RETIRED":          {Code: "REOPEN", Title: "Reopen to inspect again", Detail: "Correct the resource first if it was wrong; reopening queues it for inspection.", Action: "reopen", Tab: "overview"},
+	"BLOCKED":          {Code: "REOPEN", Title: "Reopen to inspect again", Detail: "Correct the resource first if it was wrong; reopening queues it for inspection.", Action: "reopen", Tab: "overview"},
+}
+
 func officialNextFor(current officialCurrent, reasonCode string, inspection map[string]any) officialNextStep {
 	if current.Active {
 		return officialNextStep{Code: "JOB_ACTIVE", Title: "Wait for the running job", Detail: "Its result updates this page.", Action: "none", Tab: "overview"}
 	}
-	tables, _ := inspection["tables"].([]any)
-	resultTables := 0
-	for _, item := range tables {
-		table, _ := item.(map[string]any)
-		if kind, _ := table["kind"].(string); kind == "RESULTS" {
-			resultTables++
-		}
+	if step, fixed := officialFixedSteps[current.Status]; fixed {
+		return step
 	}
-	candidates, _ := inspection["link_candidates"].([]any)
 	switch current.Status {
 	case "DISCOVERED", "INSPECTION_REQUIRED":
-		if inspection == nil || reasonCode == "SOURCE_REVISED" || reasonCode == "REOPENED" {
-			return officialNextStep{Code: "INSPECT", Title: "Inspect the resource", Detail: "Inspection checks access and format and records evidence. It is read-only.", Action: "inspect", Tab: "overview"}
-		}
-		return officialNextStep{Code: "FIX_ACCESS", Title: "Re-inspect or correct the resource", Detail: "The last inspection could not read the resource. Correct the URL if it moved, or re-inspect.", Action: "edit", Tab: "configuration"}
+		return officialInspectStep(reasonCode, inspection)
 	case "ACCESS_RESTRICTED":
 		return officialNextStep{Code: "FIX_ACCESS", Title: "Choose a resource the publisher serves to automated readers",
 			Detail: "The publisher refused this URL (" + officialInspectionText(inspection, "access") + "). Use another official page or download.", Action: "edit", Tab: "configuration"}
 	case "ADAPTER_REQUIRED":
-		switch {
-		case resultTables > 0 && current.State.Extraction == nil:
-			return officialNextStep{Code: "DECLARE_MAPPING", Title: "Declare the results-table mapping",
-				Detail: "The page has a results table. Map its columns so the HTML/PDF table adapter can read it.", Action: "mapping", Tab: "extraction"}
-		case len(candidates) > 0:
-			return officialNextStep{Code: "TRY_CANDIDATE", Title: "Try a suggested resource",
-				Detail: "The publisher links pages that look more specific to this competition. They are unverified until inspected.", Action: "edit", Tab: "configuration"}
-		default:
-			return officialNextStep{Code: "ADAPTER_TASK", Title: "Find a fixtures/results resource or add an adapter",
-				Detail: "No supported adapter reads this resource. See the extraction tab for the specific development task.", Action: "edit", Tab: "extraction"}
-		}
-	case "MAPPING_REQUIRED":
-		return officialNextStep{Code: "MAP", Title: "Map to a MatchForge competition", Detail: "The adapter parses fixtures; choose the competition they belong to.", Action: "map", Tab: "configuration"}
+		return officialAdapterStep(current, inspection)
 	case "EXTRACTABLE":
-		if current.State.ScoreBasis == "" || reasonCode == "EVIDENCE_REQUIRED" {
-			return officialNextStep{Code: "COMPLETE_EVIDENCE", Title: "Record the score basis and official evidence",
-				Detail: "Inspection admits the scope automatically once these are recorded.", Action: "edit", Tab: "configuration"}
-		}
-		return officialNextStep{Code: "INSPECT", Title: "Re-inspect to admit", Detail: "Evidence looks complete; inspection admits it automatically.", Action: "inspect", Tab: "overview"}
-	case "ADMITTED":
-		return officialNextStep{Code: "ENABLE", Title: "Enable scheduled acquisition", Detail: "The scope runs on demand until a schedule is enabled.", Action: "enable", Tab: "acquisition"}
-	case "PAUSED":
-		return officialNextStep{Code: "RESUME", Title: "Resume scheduled acquisition", Action: "resume", Tab: "acquisition"}
-	case "ENABLED":
-		return officialNextStep{Code: "NONE", Title: "Nothing to do", Detail: "The API acquires this scope on schedule; no browser needs to stay open.", Action: "none", Tab: "acquisition"}
-	case "REJECTED", "RETIRED", "BLOCKED":
-		return officialNextStep{Code: "REOPEN", Title: "Reopen to inspect again", Detail: "Correct the resource first if it was wrong; reopening queues it for inspection.", Action: "reopen", Tab: "overview"}
+		return officialEvidenceStep(current, reasonCode)
 	}
 	return officialNextStep{Code: "NONE", Title: "Nothing to do", Action: "none", Tab: "overview"}
+}
+
+func officialInspectStep(reasonCode string, inspection map[string]any) officialNextStep {
+	if inspection == nil || reasonCode == "SOURCE_REVISED" || reasonCode == "REOPENED" {
+		return officialNextStep{Code: "INSPECT", Title: "Inspect the resource", Detail: "Inspection checks access and format and records evidence. It is read-only.", Action: "inspect", Tab: "overview"}
+	}
+	return officialNextStep{Code: "FIX_ACCESS", Title: "Re-inspect or correct the resource", Detail: "The last inspection could not read the resource. Correct the URL if it moved, or re-inspect.", Action: "edit", Tab: "configuration"}
+}
+
+func officialEvidenceStep(current officialCurrent, reasonCode string) officialNextStep {
+	if current.State.ScoreBasis == "" || reasonCode == "EVIDENCE_REQUIRED" {
+		return officialNextStep{Code: "COMPLETE_EVIDENCE", Title: "Record the score basis and official evidence",
+			Detail: "Inspection admits the scope automatically once these are recorded.", Action: "edit", Tab: "configuration"}
+	}
+	return officialNextStep{Code: "INSPECT", Title: "Re-inspect to admit", Detail: "Evidence looks complete; inspection admits it automatically.", Action: "inspect", Tab: "overview"}
+}
+
+func officialAdapterStep(current officialCurrent, inspection map[string]any) officialNextStep {
+	tables, _ := inspection["tables"].([]any)
+	resultTables := slices.ContainsFunc(tables, func(item any) bool {
+		table, _ := item.(map[string]any)
+		kind, _ := table["kind"].(string)
+		return kind == "RESULTS"
+	})
+	candidates, _ := inspection["link_candidates"].([]any)
+	switch {
+	case resultTables && current.State.Extraction == nil:
+		return officialNextStep{Code: "DECLARE_MAPPING", Title: "Declare the results-table mapping",
+			Detail: "The page has a results table. Map its columns so the HTML/PDF table adapter can read it.", Action: "mapping", Tab: "extraction"}
+	case len(candidates) > 0:
+		return officialNextStep{Code: "TRY_CANDIDATE", Title: "Try a suggested resource",
+			Detail: "The publisher links pages that look more specific to this competition. They are unverified until inspected.", Action: "edit", Tab: "configuration"}
+	default:
+		return officialNextStep{Code: "ADAPTER_TASK", Title: "Find a fixtures/results resource or add an adapter",
+			Detail: "No supported adapter reads this resource. See the extraction tab for the specific development task.", Action: "edit", Tab: "extraction"}
+	}
 }
 
 // officialSuggestionsFor lists candidate resources: pages the last inspection

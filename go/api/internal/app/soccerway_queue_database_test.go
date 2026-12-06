@@ -58,18 +58,7 @@ func TestDatabaseSoccerwaySharedCooldownDefersBothLanes(t *testing.T) {
 	t.Cleanup(func() {
 		mustExec(t, pool, `DELETE FROM football.provider_request_budgets WHERE provider_code='soccerway'`)
 	})
-	eligibility, err := runner.Eligibility(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, kind := range []SyncType{SyncSoccerwayLive, SyncSoccerwayBackfill} {
-		if operation := eligibility.Operations[kind]; !operation.Queues || !strings.Contains(operation.Reason, "deferred") {
-			t.Fatalf("%s eligibility = %+v", kind, operation)
-		}
-		if _, err := runner.Start(ctx, SyncRequest{Type: kind}); !errors.Is(err, errSyncAlreadyRunning) {
-			t.Fatalf("%s started during provider cooldown: %v", kind, err)
-		}
-	}
+	requireSoccerwayCooldownDefers(t, runner)
 	manual, err := runner.Start(ctx, SyncRequest{Type: SyncSoccerwayLive, SoccerwayManual: true})
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +76,24 @@ func TestDatabaseSoccerwaySharedCooldownDefersBothLanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForSoccerwayTestRun(t, runner, manual.ID)
+}
+
+// requireSoccerwayCooldownDefers: both lanes queue and refuse to start while the provider cools down.
+func requireSoccerwayCooldownDefers(t *testing.T, runner *CommandSyncRunner) {
+	t.Helper()
+	ctx := t.Context()
+	eligibility, err := runner.Eligibility(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []SyncType{SyncSoccerwayLive, SyncSoccerwayBackfill} {
+		if operation := eligibility.Operations[kind]; !operation.Queues || !strings.Contains(operation.Reason, "deferred") {
+			t.Fatalf("%s eligibility = %+v", kind, operation)
+		}
+		if _, err := runner.Start(ctx, SyncRequest{Type: kind}); !errors.Is(err, errSyncAlreadyRunning) {
+			t.Fatalf("%s started during provider cooldown: %v", kind, err)
+		}
+	}
 }
 
 func soccerwayTestRunner(t *testing.T, pool *pgxpool.Pool) *CommandSyncRunner {

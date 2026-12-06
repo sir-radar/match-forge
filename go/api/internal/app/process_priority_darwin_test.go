@@ -33,12 +33,13 @@ func TestMissingWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
 	}
 }
 
-func TestMissingRelativeWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
-	command := exec.Command(".tools/bin/uv", "run")
+func TestRelativeWorkerPathIsCheckedInItsOwnDirectory(t *testing.T) {
+	// The API's directory has the worker; the command's directory does not.
+	command := exec.Command("./process_priority_darwin.go", "run")
 	command.Dir = t.TempDir()
 	runInBackgroundBand(command)
-	if command.Path != ".tools/bin/uv" {
-		t.Fatalf("path %q, want the missing worker left unwrapped", command.Path)
+	if command.Path != "./process_priority_darwin.go" {
+		t.Fatalf("wrapped a worker missing from its directory: %v", command.Args)
 	}
 }
 

@@ -15,6 +15,7 @@ from psycopg.pq import TransactionStatus
 
 from football.product.derived_standings import refresh_pending_standings
 from football.product.domain import sha256_json
+from football.product.fixture_lineage import consolidate_hidden_finals
 from football.product.fixture_requalification import requalify_provisional_fixtures
 from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
@@ -232,6 +233,14 @@ def reconcile_product_fixtures(
                 same_event += resolve_same_event_fixtures(connection, fixture_ids=claimed[0])
             # Derived standings whose history changed (merges, repairs, requalification).
             refresh_pending_standings(connection)
+        # A copy absorbed before its result arrived must not keep the only final.
+        consolidated: int = sum(
+            bool(item["applied"])
+            for item in consolidate_hidden_finals(
+                connection, fixture_ids=list(fixture_ids) if fixture_ids is not None else None
+            )
+        )
+        same_event += consolidated
         if fixture_ids is not None:
             repaired = cursor.execute(
                 "SELECT football.reconcile_unknown_season_fixtures(%s::uuid[])",
@@ -279,6 +288,21 @@ def drain_same_event_queue(
             claimed_total += len(claimed)
             written += resolve_same_event_fixtures(connection, fixture_ids=claimed)
     return claimed_total, written
+
+
+def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]:
+    """Post-ingestion identity work every sync runs: same-event queue, then reschedules.
+
+    Reschedule twins used to resolve only after a successful result recovery, so a
+    failing recovery left stale copies served beside their finals for days.
+    Returns (claimed, same-event written, reschedules written).
+    """
+    from football.product.fixture_reschedule import resolve_reschedules
+
+    claimed, written = drain_same_event_queue(connection)
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        return claimed, written, 0
+    return claimed, written, resolve_reschedules(connection)
 
 
 def fixture_neighborhood(

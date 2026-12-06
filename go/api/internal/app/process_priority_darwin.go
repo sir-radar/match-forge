@@ -37,7 +37,8 @@ func runInBackgroundBand(command *exec.Cmd) {
 	if command.Err != nil {
 		return
 	}
-	// exec resolves a relative Path against Dir, not the API's working directory.
+	// A relative worker path (.tools/bin/uv) resolves against the command's
+	// directory, not the API's working directory.
 	path := command.Path
 	if !filepath.IsAbs(path) && command.Dir != "" {
 		path = filepath.Join(command.Dir, path)

@@ -87,7 +87,8 @@ def test_the_repository_adoptions_parse_and_join_the_declared_graph() -> None:
 
     migrations = operations.git_migrations(run, "HEAD") | {LEDGER}
     adopted = operations.parse_adopted((ROOT / operations.ADOPTED_PATH).read_text(), migrations)
-    assert {entry["id"]: entry["source_pr"] for entry in adopted} == {
+    # Later PRs append adoptions; the first ones stay fixed.
+    assert {entry["id"]: entry["source_pr"] for entry in adopted[:3]} == {
         "historical-recovery-486": 488,
         "soccerway-recovery-492": 498,
         "openfootball-model-input-holds-v2": 731,

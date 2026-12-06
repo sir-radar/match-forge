@@ -721,6 +721,13 @@
       "routine_writes": true,
       "writer": "routine"
     },
+    "product_fixture_successors": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "operational",
+      "routine_writes": true,
+      "writer": "routine"
+    },
     "product_fixtures": {
       "domain": "core",
       "kind": "canonical",

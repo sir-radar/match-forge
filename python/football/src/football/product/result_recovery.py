@@ -28,6 +28,7 @@ from football.product.external_predictions import settle_external_predictions
 from football.product.fixture_reconciliation import (
     drain_same_event_queue,
     reconcile_product_fixtures,
+    settle_fixture_identity,
 )
 from football.product.fixture_reschedule import resolve_reschedules
 from football.product.history_requests import HistoryDeferred
@@ -953,9 +954,8 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
     elif counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
         with route.connection.transaction():
             reconcile_product_fixtures(route.connection)
-        drain_same_event_queue(route.connection)
         # A new final can be the replay of a postponed or stale copy of the same match.
-        resolve_reschedules(route.connection)
+        settle_fixture_identity(route.connection)
     return report.to_dict(
         include_fixtures=request.fixture_id is not None or request.window is not None
     )

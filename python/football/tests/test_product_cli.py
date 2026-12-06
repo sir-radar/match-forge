@@ -277,7 +277,7 @@ def test_sync_all_continues_after_api_football_quota_failure(
         return {"status": "COMPLETED_WITH_ERRORS"}, 0
 
     monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
-    monkeypatch.setattr(cli, "ProductSync", lambda *_args, **_kwargs: Sync())
+    monkeypatch.setattr(cli, "_product_sync", lambda: lambda *_args, **_kwargs: Sync())
     monkeypatch.setattr(cli, "run_openfootball_backfill", openfootball)
     monkeypatch.setattr(cli, "run_football_data_uk_backfill", football_data_uk)
     monkeypatch.setattr(cli, "_external_collection_summary", external_predictions)
@@ -363,7 +363,7 @@ def test_sync_all_enables_operational_providers_independently(
     monkeypatch.setenv("MATCHFORGE_FOTMOB_ENABLED", str(enabled_provider == "fotmob").lower())
     monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", str(enabled_provider == "pitchapi").lower())
     monkeypatch.setenv("PITCH_API_TOKEN", "test-token")
-    monkeypatch.setattr(cli, "ProductSync", lambda *_args, **_kwargs: Sync())
+    monkeypatch.setattr(cli, "_product_sync", lambda: lambda *_args, **_kwargs: Sync())
     monkeypatch.setattr(cli, "run_openfootball_backfill", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(cli, "run_football_data_uk_backfill", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(

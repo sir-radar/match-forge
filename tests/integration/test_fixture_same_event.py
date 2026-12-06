@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -145,6 +145,27 @@ def _fixture(
             (fixture, provider, str(number), kickoff, kickoff, SNAPSHOTS[provider]),
         )
     return fixture
+
+
+def forecast(c: Connection[Any], fixture: UUID, created_at: datetime) -> UUID:
+    """Publish one MVP forecast for the fixture, issued at ``created_at``."""
+    forecast_id = uuid4()
+    c.execute(
+        """INSERT INTO football.product_forecasts
+           (forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
+            model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
+            expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
+            publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
+            context_snapshot_sha256,revision_reason_codes,new_information_ids)
+           VALUES (%s,md5(%s::text)||md5(%s::text),%s,'MVP_FORECAST','test-only',%s,%s,%s,%s,
+                   'bitemporal',1.2,1.1,'{}','[]',%s,'MVP_OWNER_AUTHORIZED','24H',%s,%s,
+                   '["INITIAL_FORECAST"]','[]')""",
+        (
+            forecast_id, forecast_id, fixture, fixture, "f" * 64, created_at, created_at,
+            created_at, "1" * 64, forecast_id.hex * 2, "3" * 64,
+        ),
+    )  # fmt: skip
+    return forecast_id
 
 
 def _earlier_schedule(c: Connection[Any], weeks: int) -> None:
@@ -712,6 +733,29 @@ def test_prediction_ownership_applies_only_to_proven_same_events(
         ).fetchall()
         == before
     )
+
+
+@pytest.mark.parametrize("forecasts_on", ["owned", "both"])
+def test_forecast_holder_survives_and_absorbed_forecasts_follow_it(
+    connection: Connection[Any], forecasts_on: str
+) -> None:
+    """The copy holding forecasts is kept; forecasts on the absorbed copy follow it."""
+    first = _fixture(connection, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    owned = _fixture(connection, 2, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_B)  # fmt: skip
+    holders = (owned, first) if forecasts_on == "both" else (owned,)
+    issued = {forecast(connection, fixture, SATURDAY - timedelta(days=1)) for fixture in holders}
+
+    [[decision, _]] = list(classify_clusters(connection, [[first, owned]]))
+    representative = first if forecasts_on == "both" else owned
+    assert decision["representative_fixture_id"] == str(representative)
+    assert resolve_new_fixtures(connection, [first, owned]) == 1
+    served = connection.execute(
+        "SELECT forecast_id FROM football.product_prematch_forecasts WHERE fixture_id=%s",
+        (representative,),
+    ).fetchall()
+    assert {row[0] for row in served} == issued
 
 
 COPY, COPY_SEASON, OTHER_SEASON = UUID(int=49690), UUID(int=49691), UUID(int=49692)

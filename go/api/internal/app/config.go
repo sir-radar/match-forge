@@ -76,20 +76,26 @@ type Config struct {
 	DatabaseMaxConns int32
 }
 
+// requiredEnvs reads each variable in order and reports the first one missing.
+func requiredEnvs(names ...string) ([]string, error) {
+	values := make([]string, 0, len(names))
+	for _, name := range names {
+		value, err := requiredEnv(name)
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, nil
+}
+
 // ConfigFromEnv loads and validates process configuration.
 func ConfigFromEnv(version string) (Config, error) {
-	databaseURL, err := requiredEnv("DATABASE_URL")
+	required, err := requiredEnvs("DATABASE_URL", "POSTGRES_ADDR", "REDIS_ADDR")
 	if err != nil {
 		return Config{}, err
 	}
-	postgresAddress, err := requiredEnv("POSTGRES_ADDR")
-	if err != nil {
-		return Config{}, err
-	}
-	redisAddress, err := requiredEnv("REDIS_ADDR")
-	if err != nil {
-		return Config{}, err
-	}
+	databaseURL, postgresAddress, redisAddress := required[0], required[1], required[2]
 	dependencyTimeout, readHeaderTimeout, shutdownTimeout, err := runtimeDurationsFromEnv()
 	if err != nil {
 		return Config{}, err
