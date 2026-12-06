@@ -23,6 +23,7 @@ import { parseBackupView, type BackupScope, type BackupView } from "@/lib/backup
 import { parseInterpretationResponse, parseMarketReliability } from "@/lib/interpretation";
 import { parseInternationalBreak } from "@/lib/international-break";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
+import { parseScoreRefresh } from "@/lib/score-refresh";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
@@ -152,6 +153,8 @@ export const api = {
   predictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions?${query}`, parsePredictionPage, { signal }),
   predictionChunk: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, { signal }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
+  startScoreRefresh: (date: string, signal?: AbortSignal) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE }, signal }),
+  scoreRefresh: (runId: string, signal?: AbortSignal) => request(`/v1/score-refresh/${encodeURIComponent(runId)}`, parseScoreRefresh, { signal }),
   startMvpSync: (body: Record<string, string>) => startSync("mvp", body),
   startOpenFootballSync: (body: Record<string, string>) => startSync("openfootball", body),
   startFootballDataUKSync: (body: Record<string, string>) => startSync("football-data-uk", body),

@@ -166,6 +166,13 @@ _WORKER_SOURCE_CONTRACTS = {
         "signalLiveRecovery(liveWake)",
         "signalLiveRecovery(resultWake)",
     ),
+    # The restart resume submits only through the sync runner, so the sync-run
+    # trigger opens its work item like any other start.
+    "go/api/internal/app/shutdown_resume.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "football.product_sync_runs",
+        "runner.Start(ctx, request)",
+    ),
     # The stale-run sweep starts no work: it fails runs whose lease expired, and
     # the status change settles their shared work item through the sync-run trigger.
     "go/api/internal/app/sync_run_reaper.go": (
@@ -601,7 +608,9 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/identity_backlog.py": 1,
     "python/football/src/football/product/identity_worklist.py": 1,
     "python/football/src/football/product/integrity_audit.py": 5,
-    "python/football/src/football/product/operational_identity.py": 4,
+    # Guards: any stored history, held rows included, blocks a kickoff revision or a
+    # provisional copy collapse.
+    "python/football/src/football/product/operational_identity.py": 5,
     "python/football/src/football/product/operational_observations.py": 2,
     "python/football/src/football/product/operational_reviewed.py": 1,
     "python/football/src/football/product/operational_seasons.py": 1,
@@ -612,6 +621,8 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/result_quarantine.py": 1,
     "python/football/src/football/product/result_recovery.py": 2,
     "python/football/src/football/product/reviewed_schedule.py": 3,
+    # Guard: a stale schedule move needs a fixture with no stored history at all.
+    "python/football/src/football/product/schedule_corroboration.py": 1,
     "python/football/src/football/product/season_identity.py": 1,
     "python/football/src/football/product/sync_history.py": 2,
     "python/football/src/football/product/sync_storage.py": 2,

@@ -181,6 +181,8 @@ class FakeDatabase:
         self.api_writes = False
         self.services: Any = None
         self.migrations: list[str] = []
+        self.grant_drift: dict[str, Any] = {}
+        self.grant_releases: list[str] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
@@ -200,6 +202,11 @@ class FakeDatabase:
             version = int(path.name.split("_", 1)[0])
             if version not in self.versions:
                 self.versions.append(version)
+
+    def reconcile_grants(self, release: Path) -> dict[str, Any]:
+        self.grant_releases.append(release.name)
+        drift, self.grant_drift = self.grant_drift, {}
+        return drift
 
     def observe(self) -> dict[str, Any]:
         return {
@@ -702,6 +709,17 @@ def test_restart_after_applied_migration_uses_ledger_without_repeating(
     assert harness.record(sha)["gates"]["migration"] == "PASS"
 
 
+def test_every_release_reconciles_runtime_grants_and_records_repairs(harness: Harness) -> None:
+    harness.database.grant_drift = {
+        "provider_history_requalification": {"grant:matchforge_worker": ["INSERT"]}
+    }
+    sha = harness.merge()
+    harness.cycle()
+    assert harness.database.grant_releases == [sha]
+    events = [e for e in harness.record(sha)["events"] if e["event"] == "GRANTS_RECONCILED"]
+    assert len(events) == 1 and "provider_history_requalification" in events[0]["detail"]
+
+
 def released_pulls(harness: Harness) -> list[dict[str, Any]]:
     path = harness.config.state_dir / "released-pulls.json"
     return json.loads(path.read_text()) if path.exists() else []
@@ -1181,6 +1199,13 @@ def test_wal_rate_and_launchd_jobs(harness: Harness) -> None:
     jobs = launchd_jobs(harness.config, harness.config.workspace / "config.json")
     assert jobs["agent"]["StartInterval"] == 60 and jobs["api"]["KeepAlive"] is True
     assert jobs["web"]["ProgramArguments"][-2].endswith("releases/current")
+    # Serving runs at standard priority; the agent and operations stay in the background band.
+    assert {name: job["ProcessType"] for name, job in jobs.items()} == {
+        "agent": "Background",
+        "operations": "Background",
+        "api": "Standard",
+        "web": "Standard",
+    }
 
 
 def test_schema_guard_rejects_pending_and_unknown_migrations() -> None:
@@ -1425,6 +1450,8 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "13df4f970f8cbc0b6ebdc8c3eacebccac5b11e90": 731,
         # GitHub revert of the undeployed PR #736; it adds no declaration.
         "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
+        # Mother PR #813 added 21 declarations; its REQUIRED operations are adopted.
+        "3e30a65e6bed37cabd03bf9803116cb014bef17c": 813,
     }
 
 
@@ -1448,10 +1475,10 @@ def test_every_merge_after_the_serving_release_has_a_declaration_or_exemption() 
         if sha in release_operations.UNDECLARED_MERGES:
             continue
         base = run("rev-parse", f"{sha}^1")
-        path = release_operations.changed_manifest(run, base, sha)
-        release_operations.parse_manifest(
-            run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
-        )
+        for path in release_operations.changed_manifests(run, base, sha):
+            release_operations.parse_manifest(
+                run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
+            )
 
 
 # -- environment validation ---------------------------------------------------------
@@ -1632,8 +1659,10 @@ def test_configuration_repair_resumes_verified_backup_and_real_migration(
 
         create = harness.backups.create
 
-        def configuration_lost(record: dict[str, Any], requirement: str) -> dict[str, Any]:
-            point = create(record, requirement)
+        def configuration_lost(
+            record: dict[str, Any], requirement: str, **options: Any
+        ) -> dict[str, Any]:
+            point = create(record, requirement, **options)
             write_runtime("invalid")
             return point
 
@@ -2108,3 +2137,32 @@ def test_pause_during_target_recheck_prevents_cutover(
     monkeypatch.setattr(Agent, "refresh_target", refresh)
     assert harness.cycle()["running"]["sha"] == candidate
     assert harness.builder.calls.count(candidate) == 1
+
+
+def test_a_mother_pr_merge_registers_every_child_declaration(harness: Harness) -> None:
+    """An integration branch merged into main carries one declaration per child PR."""
+    from scripts.release_operations import DECLARATIONS
+
+    operation = {
+        "id": "verify-child-migration",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify the child PR's migration after cutover.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261117000100"],
+        "depends_on": [],
+    }
+    required = {"version": 1, "classification": "REQUIRED", "operations": [operation]}
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "verify-migration-ledger@1"\n',
+            "infrastructure/migrations/20261117000100_example.sql": ADDITIVE,
+            f"{DECLARATIONS}/child-none.json": NONE_DECLARATION,
+            f"{DECLARATIONS}/child-migration.json": json.dumps(required),
+        }
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] != "BLOCKED", record.get("blocked_reason")
+    assert record["operation_ids"] == [operation["id"]]

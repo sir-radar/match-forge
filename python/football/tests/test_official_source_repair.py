@@ -6,8 +6,11 @@ Pages are synthetic and layout-faithful; no publisher bytes are copied here.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
+import pytest
 from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
 from football.product import official_source_repair as repair
 from football.product.external_source_http import Page
@@ -504,3 +507,274 @@ def test_resource_identity_ignores_window_season_and_page_size() -> None:
     cup = league.replace("competitionID=10", "competitionID=12")
     assert repair.resource_identity(league) == repair.resource_identity(trophy)
     assert repair.resource_identity(league) != repair.resource_identity(cup)
+
+
+def _feed(pages: dict[str, object]) -> tuple[Callable[[str], Page], list[str]]:
+    from urllib.parse import parse_qsl, urlsplit
+
+    asked: list[str] = []
+
+    def read(url: str) -> Page:
+        asked.append(url)
+        query = dict(parse_qsl(urlsplit(url).query))
+        key = next((k for k in ("_next", "page_token", "round") if k in query), "")
+        body = json.dumps(pages[f"{key}={query[key]}" if key else ""]).encode()
+        return Page(url, "application/json", "", len(body), 1, body)
+
+    return read, asked
+
+
+def _match(week: int, home: str) -> dict[str, object]:
+    return {"week": week, "home": {"name": home}, "away": {"name": "Away"}}
+
+
+def test_feeds_follow_their_pagination_cursor_to_the_last_page() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": {"data": [_match(1, "A")], "pagination": {"_next": "c2"}},
+            "_next=c2": {"data": [_match(2, "B")], "pagination": {"_next": "c3"}},
+            "_next=c3": {"data": [_match(3, "C")], "pagination": {"_next": None}},
+        }
+    )
+    page, complete = _read_feed(
+        read, "https://api.example.org/v2/matches?season=2026&_limit=200", lambda: None
+    )
+    assert complete and len(asked) == 3
+    assert [item["data"][0]["week"] for item in json.loads(page.raw)] == [1, 2, 3]
+    assert page.url == asked[0] and page.requests == 3
+
+
+def test_a_week_pinned_feed_reads_the_season_when_the_open_query_does() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": {"data": [_match(1, "A"), _match(2, "B")], "meta": {"page_token": "t2"}},
+            "page_token=t2": {"data": [_match(3, "C")], "meta": {"page_token": None}},
+        }
+    )
+    url = "https://api.example.org/v1/matches?season_id=s&week=15&per_page=100"
+    page, complete = _read_feed(read, url, lambda: None)
+    assert complete and all("week=" not in item for item in asked)
+    assert repair.round_values(json.loads(page.raw)) == {1, 2, 3}
+
+
+def test_a_round_pinned_feed_is_swept_until_a_round_has_no_matches() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed(
+        {
+            "": [_match(1, "A")],
+            "round=1": [_match(1, "A")],
+            "round=2": [_match(2, "B")],
+            "round=3": [],
+        }
+    )
+    page, complete = _read_feed(
+        read, "https://api.example.org/matches?season=1&round=12", lambda: None
+    )
+    assert complete and asked[-1].endswith("round=3")
+    assert repair.round_values(json.loads(page.raw)) == {1, 2}
+
+
+def test_a_feed_without_a_cursor_is_read_once_and_unchanged() -> None:
+    from football.product.official_sources import _read_feed
+
+    read, asked = _feed({"": {"data": [_match(1, "A")]}})
+    page, complete = _read_feed(read, "https://api.example.org/matches", lambda: None)
+    assert not complete and len(asked) == 1  # a full page may still be truncated
+    assert json.loads(page.raw) == {"data": [_match(1, "A")]}
+
+
+def test_pagination_stops_at_the_page_bound_and_reports_it() -> None:
+    from football.product.official_sources import _read_feed
+
+    pages: dict[str, object] = {"": {"pagination": {"_next": "c1"}, "data": [_match(1, "A")]}}
+    for n in range(1, repair.MAX_PAGES + 5):
+        pages[f"_next=c{n}"] = {"pagination": {"_next": f"c{n + 1}"}, "data": [_match(1, "A")]}
+    read, asked = _feed(pages)
+    _page, complete = _read_feed(read, "https://api.example.org/matches", lambda: None)
+    assert not complete and len(asked) == repair.MAX_PAGES
+
+
+def test_a_next_link_elsewhere_is_not_followed() -> None:
+    url = "https://api.example.org/matches?page=1"
+    assert (
+        repair.next_page(url, {"links": {"next": "https://evil.example.net/matches?page=2"}})
+        is None
+    )
+    assert repair.next_page(url, {"links": {"next": "/matches?page=2"}}) == (
+        "https://api.example.org/matches?page=2"
+    )
+
+
+def test_links_named_in_serialized_page_state_are_followed() -> None:
+    page = (
+        b'<html><script type="application/json">{"u":"https:\\u002F\\u002Fapi.example.org'
+        b'\\u002Fseasons\\u002F2030\\u002Fmatches.json"}</script></html>'
+    )
+    scope = {"name": "Example League", "publisher_code": "x", "scope_code": "x"}
+    links = repair.follow_links(scope, "https://www.example.org/matchday", page, "example.org", 5)
+    assert "https://api.example.org/seasons/2030/matches.json" in [link.url for link in links]
+
+
+def _round_page(number: int, day: date, scored: bool) -> bytes:
+    score = '"home_score": 1, "away_score": 0, "status": "FullTime",' if scored else ""
+    return (
+        '<html><script id="__NEXT_DATA__" type="application/json">{"props": {"matches": ['
+        f'{{"id": {number}, "date": "{day.isoformat()}T19:00:00+00:00", {score}'
+        f'"home_team": {{"name": "Home {number}"}}, "away_team": {{"name": "Away {number}"}}}}'
+        "]}}</script></html>"
+    ).encode()
+
+
+def test_a_round_named_in_the_path_is_swept_and_settled_rounds_are_reused(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from football.product.external_source_http import SourceAccessError
+    from football.product.official_sources import RoundStore, _read_feed
+
+    today = date.today()
+    days = {
+        1: today - timedelta(days=30),
+        2: today - timedelta(days=1),
+        3: today + timedelta(days=20),
+    }
+    asked: list[str] = []
+
+    def read(url: str) -> Page:
+        asked.append(url)
+        number = int(url.rsplit("-", 1)[1])
+        if number not in days:
+            raise SourceAccessError("HTTP_ERROR", "Source returned HTTP 404")
+        body = _round_page(number, days[number], scored=days[number] < today)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    url = "https://www.example.org/league/results/2030-31/jornada-2"
+    store = RoundStore(tmp_path)
+    page, complete = _read_feed(read, url, lambda: None, store)
+    assert complete and [u.rsplit("/", 1)[1] for u in asked] == [
+        "jornada-1",
+        "jornada-2",
+        "jornada-3",
+        "jornada-4",
+    ]
+    assert page.raw.count(b"__NEXT_DATA__") == 3
+    asked.clear()
+    _read_feed(read, url, lambda: None, store)
+    # Round 1 is settled and round 3 lies ahead; only the round in play and the end are read.
+    assert [u.rsplit("/", 1)[1] for u in asked] == ["jornada-2", "jornada-4"]
+
+
+def test_a_missing_first_round_is_still_a_failure() -> None:
+    import pytest
+    from football.product.external_source_http import SourceAccessError
+    from football.product.official_sources import _read_feed
+
+    def read(url: str) -> Page:
+        raise SourceAccessError("HTTP_ERROR", "Source returned HTTP 404")
+
+    with pytest.raises(SourceAccessError):
+        _read_feed(read, "https://www.example.org/results/2030-31/gameweek-5", lambda: None)
+
+
+def test_path_round_helpers() -> None:
+    url = "https://www.example.org/laliga/resultados/2026-27/jornada-15"
+    assert repair.path_round(url) == 15
+    assert repair.with_path_round(url, 1).endswith("/2026-27/jornada-1")
+    assert repair.path_round("https://www.example.org/results/2026-27") is None
+
+
+def test_previous_season_steps_plain_seasons_only() -> None:
+    step = repair.previous_season
+    assert (
+        step("https://x.org/results/2026-27/jornada-1") == "https://x.org/results/2025-26/jornada-1"
+    )
+    assert step("https://x.org/s/2025-2026/all") == "https://x.org/s/2024-2025/all"
+    assert step("https://x.org/m?season=2026&page=1") == "https://x.org/m?season=2025&page=1"
+    assert step("https://x.org/m?seasonId=20262027") == "https://x.org/m?seasonId=20252026"
+    assert step("https://x.org/m?season=DFL-SEA-0001K9") is None
+    assert step("https://x.org/m?from=2026-01-01") is None
+
+
+def test_laliga_scopes_are_read_from_their_current_season_route() -> None:
+    assert repair.season_label(date(2026, 12, 5)) == "2026-27"
+    assert repair.season_label(date(2027, 6, 30)) == "2026-27"
+    assert repair.season_label(date(2027, 7, 1)) == "2027-28"
+    assert repair.season_route("laliga", "segunda", date(2026, 12, 5)) == (
+        "https://www.laliga.com/laliga-hypermotion/resultados/2026-27/jornada-1"
+    )
+    assert repair.season_route("laliga", "liga_f", date(2026, 12, 5)) is None
+
+
+def test_a_season_route_falls_back_to_the_last_season_until_the_next_is_published() -> None:
+    from football.product.external_source_http import SourceAccessError
+    from football.product.official_sources import _fetch_resource
+
+    season = repair.season_label(date.today())
+    last = repair.previous_season(f"https://x.org/{season}/x").split("/")[3]  # type: ignore[union-attr]
+    asked: list[str] = []
+
+    def read(url: str) -> Page:
+        asked.append(url)
+        number = int(url.rsplit("-", 1)[1])
+        if f"/{last}/" not in url or number > 2:
+            raise SourceAccessError("HTTP_ERROR", "Source returned HTTP 404")
+        body = _round_page(number, date.today() - timedelta(days=60 - number), scored=True)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    scope = {"publisher_code": "laliga", "scope_code": "primera", "url": "https://www.laliga.com/"}
+    page, complete = _fetch_resource(scope, lambda _url: read, None)
+    assert complete and page.raw.count(b"__NEXT_DATA__") == 2
+    assert asked[0].endswith(f"/laliga-easports/resultados/{season}/jornada-1")
+    assert all(f"/{last}/" in url for url in asked[1:])
+
+
+def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
+    gold = {
+        "name": "Concacaf Gold Cup",
+        "url": "https://www.concacaf.com/competitions/gold-cup/matches",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert (
+        repair.sibling_named(
+            gold, "https://www.concacaf.com/competitions/caribbean-cup/matches/1/a-vs-b"
+        )
+        == "caribbean-cup"
+    )
+    assert repair.sibling_named(gold, "https://www.concacaf.com/competitions/gold-cup/x") is None
+    second: dict[str, Any] = {
+        "name": "2. Bundesliga",
+        "url": "https://www.bundesliga.com/en/2bundesliga",
+        "siblings": [("bundesliga", "Bundesliga")],
+    }
+    assert repair.sibling_named(second, "https://www.bundesliga.com/en/bundesliga") is None
+    clubs = {f"club {n}" for n in range(18)}
+    second["sibling_teams"] = {"bundesliga": clubs}
+    assert repair.sibling_teams(second, set(list(clubs)[:16]) | {"other 1"}) == "bundesliga"
+    # A cup draws clubs from several leagues: a quarter from one sibling is no match.
+    cup = set(list(clubs)[:6]) | {f"lower {n}" for n in range(18)}
+    assert repair.sibling_teams(second, cup) is None
+    champions = {
+        "name": "Concacaf Champions Cup",
+        "url": "https://x.org/a/b",
+        "siblings": [("w_champions_cup", "Concacaf W Champions Cup")],
+    }
+    assert repair.sibling_named(champions, "https://x.org/w-champions-cup/m") == "w_champions_cup"
+
+
+def test_a_season_too_large_to_read_whole_fails_instead_of_looking_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product import official_sources
+    from football.product.external_source_http import SourceAccessError
+
+    monkeypatch.setattr(official_sources, "MAX_SWEEP_BYTES", 1)
+
+    def read(url: str) -> Page:
+        body = _round_page(int(url.rsplit("-", 1)[1]), date(2030, 9, 1), scored=True)
+        return Page(url, "text/html", "", len(body), 1, body)
+
+    with pytest.raises(SourceAccessError) as raised:
+        official_sources._read_feed(read, "https://x.org/r/2030-31/jornada-1", lambda: None)
+    assert raised.value.code == "FEED_TOO_LARGE"

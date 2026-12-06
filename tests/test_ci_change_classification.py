@@ -13,6 +13,12 @@ CLASSIFIER = Path(__file__).resolve().parents[1] / ".github/scripts/classify-cha
 STORAGE = STORAGE_JOBS | {"go"}
 WEB_UI = {"frontend", "browser"}
 FRONTEND = WEB_UI | {"go", "live"}
+# An unlisted Python operations script: its unit tests and the full recovery shard.
+OPERATIONS = {"python", "go", "storage-recovery"}
+# Go API code: Go checks, the core shard's Go database suites and the web clients.
+GO_API = {"go", "storage", "frontend", "browser", "live"}
+# A new migration: Go checks, the core shard and Python tests that read migrations.
+MIGRATION = {"go", "storage", "python"}
 
 
 @pytest.fixture
@@ -47,52 +53,53 @@ def classify(repository: Path, base: str, mode: str = "pr") -> dict[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("before", "changes", "full_ci"),
+    ("before", "changes", "expected"),
     [
         pytest.param(
             {"README.md": "[Report](docs/evidence/summary report.json)\n"},
             {"docs/evidence/summary report.json": '{"file":"summary report.json"}\n'},
-            False,
+            set(),
             id="documentation-only",
         ),
         pytest.param(
             {"docs/reference/example.json": "{}\n"},
             {"docs/reference/example.json": None, "docs/reference/renamed.json": "{}\n"},
-            False,
+            set(),
             id="rename-documentation",
         ),
         pytest.param(
             {"scripts/read.py": 'Path("docs") / "data.json"\n', "docs/data.json": "{}\n"},
             {"docs/data.json": None},
-            True,
+            FULL,
             id="delete-program-input",
         ),
         pytest.param(
             {"scripts/read.py": 'Path("docs/new-data.json")\n'},
             {"docs/new-data.json": "{}\n"},
-            True,
+            OPERATIONS,  # its reader, an unlisted operations script
             id="add-program-input",
         ),
         pytest.param(
             {"Makefile": "validate: docs/make-input.json\n"},
             {"docs/make-input.json": "{}\n"},
-            True,
+            {"python", "policy"},  # the Makefile check target reading it
             id="make-input",
         ),
         pytest.param(
             {"docs/project-status.json": '{"evidence_ref":"docs/evidence/receipt.json"}\n'},
             {"docs/evidence/receipt.json": "{}\n"},
-            True,
+            {"python"},  # read by project-status.json, which nothing else reads
             id="status-evidence-input",
         ),
         pytest.param(
             {"docs/input.json": "{}\n", "docs/manifest.json": '{"input":"input.json"}\n'},
             {"docs/input.json": None, "docs/manifest.json": "{}\n"},
-            True,
+            FULL,
             id="reference-in-base-only",
         ),
         *[
-            pytest.param({}, {path: "{}\n"}, True, id=path)
+            # Unread inputs run the repository-wide unit tests only.
+            pytest.param({}, {path: "{}\n"}, {"python"}, id=path)
             for path in (
                 "docs/project-status.json",
                 "docs/evidence/owner-decision-new.json",
@@ -105,19 +112,22 @@ def classify(repository: Path, base: str, mode: str = "pr") -> dict[str, str]:
         pytest.param(
             {},
             {"docs/example.json": "{}\n", "scripts/task.py": "pass\n"},
-            True,
+            OPERATIONS,
             id="mixed-code-and-docs",
         ),
     ],
 )
 def test_ci_classifies_changed_json(
-    repository: Path, before: dict[str, str | None], changes: dict[str, str | None], full_ci: bool
+    repository: Path,
+    before: dict[str, str | None],
+    changes: dict[str, str | None],
+    expected: set[str],
 ) -> None:
     base = commit(repository, {"README.md": "# Test\n", **before})
     commit(repository, changes)
 
     result = classify(repository, base)
-    assert set(json.loads(result["plan"])) == (FULL if full_ci else set())
+    assert set(json.loads(result["plan"])) == expected
 
 
 def test_ci_rejects_a_checkout_other_than_the_workflow_sha(
@@ -175,10 +185,15 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
             False,
             True,
         ),
-        (("go/api/internal/app/list_test.go",), STORAGE, True, False),
+        (("go/api/internal/app/list_test.go",), {"go", "storage"}, True, False),
         (("go/api/internal/app/http_limits.go",), {"go", "go-serving"}, True, False),
         ((".golangci.yml",), {"go"}, True, False),
-        (("go/api/internal/app/admin_backup.go",), FULL, True, True),
+        (
+            ("go/api/internal/app/admin_backup.go",),
+            {"go", "storage", "storage-recovery"},
+            True,
+            False,
+        ),
         (("python/football/src/football/normalization/score.py",), {"python"}, False, False),
         (
             (
@@ -189,11 +204,11 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
             True,
             False,
         ),
-        (("go/api/internal/app/list.go",), FRONTEND | STORAGE, True, False),
+        (("go/api/internal/app/list.go",), GO_API, True, False),
         (("rust/simulation/src/lib.rs",), {"rust"}, False, False),
-        (("infrastructure/migrations/999999_change.sql",), FULL, True, True),
+        (("infrastructure/migrations/999999_change.sql",), MIGRATION, False, False),
         (("scripts/prepare_release.sh",), FULL, True, True),
-        (("docs/project-status.json",), FULL, True, True),
+        (("docs/project-status.json",), {"python"}, False, False),
         (("docs/a b.md", "docs/unreferenced.json"), set(), False, False),
         (
             ("web/app/page.tsx", "python/football/tests/test_elo.py"),
@@ -201,8 +216,8 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
             False,
             False,
         ),
-        (("schemas/contracts/request.json", "web/app/page.tsx"), FULL, True, True),
-        (("unclassified.txt",), FULL, True, True),
+        (("schemas/contracts/request.json", "web/app/page.tsx"), WEB_UI | {"python"}, False, False),
+        (("unclassified.txt",), {"python"}, False, False),
     ],
 )
 def test_pr_selection(
@@ -324,7 +339,8 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
 @pytest.mark.parametrize(
     ("paths", "expected", "go_checks", "reason"),
     [
-        pytest.param(PR_317, FULL, True, "migrations", id="pr-317"),
+        # The manifest is added here, so the harness change keeps full CI.
+        pytest.param(PR_317, FULL, True, "ci-or-operations", id="pr-317"),
         pytest.param(PR_338, RELEASE_AGENT, False, "component-selection", id="pr-338"),
         pytest.param(
             ("scripts/release_preflight.py", "scripts/release_risk.py", "scripts/release_sql.py"),
@@ -366,16 +382,16 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
         ),
         pytest.param(
             ("scripts/run_pitchapi_v4_evaluation.py", "scripts/manual_backup.py"),
-            FULL,
-            True,
-            "ci-or-operations",
+            OPERATIONS,
+            False,
+            "component-selection",
             id="mixed-research-and-backup",
         ),
         *[
-            pytest.param((path,), FULL, True, "ci-or-operations", id=path)
+            # A Python script no runtime file reaches (in this fixture): an operations,
+            # release or CI tool. Its unit tests and the full recovery shard run.
+            pytest.param((path,), OPERATIONS, False, "component-selection", id=path)
             for path in (
-                # Called by Go, deployment, CI or scheduled refresh, or a new
-                # or unlisted script.
                 "scripts/manual_backup.py",
                 "scripts/backup_recovery.py",
                 "scripts/recovery_scope.py",
@@ -384,23 +400,30 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
                 "scripts/release_backup_store.py",
                 "scripts/release_schema_guard.py",
                 "scripts/foundation_release.py",
+                "scripts/check_ci_plan.py",
+                "scripts/install_restic.py",
+                "scripts/operating_services.py",
+            )
+        ],
+        *[
+            pytest.param((path,), FULL, True, "ci-or-operations", id=path)
+            for path in (
+                # Shell, SQL and data under scripts/: deployment, CI or scheduled
+                # refresh can run them without a Python import to follow.
                 "scripts/prepare_release.sh",
                 "scripts/start_release.sh",
                 "scripts/release_service.sh",
                 "scripts/run_release_agent.sh",
                 "scripts/mvp-refresh.sh",
-                "scripts/check_ci_plan.py",
                 "scripts/integration.sh",
                 "scripts/storage-integration.sh",
                 "scripts/storage-integration-tests.txt",
                 "scripts/toolchain.sh",
-                "scripts/install_restic.py",
                 "scripts/rehearse_pitr.sh",
                 "scripts/check-migrations-current.sh",
                 "scripts/identity/apply-identity-backlog.sh",
                 "scripts/p02/preservation.sql",
                 "scripts/__init__.py",
-                "scripts/operating_services.py",
                 "scripts/new_tool.sh",
             )
         ],
@@ -626,12 +649,19 @@ def runtime_scripts() -> set[str]:
     files = subprocess.check_output(
         ["git", "grep", "-lE", r"scripts[/.]", "--", *RUNTIME_ROOTS], cwd=ROOT, text=True
     ).split()
+    from scripts.ci_selection import COMMENT
+
+    def code(path: str) -> str:
+        # A mention on a comment line runs nothing (ci_selection.COMMENT).
+        lines = (ROOT / path).read_text(errors="ignore").splitlines()
+        return "\n".join(line for line in lines if not COMMENT.match(line))
+
     reached: set[str] = set()
     for path in files:
-        reached |= script_references((ROOT / path).read_text(errors="ignore"), names)
+        reached |= script_references(code(path), names)
     pending = list(reached)
     while pending:
-        text = (ROOT / pending.pop()).read_text(errors="ignore")
+        text = code(pending.pop())
         for found in script_references(text, names) - reached:
             reached.add(found)
             pending.append(found)
@@ -694,11 +724,11 @@ def test_pr_377_selects_delivery_only(repository: Path) -> None:
         ("AGENTS.md", {"policy"}),
         (".github/workflows/ci-performance.yml", {"policy"}),
         ("scripts/ci_performance.py", {"policy"}),
-        (".github/workflows/ci.yml", FULL),
+        (".github/workflows/ci.yml", {"policy"}),
         (".github/actions/setup-python/action.yml", FULL),
-        ("schemas/contracts/score.json", FULL),
+        ("schemas/contracts/score.json", {"python"}),  # read by nothing in the fixture
         ("scripts/release_agent.py", FULL),
-        ("infrastructure/migrations/999999_change.sql", FULL),
+        ("infrastructure/migrations/999999_change.sql", {"go", "storage", "python"}),
         ("rust/simulation/src/lib.rs", {"rust"}),
         ("web/lib/example.test.ts", {"frontend"}),
         ("web/e2e/resolution-decisions.spec.ts", FRONTEND),
@@ -722,7 +752,11 @@ def test_exact_main_merge_selects_fresh_jobs(
 
 
 @pytest.mark.parametrize("introduced", [False, True])
-def test_runtime_script_caller_change_requires_full_ci(repository: Path, introduced: bool) -> None:
+def test_runtime_script_change_selects_its_runtime_consumers(
+    repository: Path, introduced: bool
+) -> None:
+    """A script the Go API runs (directly or through another script) affects what the
+    Go API affects, plus the unit tests importing it; not every job."""
     research = "scripts/run_match_analysis.py"
     entrypoint = "go/api/internal/app/admin.go"
     as_before = 'const script = "scripts/runtime.py"\n' if not introduced else "package app\n"
@@ -741,7 +775,7 @@ def test_runtime_script_caller_change_requires_full_ci(repository: Path, introdu
             research: "x = 2\n",
         },
     )
-    assert json.loads(classify(repository, base)["plan"]) == sorted(FULL)
+    assert json.loads(classify(repository, base)["plan"]) == sorted(GO_API | {"python"})
 
 
 def test_non_prose_rename_and_symlink_fail_closed(repository: Path) -> None:
@@ -869,14 +903,17 @@ def test_pr_815_shape_runs_only_the_registered_shard(repository: Path) -> None:
     result = classify(repository, base)
     assert set(json.loads(result["plan"])) == {"policy", "storage", "go"}
     assert result["python_tests"] == "none"
-    # An unregistered new integration test, or a move between shards, runs full CI.
+    assert result["integration_tests"] == test
+    # An unregistered new integration test runs full CI.
     registered = rev(repository, "HEAD")
     unregistered = commit(repository, {"tests/integration/test_other.py": "x = 1\n"})
     assert set(json.loads(classify(repository, registered)["plan"])) == set(FULL)
     commit(repository, {manifest: f"identity tests/integration/test_team.py\nlive {test}\n"})
-    assert set(json.loads(classify(repository, unregistered)["plan"])) == {
+    # The shard the test left has nothing new to verify; only the test's new shard runs.
+    moved = classify(repository, unregistered)
+    assert moved["integration_tests"] == test
+    assert set(json.loads(moved["plan"])) == {
         "policy",
-        "storage",
         "live",
         "go",
         "frontend",
@@ -911,9 +948,78 @@ def test_python_tests_follow_the_import_graph(repository: Path) -> None:
         "tests/test_other.py",
         "tests/test_repo.py",
     ]
-    # Main pushes, a package module and source code keep the whole suite.
+    # Main pushes keep the whole suite; source code runs its importers and the
+    # repository-wide tests.
     assert classify(repository, first, "main")["python_tests"] == "all"
     before = rev(repository, "HEAD")
     source = commit(repository, {"python/football/src/football/normalization/score.py": "x = 1\n"})
-    assert classify(repository, before)["python_tests"] == "all"
+    assert classify(repository, before)["python_tests"] == "tests/test_repo.py"
     assert classify(repository, source)["python_tests"] == "none"
+
+
+def test_integration_shards_follow_the_import_graph(repository: Path) -> None:
+    """Pull requests run only the integration tests that can execute a changed module."""
+    src = "python/football/src/football/"
+    base = commit(
+        repository,
+        {
+            "scripts/storage-integration-tests.txt": (
+                "critical tests/integration/test_core.py\n"
+                "identity tests/integration/test_names.py\n"
+                "live tests/integration/test_api.py\n"
+                "feature tests/integration/test_console.py\n"
+            ),
+            src + "__init__.py": "",
+            src + "product/__init__.py": "",
+            src + "product/names.py": "from .shared import VALUE\n",
+            src + "product/shared.py": "VALUE = 1\n",
+            src + "product/cli.py": "import football.product.served\n",
+            src + "product/served.py": "VALUE = 2\n",
+            src + "product/alone.py": "VALUE = 3\n",
+            src + "product/harness.py": "VALUE = 4\n",
+            src + "cli/__init__.py": "",
+            "go/api/main.go": 'var args = []string{"-m", "football.product.cli"}\n',
+            "tests/integration/conftest.py": "from tests.integration import helper\n",
+            "tests/integration/helper.py": "from football.product import harness\n",
+            "tests/integration/test_core.py": "from football.product.shared import VALUE\n",
+            "tests/integration/test_names.py": "from football.product import names\n",
+            "tests/integration/test_api.py": "BINARY = '.local/bin/football-api'\n",
+            "tests/integration/test_console.py": "ARGS = ['football', 'sync']\n",
+        },
+    )
+
+    def focus(files: dict[str, str]) -> tuple[list[str], list[str]]:
+        before = rev(repository, "HEAD")
+        commit(repository, files)
+        result = classify(repository, before)
+        return result["integration_tests"].split(), json.loads(result["plan"])
+
+    tests, plan = focus({src + "product/shared.py": "VALUE = 5\n"})
+    assert tests == ["tests/integration/test_core.py", "tests/integration/test_names.py"]
+    assert {"storage", "storage-identity"} <= set(plan)
+    assert not {"live", "storage-recovery"} & set(plan)
+    # A module the Go API spawns reaches every test that starts the Go API.
+    tests, plan = focus({src + "product/served.py": "VALUE = 6\n"})
+    assert tests == ["tests/integration/test_api.py"]
+    assert "live" in plan and not STORAGE_JOBS & set(plan)
+    # Nothing reaches it: no integration shard runs.
+    tests, plan = focus({src + "product/alone.py": "VALUE = 7\n"})
+    assert tests == ["none"] and not (STORAGE_JOBS | {"live"}) & set(plan)
+    # Reaching the shared harness, or a main push, runs every selected shard.
+    assert focus({src + "product/harness.py": "VALUE = 8\n"})[0] == ["all"]
+    before = rev(repository, "HEAD")
+    commit(repository, {src + "product/shared.py": "VALUE = 9\n"})
+    assert classify(repository, before, "main")["integration_tests"] == "all"
+    # A changed integration test runs itself. A data-only migration names no object:
+    # the core shard applies it with the Go database suites; no other test reads it.
+    tests, plan = focus({"tests/integration/test_names.py": "from football.product import x\n"})
+    assert tests == ["tests/integration/test_names.py"] and "storage" not in plan
+    tests, plan = focus({"infrastructure/migrations/1_x.sql": "SELECT 1;\n"})
+    assert tests == ["none"] and "storage" in plan
+    # A migration that alters an object runs the tests and code that name it.
+    tests, plan = focus(
+        {"infrastructure/migrations/2_x.sql": "ALTER TABLE football.shared ADD COLUMN x int;\n"}
+    )
+    assert "tests/integration/test_core.py" in tests
+    assert "tests/integration/test_api.py" not in tests
+    assert classify(repository, base)["integration_tests"] == "all"

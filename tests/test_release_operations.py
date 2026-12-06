@@ -104,13 +104,22 @@ def test_cross_pr_dependency_and_stable_merge_identity() -> None:
     [
         "",
         "M\tinfrastructure/release/operations/valid.json",
-        "A\tinfrastructure/release/operations/a.json\nA\tinfrastructure/release/operations/b.json",
+        "A\tinfrastructure/release/operations/a.json\nD\tinfrastructure/release/operations/b.json",
         "A\tinfrastructure/release/operations/../a.json",
     ],
 )
 def test_missing_or_mutated_declaration_is_rejected(diff: str) -> None:
     with pytest.raises(ValueError, match="must add one"):
-        operations.changed_manifest(lambda *args: diff, "base", "head")
+        operations.changed_manifests(lambda *args: diff, "base", "head")
+
+
+def test_a_mother_pr_carries_one_declaration_per_merged_child() -> None:
+    folder = "infrastructure/release/operations"
+    diff = f"A\t{folder}/a.json\nA\t{folder}/b.json"
+    assert operations.changed_manifests(lambda *args: diff, "base", "head") == [
+        "infrastructure/release/operations/a.json",
+        "infrastructure/release/operations/b.json",
+    ]
 
 
 def test_service_and_operation_completion_persist_independently(tmp_path: Path) -> None:
@@ -381,7 +390,11 @@ def test_adoption_of_an_exempted_declaration_is_one_operation() -> None:
         return manifest(operation) if path == declared else manifest()
 
     operations.check_pr(git, "base", "head")
-    adopted[0] = operation | {"purpose": "A different operation under the same ID."}
+    # A mother merge's declaration has no issues; its adoption must add them.
+    operation.pop("issues")
+    adopted[0] = operation | {"issues": [812]}
+    operations.check_pr(git, "base", "head")
+    adopted[0] = operation | {"issues": [812], "purpose": "A different operation, same ID."}
     with pytest.raises(ValueError, match="Duplicate operation ID"):
         operations.check_pr(git, "base", "head")
 

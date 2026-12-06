@@ -766,7 +766,9 @@ to isolated roots first, following [the recovery runbook](../recovery.md).
 ### Post-deployment operations
 
 Every PR adds one uniquely named JSON declaration under
-`infrastructure/release/operations/`. Use
+`infrastructure/release/operations/`. A mother PR, or a sync of several `main`
+merges, carries one declaration per merged change; each is validated like a
+single PR's, and none may be changed or removed once merged. Use
 `{"version":1,"classification":"NONE","operations":[]}` for changes that
 require no follow-up. Use `REQUIRED` with one or more operations when the rollout
 needs a backfill, reconciliation, recovery or independent verification. The
@@ -794,7 +796,9 @@ introduced it, which the serving agent cannot validate. Its unchanged operation
 is in `infrastructure/release/adopted-operations.json` and activates once the
 release carrying the handler serves; CI counts an adoption identical to a
 declaration in the tree as one operation. PR #737 (`638491ea`) is GitHub's
-revert of PR #736, which never deployed, and adds no declaration.
+revert of PR #736, which never deployed, and adds no declaration. Mother PR
+#813 (`3e30a65e`) added 21 child declarations in one merge, which the agent
+serving before it refused; its two `REQUIRED` operations are adopted unchanged.
 
 Declare `AUTOMATIC` for a handler that expressly permits automatic execution.
 Declare `APPROVAL_REQUIRED` for separately authorized writes and `MANUAL` when an

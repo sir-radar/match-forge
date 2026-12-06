@@ -439,3 +439,23 @@ def test_definer_and_owner_written_tables_grant_no_runtime_writes(
         }
         v3_roles.run(conn, v3_roles.write_grant_statements(MATRIX, PREFIX))
         assert v3_roles.write_grant_drift(conn, MATRIX, PREFIX) == {}
+
+
+def test_release_reconciliation_restores_a_migration_table_missing_its_writer_grant(
+    provisioned: dict[str, str],
+) -> None:
+    """A migration that forgot the worker's GRANT (provider_history_requalification, 5 Dec)
+    left every PUBLIC_REPORTS run failing; the release agent's reconciliation repairs only
+    the drift, and leaves nothing to do on the next release."""
+    worker = _role("matchforge_worker")
+    with psycopg.connect(URL, autocommit=True) as conn:
+        conn.execute(
+            "REVOKE INSERT, UPDATE, DELETE ON football.provider_history_requalification"
+            f" FROM {worker}"
+        )
+        assert v3_roles.reconcile_write_grants(conn, MATRIX, PREFIX) == {
+            "provider_history_requalification": {
+                "grant:matchforge_worker": ["INSERT", "UPDATE", "DELETE"]
+            }
+        }
+        assert v3_roles.reconcile_write_grants(conn, MATRIX, PREFIX) == {}

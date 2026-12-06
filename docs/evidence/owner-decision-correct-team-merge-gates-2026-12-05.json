@@ -1,0 +1,21 @@
+{
+  "decision_id": "CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1",
+  "recorded_at": "2026-12-05T23:00:00Z",
+  "date": "2026-12-05",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme #812)",
+  "source": "Owner instruction in the Claude Code session, 5 December 2026 (CURRENT_TASK_3, mandatory remediation of split team identities): \"Correct unnecessarily restrictive merge gates without compromising identity accuracy. Consolidate confirmed duplicates, preserve aliases and dependent data, and unblock all 20 affected Soccerway competitions.\"",
+  "issue": "https://github.com/sir-radar/match-forge/issues/812",
+  "depends_on": [
+    "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1",
+    "RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1"
+  ],
+  "approved": {
+    "settled_duplicate_copies": "SETTLED_DUPLICATE_COPIES_V1: paired copies that active duplicate resolutions already serve as one representative (followed through chains) are one match, not PAIR_NOT_ONE_TO_ONE: nothing is resolved and copies retired that way need no score. One further unresolved copy that pairs exactly with that representative, or with a copy served as it when a third ID's copy represents, is resolved into it, unless only that copy is eligible history.",
+    "season_overlap_window": "SEASON_OVERLAP_WINDOW_V1: a season's exact-pair threshold counts only fixtures inside the stretch of that season both IDs cover (one day either side). A season with no overlap asks for no pairs, provided another season shows the full minimum; otherwise SEASON_WINDOWS_DISJOINT holds the pair.",
+    "duplicate_copy_quarantines": "An OPERATOR_HOLD quarantine whose only categories are duplicate-copy categories (DUPLICATE_OF_ELIGIBLE_TWIN, DUPLICATE_OF_INELIGIBLE_TWIN, INTERNAL_DUPLICATE_FULL_FILE) no longer excludes the pair: it records the duplication the merge resolves.",
+    "upcoming_fixture_exclusions": "A provisional or unresolved upcoming fixture holds the pair only when another ID of the club has a fixture in the same competition root within 36 hours (a copy the merge could not pair), or its schedule state is CONTRADICTED.",
+    "partial_group": "In ProductTeamGroupMergeV1 a member held only by holds that wait for evidence (PAIR_NOT_ONE_TO_ONE, RESOLUTION_HELD, UNSCORED_PAIR, SEASON_BELOW_THRESHOLD, UNPAIRED_SAME_DATE, QUARANTINED_RESULT, PROVISIONAL_UPCOMING_FIXTURE, UNRESOLVED_UPCOMING_FIXTURE_IDENTITY) is held as GROUP_MEMBER_PENDING; the passing members merge into the same survivor as their own group. Any other hold (a score, side or provider conflict, a meeting, a category or survivor disagreement) still holds the whole group.",
+    "integrity": "Every other gate, exclusion, survivor check, backup, after-merge check and automatic reversal is unchanged. Nothing merges on names alone; eligible history is never moved onto a copy that is not history."
+  },
+  "standing": "Recorded in the R08_ID policy and config/v3-programme.json authorities; applies to every existing and future team identity conflict without per-merge approval."
+}

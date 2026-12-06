@@ -109,17 +109,21 @@ class GitTree:
 
     def risk(self, base: str, head: str) -> str:
         try:
-            manifest = release_operations.changed_manifest(self.git, base, head)
-            required = release_operations.parse_manifest(
-                self.git("show", f"{head}:{manifest}"),
-                release_operations.git_migrations(self.git, head),
-            )
+            manifests = release_operations.changed_manifests(self.git, base, head)
+            migrations = release_operations.git_migrations(self.git, head)
+            required = [
+                operation
+                for manifest in manifests
+                for operation in release_operations.parse_manifest(
+                    self.git("show", f"{head}:{manifest}"), migrations
+                )
+            ]
         except (ValueError, subprocess.SubprocessError) as error:
             raise Blocked(
                 "RELEASE_DECLARATION_INVALID: add a valid operation declaration"
             ) from error
         changes = release_risk.changed_paths(self.path, base, head)
-        if required or any(path.startswith(PROTECTED) for path in changes if path != manifest):
+        if required or any(path.startswith(PROTECTED) for path in changes if path not in manifests):
             return "HIGH"
         modes = {"000000", "100644", "100755"}
         if any(

@@ -148,11 +148,43 @@ def parse(body: str | None) -> dict[str, str] | None:
     return {key: ("" if found.get(key, "-") == "-" else found[key]) for key in FIELDS}
 
 
+# Some connections to github.com hang until curl's 75 s connect timeout while an
+# immediate retry succeeds. Reads are bounded and retried; a push is retried only when
+# it never connected, so a retry can never repeat a push that reached the remote.
+READ_ONLY_GIT, READ_TIMEOUT = frozenset({"fetch", "ls-remote"}), 60.0
+NEVER_CONNECTED = re.compile(
+    r"failed to connect|couldn't connect|could not resolve|connection refused", re.IGNORECASE
+)
+
+
+class _Retry(Unavailable):
+    """A git network call that is safe to repeat."""
+
+
 def git(*args: str, cwd: Path | None = None, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=False)
+    if args and (args[0] in READ_ONLY_GIT or args[0] == "push"):
+        return retrying(lambda: _git(args, cwd, check), time.sleep, kinds=(_Retry,))
+    return _git(args, cwd, check)
+
+
+def _git(args: tuple[str, ...], cwd: Path | None, check: bool) -> str:
+    read_only = bool(args) and args[0] in READ_ONLY_GIT
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=READ_TIMEOUT if read_only else None,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise _Retry(f"git {' '.join(args[:2])} timed out after {READ_TIMEOUT:.0f} s") from error
     if check and result.returncode:
         detail = result.stderr.strip()[-300:]
-        kind = Unavailable if TRANSIENT.search(detail) else Blocked
+        kind: type[Blocked] = Blocked
+        if TRANSIENT.search(detail):
+            kind = _Retry if read_only or NEVER_CONNECTED.search(detail) else Unavailable
         raise kind(f"git {' '.join(args[:2])} failed: {detail}")
     return result.stdout.strip()
 
@@ -1007,7 +1039,8 @@ class Agent:
 
     def status(self) -> str:
         primary = self.primary()
-        lines = [f"Primary programme: #{primary}" if primary else "Primary programme: none"]
+        lines = nightly_regression(self.local_ci_paths()[1])
+        lines.append(f"Primary programme: #{primary}" if primary else "Primary programme: none")
         for issue, fields in self.registrations():
             lines.append(
                 f"#{issue['number']} {fields['mode']} {fields['scope'] or '-'} "
@@ -1016,6 +1049,34 @@ class Agent:
                 f"mother={fields['mother_pr'] or '-'} active={issue['updated_at']}"
             )
         return "\n".join(lines)
+
+
+def nightly_regression(state: Path) -> list[str]:
+    """The latest comprehensive regression of main, when it did not pass.
+
+    Pull requests merge on focused verification; the nightly full run is the safety
+    net. Its failures are P0: the next agent investigates and fixes them first.
+    """
+    try:
+        report = json.loads((state / "nightly-regression.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(report, dict) or report.get("status") == "success":
+        return []
+    main = str(report.get("main", ""))[:12]
+    failed = report.get("failed") or []
+    lines = [
+        f"NIGHTLY REGRESSION {str(report.get('status', 'unknown')).upper()} on main {main} "
+        f"({report.get('finished_at')}): remediate before other work "
+        "(AGENTS.md, Pull request delivery)."
+    ]
+    for item in failed[:10]:
+        failures = item.get("failures") or []
+        lines.append(f"  {item.get('job')}: {'; '.join(failures[:5]) or 'see log'}")
+    if report.get("detail"):
+        lines.append(f"  detail: {str(report['detail'])[:200]}")
+    lines.append(f"  log: {report.get('log')}.*.log")
+    return lines
 
 
 # Claude Code guard (no network) ------------------------------------------------
@@ -1057,6 +1118,13 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             "PRs with `make agent-merge PR=<n>` and mark them ready with "
             "`make agent-ready PR=<n>`. Mother PRs still need the owner's label."
         )
+        try:
+            cwd = Path(str(payload.get("cwd") or "."))
+            common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
+            state = os.environ.get("CI_WINDOW_STATE") or Path(common).parent / ".local/ci-window"
+            text = "\n".join([*nightly_regression(Path(state)), text])
+        except (Blocked, OSError, subprocess.SubprocessError):
+            pass  # The reminder never depends on local CI state.
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     if event == "PreToolUse" and payload.get("tool_name") == "Bash":
         reason = guard(str((payload.get("tool_input") or {}).get("command", "")))
