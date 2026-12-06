@@ -46,6 +46,10 @@ INTERNET_JOBS = frozenset({"browser", "integration-live"})
 # merge-tree --write-tree needs Git 2.38+. Homebrew's Git on the operating host
 # is older and first on the release agent's PATH; the system Git is current.
 GIT = "/usr/bin/git"
+# A release backup or restore rehearsal ran 1.5-2x slower beside CI jobs (Dec 2026
+# release ledger). A job about to start waits this long for one to finish.
+RELEASE_YIELD_SECONDS = 60 * 60
+RELEASE_YIELD_POLL = 30
 # Plan job → integration shard used by `make integration-check`.
 SHARDS = {
     "storage": "core",
@@ -504,6 +508,7 @@ class Runner:
         if name in self.reused:
             self.record(name, "reused", 0.0, self.reused[name])
             return
+        waited = self.yield_to_release()
         started, at = time.monotonic(), 0
         try:
             with (log.parent / f"{log.stem}.{name}.log").open("w") as handle:
@@ -527,9 +532,41 @@ class Runner:
                 failures,
                 commands=len(commands),
                 failed_command=at,
+                **waited,
             )
             return
-        self.record(name, "success", time.monotonic() - started)
+        self.record(name, "success", time.monotonic() - started, **waited)
+
+    def release_backing_up(self) -> bool:
+        """Whether the operating release agent is capturing or rehearsing a release point."""
+        try:
+            state = json.loads((self.workspace / ".local/release-agent/state.json").read_text())
+        except (OSError, ValueError):
+            return False
+        return any(
+            (r.get("backup_progress") or {}).get("phase")
+            for r in state.get("releases", [])[-5:]
+            if isinstance(r, dict)
+        )
+
+    def yield_to_release(self) -> dict[str, Any]:
+        """Let a running release backup finish before starting another heavy job.
+
+        Bounded: after RELEASE_YIELD_SECONDS the job starts anyway, so a stale state
+        file never stalls verification. Returns the wait, recorded with the job.
+        """
+        started = time.monotonic()
+        while (
+            self.release_backing_up()
+            and time.monotonic() - started < RELEASE_YIELD_SECONDS
+            and not self.stop.is_set()
+        ):
+            time.sleep(RELEASE_YIELD_POLL)
+        waited = round(time.monotonic() - started, 1)
+        if waited >= RELEASE_YIELD_POLL:
+            LOG.info("Waited %.0fs for a release backup before starting a job.", waited)
+            return {"release_wait_seconds": waited}
+        return {}
 
     def record(
         self,

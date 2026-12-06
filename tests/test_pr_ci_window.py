@@ -1266,3 +1266,27 @@ def test_nightly_records_mains_full_baseline_and_its_failures(
         {"job": "integration-core", "failures": ["test_a"]}
     ]
     assert json.loads((tmp_path / pr_local_ci.NIGHTLY).read_text()) == summary
+
+
+def test_jobs_wait_for_a_running_release_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    state = tmp_path / ".local/release-agent/state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"releases": [{"backup_progress": {"phase": "DUMP_AND_UPLOAD"}}]}))
+    assert runner.release_backing_up()
+    polls: list[float] = []
+
+    def finish(seconds: float) -> None:
+        polls.append(seconds)
+        state.write_text(json.dumps({"releases": [{"backup_progress": {"phase": None}}]}))
+
+    monkeypatch.setattr(pr_local_ci.time, "sleep", finish)
+    clock = iter([0.0, 0.0, 40.0, 40.0])
+    monkeypatch.setattr(pr_local_ci.time, "monotonic", lambda: next(clock))
+    assert runner.yield_to_release() == {"release_wait_seconds": 40.0}
+    assert polls == [pr_local_ci.RELEASE_YIELD_POLL]
+    assert not runner.release_backing_up()
+    state.write_text("not json")
+    assert not runner.release_backing_up()

@@ -112,6 +112,11 @@ evidence):
 A focused result never stands in for a whole-suite selection. Each job takes the
 cheapest of up to eight compared runs, not the first that had a result.
 
+A job about to start waits while the release agent captures or rehearses a
+release point (an open `backup_progress` phase), for at most an hour; the wait
+is recorded as `release_wait_seconds`. Backups ran 1.5 to 2 times slower beside
+CI jobs.
+
 #### PR-delta verification
 
 Run `make local-ci` with no arguments from the PR's worktree. It merges
