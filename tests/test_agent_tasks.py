@@ -681,7 +681,11 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     with pytest.raises(at.Blocked, match="no signed local CI evidence"):
         worker.merge(pull)
     go = {"name": "go", "status": "failure", "failures": ["a.go: complexity (cyclop)"]}
-    ci[(main, head)] = {"status": "failure", "plan": ["go", "python"], "jobs": [go, {"name": "python", "status": "not_run"}]}
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "not_run"}],
+    }
     with pytest.raises(at.Blocked, match="did not verify every applicable job"):
         worker.merge(pull)
     # An interrupted run's checkpoint, a run missing a planned job, a record without a
@@ -696,7 +700,11 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
         ci[(main, head)] = record
         with pytest.raises(at.Blocked, match="did not verify every applicable job"):
             worker.merge(pull)
-    ci[(main, head)] = {"status": "failure", "plan": ["go", "python"], "jobs": [go, {"name": "python", "status": "success"}]}
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "success"}],
+    }
     with pytest.raises(at.Blocked, match="no usable baseline"):
         worker.merge(pull)  # signed failed evidence alone never authorizes delivery
     # Only the failed job is reproduced on main, never the whole suite.
@@ -705,7 +713,11 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     ci[(main, head)] = {"status": "failure", "plan": ["go"], "jobs": [unnamed]}
     with pytest.raises(at.Blocked, match="name no test or finding"):
         worker.merge(pull)
-    ci[(main, head)] = {"status": "failure", "plan": ["go", "python"], "jobs": [go, {"name": "python", "status": "success"}]}
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "success"}],
+    }
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
     with pytest.raises(at.Blocked, match="not on"):
         worker.merge(pull)  # a failure the baseline does not show is a regression
