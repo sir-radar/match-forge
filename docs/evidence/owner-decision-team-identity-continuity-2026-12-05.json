@@ -1,0 +1,20 @@
+{
+  "decision_id": "AUTHORIZE_EVIDENCE_VERIFIED_TEAM_IDENTITY_RECONCILIATION_V1",
+  "recorded_at": "2026-12-05T19:30:00Z",
+  "date": "2026-12-05",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 5 December 2026, \"PIC PR 10d-10e - Universal Fixture and Team Identity Continuity\", after the read-only finding that 490 OpenFootball history references point to two teams no provider mapping leads to: \"Neither proposed option is sufficient independently. Implement evidence-driven automatic reconciliation with safe containment of uncertain cases.\"",
+  "issue": "https://github.com/sir-radar/match-forge/issues/575",
+  "depends_on": [
+    "AUTHORIZE_AUTONOMOUS_IDENTITY_RECONCILIATION_V1",
+    "AMEND_TEAM_MERGE_POLICY_SUBSEQUENT_MERGES_V1",
+    "AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1"
+  ],
+  "approved": {
+    "fixture_identity": "Provider match identity stays stable through reordered files, inserted or removed meetings, renamed teams, score corrections and kickoff revisions; legacy mappings are reconciled against version-specific retained evidence without taking another fixture's identity.",
+    "team_identity": "Disconnected historical team identities and silently reassigned provider mappings, across every provider, are reconciled automatically through the existing team-merge mechanisms when the evidence verifies one club, without per-merge owner approval. Contract ProductTeamNativeContinuityMergeV1: a team no current mapping leads to merges into the one team every provider native it had now resolves to, through the shared R08_ID exclusions, lineage checks, backup-gated batches and after-merge verification.",
+    "containment": "Where identity is uncertain the existing mapping stays, the exception is recorded and investigated automatically (Soccerway, official sources, other authoritative evidence); only genuinely ambiguous cases are escalated after automated investigation.",
+    "integrity": "History is never silently disconnected; reconciliation preserves history, aliases, fixture associations, statistics, predictions and model eligibility; merges are idempotent, bounded, reversible and recover safely from interruption."
+  },
+  "standing": "Applies to all existing and future equivalent cases. Recorded in the R08_ID policy and config/v3-programme.json authorities."
+}
