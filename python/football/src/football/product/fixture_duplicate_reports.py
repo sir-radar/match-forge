@@ -85,6 +85,7 @@ from football.product.fixture_same_event import (
     clusters,
     corroborated,
     markers,
+    markers_disagree,
     member_records,
     representative,
     retry_deadlocks,
@@ -711,7 +712,7 @@ def _blockers(evidence: Evidence) -> list[str]:
 def _team_blockers(members: Sequence[Member], facts: Facts) -> list[str]:
     reasons: list[str] = []
     for side in ("home", "away"):
-        if len({markers(member, side) for member in members}) > 1:
+        if markers_disagree(members, facts, side):
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
         teams: dict[UUID, list[Member]] = {}
         for member in members:
@@ -860,7 +861,8 @@ def _survivor_blockers(
 
 
 def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, Any]]]:
-    """Owner aliases only for schedule-corroborated team identities.
+    """Owner aliases only for schedule-corroborated team identities of one category
+    (a reserve side listed without its marker counts as the reserve side).
 
     A split identity the schedules do not corroborate is reported as a candidate for
     team identity review and never written, so a name cannot join the wrong team.
@@ -879,9 +881,10 @@ def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, 
                 "team_id": str(target),
                 "source_team_id": str(team),
             }
-            safe = corroborated(evidence.facts, team, target, chosen.kickoff_at) and markers(
-                member, side
-            ) == markers(chosen, side)
+            # RESERVE_ALIAS_V1: a corroborated reserve side may carry its own name.
+            safe = corroborated(evidence.facts, team, target, chosen.kickoff_at) and (
+                markers(member, side) ^ markers(chosen, side) <= {"RESERVE"}
+            )
             plan["aliases" if safe else "alias_candidates"].append(entry)
     return plan
 

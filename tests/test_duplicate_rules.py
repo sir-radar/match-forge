@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_matchday_duplicates as matchday
 from football.product.domain import similar_names
-from football.product.fixture_same_event import Facts, Member, TeamEvidence
+from football.product.fixture_same_event import Facts, Member, TeamEvidence, markers_disagree
 
 same_day = reports._shared_team_same_day
 ROOT, SEASON, OTHER_SEASON = UUID(int=1), UUID(int=2), UUID(int=3)
@@ -129,3 +129,34 @@ def test_both_sides_may_be_aliases_only_in_the_same_slot() -> None:
     assert not same_day(_evidence(left, later), left, later)
     first_team = _member(4, AWAY_COPY, "Wetteren", home="KV Mechelen", home_team_id=STRANGER)
     assert not same_day(_evidence(left, first_team), left, first_team)
+
+
+def _corroborated(left: UUID, right: UUID, **changes: Any) -> Facts:
+    agreeing = frozenset(KICKOFF - timedelta(days=7 * n) for n in range(1, 5))
+    evidence = TeamEvidence(**({"agreeing": agreeing, "contradictions": 0, "different": False}
+                               | changes))  # fmt: skip
+    return Facts(providers={}, elsewhere={}, met=set(), teams={frozenset((left, right)): evidence})
+
+
+def test_a_reserve_side_under_its_own_name_needs_a_corroborated_schedule() -> None:
+    reserve = _member(1, AWAY, "Mallorca", home="Celta de Vigo II")
+    renamed = _member(2, AWAY, "Mallorca", home="Celta Fortuna", home_team_id=STRANGER)
+    pair = [reserve, renamed]
+    assert markers_disagree(pair, Facts(providers={}, elsewhere={}, met=set()), "home")
+    assert not markers_disagree(pair, _corroborated(HOME, STRANGER), "home")
+    assert markers_disagree(pair, _corroborated(HOME, STRANGER, contradictions=1), "home")
+    # Women's and youth markers are never waived, whatever the schedules say.
+    women = _member(3, AWAY, "Mallorca", home="Celta Women", home_team_id=STRANGER)
+    assert markers_disagree([reserve, women], _corroborated(HOME, STRANGER), "home")
+    youth = _member(4, AWAY, "Mallorca", home="Celta U19", home_team_id=STRANGER)
+    assert markers_disagree([renamed, youth], _corroborated(HOME, STRANGER), "home")
+
+
+def test_sweep_takes_current_days_first_then_history_backwards() -> None:
+    today = date(2026, 12, 6)
+    days = [date(2024, 1, 1), date(2026, 12, 7), date(2026, 12, 4), date(2025, 5, 1),
+            date(2026, 12, 5), date(2026, 12, 7)]  # fmt: skip
+    assert matchday.sweep_order(days, today) == [
+        date(2026, 12, 4), date(2026, 12, 5), date(2026, 12, 7), date(2025, 5, 1),
+        date(2024, 1, 1),
+    ]  # fmt: skip
