@@ -959,6 +959,13 @@ def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database
     original = results(database, prediction)
     add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
     with psycopg.connect(database) as db:
+        # The twin carries the same final, so hiding the fixture strands no result
+        # (20261206060000); only the kickoff differs.
+        db.execute(
+            "UPDATE football.product_fixtures SET status='FINISHED',home_score=2,away_score=1,"
+            "result_score_basis='REGULATION_90' WHERE fixture_id=%s",
+            (TWIN,),
+        )
         db.execute("SELECT football.authorize_worker_publication()")
         db.execute(
             """INSERT INTO football.fixture_identity_resolutions (

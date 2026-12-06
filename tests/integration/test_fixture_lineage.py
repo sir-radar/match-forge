@@ -139,7 +139,9 @@ def test_a_hidden_copys_native_routes_to_the_served_fixture_at_its_kickoff(
 
 def test_a_late_final_consolidation_cannot_carry_is_shown_again(c: Connection[Any]) -> None:
     served, hidden, _ = _scheduled_pair(c)
+    c.commit()  # merged before kickoff
     # The served fixture moved to another kickoff, so the copy's final cannot be carried.
+    # The correction and the late final commit together: provider data is never refused.
     c.execute(
         "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 day' "
         "WHERE fixture_id=%s",

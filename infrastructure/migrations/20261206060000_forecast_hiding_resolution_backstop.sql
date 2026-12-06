@@ -264,11 +264,17 @@ BEGIN
         EXECUTE 'SELECT football.refresh_fixture_successors(
                      ARRAY(SELECT member_fixture_id FROM pg_temp.fixture_dependents_watch))';
     END IF;
+    -- A final stranded as a side effect (a provider kickoff or identity correction, or a
+    -- chain change upstream) never fails the writer: provider data must keep landing.
+    -- consolidate_hidden_finals carries or shows it again on the next sync, and the
+    -- daily census counts what remains. Writing the hiding resolution itself is refused.
     EXECUTE 'SELECT w.member_fixture_id AS member, w.reason FROM (
                  SELECT member_fixture_id, direct, served,
                         football.fixture_dependents_unserved(member_fixture_id) AS reason
                  FROM pg_temp.fixture_dependents_watch) w
-             WHERE w.reason IS NOT NULL AND (w.direct OR w.served)
+             WHERE w.reason IS NOT NULL
+               AND (w.direct OR (w.served AND w.reason NOT IN (''RESULT_STRANDED'',
+                                                                ''RESULT_CONFLICT'')))
              ORDER BY w.member_fixture_id LIMIT 1' INTO refused;
     EXECUTE 'DELETE FROM pg_temp.fixture_dependents_watch';
     IF refused.member IS NOT NULL THEN
