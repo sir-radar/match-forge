@@ -928,7 +928,8 @@ row with such evidence unless its tombstone exists, so the evidence stays whole 
 resolves through `live_fixture_id()` to the survivor. `football.deleted_fixtures` records where each deleted identity lives;
 `live_fixture_id()` resolves it, sync writers follow it, and a trigger refuses to
 recreate a deleted fixture. Migration `20261206150001` adds the four missing fixture
-reference indexes concurrently.
+reference indexes inside its transaction, so the release rehearsal can time it
+(writers are fenced while migrations run).
 
 Never deleted: raw bytes, `source_snapshots`, and the append-only ledgers
 (history decisions, effect journal, mapping history, quarantines, dispositions,
