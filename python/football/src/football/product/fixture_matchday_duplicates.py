@@ -220,6 +220,15 @@ class _Tally:
                 self.corrections.append({"rule": rule, **record["kickoff_correction"]})
 
 
+def _settled(tally: _Tally, unsettled: list[list[UUID]], record: dict[str, Any], rule: str) -> None:
+    """Count a stage 1-2 record that settled; keep the others for stage 3."""
+    key = _summary_of(record)
+    if key in SETTLED:
+        tally.add(key, record, rule)
+    elif record.get("fixture_ids"):
+        unsettled.append(sorted((UUID(str(i)) for i in record["fixture_ids"]), key=str))
+
+
 def _idle(connection: Connection[Any]) -> None:
     """Each stage commits per cluster, so it must start outside a transaction."""
     if connection.info.transaction_status != TransactionStatus.IDLE:
@@ -345,15 +354,18 @@ def resolve_matchday(
     tally = _Tally()
 
     _idle(connection)  # 1. Same canonical pairing on one UTC day.
+    # A cluster an earlier stage leaves unsettled is assessed once more in stage 3,
+    # so each conflict is counted, and listed, exactly once.
+    unsettled: list[list[UUID]] = []
     for record in same_day.resolve_same_day(connection, start=scan[0], end=scan[1], apply=apply):
-        tally.add(_summary_of(record), record, same_day.RESOLUTION_VERSION)
+        _settled(tally, unsettled, record, same_day.RESOLUTION_VERSION)
     report("same_day", dict(tally.outcomes))
 
     _idle(connection)  # 2. Same pairing, root and season across midnight.
     for record in reports.resolve_cross_kickoff(
         connection, start=scan[0], end=scan[1], apply=apply
     ):
-        tally.add(_summary_of(record), record, reports.AUTOMATIC_POLICY)
+        _settled(tally, unsettled, record, reports.AUTOMATIC_POLICY)
     report("cross_kickoff", dict(tally.outcomes))
 
     _idle(connection)  # 3. Alias, identifier and competition-identity candidates.
@@ -361,7 +373,9 @@ def resolve_matchday(
         rows = cursor.execute(_FIXTURES, {"start": scan[0], "end": scan[1]}).fetchall()
         anchors = {r[0] for r in connection.execute(_IN_DAY, {"start": start, "end": end})}
     groups = [sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))]
-    for ids in groups[:MAX_CLUSTERS]:
+    covered = {fixture for group in groups[:MAX_CLUSTERS] for fixture in group}
+    carried = [ids for ids in unsettled if not set(ids) <= covered]
+    for ids in groups[:MAX_CLUSTERS] + carried:
         _candidates(connection, tally, ids, apply)
     report("candidates", dict(tally.outcomes))
 
