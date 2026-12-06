@@ -22,7 +22,8 @@ class _Result:
 
 class _Executor:
     def __init__(self, rows: list[tuple[Any, ...]]) -> None:
-        self.rows, self.calls = rows, []
+        self.rows = rows
+        self.calls: list[tuple[str, Any]] = []
 
     def execute(self, query: str, params: Any = None) -> _Result:
         self.calls.append((query, params))
