@@ -30,6 +30,7 @@ from tests.integration.test_team_identity_correction import isolated_database
 PREVIOUS = "20261206043000"
 VERSION = "20261206060000"
 SECONDS = float(os.environ.get("CONTENTION_SECONDS", "12"))
+ROUNDS = int(os.environ.get("CONTENTION_ROUNDS", "2"))
 PAIRS = 1500
 BACKSTOP_ERRORS = {"CheckViolation", "LockNotAvailable", "QueryCanceled"}
 COMPETITION, SEASON = UUID(int=7100), UUID(int=7101)
@@ -105,7 +106,7 @@ Step = Callable[[psycopg.Connection[Any], random.Random], None]
 
 
 def _worker(url: str, name: str, step: Step, stop: float, results: dict[str, Any]) -> None:
-    latencies, commits, errors = [], [], []
+    latencies, commits, errors, samples = [], [], [], []
     rng = random.Random(name)
     with psycopg.connect(url) as c:
         while time.monotonic() < stop:
@@ -117,6 +118,8 @@ def _worker(url: str, name: str, step: Step, stop: float, results: dict[str, Any
             except psycopg.Error as error:
                 c.rollback()
                 errors.append(type(error).__name__)
+                if len(samples) < 2:
+                    samples.append(f"{error} | {error.diag.context}")
                 continue
             done = time.perf_counter()
             latencies.append(done - started)
@@ -130,6 +133,7 @@ def _worker(url: str, name: str, step: Step, stop: float, results: dict[str, Any
         "commit_max_ms": round(1000 * max(commits), 2) if commits else None,
         "errors": sorted(set(errors)),
         "error_count": len(errors),
+        "error_samples": samples,
     }
 
 
@@ -211,7 +215,7 @@ def test_the_backstop_adds_no_global_bottleneck() -> None:
     random.seed(7)
     report: dict[str, Any] = {"seconds": SECONDS, "pairs": PAIRS, "runs": []}
     # Alternate the modes twice so host load drifts affect both alike.
-    for mode, version in (("without", PREVIOUS), ("with", VERSION)) * 2:
+    for mode, version in (("without", PREVIOUS), ("with", VERSION)) * ROUNDS:
         with isolated_database(PREVIOUS) as url:
             if version == VERSION:
                 _migrate(url, "up-to", VERSION)
@@ -221,6 +225,15 @@ def test_the_backstop_adds_no_global_bottleneck() -> None:
         for kind in ("publisher", "live", "reconcile", "correct")
     }
     report["throughput_retention"] = {kind: round(value, 3) for kind, value in retention.items()}
+    # Per-round retention (each "with" run against the "without" run before it) shows
+    # whether a difference exceeds run-to-run noise.
+    report["round_retention"] = {
+        kind: [
+            round(_total(w["workers"], kind) / max(_total(o["workers"], kind), 1e-9), 3)
+            for o, w in zip(report["runs"][::2], report["runs"][1::2], strict=True)
+        ]
+        for kind in ("publisher", "live", "reconcile", "correct")
+    }
     path = Path(__file__).resolve().parents[2] / ".local/logs/fixture-dependents-contention.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     baseline_errors = {
