@@ -71,6 +71,7 @@ class Service:
         self.freshness = Freshness(directory, primary, self.tree)
         self.sync = MainSync(primary, self.tree.path, directory, release_state)
         self.last_result = ""
+        self.main_sha = ""
         previous = read_state(directory / "controller-status.json")
         self.health: dict[str, Any] = {
             "pid": os.getpid(),
@@ -101,6 +102,7 @@ class Service:
         self.heartbeat(progress_at=now)
 
     def observe(self, sha: str, fetched: bool) -> None:
+        self.main_sha = sha
         try:
             outcome = self.sync.observe(sha, fetched=fetched)
             if outcome:
@@ -176,6 +178,8 @@ class Service:
             if once or prompted or cursor != last_event or time.monotonic() - last_cycle >= 300:
                 self.reconcile(read)
                 last_event, last_cycle = cursor, time.monotonic()
+            if self.local_ci is not None and self.local_ci.nightly(self.tree.path, self.main_sha):
+                LOG.info("Nightly comprehensive regression started for main %s.", self.main_sha)
             return last_event, last_cycle, 0
         except (
             RuntimeError,
