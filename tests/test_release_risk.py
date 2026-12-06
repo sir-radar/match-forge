@@ -695,3 +695,39 @@ def test_registry_correction_passes_from_the_failed_merge_and_the_serving_releas
         assert [item for item in result["problems"] if item["path"] == REGISTRY_441] == []
         effects = {item["path"]: item["effect"] for item in result["accepted"]}
         assert effects[REGISTRY_441] == "DATA_MUTATION"
+
+
+def test_no_transaction_migrations_are_refused_before_the_release_rehearsal(
+    tmp_path: Path,
+) -> None:
+    baseline(tmp_path)
+    write(tmp_path, "README.md", "base\n")
+    base = commit(tmp_path)
+    path = "infrastructure/migrations/202611170003_index.sql"
+    sql = "CREATE INDEX CONCURRENTLY t_id ON football.t (id);"
+    write(tmp_path, path, "-- +goose NO TRANSACTION\n" + declared("ADDITIVE_MIGRATION", sql))
+    problems = check_migrations(tmp_path, base, commit(tmp_path))["problems"]
+    assert [p["path"] for p in problems] == [path]
+    assert "cannot be rehearsed" in problems[0]["message"]
+
+
+def test_pinned_unreleased_sql_correction_passes_only_for_its_exact_blobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, original = understated_history(tmp_path)
+    write(tmp_path, CORRECTED, declared("DATA_MUTATION", REGISTRY_SQL + "\nSELECT 2;"))
+    head = commit(tmp_path)
+    corrected = git(tmp_path, "rev-parse", f"{head}:{CORRECTED}")
+    monkeypatch.setattr(release_risk, "UNRELEASED_SQL_CORRECTIONS", {})
+    assert "never edit an applied migration" in (
+        check_migrations(tmp_path, base, head)["problems"][0]["message"]
+    )
+    monkeypatch.setattr(
+        release_risk, "UNRELEASED_SQL_CORRECTIONS", {202611170001: (original, "0" * 40)}
+    )
+    assert check_migrations(tmp_path, base, head)["problems"]
+    monkeypatch.setattr(
+        release_risk, "UNRELEASED_SQL_CORRECTIONS", {202611170001: (original, corrected)}
+    )
+    result = check_migrations(tmp_path, base, head)
+    assert result["problems"] == [] and result["accepted"][0]["path"] == CORRECTED
