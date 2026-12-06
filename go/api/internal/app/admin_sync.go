@@ -109,6 +109,7 @@ type SyncRequest struct {
 	ScheduledHistory        bool     `json:"-"`
 	RefreshHistory          bool     `json:"refresh,omitempty"`
 	PendingOnly             bool     `json:"-"`
+	ResumedAfterShutdown    bool     `json:"-"`
 	ManualRequestID         string   `json:"-"`
 	BackupScope             string   `json:"-"`
 	BackupUnavailableSHA256 string   `json:"-"`
@@ -528,7 +529,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 	for key, enabled := range map[string]bool{
 		"soccerway_manual": request.SoccerwayManual, "full_history": request.FullHistory,
 		"scheduled_history": request.ScheduledHistory, "refresh": request.RefreshHistory,
-		"pending_only": request.PendingOnly,
+		"pending_only": request.PendingOnly, "resumed_after_shutdown": request.ResumedAfterShutdown,
 	} {
 		if enabled {
 			parameters[key] = true
@@ -1054,6 +1055,12 @@ func (runner *CommandSyncRunner) Retry(ctx context.Context, id string) (SyncRun,
 	if run.Type == SyncManualBackup {
 		return SyncRun{}, errSyncRunNotRetryable
 	}
+	return runner.Start(ctx, retryRequest(run))
+}
+
+// retryRequest rebuilds a finished run's request for an operator retry or a
+// restart resume.
+func retryRequest(run SyncRun) SyncRequest {
 	request := syncRequestFromRun(run)
 	if isSoccerwaySync(request.Type) {
 		request.SoccerwayManual = true
@@ -1062,7 +1069,7 @@ func (runner *CommandSyncRunner) Retry(ctx context.Context, id string) (SyncRun,
 	if request.Type == SyncExternalSettlement {
 		request.Initiator = "ADMIN_RETRY"
 	}
-	return runner.Start(ctx, request)
+	return request
 }
 
 func syncRequestFromRun(run SyncRun) SyncRequest {
