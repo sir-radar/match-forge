@@ -97,12 +97,20 @@ main and scheduled runs. Local CI logs the plan before any job starts: selected
 jobs, each shard's test count and every full-scope reason (`path: owner -> scope`),
 also written to the run's `.plan.txt` and recorded in its evidence.
 
-Signed local CI evidence records each shard's list; a shard result is reused only
-for a later run whose list it covers, and an unexecuted test is never reported as
-passed. When `main` advances, the run classifies the change from the earlier
-merge tree: a job it does not select is reused whole, and a Python or shard job
-it selects reruns only the earlier-verified tests the change can affect (recorded
-as `partial` in the evidence).
+Signed local CI evidence records each shard's list, and an unexecuted test is
+never reported as passed. When `main` advances or the branch changes, the run
+classifies the change from the earlier merge tree: a job it does not select is
+reused whole, and a Python or shard job reruns only (recorded as `partial` in the
+evidence):
+
+- the earlier-verified tests the change can affect;
+- tests the earlier run did not cover, such as a newly added or registered test;
+- test files that failed in the earlier run. A failed job counts only when its
+  last command failed with named pytest failures; setup, migration, Go, Rust and
+  browser failures, or a capped failure list, rerun the whole job.
+
+A focused result never stands in for a whole-suite selection. Each job takes the
+cheapest of up to eight compared runs, not the first that had a result.
 
 #### PR-delta verification
 

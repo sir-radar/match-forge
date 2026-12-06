@@ -362,6 +362,83 @@ def test_a_later_change_reruns_only_the_tests_it_can_affect(
     assert pr_local_ci.narrowed("tests/a.py", "all") == "tests/a.py"
 
 
+def test_new_tests_and_earlier_failures_rerun_alone_from_the_cheapest_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #891: one added test or one failed test file no longer reruns a whole shard."""
+    runner = reuse_runner(tmp_path)
+    a, b, c = (f"tests/integration/test_{x}.py" for x in "abc")
+    focus = {"storage": f"{a} {b} {c}", "storage-identity": f"{a} {b}"}
+    failed = {
+        "name": "integration-identity",
+        "status": "failure",
+        "failures": [f"{b}::test_one", "python/football/src/x.py: in f"],
+        "commands": 1,
+        "failed_command": 0,
+    }
+    # Older run: the core shard passed on fewer tests; identity failed in one file.
+    earlier_run(
+        runner,
+        "1" * 40,
+        {"go": "success", "integration-core": "success"},
+        integration_focus={"storage": f"{a} {b}", "storage-identity": f"{a} {b}"},
+    )
+    path = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    record = json.loads(path.read_text())
+    record["jobs"].append(failed)
+    record.pop("mac")
+    pr_local_ci.write_evidence(runner.state, record)
+    os.utime(path, (1, 1))
+    # Newer run whose change affects every core test: the cheaper older run wins.
+    earlier_run(
+        runner, "2" * 40, {"integration-core": "success"}, integration_focus=focus, commit="9" * 40
+    )
+    deltas = {
+        "e" * 40: {"plan": ["storage"], "integration_focus": json.dumps({"storage": "none"})},
+    }
+    monkeypatch.setattr(
+        runner,
+        "delta_plan",
+        lambda _w, _c, earlier: deltas.get(
+            earlier, {"plan": ["storage"], "integration_focus": json.dumps(focus)}
+        ),
+    )
+    plan = {
+        "plan": ["go", "storage", "storage-identity"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+        "integration_focus": json.dumps(focus),
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    key = f"{'c' * 40}-{'1' * 40}"
+    assert runner.partial == {"integration-core": (key, c), "integration-identity": (key, b)}
+    native = dict(runner.jobs(plan)[1])
+    assert native["integration-identity"][-1].startswith(f"INTEGRATION_TESTS='{b}' ")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"failed_command": 0, "commands": 2},  # a later command never ran
+        {"failures": ["go test TestX", "tests/integration/test_b.py::t"]},
+        {"failures": ["setup integration-identity: tests did not run"]},
+        {"failures": ["x.py: lint"]},
+        {"commands": None},  # evidence from before the command was recorded
+    ],
+)
+def test_unattributable_failures_rerun_the_whole_job(change: dict[str, Any]) -> None:
+    job = {
+        "name": "integration-identity",
+        "status": "failure",
+        "failures": ["tests/integration/test_b.py::t"],
+        "commands": 1,
+        "failed_command": 0,
+    }
+    assert pr_local_ci.failed_test_files(job) == {"tests/integration/test_b.py"}
+    assert pr_local_ci.failed_test_files(job | change) is None
+
+
 def test_tampered_or_unclassifiable_evidence_is_never_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
