@@ -33,6 +33,8 @@ import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
 
+from football.product.fixture_lineage import SAME_OCCURRENCE
+
 _HIDDEN = """EXISTS (SELECT 1 FROM football.fixture_identity_resolutions h
     WHERE h.member_fixture_id={f}.fixture_id AND h.active
       AND (h.resolution_status IN ('AMBIGUOUS_QUARANTINED','IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
@@ -79,20 +81,20 @@ WHERE NOT {_HIDDEN.format(f="b")}
 ORDER BY a.fixture_id, abs(extract(epoch FROM b.kickoff_at-a.kickoff_at)), b.fixture_id
 """
 
-_HIDDEN_ONLY_FINALS = """
+_HIDDEN_ONLY_FINALS = f"""
 SELECT s.member_fixture_id AS fixture_id, s.successor_fixture_id AS served_fixture_id
 FROM football.product_fixture_successors s
 JOIN football.product_fixtures m ON m.fixture_id=s.member_fixture_id
 JOIN football.product_fixtures t ON t.fixture_id=s.successor_fixture_id
 WHERE m.status IN ('FINISHED','AWARDED') AND m.home_score IS NOT NULL
   AND t.status NOT IN ('FINISHED','AWARDED','CANCELLED','ABANDONED')
-  AND t.kickoff_at=m.kickoff_at
+  AND {SAME_OCCURRENCE.format(t="t", m="m")}
 """
 
-# Hidden finals consolidation cannot carry (another kickoff or no lineage) and that are
+# Hidden finals consolidation cannot carry (another occurrence or no lineage) and that are
 # still hidden: a reveal the backstop refused, or a case held by an open quarantine or
 # result conflict. Every operational sync retries them (consolidate_hidden_finals).
-_UNCONSOLIDATED_FINALS = """
+_UNCONSOLIDATED_FINALS = f"""
 SELECT r.member_fixture_id AS fixture_id,
        COALESCE(s.successor_fixture_id,r.representative_fixture_id) AS served_fixture_id
 FROM football.fixture_identity_resolutions r
@@ -104,7 +106,7 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
   AND r.member_fixture_id<>r.representative_fixture_id
   AND m.status IN ('FINISHED','AWARDED') AND m.home_score IS NOT NULL
   AND t.status NOT IN ('FINISHED','AWARDED')
-  AND (s.member_fixture_id IS NULL OR t.kickoff_at<>m.kickoff_at)
+  AND (s.member_fixture_id IS NULL OR NOT {SAME_OCCURRENCE.format(t="t", m="m")})
 """
 
 _STRANDED_FORECASTS = f"""

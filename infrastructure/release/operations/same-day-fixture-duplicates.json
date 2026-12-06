@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-same-day-fixture-lineage",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify same-day fixture lineage is applied; operational syncs then merge same-day duplicate copies (ProductFixtureSameDayV1) without a separate job.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261206120003"
+            ],
+            "depends_on": []
+        }
+    ]
+}

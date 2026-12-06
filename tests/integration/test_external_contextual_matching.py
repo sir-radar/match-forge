@@ -957,7 +957,8 @@ def test_cross_kickoff_duplicate_cannot_redirect_an_accepted_prediction(database
     finish(database, 2, 1)
     assert settle(database) == 1
     original = results(database, prediction)
-    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(hours=2))
+    # Another day: same-day copies are one match (ProductFixtureSameDayV1, 20261206120003).
+    add_twin(database, identity="VERIFIED", kickoff=KICKOFF + timedelta(days=1))
     with psycopg.connect(database) as db:
         # The twin carries the same final, so hiding the fixture strands no result
         # (20261206120002); only the kickoff differs.
