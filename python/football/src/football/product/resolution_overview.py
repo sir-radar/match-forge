@@ -298,6 +298,22 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+# Priorities the system resolves without the owner: a scheduled reconciler or recovery
+# reassesses them when evidence or a dependency changes. Every other priority needs an
+# owner decision and is listed first in the Resolution Center decision inbox.
+AUTOMATIC = frozenset(
+    {
+        ("fixtures", "BLOCKED"),
+        ("fixtures", "NEEDS_REVIEW"),
+        ("identity", "BLOCKED"),
+        ("results", "NOT_YET_CHECKED"),
+        ("results", "RECHECK_DUE"),
+        ("results", "IDENTITY_NOT_VERIFIED"),
+        ("external", "UNMATCHED"),
+    }
+)
+
+
 def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
     identity, fixtures = s.get("identity"), s.get("fixtures")
     results, missing = s.get("results"), s.get("missing")
@@ -310,7 +326,11 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(fixtures, "BLOCKED"),
             "Quarantined fixtures",
             "Inspect history qualification",
-            "Quarantined fixtures are kept out of team history and forecasts.",
+            (
+                "Kept out of history and forecasts. Team identity reconciliation (Releases, "
+                "v3-r08-id-"
+                "team-reconciliation) re-checks them after each merge; a paused operation stops it."
+            ),
         ),
         (
             1,
@@ -400,7 +420,10 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(fixtures, "NEEDS_REVIEW"),
             "Fixtures with provisional identity",
             "Review fixture identity",
-            "Provisional fixtures wait for a verified provider mapping.",
+            (
+                "Waiting for a verified provider mapping: Soccerway backfill and team identity "
+                "reconciliation verify them; most are FotMob-only copies of split teams."
+            ),
         ),
         (
             3,
@@ -409,7 +432,7 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(results, "IDENTITY_NOT_VERIFIED"),
             "Results blocked by identity",
             "Verify fixture identity first",
-            "Result recovery waits for a verified fixture identity.",
+            "Result recovery starts on its own once the fixture identity is verified.",
         ),
         (
             4,
@@ -418,7 +441,11 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(identity, "BLOCKED"),
             "Mappings awaiting provider evidence",
             "Find missing provider evidence",
-            "No retained source proves these mappings yet.",
+            (
+                "No retained source proves these mappings yet; the next acquisition of the "
+                "provider "
+                "re-checks them."
+            ),
         ),
         (
             4,
@@ -436,7 +463,10 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(external, "UNMATCHED"),
             "External predictions with no fixture found",
             "Re-run fixture matching",
-            "No recorded fixture fits yet; rerun matching after fixtures or identities change.",
+            (
+                "No recorded fixture fits yet; the nightly external reconciliation re-matches them "
+                "after fixtures or identities change."
+            ),
         ),
         (
             5,
@@ -457,6 +487,7 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             "title": title,
             "action": label,
             "why": why,
+            "decision": "AUTOMATIC" if (tab, filters.get("status")) in AUTOMATIC else "OWNER",
         }
         # Stable sort: priority first, then the order listed above.
         for rank, tab, filters, count, title, label, why in sorted(candidates, key=lambda c: c[0])

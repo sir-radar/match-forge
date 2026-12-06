@@ -161,7 +161,7 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
       })}
     </ul>
     <nav aria-label="Pagination" className="table-pagination">
-      <p>Showing {first.toLocaleString("en-GB")}–{last.toLocaleString("en-GB")} of {data.total.toLocaleString("en-GB")}</p>
+      <p>Showing {first.toLocaleString("en-GB")}–{last.toLocaleString("en-GB")} of {data.total_capped ? `${(data.total - 1).toLocaleString("en-GB")}+` : data.total.toLocaleString("en-GB")}</p>
       <div>
         <button type="button" disabled={data.page <= 1 || pending} onClick={() => go({ page: data.page - 1, open: "" })}>Previous</button>
         <button type="button" disabled={last >= data.total || pending} onClick={() => go({ page: data.page + 1, open: "" })}>Next</button>

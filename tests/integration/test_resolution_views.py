@@ -8,6 +8,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from football.product import resolution_cases
 from football.product.resolution_cases import case_detail, case_page
 from football.product.resolution_center import execute
 from football.product.resolution_data import data_detail
@@ -36,7 +37,9 @@ def test_read_only_views_preserve_domain_state(tmp_path: Path, view: str) -> Non
         assert retained(connection) == before
 
 
-def test_filtered_counts_and_history_pagination_remain_accurate(tmp_path: Path) -> None:
+def test_filtered_counts_and_history_pagination_remain_accurate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with isolated_database("202610310300") as url, psycopg.connect(url) as connection:
         seed(connection, tmp_path)
         connection.commit()
@@ -50,6 +53,12 @@ def test_filtered_counts_and_history_pagination_remain_accurate(tmp_path: Path) 
         history = case_page(connection, "history", {"page_size": 1})
         past_end = case_page(connection, "history", {"page_size": 1, "page": 1000})
         assert past_end["items"] == [] and past_end["total"] == history["total"]
+        assert history["total_capped"] is False
+        # History stops counting past the cap and says so; counts still add up.
+        monkeypatch.setattr(resolution_cases, "HISTORY_COUNT_CAP", 1)
+        capped = case_page(connection, "history", {"page_size": 1})
+        assert history["total"] > 2 and capped["total"] == 2 and capped["total_capped"]
+        assert sum(capped["counts"].values()) == capped["total"]
 
 
 def test_provisional_fixture_and_native_case_details_are_visible(tmp_path: Path) -> None:

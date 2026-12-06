@@ -22,7 +22,7 @@ test("renders the overview and cases in the server response", async ({ request }
   const response = await request.get(`/admin/resolution?provider=api_football&kind=${marker}`);
   expect(response.headers()["cache-control"]).toContain("no-store");
   const html = await response.text();
-  for (const text of ["What needs attention", "Verify fixture integrity", "Waiting for owner approval", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
+  for (const text of ["What needs attention", "Needs your decision", "Proposed matches", "Resolving automatically", "Verify fixture integrity", "Waiting for owner approval", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
   expect(html).not.toContain("Club 2<");
   expect(html).not.toContain("mock-owner");
   expect(html).not.toContain("58097");
