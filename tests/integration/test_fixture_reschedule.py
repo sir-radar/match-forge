@@ -31,6 +31,7 @@ from tests.integration.test_fixture_same_event import (
     SNAPSHOTS,
     SPURS_A,
     _seed,
+    forecast,
 )
 from tests.integration.test_team_identity_correction import isolated_database
 
@@ -153,6 +154,20 @@ def test_stale_copy_resolves_when_its_own_native_moved_with_the_same_score(
 
     assert resolve_reschedules(c) == 1
     assert not _served(c, copy) and _served(c, final)
+
+
+def test_a_stale_copy_holding_forecasts_is_never_absorbed(c: Connection[Any]) -> None:
+    """Forecasts on the stale copy have no redirect, so both copies stay served."""
+    played = POSTPONED_AT + timedelta(days=1, hours=2)
+    copy = _fixture(c, 1, POSTPONED_AT, "SCHEDULED", provider=PROVIDER_A, native="moved")
+    _observe(c, PROVIDER_A, "moved", played, "FINISHED", (1, 0))
+    final = _fixture(c, 2, played, "FINISHED", score=(1, 0), provider=PROVIDER_B)
+    forecast(c, copy, POSTPONED_AT - timedelta(days=1))
+    c.commit()
+
+    assert _outcome(c, copy) == "FORECASTS_ON_COPY"
+    assert resolve_reschedules(c) == 0
+    assert _served(c, copy) and _served(c, final)
 
 
 @pytest.mark.parametrize(
