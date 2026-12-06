@@ -1656,10 +1656,15 @@ paths:
         selection when they add no contradiction (added_fixtures). Returns kickoffs,
         scores, mappings, forecasts, external predictions, history and serving state;
         recommended and chosen survivor; blockers no confirmation can override;
-        warnings the owner confirms; kickoff_proof for kickoffs more than 60 days
-        apart; aliases (schedule-corroborated) and alias_candidates (sent to team
-        review, never stored); evidence_version for submission. Body fixture_ids
-        (array) and optional preferred_fixture_id.
+        warnings the owner confirms; kickoff_proof naming the occurrence evidence for
+        differing kickoffs (CROSS_KICKOFF_OCCURRENCE: same teams, competition root and
+        season within 36 hours, no other meeting of the pairing within 14 days, listed in
+        nearby_meetings when one blocks it); kickoff, the survivor's kickoff decision
+        (status ACCEPTED, CONFIRMED or INCONCLUSIVE, authority with Soccerway first,
+        recommended_kickoff_at, supported_by and every provider's evidence classified);
+        aliases (schedule-corroborated) and alias_candidates (sent to team review, never
+        stored); evidence_version for submission. Body fixture_ids (array) and optional
+        preferred_fixture_id.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       responses:
         '200': { description: 'status QUALIFIED, BLOCKED or ALREADY_RESOLVED with the comparison.' }
@@ -1676,8 +1681,10 @@ paths:
         selection answers 409. A qualified selection is consolidated immediately with
         governed DUPLICATE_RESOLVED rows and verified, and each hidden record is
         recorded with disposition rule CONSOLIDATED_DUPLICATE_V1 for governed cleanup
-        (cleanup); a blocked one is recorded with its blockers and changes nothing.
-        request_id replays return the recorded outcome.
+        (cleanup); kickoff_correction reports the survivor's kickoff moved to the
+        recommended one (APPLIED, prior kickoff kept in fixture_kickoff_corrections) or
+        kept and tracked (UNRESOLVED). A blocked one is recorded with its blockers and
+        changes nothing. request_id replays return the recorded outcome.
       security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
       responses:
         '200': { description: 'status CONSOLIDATED, BLOCKED or ALREADY_RESOLVED with survivor, hidden fixtures, preserved counts, aliases and verification.' }
@@ -1689,8 +1696,9 @@ paths:
       operationId: reverseFixtureDuplicates
       description: >-
         Owner only. Body submission_request_id, reason and request_id. Restores the
-        resolutions, aliases and any final carried onto the survivor that one
-        consolidation changed, reopens the cleanup cases with NEW_EVIDENCE_REOPEN_V1,
+        resolutions, aliases, the survivor's kickoff (restored_kickoff) and any final
+        carried onto the survivor that one owner or automatic consolidation changed,
+        reopens the cleanup cases with NEW_EVIDENCE_REOPEN_V1,
         verifies the members are served again and records the reversal. Refused for
         a record governed cleanup already deleted.
       security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
@@ -1702,7 +1710,7 @@ paths:
   /v1/admin/fixture-duplicates/submissions:
     get:
       operationId: listFixtureDuplicateSubmissions
-      description: Recent owner duplicate submissions (or one request_id, or those naming fixture_id) with each member's current serving state.
+      description: Recent owner and automatic (actor system:cross-kickoff-reconciliation) duplicate decisions (or one request_id, or those naming fixture_id) with kickoff_correction and each member's current serving state.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: request_id, in: query, schema: { type: string, format: uuid } }
@@ -1710,6 +1718,38 @@ paths:
       responses:
         '200': { description: items. }
         '400': { $ref: '#/components/responses/BadRequest' }
+  /v1/admin/duplicate-resolution:
+    post:
+      operationId: startDuplicateResolution
+      description: >-
+        Owner only. Body date (YYYY-MM-DD, any past, current or future day) and an IANA
+        timezone. Starts, joins (202, reused) or returns a run finished within 15 seconds
+        (200, reused) that resolves every safely identifiable duplicate of that local
+        day plus 36 hours either side, across all competitions: the same-day rule, the
+        cross-kickoff sweep and Mark as Duplicate's assessment of alias, identifier and
+        competition-identity candidates (actor system:matchday-duplicate-resolution).
+        It claims its own DUPLICATE_RESOLUTION lane.
+      security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
+      responses:
+        '200': { description: A recent run of the same day. }
+        '202': { description: 'run_id, status, date, timezone, reused.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: Another day is being resolved; Retry-After is set. }
+  /v1/admin/duplicate-resolution/{run_id}:
+    get:
+      operationId: getDuplicateResolution
+      description: >-
+        The run's status and, once finished, result: resolved, outcomes,
+        kickoff_corrections (APPLIED or UNRESOLVED), aliases, remaining conflicts (fixture
+        IDs, fixtures, blockers, refusal) for Mark as Duplicate, unexamined_clusters,
+        cluster_errors, duration_ms and affected_dates.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: The run. }
+        '404': { description: No duplicate resolution has that run ID. }
   /v1/admin/resolution/{view}:
     get:
       operationId: getResolutionView

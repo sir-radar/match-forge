@@ -10,7 +10,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
-  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
+  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
@@ -29,9 +29,10 @@ const POSTS = new Map<string, string>([
   ["fixture-duplicates/preview", "/v1/admin/fixture-duplicates/preview"],
   ["fixture-duplicates/submit", "/v1/admin/fixture-duplicates/submit"],
   ["fixture-duplicates/reverse", "/v1/admin/fixture-duplicates/reverse"],
+  ["duplicate-resolution", "/v1/admin/duplicate-resolution"],
 ]);
 // Mark as Duplicate writes carry the owner session; the API verifies it.
-const DUPLICATE_WRITES = new Set(["fixture-duplicates/submit", "fixture-duplicates/reverse"]);
+const DUPLICATE_WRITES = new Set(["fixture-duplicates/submit", "fixture-duplicates/reverse", "duplicate-resolution"]);
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:(?:[a-z][a-z0-9_]{0,62}\/)?actions|retry-failed)$/;

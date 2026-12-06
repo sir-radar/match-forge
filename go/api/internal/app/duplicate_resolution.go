@@ -1,0 +1,168 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Resolve Duplicates: the Fixtures page asks the governed duplicate rules
+// (same-day, cross-kickoff and Mark as Duplicate's assessment) to settle one local
+// matchday now. It reuses the Score Sync run machinery: a RESULT_RECOVERY run
+// carrying duplicate_resolution_matchday, which runs `resolve-duplicates` and claims
+// its own DUPLICATE_RESOLUTION lane, so it neither waits behind nor blocks Score Sync
+// or scheduled recovery. Corrected fixtures reach the page through the existing
+// fixture events; the run summary lists what changed and what remains.
+
+const (
+	duplicateResolutionInitiator = "fixtures-duplicate-resolution"
+	// Repeated clicks within this window share one finished run.
+	duplicateResolutionReuseWindow = 15 * time.Second
+)
+
+var errDuplicateResolutionBusy = errors.New("another matchday's duplicates are being resolved; try again shortly")
+
+type duplicateResolutionStatus struct {
+	RunID       string                 `json:"run_id"`
+	Status      string                 `json:"status"`
+	Date        string                 `json:"date"`
+	Timezone    string                 `json:"timezone"`
+	Reused      bool                   `json:"reused"`
+	RequestedAt time.Time              `json:"requested_at"`
+	StartedAt   *time.Time             `json:"started_at"`
+	FinishedAt  *time.Time             `json:"finished_at"`
+	Result      map[string]interface{} `json:"result,omitempty"`
+}
+
+type recentDuplicateResolutionRunner interface {
+	RecentDuplicateResolution(ctx context.Context, day, timezone string, within time.Duration) (SyncRun, bool, error)
+}
+
+func (runner *CommandSyncRunner) RecentDuplicateResolution(ctx context.Context, day, timezone string, within time.Duration) (SyncRun, bool, error) {
+	run, err := scanSyncRun(runner.pool.QueryRow(ctx, syncRunSelect+`
+		WHERE sync_type = 'RESULT_RECOVERY' AND status = 'SUCCEEDED'
+		  AND parameters->>'duplicate_resolution_matchday' = $1
+		  AND parameters->>'duplicate_resolution_timezone' = $2
+		  AND finished_at > clock_timestamp() - $3::interval
+		ORDER BY finished_at DESC LIMIT 1`, day, timezone, within.String()))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SyncRun{}, false, nil
+		}
+		return SyncRun{}, false, err
+	}
+	return run, true, nil
+}
+
+// readMatchdayInput accepts any historical, current or upcoming day.
+func readMatchdayInput(request *http.Request) (scoreRefreshInput, error) {
+	var input scoreRefreshInput
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, 4*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return input, errors.New("invalid JSON request")
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return input, errors.New("invalid JSON request")
+	}
+	if input.Timezone == "" {
+		input.Timezone = "UTC"
+	}
+	if len(input.Timezone) > 64 || input.Timezone == "Local" {
+		return input, errors.New("timezone must be an IANA time zone")
+	}
+	location, err := time.LoadLocation(input.Timezone)
+	if err != nil {
+		return input, errors.New("timezone must be an IANA time zone")
+	}
+	if _, err := time.ParseInLocation("2006-01-02", input.Date, location); err != nil {
+		return input, errors.New("date must be YYYY-MM-DD")
+	}
+	return input, nil
+}
+
+func (application *App) startDuplicateResolution(response http.ResponseWriter, request *http.Request) {
+	if !application.ownerApproved(request) {
+		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Only the owner can resolve duplicates. Unlock owner actions and try again.", false, "")
+		return
+	}
+	input, err := readMatchdayInput(request)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	if recent, ok := application.syncRunner.(recentDuplicateResolutionRunner); ok {
+		run, found, err := recent.RecentDuplicateResolution(request.Context(), input.Date, input.Timezone, duplicateResolutionReuseWindow)
+		if err != nil {
+			application.writeSyncError(response, err)
+			return
+		}
+		if found {
+			application.writeJSON(response, http.StatusOK, duplicateResolutionView(run, true))
+			return
+		}
+	}
+	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
+		Type: SyncResultRecovery, Initiator: duplicateResolutionInitiator,
+		DuplicateResolutionMatchday: input.Date, DuplicateResolutionTimezone: input.Timezone,
+	})
+	var conflict syncConflictError
+	if errors.As(err, &conflict) {
+		if isDuplicateResolutionOf(conflict.ActiveRun, input) {
+			application.writeJSON(response, http.StatusAccepted, duplicateResolutionView(conflict.ActiveRun, true))
+			return
+		}
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusConflict, errDuplicateResolutionBusy.Error())
+		return
+	}
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusAccepted, duplicateResolutionView(run, false))
+}
+
+func (application *App) duplicateResolutionStatus(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	run, err := application.syncRunner.Get(request.Context(), request.PathValue("run_id"))
+	if err == nil && (run.Type != SyncResultRecovery || parameterString(run.Parameters, "duplicate_resolution_matchday") == "") {
+		err = errSyncRunNotFound
+	}
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, duplicateResolutionView(run, false))
+}
+
+func isDuplicateResolutionOf(run SyncRun, input scoreRefreshInput) bool {
+	return run.Type == SyncResultRecovery &&
+		parameterString(run.Parameters, "duplicate_resolution_matchday") == input.Date &&
+		parameterString(run.Parameters, "duplicate_resolution_timezone") == input.Timezone
+}
+
+// duplicateResolutionView exposes the resolution summary, never logs.
+func duplicateResolutionView(run SyncRun, reused bool) duplicateResolutionStatus {
+	view := duplicateResolutionStatus{
+		RunID: run.ID, Status: run.Status, Reused: reused,
+		Date:        parameterString(run.Parameters, "duplicate_resolution_matchday"),
+		Timezone:    parameterString(run.Parameters, "duplicate_resolution_timezone"),
+		RequestedAt: run.RequestedAt, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+	}
+	if _, ok := run.Summary["policy_version"]; ok {
+		view.Result = map[string]interface{}{}
+		for _, key := range []string{"status", "resolved", "outcomes", "kickoff_corrections", "aliases",
+			"remaining", "unexamined_clusters", "cluster_errors", "duration_ms", "affected_dates", "window"} {
+			if value, ok := run.Summary[key]; ok {
+				view.Result[key] = value
+			}
+		}
+	}
+	return view
+}
