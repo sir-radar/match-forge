@@ -123,5 +123,8 @@ def test_the_backstop_refusal_is_recorded_without_blocking_other_days(
     _fixture(c, 4, IPSWICH_A, SPURS_A, sunday + timedelta(hours=1), score=None, verified=False)
     c.commit()
     records = {record["day"]: record for record in resolve_same_day(c)}
-    assert records[SATURDAY.date().isoformat()]["refusal"] == "VERIFIED_DEPENDENTS_ON_UNVERIFIED_REPRESENTATIVE"
+    assert (
+        records[SATURDAY.date().isoformat()]["refusal"]
+        == "VERIFIED_DEPENDENTS_ON_UNVERIFIED_REPRESENTATIVE"
+    )
     assert records[sunday.date().isoformat()]["written"] == 1
