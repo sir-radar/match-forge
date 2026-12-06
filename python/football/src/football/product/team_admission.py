@@ -163,21 +163,33 @@ def _canonical(
     if not kickoffs:
         return []
     records = connection.execute(
-        """WITH k AS (SELECT DISTINCT unnest(%(kickoffs)s::timestamptz[]) AS kickoff)
-           SELECT DISTINCT f.fixture_id, f.competition_id, f.home_team_id, f.away_team_id,
+        # Each kickoff window is its own range scan on product_fixtures_date_idx; the
+        # OFFSET fence stops the planner flattening it into a scan of every fixture.
+        """WITH k AS (SELECT DISTINCT unnest(%(kickoffs)s::timestamptz[]) AS kickoff),
+           near AS MATERIALIZED (
+               SELECT DISTINCT f.fixture_id, f.competition_id, f.home_team_id,
+                      f.away_team_id, f.kickoff_at
+               FROM k CROSS JOIN LATERAL (
+                   SELECT f.fixture_id, f.competition_id, f.home_team_id, f.away_team_id,
+                          f.kickoff_at
+                   FROM football.product_fixtures f
+                   WHERE f.kickoff_at BETWEEN k.kickoff - %(window)s AND k.kickoff + %(window)s
+                     AND f.identity_status = 'VERIFIED'
+                   OFFSET 0
+               ) f
+               WHERE %(team)s NOT IN (f.home_team_id, f.away_team_id)
+           )
+           SELECT f.fixture_id, f.competition_id, f.home_team_id, f.away_team_id,
                   f.kickoff_at, h.name, a.name,
                   ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
                         WHERE x.team_id = f.home_team_id),
                   ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
                         WHERE x.team_id = f.away_team_id)
-           FROM k
-           JOIN football.product_fixtures f
-             ON f.kickoff_at BETWEEN k.kickoff - %(window)s AND k.kickoff + %(window)s
+           FROM near f
            JOIN football.product_competitions c ON c.competition_id = f.competition_id
            JOIN football.product_teams h ON h.team_id = f.home_team_id
            JOIN football.product_teams a ON a.team_id = f.away_team_id
-           WHERE f.identity_status = 'VERIFIED' AND c.metadata_status = 'VERIFIED'
-             AND %(team)s NOT IN (f.home_team_id, f.away_team_id)
+           WHERE c.metadata_status = 'VERIFIED'
              AND NOT EXISTS (
                  SELECT 1 FROM football.team_identity_admissions ad
                  WHERE ad.team_id IN (f.home_team_id, f.away_team_id)

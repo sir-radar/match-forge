@@ -491,3 +491,22 @@ def test_apply_revalidates_the_lineage_under_the_fence(database: str) -> None:
                WHERE absorbed_team_id=%s""",
             (THIRD,),
         ).fetchone() == (0,)
+
+
+def test_a_split_provider_team_proposes_its_canonical_duplicates(database: str) -> None:
+    from football.product import schedule_corroboration
+
+    with psycopg.connect(database) as c:
+        _seed(c, late_name="Southampton")
+        c.execute(
+            """INSERT INTO football.product_provider_competition_alignments
+                   (provider_code, provider_competition_id, status, reason, evidence)
+               VALUES ('soccerway', 'TstSplit', 'ALIGNED', 'ALIGNED', %s)""",
+            (Jsonb({"canonical_duplicate_team_groups": {"pS": [str(LATE), str(EARLY)]}}),),
+        )
+        c.commit()
+        pair = tuple(sorted((EARLY, LATE)))
+        assert schedule_corroboration.split_team_pairs(c) == [pair]
+        assert reconciliation.discover(c, {"candidates": []}) == {}
+        proposed = schedule_corroboration.split_team_pairs(c)
+        assert set(reconciliation.discover(c, {"candidates": []}, proposed)) == {pair}

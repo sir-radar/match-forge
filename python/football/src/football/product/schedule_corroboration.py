@@ -52,6 +52,8 @@ from football.providers.pitchapi import PitchApiFixture
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
+    from psycopg import Connection
+
     from football.product.operational_provider_sync import OperationalProviderSync
 
 PAIR_WINDOW = timedelta(minutes=15)
@@ -101,6 +103,24 @@ class Alignment:
     fixtures: list[tuple[Observed, Canonical]] = field(default_factory=list)
     reason: str = "NO_CANDIDATE_COMPETITION"
     evidence: dict[str, Any] = field(default_factory=dict)
+
+
+def split_team_pairs(connection: Connection[Any]) -> list[tuple[UUID, UUID]]:
+    """Canonical team pairs one aligned provider team votes for (unmerged duplicates)."""
+    return [
+        (UUID(left), UUID(right))
+        for left, right in connection.execute(
+            """SELECT DISTINCT l.team, r.team
+               FROM football.product_provider_competition_alignments a
+               CROSS JOIN LATERAL jsonb_each(
+                   coalesce(a.evidence->'canonical_duplicate_team_groups', '{}'::jsonb)
+               ) g(native, teams)
+               CROSS JOIN LATERAL jsonb_array_elements_text(g.teams) l(team)
+               CROSS JOIN LATERAL jsonb_array_elements_text(g.teams) r(team)
+               WHERE l.team < r.team
+               ORDER BY 1, 2"""
+        )
+    ]
 
 
 def category(name: str) -> frozenset[str]:
@@ -293,6 +313,11 @@ def _align_competition(
         "accepted_teams": len(teams),
         "duplicate_pairs": len(matched) - len(aligned),
         "canonical_duplicate_teams": sorted(split),
+        # The canonical teams each split provider team votes for: candidate pairs for
+        # team identity reconciliation, which decides them under its own gates.
+        "canonical_duplicate_team_groups": {
+            provider: sorted(str(team) for team in votes[provider]) for provider in sorted(split)
+        },
         "conflicting_teams": sorted(conflicted),
         "min_team_fixtures": MIN_TEAM_FIXTURES,
         "min_competition_fixtures": MIN_COMPETITION_FIXTURES,
@@ -828,13 +853,21 @@ def _move_rescheduled(
     *,
     bounds: tuple[datetime, datetime] | None = None,
 ) -> int:
-    """Move and settle unfinished fixtures the provider shows played on another date."""
+    """Move unfinished fixtures to the kickoff the provider gives for an admitted pairing.
+
+    A final played on another date settles its fixture there. A scheduled match moves
+    a still-scheduled fixture only when every observation mapped to it is older than
+    the provider's (a stale source such as a refused FotMob), so a fresh schedule from
+    another provider is never overridden.
+    """
     assert alignment.competition_id is not None
     connection = sync.connection
     finals = {match for match, (row, _) in rows.items() if row.status == "FINISHED"}
-    if not finals:
+    scheduled = {match for match, (row, _) in rows.items() if row.status == "SCHEDULED"}
+    movable = finals | scheduled
+    if not movable:
         return 0
-    span = [row.kickoff for row in observed if row.match in finals]
+    span = [row.kickoff for row in observed if row.match in movable]
     records = connection.execute(
         """SELECT f.fixture_id,f.home_team_id,f.away_team_id,f.kickoff_at,f.status='FINISHED'
            FROM football.product_fixtures f
@@ -857,9 +890,13 @@ def _move_rescheduled(
     teams = {**trusted, **alignment.teams}
     aligned = {row.match for row, _ in alignment.fixtures}
     moved = 0
-    for observation, fixture in rescheduled(observed, finals, canonical, teams, aligned):
+    for observation, fixture in rescheduled(observed, movable, canonical, teams, aligned):
         row, snapshot = rows[observation.match]
         if bounds is not None and not _in_scope(row.kickoff_at, fixture.kickoff, bounds):
+            continue
+        if row.status == "SCHEDULED" and not _stale_schedule(
+            connection, fixture.fixture_id, row.observed_at
+        ):
             continue
         try:
             with connection.transaction():
@@ -870,8 +907,15 @@ def _move_rescheduled(
                     )
                 changed = connection.execute(
                     """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
-                       WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'""",
-                    (row.kickoff_at, row.observed_at, fixture.fixture_id, fixture.kickoff),
+                       WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'
+                         AND (%s='FINISHED' OR status='SCHEDULED')""",
+                    (
+                        row.kickoff_at,
+                        row.observed_at,
+                        fixture.fixture_id,
+                        fixture.kickoff,
+                        row.status,
+                    ),
                 ).rowcount
                 if changed != 1:
                     raise ValueError("fixture schedule or result changed")
@@ -903,6 +947,30 @@ def _move_rescheduled(
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
     connection.commit()
     return moved
+
+
+def _stale_schedule(connection: Any, fixture: UUID, observed_at: datetime) -> bool:
+    """True when nothing mapped to the scheduled fixture is as recent as ``observed_at``.
+
+    The fixture must also have no stored history and no duplicate resolution.
+    """
+    row = connection.execute(
+        """SELECT f.status='SCHEDULED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.product_provider_fixture_observations o
+                      WHERE o.canonical_fixture_id=f.fixture_id AND o.observed_at>=%s)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.product_team_match_history h
+                      WHERE h.fixture_id=f.fixture_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.fixture_identity_resolutions r
+                      WHERE r.member_fixture_id=f.fixture_id AND r.active
+                        AND r.resolution_status IN ('DUPLICATE_RESOLVED','AMBIGUOUS_QUARANTINED'))
+           FROM football.product_fixtures f WHERE f.fixture_id=%s""",
+        (observed_at, fixture),
+    ).fetchone()
+    connection.commit()
+    return bool(row and row[0])
 
 
 def _independently_verified_final(

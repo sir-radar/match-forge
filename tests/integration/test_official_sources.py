@@ -1219,3 +1219,61 @@ def test_a_scope_repeating_an_earlier_scopes_feed_is_returned_to_mapping(
     assert connection.execute(
         "SELECT count(*) FROM football.official_source_snapshots WHERE scope_code='cup'"
     ).fetchone() == (0,)
+
+
+def test_earlier_seasons_are_read_newest_first_and_settled_ones_are_not_read_again(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    from football.product import historical_recovery
+
+    served = {"2024-25": date(2025, 3, 1), "2023-24": date(2024, 3, 1)}
+    requested: list[str] = []
+
+    def fetch(url: str) -> Page:
+        requested.append(url)
+        start = next((day for season, day in served.items() if f"/{season}/" in url), None)
+        weeks = range(4) if start is not None else range(0)
+        days = [date.fromordinal(start.toordinal() + 7 * n) for n in weeks if start]
+        raw = json.dumps(
+            {
+                "matches": [
+                    {
+                        "id": day.toordinal(),
+                        "kickoff": f"{day.isoformat()}T15:00:00Z",
+                        "homeTeam": {"name": f"Home {day.toordinal()}"},
+                        "awayTeam": {"name": "Alpha"},
+                        "status": "FINISHED",
+                        "score": {"fullTime": {"home": 2, "away": 1}},
+                    }
+                    for day in days
+                ]
+            }
+        ).encode()
+        return Page(url, "application/json", "", len(raw), 1, raw)
+
+    connection.execute(
+        """UPDATE football.official_source_scopes
+           SET url=%s, adapter='STRUCTURED_MATCH_DATA', competition_id=%s, status='ENABLED',
+               schedule_interval_hours=24
+           WHERE scope_code='premier'""",
+        ("https://api.example-data.com/v1/seasons/2025-26/matches", LEAGUE),
+    )
+    planned = historical_recovery.official_history_windows(connection, tmp_path, execute=False)
+    assert planned["seasons"]["example_fa/premier"] == {"planned": 10}
+    first = historical_recovery.official_history_windows(
+        connection, tmp_path, execute=True, reader=lambda _base: fetch
+    )["seasons"]["example_fa/premier"]
+    # Newest first; the first season the publisher no longer serves ends the walk.
+    assert [item["status"] for item in first["read"]] == ["COMPLETED", "COMPLETED", "FAILED"]
+    assert [item["fixtures"] for item in first["read"][:2]] == [4, 4]
+    assert first["stopped"] == "SEASON_UNAVAILABLE"
+    stored = connection.execute(
+        "SELECT count(*) FROM football.official_result_decisions WHERE scope_code='premier'"
+    ).fetchone()
+    assert stored == (8,)
+    requested.clear()
+    again = historical_recovery.official_history_windows(
+        connection, tmp_path, execute=True, reader=lambda _base: fetch
+    )["seasons"]["example_fa/premier"]
+    assert [item["status"] for item in again["read"][:2]] == ["SETTLED", "SETTLED"]
+    assert not any("/2024-25/" in url or "/2023-24/" in url for url in requested)

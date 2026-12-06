@@ -16,6 +16,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -40,6 +41,10 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 
 # A provider may move a kickoff by days; a longer move stays in identity review.
 REVISED_KICKOFF_WINDOW = timedelta(days=7)
+SOCCERWAY_KICKOFF_REVISION = "soccerway_corroborated_kickoff_revision_v1"
+# Providers whose newer kickoff Soccerway may corroborate: independent of Soccerway and
+# of the FotMob move path (_resolve_pending_schedule).
+CORROBORATED_REVISION_PROVIDERS = frozenset({"pitchapi", "api_football"})
 # A demoted binding resolved again through admitted native entities (V3 R08_ID).
 TRUSTED_BINDING_RULE = "trusted_native_binding_requalified_v1"
 # One active native per provider and fixture; an unplayed listing may be reissued.
@@ -1261,10 +1266,15 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         verified = self._fixture_identity_is_verified(
             row, competition_id, metadata, season_label, home_id, away_id
         )
-        if verified and self._unresolved_schedule_candidate(
-            row, snapshot_id, (competition_id, season_id, home_id, away_id)
+        if (
+            verified
+            and (
+                settled := self._settle_nearby_schedule(
+                    row, snapshot_id, (competition_id, season_id, home_id, away_id)
+                )
+            )[0]
         ):
-            return None
+            return settled[1]
         fixture_id = (
             fixture_identity(competition_id, season_label, row.kickoff_at, home_id, away_id)
             if verified
@@ -1517,6 +1527,183 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             for home_id, away_id, home, away in nearby
         )
 
+    def _settle_nearby_schedule(
+        self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]
+    ) -> tuple[bool, UUID | None]:
+        """(settled, fixture): a corroborated kickoff move, or a nearby fixture held."""
+        revised = self._soccerway_corroborated_revision(row, snapshot, occurrence)
+        if revised is not None:
+            return True, revised
+        return self._unresolved_schedule_candidate(row, snapshot, occurrence), None
+
+    def _soccerway_corroborated_revision(
+        self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]
+    ) -> UUID | None:
+        """Move a stale verified kickoff when Soccerway independently reports the new one.
+
+        The incoming provider's teams, competition and season already identify the one
+        nearby verified fixture; only the kickoff differs. The kickoff moves only when
+        every observation mapped to that fixture is older than both reports, a validated
+        Soccerway observation of the same pairing in the same competition gives the same
+        kickoff, and nothing else (history, a duplicate resolution, another fixture of
+        the pairing, a conflicting mapping) is at stake. Anything else stays in review.
+        """
+        if self.provider_code not in CORROBORATED_REVISION_PROVIDERS or row.status != "SCHEDULED":
+            return None
+        candidates = fixture_schedule_candidates(
+            self.connection, occurrence, row.kickoff_at, None,
+            native=(self.provider_code, row.provider_match_id),
+        )  # fmt: skip
+        if len(candidates) != 1 or candidates[0][1] == row.kickoff_at:
+            return None
+        competition, season, home, away = occurrence
+        fixture, prior_kickoff = candidates[0][0], candidates[0][1]
+        target = self.connection.execute(
+            """SELECT f.home_team_id,f.away_team_id,home.name,away.name,
+                      football.product_team_merge_at(%(home)s,statement_timestamp()),
+                      football.product_team_merge_at(%(away)s,statement_timestamp()),
+                      (SELECT max(o.observed_at)
+                       FROM football.product_provider_fixture_observations o
+                       WHERE o.canonical_fixture_id=f.fixture_id)
+               FROM football.product_effective_fixtures f
+               JOIN football.product_teams home ON home.team_id=f.home_team_id
+               JOIN football.product_teams away ON away.team_id=f.away_team_id
+               WHERE f.fixture_id=%(fixture)s AND f.competition_id=%(competition)s
+                 AND f.status='SCHEDULED' AND f.identity_status='VERIFIED'
+                 AND f.kickoff_at=%(prior)s
+                 AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                                 WHERE h.fixture_id=f.fixture_id)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id=f.fixture_id AND r.active
+                       AND r.resolution_status IN
+                           ('DUPLICATE_RESOLVED','AMBIGUOUS_QUARANTINED'))""",
+            {"fixture": fixture, "competition": competition, "prior": prior_kickoff,
+             "home": home, "away": away},
+        ).fetchone()  # fmt: skip
+        if target is None or target[6] is None:
+            return None
+        _, _, home_name, away_name, home_root, away_root, mapped_latest = target
+        if row.observed_at <= mapped_latest or not self._verified_provider_entities(row):
+            return None
+        if self._candidate_mapping_conflict(row, (fixture, competition, home, away)) is not None:
+            return None
+        pairing = self._soccerway_pairing(
+            competition,
+            (min(prior_kickoff, row.kickoff_at), max(prior_kickoff, row.kickoff_at)),
+            (home_root, home_name),
+            (away_root, away_name),
+        )
+        # One Soccerway match of this pairing in the window: a repeated meeting or a
+        # second report leaves the move to review.
+        if len(pairing) != 1:
+            return None
+        report = pairing[0]
+        if (
+            report[3] != row.kickoff_at
+            or report[4] != "SCHEDULED"
+            or report[2] <= mapped_latest
+            or report[5] not in {None, fixture}
+        ):
+            return None
+        moved = self.connection.execute(
+            """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
+               WHERE fixture_id=%s AND kickoff_at=%s""",
+            (row.kickoff_at, max(row.observed_at, report[2]), fixture, prior_kickoff),
+        ).rowcount
+        if moved != 1:
+            return None
+        self._persist_deterministic_mapping(
+            row, snapshot, (fixture, competition, home, away), mapping_method="explicit_crosswalk"
+        )
+        self._record_mapping_decision(
+            row,
+            snapshot,
+            fixture,
+            "AUTO_ACCEPTED",
+            SOCCERWAY_KICKOFF_REVISION,
+            {
+                "prior_kickoff_at": prior_kickoff.isoformat(),
+                "kickoff_at": row.kickoff_at.isoformat(),
+                "mapped_observed_at": mapped_latest.isoformat(),
+                "soccerway_match_id": report[0],
+                "soccerway_snapshot_id": str(report[1]),
+                "soccerway_observed_at": report[2].isoformat(),
+                "season_id": str(season),
+            },
+        )
+        return fixture
+
+    def _soccerway_pairing(
+        self,
+        competition: UUID,
+        span: tuple[datetime, datetime],
+        home: tuple[UUID, str],
+        away: tuple[UUID, str],
+    ) -> list[tuple[Any, ...]]:
+        """Latest validated Soccerway report per match of this pairing near the span.
+
+        A side matches when its Soccerway team maps to the same merged team or, unmapped,
+        carries the canonical team's normalized name.
+        """
+        reports = self.connection.execute(
+            """WITH nearby AS (
+                   SELECT DISTINCT o.provider_match_id
+                   FROM football.product_provider_fixture_observations o
+                   JOIN football.providers p ON p.code=o.provider_code
+                   WHERE o.provider_code='soccerway'
+                     AND o.kickoff_at BETWEEN %(start)s AND %(end)s
+                     AND (EXISTS (
+                            SELECT 1 FROM football.competition_provider_mappings cm
+                            WHERE cm.provider_id=p.id AND cm.valid_to IS NULL
+                              AND cm.provider_competition_id=o.provider_competition_id
+                              AND cm.competition_id=%(competition)s)
+                          OR EXISTS (
+                            SELECT 1 FROM football.product_provider_competition_alignments a
+                            WHERE a.provider_code='soccerway'
+                              AND a.provider_competition_id=o.provider_competition_id
+                              AND a.evidence->>'canonical_competition_id'
+                                  =%(competition)s::text))
+               ), latest AS (
+                   -- The latest validated report of each such match, wherever it now is.
+                   SELECT DISTINCT ON (o.provider_match_id) o.*
+                   FROM football.product_provider_fixture_observations o
+                   JOIN nearby n USING (provider_match_id)
+                   JOIN football.source_snapshots s
+                     ON s.id=o.source_snapshot_id AND s.status='validated'
+                   WHERE o.provider_code='soccerway'
+                   ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
+               )
+               SELECT o.provider_match_id,o.source_snapshot_id,o.observed_at,o.kickoff_at,
+                      o.canonical_status,o.canonical_fixture_id,
+                      o.provider_home_team_name,o.provider_away_team_name,
+                      (SELECT football.product_team_merge_at(m.team_id,statement_timestamp())
+                       FROM football.team_provider_mappings m JOIN football.providers p
+                         ON p.id=m.provider_id AND p.code='soccerway'
+                       WHERE m.provider_team_id=o.provider_home_team_id
+                         AND m.valid_to IS NULL LIMIT 1),
+                      (SELECT football.product_team_merge_at(m.team_id,statement_timestamp())
+                       FROM football.team_provider_mappings m JOIN football.providers p
+                         ON p.id=m.provider_id AND p.code='soccerway'
+                       WHERE m.provider_team_id=o.provider_away_team_id
+                         AND m.valid_to IS NULL LIMIT 1)
+               FROM latest o ORDER BY o.provider_match_id""",
+            {"start": span[0] - REVISED_KICKOFF_WINDOW,
+             "end": span[1] + REVISED_KICKOFF_WINDOW,
+             "competition": competition},
+        ).fetchall()  # fmt: skip
+
+        def side(root: UUID | None, name: str, team_root: UUID, team_name: str) -> bool:
+            if root is not None:
+                return bool(root == team_root)
+            return normalize_team_name(name) == normalize_team_name(team_name)
+
+        return [
+            report
+            for report in reports
+            if side(report[8], report[6], *home) and side(report[9], report[7], *away)
+        ]
+
     def _unresolved_schedule_candidate(
         self, row: FixtureObservation, snapshot: UUID, occurrence: tuple[UUID, UUID, UUID, UUID]
     ) -> bool:
@@ -1679,6 +1866,24 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             (original, target[0]),
         ).fetchone():
             return
+        if self._resolves_into(target[0], original):
+            # The target is already a copy of the original. Pointing the original at it
+            # as well would hide both. The review hands representation to the target,
+            # unless that would let a non-final copy hide the final result.
+            status = self.connection.execute(
+                "SELECT status FROM football.product_fixtures WHERE fixture_id=%s",
+                (target[0],),
+            ).fetchone()
+            if provisional[2] in FINAL_STATUSES and (
+                status is None or status[0] not in FINAL_STATUSES
+            ):
+                return
+            self.connection.execute(
+                """UPDATE football.fixture_identity_resolutions SET active = false
+                   WHERE member_fixture_id = %s AND active
+                     AND resolution_status = 'DUPLICATE_RESOLVED'""",
+                (target[0],),
+            )
         self.connection.execute(
             """UPDATE football.fixture_identity_resolutions SET active = false
                WHERE member_fixture_id = %s AND active""",
@@ -1702,6 +1907,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 f"operator-review:{review}",
             ),
         )
+
+    def _resolves_into(self, fixture: UUID, other: UUID) -> bool:
+        """Whether active duplicate resolutions lead from ``fixture`` to ``other``."""
+        row = self.connection.execute(
+            """WITH RECURSIVE walk (fixture_id, depth) AS (
+                   SELECT %s::uuid, 0
+                   UNION
+                   SELECT r.representative_fixture_id, walk.depth + 1
+                   FROM walk JOIN football.fixture_identity_resolutions r
+                     ON r.member_fixture_id = walk.fixture_id AND r.active
+                    AND r.resolution_status = 'DUPLICATE_RESOLVED'
+                    AND r.representative_fixture_id <> r.member_fixture_id
+                   WHERE walk.depth < 64)
+               SELECT EXISTS (SELECT 1 FROM walk WHERE fixture_id = %s AND depth > 0)""",
+            (fixture, other),
+        ).fetchone()
+        return bool(row and row[0])
 
     def _reconcile_retained_members(
         self, row: FixtureObservation, fixture_id: UUID, snapshot: UUID

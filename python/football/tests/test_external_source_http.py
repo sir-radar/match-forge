@@ -139,3 +139,58 @@ def test_transient_retries_and_failures_share_the_request_budget(
 def test_address_budget_reserves_ipv6_when_many_ipv4_addresses_are_returned() -> None:
     addresses = tuple(f"93.184.215.{index}" for index in range(1, 8))
     assert http._connect_order((*addresses, "2001:db8::1")) == (*addresses[:5], "2001:db8::1")
+
+
+def _robots_site(monkeypatch: pytest.MonkeyPatch, robots: str) -> list[float]:
+    waits: list[float] = []
+
+    def request(
+        url: object, extra_types: frozenset[str] = frozenset()
+    ) -> tuple[int, str, str, bytes]:
+        if getattr(url, "path", "") == "/robots.txt":
+            return 200, robots, "text/plain", robots.encode()
+        return 200, "", "application/json", b"[]"
+
+    monkeypatch.setattr(http, "_request", request)
+    monkeypatch.setattr(http, "sleep", waits.append)
+    return waits
+
+
+def test_the_reader_waits_out_the_robots_crawl_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _robots_site(monkeypatch, "User-agent: *\nCrawl-delay: 30\nAllow: /\n")
+    reader = SourceReader("https://www.example.org/")
+    reader("https://www.example.org/results/1")
+    reader("https://www.example.org/results/2")
+    assert len(waits) == 1 and 29 < waits[0] <= 30
+
+
+def test_a_crawl_delay_beyond_a_bounded_run_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    _robots_site(monkeypatch, "User-agent: *\nCrawl-delay: 600\n")
+    with pytest.raises(SourceAccessError) as raised:
+        SourceReader("https://www.example.org/")("https://www.example.org/results/1")
+    assert raised.value.code == "CRAWL_DELAY_TOO_LONG"
+
+
+def test_a_server_that_closes_without_answering_is_retried_after_the_crawl_delay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from http.client import RemoteDisconnected
+
+    robots = "User-agent: *\nCrawl-delay: 30\nAllow: /\n"
+    closed = [True]
+    waits: list[float] = []
+
+    def request(
+        url: object, extra_types: frozenset[str] = frozenset()
+    ) -> tuple[int, str, str, bytes]:
+        if getattr(url, "path", "") == "/robots.txt":
+            return 200, robots, "text/plain", robots.encode()
+        if closed.pop() if closed else False:
+            raise RemoteDisconnected("Remote end closed connection without response")
+        return 200, "", "application/json", b"[]"
+
+    monkeypatch.setattr(http, "_request", request)
+    monkeypatch.setattr(http, "sleep", waits.append)
+    reader = SourceReader("https://www.example.org/")
+    assert reader("https://www.example.org/results/1").raw == b"[]"
+    assert waits == [30.0]

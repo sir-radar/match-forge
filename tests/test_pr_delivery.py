@@ -410,3 +410,21 @@ def test_use_live_main_when_pull_payload_has_old_base(
     candidate = controller.evaluate(pull(), OTHER)
     assert candidate.base == OTHER
     assert candidate.current == (branch_base == OTHER)
+
+
+def test_remote_git_uses_bounded_transport_and_pauses_when_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import agent_tasks, pr_delivery
+
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(agent_tasks, "git", lambda *args: calls.append(args) or "ok")
+    assert pr_delivery.remote_git("push", "-u", "origin", "HEAD:refs/heads/x") == "ok"
+    assert calls == [("push", "-u", "origin", "HEAD:refs/heads/x")]
+
+    def unreachable(*_args: str) -> str:
+        raise agent_tasks.Unavailable("Failed to connect to github.com port 443")
+
+    monkeypatch.setattr(agent_tasks, "git", unreachable)
+    with pytest.raises(pr_delivery.Blocked, match="unreachable"):
+        pr_delivery.remote_git("fetch", "origin", "main")

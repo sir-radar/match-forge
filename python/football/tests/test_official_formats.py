@@ -204,3 +204,119 @@ def test_scoresheet_refuses_inconsistent_or_extra_time_scores(sheet: bytes, mess
     result = _parse("WELEAGUE_SCORESHEET_PDF", sheet)
     assert _of(result, ResultObservationV2) == []
     assert message in result.findings[0].message
+
+
+def test_structured_feed_reads_completion_from_the_match_period() -> None:
+    # The shape of a feed that states completion only as the period and keeps
+    # each side's goals on the team record.
+    feed = b"""{"pagination": {"_limit": 100, "_next": null}, "data": [
+      {"matchId": "1", "period": "FullTime", "resultType": "NormalResult",
+       "kickoff": "2030-08-21T20:00:00Z",
+       "homeTeam": {"id": "3", "name": "Alpha", "score": 3},
+       "awayTeam": {"id": "4", "name": "Beta", "score": 1}},
+      {"matchId": "2", "period": "PreMatch", "kickoff": "2030-08-28T20:00:00Z",
+       "homeTeam": {"id": "4", "name": "Beta"}, "awayTeam": {"id": "3", "name": "Alpha"}}]}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    assert len(_of(result, FixtureObservationV2)) == 2
+    results = _of(result, ResultObservationV2)
+    assert [(r.home_goals, r.away_goals) for r in results] == [(3, 1)]
+
+
+def test_matches_nested_in_a_match_record_are_not_fixtures_of_the_feed() -> None:
+    # Ekstraklasa nests each pairing's earlier meetings inside the match record.
+    feed = b"""{"data": [{"match_id": "m1", "home_team_name": "Alpha",
+      "away_team_name": "Beta", "date": "2030-07-24", "local_time": "18:00:00",
+      "status": "played", "home_score": 2, "away_score": 1,
+      "h2h_facts": {"h2h_last_5": [{"match_id": "old", "home_team_name": "Beta",
+        "away_team_name": "Alpha", "date": "2029-03-01", "local_time": "18:00:00",
+        "status": "played", "home_score": 0, "away_score": 0}]}}]}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    fixtures = _of(result, FixtureObservationV2)
+    assert [f.provenance.provider_native_id for f in fixtures] == ["m1"]  # not "old"
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 1)]
+
+
+def test_liga_portugal_scores_count_only_in_the_confirmed_final_state() -> None:
+    def record(code: int, state: int) -> str:
+        return (
+            f'{{"fixtureCode": "{code}", "matchDate": "2030-12-05T15:30:00Z", '
+            f'"homeTeam": {{"name": "Alpha{code}"}}, "awayTeam": {{"name": "Beta{code}"}}, '
+            f'"homeTeamGoals": 2, "awayTeamGoals": 0, "fixtureStateTypeId": {state}}}'
+        )
+
+    feed = (
+        "[" + ",".join(record(c, s) for c, s in ((1, 5), (2, 4), (3, 3), (4, 0))) + "]"
+    ).encode()
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    assert len(_of(result, FixtureObservationV2)) == 4
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 0)]
+
+
+def test_dfl_season_feed_reads_nested_teams_and_full_time_scores() -> None:
+    # The shape of the DFL season matches.json: records keyed by match id.
+    feed = b"""{"DFL-MAT-1": {"matchId": "DFL-MAT-1", "matchday": 1,
+      "kickOff": "2030-08-28T18:32:36+0000", "plannedKickOff": "2030-08-28T18:30:00+0000",
+      "matchStatus": "FINAL_WHISTLE",
+      "score": {"home": {"fulltime": 2, "halftime": 0, "live": 2},
+                "away": {"fulltime": 1, "halftime": 1, "live": 1}},
+      "teams": {"home": {"nameFull": "Alpha FC", "nameShort": "Alpha"},
+                "away": {"nameFull": "Beta SC", "nameShort": "Beta"}}},
+     "DFL-MAT-2": {"matchId": "DFL-MAT-2", "matchday": 2, "matchStatus": "PRE_MATCH",
+      "plannedKickOff": "2030-09-04T18:30:00+0000",
+      "teams": {"home": {"nameFull": "Beta SC"}, "away": {"nameFull": "Alpha FC"}}}}"""
+    result = _parse("STRUCTURED_MATCH_DATA", feed)
+    fixtures = _of(result, FixtureObservationV2)
+    assert len(fixtures) == 2
+    assert [(r.home_goals, r.away_goals) for r in _of(result, ResultObservationV2)] == [(2, 1)]
+
+
+def test_a_page_restating_its_matches_as_json_ld_yields_each_match_once() -> None:
+    # LaLiga pages carry schema.org JSON-LD (short names, no id or score) and
+    # __NEXT_DATA__ records (full names, id, score) for the same matches.
+    page = b"""<html><script type="application/ld+json">{"@type": "SportsEvent",
+      "startDate": "2030-05-23T19:00:00+00:00", "eventStatus": "EventScheduled",
+      "homeTeam": {"name": "RC Deportivo"}, "awayTeam": {"name": "Elche CF"}}</script>
+      <script type="application/ld+json">{"@type": "SportsEvent",
+      "startDate": "2030-05-23T19:00:00+00:00",
+      "homeTeam": {"name": "Athletic Club"}, "awayTeam": {"name": "Getafe CF"}}</script>
+      <script id="__NEXT_DATA__" type="application/json">{"props": {"pageProps": {"matches": [
+      {"id": 1, "date": "2030-05-23T19:00:00+00:00", "status": "FullTime",
+       "home_score": 2, "away_score": 0,
+       "home_team": {"name": "Real Club Deportivo de A Coruna SAD"},
+       "away_team": {"name": "Elche Club de Futbol SAD"}},
+      {"id": 2, "date": "2030-05-23T19:00:00+00:00", "status": "FullTime",
+       "home_score": 1, "away_score": 1,
+       "home_team": {"name": "Athletic Club"}, "away_team": {"name": "Getafe Club de Futbol SAD"}}
+      ]}}}</script></html>"""
+    result = _parse("STRUCTURED_MATCH_DATA", page)
+    assert sorted(
+        str(f.provenance.provider_native_id) for f in _of(result, FixtureObservationV2)
+    ) == [
+        "1",
+        "2",
+    ]
+    assert len(_of(result, ResultObservationV2)) == 2
+
+
+def test_separate_documents_are_never_pruned_by_reused_object_ids() -> None:
+    # Many small JSON-LD documents precede the page data; each is freed before
+    # the next is parsed, so their object ids recur in later documents.
+    events = "".join(
+        f'<script type="application/ld+json">{{"@type": "SportsEvent", "startDate": '
+        f'"2030-05-{day:02d}T19:00:00+00:00", "homeTeam": {{"name": "Home {day}"}}, '
+        f'"awayTeam": {{"name": "Away {day}"}}}}</script>'
+        for day in range(1, 21)
+    )
+    data = ",".join(
+        f'{{"id": {day}, "date": "2030-06-{day:02d}T19:00:00+00:00", "status": "FullTime", '
+        f'"home_score": 1, "away_score": 0, "home_team": {{"name": "Club {day}"}}, '
+        f'"away_team": {{"name": "Rival {day}"}}}}'
+        for day in range(1, 21)
+    )
+    page = (
+        f'<html>{events}<script id="__NEXT_DATA__" type="application/json">'
+        f'{{"props": {{"matches": [{data}]}}}}</script></html>'
+    ).encode()
+    result = _parse("STRUCTURED_MATCH_DATA", page)
+    assert len(_of(result, FixtureObservationV2)) == 40
+    assert len(_of(result, ResultObservationV2)) == 20

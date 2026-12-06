@@ -25,7 +25,11 @@ from psycopg import Connection, Error
 from football.product.api_football import ApiFootballError, CapabilityStatus
 from football.product.domain import stable_id
 from football.product.external_predictions import settle_external_predictions
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    drain_same_event_queue,
+    reconcile_product_fixtures,
+)
+from football.product.fixture_reschedule import resolve_reschedules
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import (
@@ -177,10 +181,19 @@ class RecoveryRequest:
     limit: int
     day: date | None = None
     fixture_id: UUID | None = None
+    # A score refresh: the [start, end) kickoff window of one local matchday. It
+    # selects only missing results whose kickoff has passed (no correction rechecks)
+    # and keeps post-processing scoped to the fixtures it resolved.
+    window: tuple[datetime, datetime] | None = None
 
     @property
     def manual(self) -> bool:
-        return self.day is not None or self.fixture_id is not None
+        return self.day is not None or self.fixture_id is not None or self.window is not None
+
+    @property
+    def window_params(self) -> dict[str, object]:
+        start, end = self.window or (None, None)
+        return {"window_start": start, "window_end": end}
 
 
 class ProviderDeferred(Exception):
@@ -247,10 +260,14 @@ def due_fixtures(
               AND (%(day)s::date IS NULL OR (
                   c.kickoff_at>=(%(day)s::date::timestamp AT TIME ZONE 'UTC')
                   AND c.kickoff_at<((%(day)s::date+1)::timestamp AT TIME ZONE 'UTC')))
+              AND (%(window_start)s::timestamptz IS NULL OR (
+                  c.kickoff_at>=%(window_start)s AND c.kickoff_at<%(window_end)s
+                  AND c.kickoff_at<=statement_timestamp()))
             UNION ALL
             SELECT f.fixture_id,'CORRECTION'
             FROM football.product_fixtures f
             WHERE f.status='FINISHED' AND f.home_score IS NOT NULL AND f.away_score IS NOT NULL
+              AND %(window_start)s::timestamptz IS NULL
               AND (f.result_score_basis NOT IN ('UNKNOWN','REGULATION_90') OR EXISTS (
                   SELECT 1 FROM football.product_team_match_history h
                   WHERE h.fixture_id=f.fixture_id))
@@ -290,6 +307,7 @@ def due_fixtures(
             "fixture": request.fixture_id,
             "day": request.day,
             "manual": request.manual,
+            **request.window_params,
             "horizon": CORRECTION_HORIZON,
             "first": CORRECTION_SCHEDULE[0],
         },
@@ -324,6 +342,9 @@ def discover_unmapped_fixtures(
               AND o.canonical_status='FINISHED'
               AND o.result_score_basis IN ('REGULATION_90','EXTRA_TIME','PENALTY_SHOOTOUT')
               AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
+              AND (%(window_start)s::timestamptz IS NULL OR o.kickoff_at BETWEEN
+                   %(window_start)s::timestamptz-%(tolerance)s
+                   AND %(window_end)s::timestamptz+%(tolerance)s)
               -- A provider match already mapped to a fixture is a duplicate identity
               -- for review when it is not this candidate's, never a missing mapping.
               -- The exception is the provider's own unverified copy, created before its
@@ -341,18 +362,26 @@ def discover_unmapped_fixtures(
             FROM football.competition_provider_mappings m
             JOIN football.providers p ON p.id=m.provider_id
             WHERE p.code=%(provider)s AND m.valid_to IS NULL AND m.mapping_confidence=1
+              -- Only competitions and teams the evidence names can match below.
+              AND m.provider_competition_id IN (SELECT provider_competition_id FROM evidence)
               AND football.product_mapping_trusted('competition',m.id,m.competition_id)
         ), trusted_teams AS MATERIALIZED (
             SELECT m.provider_id,m.provider_team_id,m.effective_team_id
             FROM football.product_effective_team_mappings m
             JOIN football.providers p ON p.id=m.provider_id
             WHERE p.code=%(provider)s AND m.valid_to IS NULL
+              AND m.provider_team_id IN (
+                  SELECT provider_home_team_id FROM evidence
+                  UNION SELECT provider_away_team_id FROM evidence)
               AND football.product_mapping_trusted('team',m.id,m.effective_team_id)
         ), eligible AS MATERIALIZED (
             SELECT c.fixture_id FROM football.product_result_recovery_candidates c
             WHERE c.identity_status='VERIFIED'
               AND (%(fixture)s::uuid IS NULL OR c.fixture_id=%(fixture)s)
               AND (%(day)s::date IS NULL OR (c.kickoff_at AT TIME ZONE 'UTC')::date=%(day)s)
+              AND (%(window_start)s::timestamptz IS NULL OR (
+                  c.kickoff_at>=%(window_start)s AND c.kickoff_at<%(window_end)s
+                  AND c.kickoff_at<=statement_timestamp()))
         ), matched AS (
             SELECT DISTINCT f.fixture_id,e.provider_match_id,f.kickoff_at
             FROM evidence e
@@ -392,6 +421,7 @@ def discover_unmapped_fixtures(
             "fixture": request.fixture_id,
             "day": request.day,
             "manual": request.manual,
+            **request.window_params,
         },
     ).fetchall()
     connection.commit()
@@ -918,10 +948,41 @@ def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, ob
         if not _process_date(route, day, fixtures, report):
             break
     counts = report.counts
-    if counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
+    if request.window is not None:
+        _finish_scoped(route.connection, report)
+    elif counts.updated or counts.history_inserted or counts.stored_observations_reconciled:
         with route.connection.transaction():
             reconcile_product_fixtures(route.connection)
-    return report.to_dict(include_fixtures=request.fixture_id is not None)
+        drain_same_event_queue(route.connection)
+        # A new final can be the replay of a postponed or stale copy of the same match.
+        resolve_reschedules(route.connection)
+    return report.to_dict(
+        include_fixtures=request.fixture_id is not None or request.window is not None
+    )
+
+
+# Scoped reconciliation accepts at most this many fixtures per call.
+_SCOPED_RECONCILE_BATCH = 32
+SCORE_REFRESH_DRAIN_SECONDS = 5.0
+
+
+def _finish_scoped(connection: Connection[Any], report: RecoveryReport) -> None:
+    """Post-process only the fixtures a score refresh resolved.
+
+    Each resolved result is already committed and published by its date's own
+    transaction; this keeps duplicate and reschedule reconciliation for those
+    fixtures without a system-wide pass, so a refresh never waits on unrelated work.
+    A broader backlog stays with the scheduled recovery and live synchronization.
+    """
+    resolved = sorted(UUID(i) for i, outcome in report.fixtures.items() if outcome in RESOLVED)
+    for start in range(0, len(resolved), _SCOPED_RECONCILE_BATCH):
+        with connection.transaction():
+            reconcile_product_fixtures(
+                connection, fixture_ids=tuple(resolved[start : start + _SCOPED_RECONCILE_BATCH])
+            )
+    if resolved:
+        drain_same_event_queue(connection, budget_seconds=SCORE_REFRESH_DRAIN_SECONDS)
+        resolve_reschedules(connection, fixture_ids=resolved)
 
 
 # ---------------------------------------------------------------------------- routes
@@ -1097,10 +1158,12 @@ def recover_provider_results(
     limit: int,
     day: date | None = None,
     fixture_id: UUID | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, object]:
     """Recover FotMob or PitchAPI results for due exact mappings."""
     return run_recovery(
-        operational_route(sync, fetch, normalize), RecoveryRequest(limit, day, fixture_id)
+        operational_route(sync, fetch, normalize),
+        RecoveryRequest(limit, day, fixture_id, window),
     )
 
 
@@ -1359,10 +1422,11 @@ def recover_api_football_results(
     fixture_id: UUID | None,
     window_days: int | None = None,
     reserve: int | None = None,
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, object]:
     return run_recovery(
         api_football_route(sync, refresh, window_days, reserve),
-        RecoveryRequest(limit, day, fixture_id),
+        RecoveryRequest(limit, day, fixture_id, window),
     )
 
 

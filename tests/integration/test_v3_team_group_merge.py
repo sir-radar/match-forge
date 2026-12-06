@@ -185,6 +185,33 @@ def test_one_failing_member_holds_the_whole_group(connection: psycopg.Connection
     ).fetchone() == (0,)
 
 
+def test_a_member_awaiting_evidence_leaves_the_others_to_merge(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: a member held only for evidence still to
+    come (here unscored copies) does not hold the members that pass; a conflict does."""
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='SCHEDULED',home_score=NULL,
+               away_score=NULL WHERE fixture_id=ANY(%s)""",
+        ([_third_id(n) for n in range(4)],),
+    )
+    connection.commit()
+    members = {
+        member.absorbed: member
+        for member in reconciliation.evaluate(connection, dict(PAIRS), {"candidates": []})
+    }
+    passing = next(member for member in members.values() if member.eligible)
+    pending = members[THIRD_COPY]
+    assert not pending.eligible and "GROUP_MEMBER_PENDING" in pending.reasons
+    assert any(reason.startswith("UNSCORED_PAIR") for reason in pending.reasons)
+    assert passing.group_teams == tuple(sorted({passing.survivor, passing.absorbed}))
+    result = reconciliation.run_batch(connection, list(members.values()), 3)
+    assert [row["apply"]["status"] for row in result["applied"]] == ["APPLIED"]
+    assert connection.execute(
+        "SELECT array_agg(absorbed_team_id) FROM football.product_team_merge_decisions"
+    ).fetchone() == ([passing.absorbed],)
+
+
 def _quarantine(c: psycopg.Connection[Any], fixture: UUID) -> None:
     c.execute(
         """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
