@@ -207,6 +207,48 @@ def test_geography_replay_preserves_identity_and_is_idempotent(
     assert refresh_competition_geography(connection, tmp_path, provider)["updated"] == []
 
 
+def test_conflicting_competition_geography_is_a_review_decision_not_a_run_failure(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """Provider and canonical geography disagree (PitchAPI, 271 failed runs to 5 Dec):
+    the fixture is still refused, the conflict is recorded for review, and nothing raises."""
+    competition, snapshot = geography_fixture(connection, tmp_path, "pitchapi", "MAR")
+    assert competition is not None
+    connection.execute(
+        "UPDATE football.product_competitions SET geographic_scope='Spain' WHERE competition_id=%s",
+        (competition,),
+    )
+    fixtures = connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone()
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    row = PitchApiFixture(
+        provider_match_id="m_Geo002",
+        provider_competition_id="l_Geo001",
+        provider_home_team_id="t_Geo003",
+        provider_away_team_id="t_Geo004",
+        home_team_name="Conflict Home",
+        away_team_name="Conflict Away",
+        kickoff_at=now + timedelta(days=2),
+        status="SCHEDULED",
+        provider_status="scheduled",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=now,
+        provider_competition_name="Geography League",
+    )
+    assert sync._create_provider_scoped_fixture(row, snapshot, season_label="2026") is None
+    count = connection.execute("SELECT count(*) FROM football.product_fixtures").fetchone()
+    assert count == fixtures
+    assert connection.execute(
+        "SELECT disposition, reason, evidence->>'canonical_scope' "
+        "FROM football.product_provider_mapping_decisions WHERE provider_match_id='m_Geo002'"
+    ).fetchall() == [("REVIEW_REQUIRED", "CONFLICTING_COMPETITION_GEOGRAPHY", "Spain")]
+
+
 @pytest.mark.parametrize(
     "case", ["unknown", "tampered", "conflicting", "verified", "future", "wrong_id"]
 )
@@ -1722,9 +1764,10 @@ def test_reviewed_schedule_move_after_the_revised_match_was_played(
 def _seed_schedule_crosswalks(
     connection: Connection[Any],
     snapshot: UUID,
-    league: int,
+    league: int | str,
     competition: UUID,
-    *teams: tuple[int, UUID],
+    *teams: tuple[int | str, UUID],
+    provider_code: str = "fotmob",
 ) -> None:
     provider, resource, digest, acquired = connection.execute(
         """SELECT s.provider_id,r.id,r.sha256,s.acquired_at FROM football.source_snapshots s
@@ -1751,11 +1794,12 @@ def _seed_schedule_crosswalks(
             """INSERT INTO football.product_identity_admissions
                  (entity_type,mapping_id,canonical_id,provider_code,provider_entity_id,
                   disposition,reason,source_snapshot_id,source_observed_at,evidence,evidence_sha256)
-               VALUES (%s,%s,%s,'fotmob',%s,'CROSSWALK','fixture test',%s,%s,%s::jsonb,%s)""",
+               VALUES (%s,%s,%s,%s,%s,'CROSSWALK','fixture test',%s,%s,%s::jsonb,%s)""",
             (
                 kind,
                 mapping,
                 canonical,
+                provider_code,
                 str(native),
                 snapshot,
                 acquired,
@@ -2795,3 +2839,122 @@ def test_reconcile_opens_quarantines_for_disputes_recorded_before_detection(
     assert reconcile(connection) == {"QUARANTINED": 1, "RELEASED": 0, "UNCHANGED": 0}
     assert _quarantine_state(connection, fixture_id) == (True, False)
     assert reconcile(connection) == {"QUARANTINED": 0, "RELEASED": 0, "UNCHANGED": 0}
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["corroborated", "no_soccerway", "soccerway_disagrees", "mapped_newer", "repeated_meeting"],
+)
+def test_soccerway_corroborated_kickoff_revision(
+    connection: Connection[Any], tmp_path: Path, case: str
+) -> None:
+    """A stale verified kickoff moves only when Soccerway reports the newer kickoff too."""
+    kickoff = datetime(2026, 12, 6, 14, tzinfo=UTC)  # the stale placeholder
+    revised = datetime(2026, 12, 5, 20, tzinfo=UTC)  # the confirmed kickoff
+    acquired = datetime(2026, 10, 14, tzinfo=UTC)
+    api = ProductSync(connection, ApiFootballClient("test"), tmp_path, tmp_path / "models")
+    league = {"id": 140, "name": "La Liga", "country": "Spain", "season": 2026}
+    raw = json.dumps({"league": league}).encode()
+    api_snapshot = api._record_response(
+        "leagues-2026", ApiResponse("/leagues", acquired, raw, ({"league": league},), None)
+    )
+    api._store_competitions(
+        [{"league": league, "country": {"name": "Spain"},
+          "seasons": [{"year": 2026, "current": True}]}],
+        api_snapshot,
+        acquired,
+    )  # fmt: skip
+    competition = stable_id("competition", "api_football", "140")
+    home, away = (
+        api._team_id({"id": native, "name": name}, "Spain", api_snapshot, acquired)
+        for native, name in ((529, "Barcelona"), (538, "Celta Vigo"))
+    )
+
+    def snapshot(sync: OperationalProviderSync, name: str, at: datetime) -> UUID:
+        body = json.dumps({"name": name, "at": at.isoformat()}).encode()
+        return sync._record_response(
+            name, PitchApiResponse("test", at, hashlib.sha256(body).hexdigest(), body, {})
+        )
+
+    def row(native: str, competition_id: str, teams: tuple[str, str], at: datetime,
+            observed: datetime, names: tuple[str, str] = ("Barcelona", "Celta Vigo")
+            ) -> PitchApiFixture:  # fmt: skip
+        return PitchApiFixture(
+            provider_match_id=native, provider_competition_id=competition_id,
+            provider_home_team_id=teams[0], provider_away_team_id=teams[1],
+            home_team_name=names[0], away_team_name=names[1], kickoff_at=at,
+            status="SCHEDULED", provider_status="scheduled", home_score=None, away_score=None,
+            minute=None, added_time=None, period=None, source_updated_at=None,
+            observed_at=observed, provider_competition_name="La Liga",
+        )  # fmt: skip
+
+    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    fotmob_snapshot = snapshot(fotmob, "league-87-2026/2027", acquired)
+    _seed_schedule_crosswalks(
+        connection, fotmob_snapshot, 87, competition, (8634, home), (9910, away)
+    )
+    mapped_at = acquired + timedelta(days=60) if case == "mapped_newer" else acquired
+    stale = row("5868154", "87", ("8634", "9910"), kickoff, mapped_at)
+    fixture = fotmob._create_provider_scoped_fixture(
+        stale, fotmob_snapshot, season_label="2026/2027"
+    )
+    assert fixture is not None
+    fotmob._store_observation(stale, fotmob_snapshot, fixture)
+
+    soccerway = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    reported = acquired + timedelta(days=45)
+    sw_snapshot = snapshot(soccerway, "laliga-fixtures", reported)
+    # Soccerway maps only Celta; Barcelona is matched by its canonical name.
+    _seed_schedule_crosswalks(
+        connection, sw_snapshot, "QVmLl54o", competition, ("8pvUZFhf", away),
+        provider_code="soccerway",
+    )  # fmt: skip
+    reports = {
+        "corroborated": [revised],
+        "mapped_newer": [revised],
+        "no_soccerway": [],
+        "soccerway_disagrees": [revised + timedelta(hours=1)],
+        "repeated_meeting": [revised, revised + timedelta(days=3)],
+    }[case]
+    for index, at in enumerate(reports):
+        report = row(f"YNxo{index}", "QVmLl54o", ("SKbpVP5K", "8pvUZFhf"), at, reported)
+        soccerway._store_observation(report, sw_snapshot, None)
+
+    pitchapi = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+    observed = acquired + timedelta(days=50)
+    pitch_snapshot = snapshot(pitchapi, "fixtures-2026-12-05", observed)
+    _seed_schedule_crosswalks(
+        connection, pitch_snapshot, "l_0ErfuF", competition, ("t_barca", home),
+        ("t_celta", away), provider_code="pitchapi",
+    )  # fmt: skip
+    incoming = row("m_0ntmar", "l_0ErfuF", ("t_barca", "t_celta"), revised, observed)
+    # The admission step every sync runs for an unmapped row, with the canonical label
+    # the FotMob crosswalk gave the fixture.
+    resolved = pitchapi._create_provider_scoped_fixture(
+        incoming, pitch_snapshot, season_label="2026"
+    )
+
+    reason = connection.execute(
+        """SELECT reason FROM football.product_provider_mapping_decisions
+           WHERE provider_code='pitchapi' AND provider_match_id='m_0ntmar'
+           ORDER BY created_at DESC LIMIT 1"""
+    ).fetchone()
+    (current,) = connection.execute(
+        "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone()
+    if case == "corroborated":
+        assert resolved == fixture
+        assert reason == ("soccerway_corroborated_kickoff_revision_v1",)
+        assert current == revised
+        assert api._mapped_match_id("pitchapi", "m_0ntmar") == fixture
+        # Replaying the same report changes nothing.
+        assert api._mapped_match_id("pitchapi", "m_0ntmar") == fixture
+        assert connection.execute(
+            """SELECT count(*) FROM football.product_provider_mapping_decisions
+               WHERE provider_code='pitchapi' AND disposition='AUTO_ACCEPTED'"""
+        ).fetchone() == (1,)
+    else:
+        assert resolved is None
+        assert current == kickoff
+        assert reason == ("nearby verified fixture requires occurrence evidence",)
+        assert api._mapped_match_id("pitchapi", "m_0ntmar") is None

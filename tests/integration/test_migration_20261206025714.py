@@ -7,8 +7,8 @@ import psycopg
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261205184104"
-VERSION = "20261205192550"
+PREVIOUS = "20261206013615"
+VERSION = "20261206025714"
 CHECK = """SELECT pg_get_constraintdef(oid) FROM pg_constraint
             WHERE conname='product_team_merge_decisions_contract_check'"""
 

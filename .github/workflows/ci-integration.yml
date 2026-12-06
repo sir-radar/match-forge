@@ -6,6 +6,11 @@ on:
       shard:
         required: true
         type: string
+      tests:
+        description: ci_selection integration_tests; all runs the whole shard.
+        required: false
+        type: string
+        default: all
 
 permissions:
   contents: read
@@ -167,6 +172,7 @@ jobs:
       - name: Run isolated database integration shard
         env:
           INTEGRATION_SHARD: ${{ inputs.shard }}
+          INTEGRATION_TESTS: ${{ inputs.tests }}
           PYTEST_ADDOPTS: --durations=0 --durations-min=1.0 -rs --junitxml=${{ runner.temp }}/integration-results.xml
           MATCHFORGE_COMPOSE_PROJECT: matchforge-ci-${{ github.run_id }}-${{ inputs.shard }}
         run: make integration-check

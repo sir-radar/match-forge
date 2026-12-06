@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.pq import TransactionStatus
 
 from football.product.derived_standings import refresh_pending_standings
 from football.product.domain import sha256_json
@@ -18,6 +21,9 @@ from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 KICKOFF_REASSESSMENT_BATCH = 500
+# One drain batch holds the identity locks for about ten seconds (measured on the
+# operating database); the budget bounds how long a sync spends draining after its pass.
+SAME_EVENT_DRAIN_BUDGET_SECONDS = 90.0
 
 
 class FixtureNeighborhoodLimitError(ValueError):
@@ -240,6 +246,38 @@ def reconcile_product_fixtures(
         # After duplicates and seasons settle, so a fixture they resolve is not promoted.
         requalified = requalify_provisional_fixtures(connection)
     return len(pairs) + same_event + repaired_unknown_season_fixtures + requalified
+
+
+def drain_same_event_queue(
+    connection: Connection[Any],
+    *,
+    budget_seconds: float = SAME_EVENT_DRAIN_BUDGET_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[int, int]:
+    """Reassess queued fixtures in bounded batches, each in its own short transaction.
+
+    Stops when the queue is empty or the time budget is spent, so a backlog drains over
+    a few syncs without one transaction holding the identity locks for long. A failed
+    batch rolls back and returns its fixtures to the queue. Returns (claimed, written).
+    Inside an open transaction each batch would only be a savepoint holding the locks
+    to the end, so nothing is drained there; the reconciliation pass claims one batch.
+    """
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        return 0, 0
+    deadline = clock() + budget_seconds
+    claimed_total = written = 0
+    while clock() < deadline:
+        with connection.transaction(), connection.cursor() as cursor:
+            acquire_locks(cursor, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            row = cursor.execute(
+                "SELECT football.claim_fixture_same_event(%s)", (KICKOFF_REASSESSMENT_BATCH,)
+            ).fetchone()
+            claimed = tuple(row[0]) if row is not None and row[0] else ()
+            if not claimed:
+                break
+            claimed_total += len(claimed)
+            written += resolve_same_event_fixtures(connection, fixture_ids=claimed)
+    return claimed_total, written
 
 
 def fixture_neighborhood(

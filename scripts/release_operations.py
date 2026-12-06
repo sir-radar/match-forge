@@ -497,13 +497,27 @@ def git_migrations(run: Callable[..., str], sha: str) -> set[str]:
     return {match[1] for path in paths.splitlines() if (match := MIGRATION.fullmatch(path))}
 
 
-def changed_manifest(run: Callable[..., str], base: str, head: str) -> str:
+def changed_manifests(run: Callable[..., str], base: str, head: str) -> list[str]:
+    """The declarations a PR or merge adds: at least one, each new and uniquely named.
+
+    An ordinary PR adds one. A mother PR (or a sync of several ``main`` merges)
+    carries one per merged child; every one is validated like a single PR's.
+    Merged declarations stay immutable: changing or removing one is refused.
+    """
     changes = run("diff", "--no-renames", "--name-status", base, head, "--", DECLARATIONS)
-    kind, _, path = changes.partition("\t")
-    stem = path.removeprefix(f"{DECLARATIONS}/").removesuffix(".json")
-    if kind != "A" or path != f"{DECLARATIONS}/{stem}.json" or not IDENTIFIER.fullmatch(stem):
+    paths = []
+    for line in changes.splitlines():
+        kind, _, path = line.partition("\t")
+        stem = path.removeprefix(f"{DECLARATIONS}/").removesuffix(".json")
+        if kind != "A" or path != f"{DECLARATIONS}/{stem}.json" or not IDENTIFIER.fullmatch(stem):
+            raise ValueError(
+                "Each PR must add one uniquely named operation declaration JSON file "
+                "per change it merges; merged declarations are immutable."
+            )
+        paths.append(path)
+    if not paths:
         raise ValueError("Each PR must add one uniquely named operation declaration JSON file.")
-    return path
+    return paths
 
 
 def validate_graph(operations: list[dict[str, Any]], *, partial: bool = False) -> None:
@@ -543,14 +557,14 @@ def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
 
 
 def check_pr(run: Callable[..., str], base: str, head: str) -> None:
-    changed = changed_manifest(run, base, head)
+    changed = set(changed_manifests(run, base, head))
     migrations = git_migrations(run, head)
     paths = run("ls-tree", "-r", "--name-only", head, "--", DECLARATIONS).splitlines()
     operations = [V4_DECLARATION]
     for path in paths:
         if path.endswith(".json"):
             entries = parse_manifest(run("show", f"{head}:{path}"), migrations)
-            if path == changed:
+            if path in changed:
                 for entry in entries:
                     validate_new_declaration(entry)
                     if entry["handler"] == DECLARED_PROVIDER_HOLD_HANDLER:
@@ -564,9 +578,11 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
             adopted = {
                 key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"
             }
-            # An exempted merge's declaration (one that named a handler it introduced
-            # itself) is adopted unchanged from a later release; it is one operation.
-            if adopted not in operations:
+            # An exempted merge's declaration is adopted unchanged from a later
+            # release; it is one operation. Adoptions must name issues, so a
+            # declaration without them matches when everything else is equal.
+            plain = {key: value for key, value in adopted.items() if key != "issues"}
+            if adopted not in operations and plain not in operations:
                 operations.append(adopted)
     validate_graph(operations)
 

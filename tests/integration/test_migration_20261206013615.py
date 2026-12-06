@@ -10,8 +10,8 @@ import psycopg
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261205180000"
-VERSION = "20261205184104"
+PREVIOUS = "20261205214302"
+VERSION = "20261206013615"
 COLUMN = """SELECT is_nullable FROM information_schema.columns
              WHERE table_schema='football' AND table_name='product_history_resource_imports'
                AND column_name='parser_version'"""

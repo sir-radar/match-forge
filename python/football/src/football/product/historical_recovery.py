@@ -81,6 +81,11 @@ OVERDUE_GRACE = "6 hours"
 TOP_GROUPS = 25
 # The current and the previous season of a league.
 OFFICIAL_HISTORY_DAYS = 400
+# Seasons a scope whose URL names its season is stepped back, and the time one
+# run spends on a scope before leaving the rest to the next run (settled rounds
+# are reused, so each run reaches further back).
+OFFICIAL_HISTORY_SEASONS = 10
+OFFICIAL_SEASON_BUDGET = timedelta(minutes=20)
 _FIRST_EXECUTED = "PROVIDER_HISTORY"
 KIND_PATTERN = r"[A-Z][A-Z0-9_]{0,99}"
 # How far back an unresolved fixture's date is offered to a daily-match provider.
@@ -445,10 +450,17 @@ def official_history_windows(
         "not_windowed": [],
         "results": {},
     }
+    summary["seasons"] = {}
     for publisher, scope, url in rows:
         key = f"{publisher}/{scope}"
+        # A scope read round by round names its season in its route, not its URL.
+        url = official_source_repair.season_route(publisher, scope, today) or url
         if official_source_repair.date_window(url) is None:
             summary["not_windowed"].append(key)
+            if official_source_repair.previous_season(url) is not None:
+                summary["seasons"][key] = _official_seasons(
+                    connection, data_root, publisher, scope, url, execute=execute, reader=reader
+                )
             continue
         summary["scopes"] += 1
         if not execute:
@@ -484,6 +496,76 @@ def official_history_windows(
             "unread_windows": result.get("unread_windows"),
         }
     return summary
+
+
+def _official_seasons(
+    connection: Connection[Any],
+    data_root: Path,
+    publisher: str,
+    scope: str,
+    url: str,
+    *,
+    execute: bool,
+    reader: Callable[[str], Any] | None,
+) -> dict[str, Any]:
+    """Read earlier seasons of a scope whose URL names its season, newest first.
+
+    Stops at the first season the publisher no longer serves (no matches, not
+    found) and after the per-run budget; each season is its own snapshot, so
+    an unchanged season adds nothing.
+    """
+    from football.product import official_source_repair, official_sources
+
+    seasons: list[str] = []
+    earlier = official_source_repair.previous_season(url)
+    while earlier is not None and len(seasons) < OFFICIAL_HISTORY_SEASONS:
+        seasons.append(earlier)
+        earlier = official_source_repair.previous_season(earlier)
+    if not execute:
+        return {"planned": len(seasons)}
+    started = datetime.now(UTC)
+    read: list[dict[str, Any]] = []
+    stop = None
+    for season_url in seasons:
+        if datetime.now(UTC) - started > OFFICIAL_SEASON_BUDGET:
+            stop = "BUDGET"
+            break
+        settled = connection.execute(
+            """SELECT fixtures FROM football.official_source_snapshots
+               WHERE publisher_code=%s AND scope_code=%s AND url=%s
+                 AND fixtures > 0 AND results >= fixtures
+               ORDER BY acquired_at DESC LIMIT 1""",
+            (publisher, scope, season_url),
+        ).fetchone()
+        if settled is not None:
+            # A past season whose every fixture has a result is not read again.
+            read.append({"url": season_url, "status": "SETTLED", "fixtures": settled[0]})
+            continue
+        try:
+            result = official_sources.acquire_season(
+                connection,
+                publisher,
+                scope,
+                data_root,
+                season_url,
+                **({"reader": reader} if reader else {}),
+            )
+        except (ValueError, OSError) as error:
+            result = {"status": "FAILED", "issue": str(error)[:300]}
+        read.append(
+            {
+                "url": season_url,
+                "status": result.get("status", "COMPLETED"),
+                "snapshot": result.get("snapshot"),
+                "fixtures": result.get("fixtures"),
+                "results": result.get("results"),
+                "issue": result.get("issue"),
+            }
+        )
+        if result.get("status") == "FAILED" or not result.get("fixtures"):
+            stop = "SEASON_UNAVAILABLE"
+            break
+    return {"planned": len(seasons), "read": read, "stopped": stop}
 
 
 # --- Run ----------------------------------------------------------------------

@@ -22,10 +22,15 @@ while read -r group test_file; do
 	case "$shard:$group" in
 		all:*|storage:critical|storage:feature|storage:identity|storage:recovery|\
 		core:critical|core:feature|identity:identity|recovery:recovery|live:live)
-			set -- "$@" "$test_file" ;;
+			# INTEGRATION_TESTS (ci_selection's focused list) keeps only affected tests.
+			case " ${INTEGRATION_TESTS:-all} " in
+				" all "|*" $test_file "*) set -- "$@" "$test_file" ;;
+			esac ;;
 	esac
 done < scripts/storage-integration-tests.txt
-[ "$#" -gt 0 ] || { printf 'Integration shard is empty: %s\n' "$shard" >&2; exit 8; }
+focused=0
+case "${INTEGRATION_TESTS:-all}" in all) ;; *) focused=1 ;; esac
+[ "$#" -gt 0 ] || [ "$focused" -eq 1 ] || { printf 'Integration shard is empty: %s\n' "$shard" >&2; exit 8; }
 
 [ -f .env ] || { printf 'Missing .env\n' >&2; exit 8; }
 . ./scripts/load-env.sh
@@ -75,11 +80,18 @@ export DATABASE_URL
 
 goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
 goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
-DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
-uv run pytest -q "$@"
+if [ "$#" -gt 0 ]; then
+	[ "$focused" -eq 0 ] || printf 'Focused run: %s integration test file(s) in shard %s\n' "$#" "$shard"
+	DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
+	uv run pytest -q "$@"
+else
+	printf 'Focused run: no affected integration tests in shard %s; migrations applied\n' "$shard"
+fi
 
 uv run python -m tests.integration.database_isolation verify
-if [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; then
+# Full runs keep the Go storage tests; a focused run adds them when the plan sets
+# GO_DATABASE_TESTS=1 (Go, migration or storage changes).
+if { [ "$focused" -eq 0 ] || [ "${GO_DATABASE_TESTS:-0}" = 1 ]; } && { [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; }; then
 	(cd go/api && TEST_REDIS_ADDR="${REDIS_ADDR:-}" go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin|TestReadCacheRedis")
 fi
 

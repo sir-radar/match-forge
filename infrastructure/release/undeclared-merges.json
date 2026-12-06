@@ -35,6 +35,11 @@
       "sha": "638491ea71abf7bfbdd58841294eefffb8aa5e2c",
       "pull_request": 737,
       "reason": "GitHub revert of PR #736, which never deployed: it removes #736's declaration and its unapplied migration 20261203073517 and adds none. No migration, data change or post-deployment operation."
+    },
+    {
+      "sha": "3e30a65e6bed37cabd03bf9803116cb014bef17c",
+      "pull_request": 813,
+      "reason": "Mother PR #813 (#812) adds 21 child declarations in one merge; the serving agent predates multi-declaration merges (39eb3893, shipped in #813) and accepts one. Its two REQUIRED operations are adopted unchanged in adopted-operations.json; the other 19 declare NONE."
     }
   ]
 }

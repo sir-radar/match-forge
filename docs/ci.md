@@ -48,6 +48,73 @@ boundary checks). Anything else in the Python scope, a non-PR run or an
 unparseable path selects `all`, which also enforces coverage. Formatting, lint,
 types and the build always cover the whole tree.
 
+### Focused integration verification
+
+Focused verification is the default of `make local-ci` for every pull request
+(standalone, child, mother and their synchronization PRs; policy 5 of
+`scripts/ci_selection.py`). Each shard gets its own test list in the
+`integration_focus` output, so a change without a known test set widens only the
+shards it selects (`integration_tests` keeps the single list for hosted CI). The
+Python unit suite narrows the same way (`python_tests`).
+
+How a change selects tests:
+
+- **Python source** (`python/football/src`): integration and unit test files that
+  reach it through imports (absolute, relative, package ancestors), dotted module
+  names in text (`python -m football.x`), the `football` console script, scripts
+  and test helpers, plus the repository-wide unit tests. A module the Go API
+  spawns reaches every test that starts the API. Storage modules also run the
+  recovery shard and the Go database suites.
+- **Tests**: a changed or newly registered test selects itself and its importers;
+  an integration helper selects the tests that import it.
+- **Go**: Go checks, the core shard's Go database suites (`GO_DATABASE_TESTS=1`,
+  `scripts/storage-integration.sh` and `scripts/integration.sh`), the integration
+  tests that start the Go API and the web clients. Go storage, backup and release
+  code also runs the recovery shard in full.
+- **New migrations**: every running shard applies all migrations; the core shard
+  runs with the Go database suites; tests and code that name an object the
+  migration's schema statements create, alter, drop or grant (not its data
+  statements or function bodies), catalog-wide tests and unit tests that read
+  migration files. Release-safety checks the SQL. Too many readers selects every
+  storage shard in full.
+- **Scripts**: a script the runtime reaches (not a comment mention) is treated as
+  each runtime file that runs it, plus its importers' unit tests. Other Python
+  operations scripts run their unit tests and the recovery shard in full.
+- **Data and contracts** (`config/`, `data/`, `docs/project-status.json`,
+  schemas, release registries, other files): whatever names the file, or its
+  directory without naming another entry of it, is classified as changed. Unread
+  inputs run the repository-wide unit tests.
+- **Release declarations**: `NONE` selects nothing; any other runs the release
+  tooling's unit tests. `release-safety` always validates them.
+
+Comprehensive CI remains for genuinely system-wide or unbounded changes: the
+Makefile's shared rules, the integration harness (`conftest.py`,
+`isolation_site/`, `scripts/storage-integration.sh`), shell and SQL tools under
+`scripts/`, `.github` actions, `compose*.yaml`, `infrastructure/` outside
+migrations and release registries, `pyproject.toml` and `uv.lock`, deleted or
+retyped inputs, inputs with more than 60 readers, an unavailable comparison, and
+main and scheduled runs. Local CI logs the plan before any job starts: selected
+jobs, each shard's test count and every full-scope reason (`path: owner -> scope`),
+also written to the run's `.plan.txt` and recorded in its evidence.
+
+Signed local CI evidence records each shard's list; a shard result is reused only
+for a later run whose list it covers, and an unexecuted test is never reported as
+passed. When `main` advances, the run classifies the change from the earlier
+merge tree: a job it does not select is reused whole, and a Python or shard job
+it selects reruns only the earlier-verified tests the change can affect (recorded
+as `partial` in the evidence).
+
+The comprehensive regression runs overnight instead of on every pull request.
+While local CI is the CI (`ZERO_SPEND_CI_WINDOW`), the delivery service starts
+`pr_local_ci nightly` for the current `main` once per main commit, between 01:00
+and 05:59 host time and only while no pull request verification is running. It
+is main's signed full baseline (every job, every integration test), so it also
+serves the pre-existing-failure comparison. A failing or erroring run is written
+to `nightly-regression.json` in the local CI state, and `make agent-status` and
+every agent session start report it until a later main passes; the next agent
+remediates it first ([AGENTS.md](../AGENTS.md#pull-request-delivery)). With hosted
+CI on, the hosted `Scheduled verification` run plays the same role.
+
 The classification summary records each changed path, its owner and the
 selected jobs, plus the policy version and compared SHAs. To reproduce a plan,
 check out the run's tested Git object and run:

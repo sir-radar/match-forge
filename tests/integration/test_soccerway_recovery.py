@@ -28,6 +28,7 @@ from football.product.season_identity import (
 )
 from football.product.soccerway_recovery import recover_soccerway_results
 from football.providers.base import ProviderFetchError
+from football.providers.pitchapi import PitchApiFixture, PitchApiResponse
 from football.providers.soccerway import SoccerwayClient, SoccerwayResponse
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail, SoccerwaySource
@@ -153,11 +154,15 @@ def _seed(connection: psycopg.Connection[Any], root: Path, now: datetime) -> lis
     return fixtures
 
 
-def _feed(rows: list[tuple[str, str, str, datetime, int, int]], *, other: bool = False) -> str:
+def _feed(rows: list[tuple[str, str, str, datetime, Any, Any]], *, other: bool = False) -> str:
+    """Finals by default; a row whose scores are None is a scheduled match."""
     header = "SA÷1¬~ZA÷TESTLAND: Test League¬ZEE÷TstLg001¬ZB÷999¬ZY÷Testland"
     header += f"¬ZL÷/{ROUTE}/¬~"
     body = "".join(
-        f"AA÷{match}¬AD÷{int(kickoff.timestamp())}¬AB÷3¬CR÷3¬AC÷3¬AE÷{SOCCERWAY_NAMES[h]}"
+        f"AA÷{match}¬AD÷{int(kickoff.timestamp())}¬AB÷1¬CR÷1¬AC÷1¬AE÷{SOCCERWAY_NAMES[h]}"
+        f"¬AF÷{SOCCERWAY_NAMES[a]}¬PX÷t{TEAMS.index(h)}¬PY÷t{TEAMS.index(a)}¬~"
+        if x is None
+        else f"AA÷{match}¬AD÷{int(kickoff.timestamp())}¬AB÷3¬CR÷3¬AC÷3¬AE÷{SOCCERWAY_NAMES[h]}"
         f"¬AF÷{SOCCERWAY_NAMES[a]}¬PX÷t{TEAMS.index(h)}¬PY÷t{TEAMS.index(a)}¬AG÷{x}¬AH÷{y}"
         f"¬AT÷{x}¬AU÷{y}¬~"
         for match, h, a, kickoff, x, y in rows
@@ -173,7 +178,7 @@ def _feed(rows: list[tuple[str, str, str, datetime, int, int]], *, other: bool =
 
 
 class FakeClient:
-    def __init__(self, now: datetime, rows: list[tuple[str, str, str, datetime, int, int]]):
+    def __init__(self, now: datetime, rows: list[tuple[str, str, str, datetime, Any, Any]]):
         self.today = now.date()
         self.rows = rows
         self.listing_requests: list[date] = []
@@ -1659,3 +1664,77 @@ def _rich_test_lineups() -> dict[str, object]:
             }
         }
     }
+
+
+@pytest.mark.parametrize("fresh_source", [False, True])
+def test_soccerway_schedule_moves_only_a_stale_scheduled_fixture(
+    connection: psycopg.Connection[Any], tmp_path: Path, fresh_source: bool
+) -> None:
+    """A stale placeholder kickoff moves to Soccerway's, unless a source is fresher."""
+    from football.product.operational_support import SyncCounts
+    from football.product.schedule_corroboration import corroborate_competition
+
+    now = datetime.now(UTC)
+    fixtures = _seed(connection, tmp_path, now)
+    schedule = _schedule(now)
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", minimum_interval_seconds=0
+    )
+    finals = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(schedule[:-1])
+    ]
+    recover_soccerway_results(sync, FakeClient(now, finals), limit=8)
+    placeholder = (now + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
+    confirmed = placeholder - timedelta(hours=18)
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (placeholder, fixtures[-1]),
+    )
+    connection.commit()
+    home, away = schedule[-1][:2]
+
+    def upcoming(provider: str, match: str, at: datetime, observed: datetime) -> PitchApiFixture:
+        return PitchApiFixture(
+            provider_match_id=match, provider_competition_id="TstLg001",
+            provider_home_team_id=f"t{TEAMS.index(home)}",
+            provider_away_team_id=f"t{TEAMS.index(away)}",
+            home_team_name=SOCCERWAY_NAMES[home], away_team_name=SOCCERWAY_NAMES[away],
+            kickoff_at=at, status="SCHEDULED", provider_status="Not started",
+            home_score=None, away_score=None, minute=None, added_time=None, period=None,
+            source_updated_at=None, observed_at=observed,
+            provider_competition_name="TESTLAND: Test League",
+        )  # fmt: skip
+
+    snapshot = sync._record_response("listing/upcoming", _response("listing/upcoming", "up"))
+    sync._store_observation(upcoming("soccerway", "Upcoming01", confirmed, now), snapshot, None)
+    if fresh_source:
+        # Another provider reported the placeholder after Soccerway's listing.
+        pitch = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
+        body = b'{"fresh": true}'
+        fresh = pitch._record_response(
+            "fresh", PitchApiResponse("t", now, hashlib.sha256(body).hexdigest(), body, {})
+        )
+        pitch._store_observation(
+            upcoming("pitchapi", "m_fresh", placeholder, now + timedelta(hours=1)),
+            fresh,
+            fixtures[-1],
+        )
+    connection.commit()
+
+    outcome = corroborate_competition(sync, "TstLg001", SyncCounts())
+
+    assert outcome["reason"] == "ALIGNED", outcome
+    kickoff, status = connection.execute(
+        "SELECT kickoff_at,status FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixtures[-1],),
+    ).fetchone()
+    assert status == "SCHEDULED"
+    assert kickoff == (placeholder if fresh_source else confirmed)
+    assert outcome["rescheduled"] == (0 if fresh_source else 1)
+    bound = connection.execute(
+        """SELECT m.match_id FROM football.match_provider_mappings m
+           JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+           WHERE m.provider_match_id='Upcoming01' AND m.valid_to IS NULL"""
+    ).fetchall()
+    assert bound == ([] if fresh_source else [(fixtures[-1],)])
