@@ -84,6 +84,25 @@ func TestDatabaseProviderPermissionGatesSyncStart(t *testing.T) {
 	if err = requireProviderFetch(ctx, pool, code); err != nil {
 		t.Fatalf("an unregistered provider passes: %v", err)
 	}
+	registerStrictTestProvider(ctx, t, pool, code)
+	if err = requireProviderFetch(ctx, pool, code); err != nil {
+		t.Fatalf("a registered (staging only) provider may fetch: %v", err)
+	}
+	suspendTestProvider(ctx, t, pool, code)
+	runner := NewCommandSyncRunner(ctx, pool, root, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	_, err = runner.Start(ctx, SyncRequest{Type: SyncHistoryBackfill, HistoryProvider: code})
+	if !errors.Is(err, errProviderNotPermitted) || !strings.Contains(err.Error(), code) {
+		t.Fatalf("Start of a suspended provider: %v", err)
+	}
+	assertRefusalLeftNoRun(ctx, t, pool, code)
+	if _, err = runner.Eligibility(ctx); err != nil {
+		t.Fatalf("eligibility reads provider levels: %v", err)
+	}
+}
+
+// registerStrictTestProvider registers a provider without the harness's rollout baseline.
+func registerStrictTestProvider(ctx context.Context, t *testing.T, pool *pgxpool.Pool, code string) {
+	t.Helper()
 	// The harness gives new providers the rollout baseline; this test needs a real new provider.
 	register, err := pool.Begin(ctx)
 	if err != nil {
@@ -99,19 +118,6 @@ func TestDatabaseProviderPermissionGatesSyncStart(t *testing.T) {
 	}
 	if err = register.Commit(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if err = requireProviderFetch(ctx, pool, code); err != nil {
-		t.Fatalf("a registered (staging only) provider may fetch: %v", err)
-	}
-	suspendTestProvider(ctx, t, pool, code)
-	runner := NewCommandSyncRunner(ctx, pool, root, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	_, err = runner.Start(ctx, SyncRequest{Type: SyncHistoryBackfill, HistoryProvider: code})
-	if !errors.Is(err, errProviderNotPermitted) || !strings.Contains(err.Error(), code) {
-		t.Fatalf("Start of a suspended provider: %v", err)
-	}
-	assertRefusalLeftNoRun(ctx, t, pool, code)
-	if _, err = runner.Eligibility(ctx); err != nil {
-		t.Fatalf("eligibility reads provider levels: %v", err)
 	}
 }
 

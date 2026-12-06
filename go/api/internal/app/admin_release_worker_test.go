@@ -50,6 +50,12 @@ func TestOperationStatusShowsTheWorkerInsteadOfASilentPending(t *testing.T) {
 	if got := status(root); got["cases"].Status != "WAITING_FOR_CUTOVER" || got["cases"].Reason != "cutover" {
 		t.Fatalf("with a checkpoint: %+v", got)
 	}
+	assertWorkerFileTrust(t, body, root, heartbeat, now)
+}
+
+// assertWorkerFileTrust: a stale heartbeat is projected; a world-readable one is ignored.
+func assertWorkerFileTrust(t *testing.T, body []byte, root, heartbeat string, now time.Time) {
+	t.Helper()
 	view := projectReleases(body, "", now)
 	view.overlayOperationWorker(root, now)
 	if view.OperationWorker == nil || !view.OperationWorker.Stale {

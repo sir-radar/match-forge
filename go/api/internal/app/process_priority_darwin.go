@@ -5,6 +5,7 @@ package app
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -36,7 +37,13 @@ func runInBackgroundBand(command *exec.Cmd) {
 	if command.Err != nil {
 		return
 	}
-	if _, err := os.Stat(command.Path); err != nil {
+	// A relative worker path (.tools/bin/uv) resolves against the command's
+	// directory, not the API's working directory.
+	path := command.Path
+	if !filepath.IsAbs(path) && command.Dir != "" {
+		path = filepath.Join(command.Dir, path)
+	}
+	if _, err := os.Stat(path); err != nil {
 		return
 	}
 	command.Args = append([]string{workerPolicyTool, "-b"}, command.Args...)

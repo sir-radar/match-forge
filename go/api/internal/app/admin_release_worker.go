@@ -60,32 +60,42 @@ func (view *ReleaseView) overlayOperationWorker(root string, now time.Time) {
 	}
 	working := view.OperationWorker != nil && !view.OperationWorker.Stale &&
 		view.OperationWorker.Worker != "STOPPED"
-	apply := func(operation *ReleaseOperation) {
-		if operation.Status == "COMPLETED" || !releaseOperationID.MatchString(operation.ID) {
-			return
-		}
-		defer projectOperationPause(root, operation)
-		var live ReleaseOperationProgress
-		path := filepath.Join(root, operationStatusDir, operation.ID+".json")
-		if readOperationFile(path, &live) && live.Status != "" {
-			operation.ReleaseOperationProgress = live
-			return
-		}
-		if operation.Status == "PENDING" && view.activated[operation.ID] && !working {
-			operation.Status, operation.Reason = awaitingWorkerStatus, awaitingWorkerMessage
-		}
+	for _, operation := range view.operations() {
+		view.overlayOperation(root, operation, working)
 	}
+}
+
+// operations lists every operation the view shows: active, per release and latest merged.
+func (view *ReleaseView) operations() []*ReleaseOperation {
+	result := []*ReleaseOperation{}
 	for index := range view.ActiveOperations {
-		apply(&view.ActiveOperations[index])
+		result = append(result, &view.ActiveOperations[index])
 	}
 	for index := range view.Releases {
 		for op := range view.Releases[index].Operations {
-			apply(&view.Releases[index].Operations[op])
+			result = append(result, &view.Releases[index].Operations[op])
 		}
 	}
 	if view.LatestMerged != nil {
 		for op := range view.LatestMerged.Operations {
-			apply(&view.LatestMerged.Operations[op])
+			result = append(result, &view.LatestMerged.Operations[op])
 		}
+	}
+	return result
+}
+
+func (view *ReleaseView) overlayOperation(root string, operation *ReleaseOperation, working bool) {
+	if operation.Status == "COMPLETED" || !releaseOperationID.MatchString(operation.ID) {
+		return
+	}
+	defer projectOperationPause(root, operation)
+	var live ReleaseOperationProgress
+	path := filepath.Join(root, operationStatusDir, operation.ID+".json")
+	if readOperationFile(path, &live) && live.Status != "" {
+		operation.ReleaseOperationProgress = live
+		return
+	}
+	if operation.Status == "PENDING" && view.activated[operation.ID] && !working {
+		operation.Status, operation.Reason = awaitingWorkerStatus, awaitingWorkerMessage
 	}
 }
