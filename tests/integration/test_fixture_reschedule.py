@@ -60,6 +60,7 @@ def _fixture(
     provider: UUID | None = None,
     native: str | None = None,
     round_name: str | None = None,
+    identity: str = "VERIFIED",
 ) -> UUID:
     fixture = UUID(int=52000 + number)
     c.execute(
@@ -70,10 +71,10 @@ def _fixture(
         """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
                away_team_id,kickoff_at,status,home_score,away_score,result_score_basis,
                forecast_availability,updated_at,identity_status,round_name)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'NOT_ENOUGH_HISTORY',%s,'VERIFIED',%s)""",
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'NOT_ENOUGH_HISTORY',%s,%s,%s)""",
         (
             fixture, LEAGUE, home, away, kickoff, status, *(score or (None, None)),
-            "REGULATION_90" if score else "UNKNOWN", kickoff, round_name,
+            "REGULATION_90" if score else "UNKNOWN", kickoff, identity, round_name,
         ),
     )  # fmt: skip
     if provider is not None:
@@ -156,18 +157,44 @@ def test_stale_copy_resolves_when_its_own_native_moved_with_the_same_score(
     assert not _served(c, copy) and _served(c, final)
 
 
-def test_a_stale_copy_holding_forecasts_is_never_absorbed(c: Connection[Any]) -> None:
-    """Forecasts on the stale copy have no redirect, so both copies stay served."""
+@pytest.mark.parametrize("final_identity", ["VERIFIED", "PROVISIONAL"])
+def test_forecasts_on_a_stale_copy_follow_it_or_hold_it(
+    c: Connection[Any], final_identity: str
+) -> None:
+    """Absorbed forecasts are served under a verified final, judged by its real kickoff."""
     played = POSTPONED_AT + timedelta(days=1, hours=2)
     copy = _fixture(c, 1, POSTPONED_AT, "SCHEDULED", provider=PROVIDER_A, native="moved")
     _observe(c, PROVIDER_A, "moved", played, "FINISHED", (1, 0))
-    final = _fixture(c, 2, played, "FINISHED", score=(1, 0), provider=PROVIDER_B)
-    forecast(c, copy, POSTPONED_AT - timedelta(days=1))
+    final = _fixture(c, 2, played, "FINISHED", score=(1, 0), provider=PROVIDER_B,
+                     identity=final_identity)  # fmt: skip
+    early = forecast(c, copy, POSTPONED_AT - timedelta(days=1))
+    # Issued after the real kickoff but before the copy's stale one: never pre-match.
+    forecast(c, copy, played + timedelta(hours=1))
     c.commit()
 
-    assert _outcome(c, copy) == "FORECASTS_ON_COPY"
-    assert resolve_reschedules(c) == 0
-    assert _served(c, copy) and _served(c, final)
+    if final_identity == "PROVISIONAL":
+        assert _outcome(c, copy) == "FORECASTS_ON_COPY_FINAL_UNVERIFIED"
+        assert resolve_reschedules(c) == 0
+        assert _served(c, copy) and _served(c, final)
+        return
+    assert resolve_reschedules(c) == 1
+    assert not _served(c, copy) and _served(c, final)
+    assert c.execute(
+        "SELECT forecast_id,origin_fixture_id FROM football.product_prematch_forecasts "
+        "WHERE fixture_id=%s",
+        (final,),
+    ).fetchall() == [(early, copy)]
+    performance = c.execute(
+        "SELECT fixture_id,forecast_id FROM football.product_performance_forecasts(%s,0)",
+        ([LEAGUE],),
+    ).fetchall()
+    assert performance == [(final, early)]
+
+    assert reverse(c, [copy]) == 1
+    assert c.execute(
+        "SELECT count(*) FROM football.product_fixture_successors WHERE member_fixture_id=%s",
+        (copy,),
+    ).fetchone() == (0,)
 
 
 @pytest.mark.parametrize(

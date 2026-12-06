@@ -21,13 +21,13 @@ func (store *PostgresProductStore) ForecastInterpretation(
 		       EXISTS (SELECT 1 FROM football.product_report_refresh_work work
 		               WHERE work.report_kind='INTERPRETATION' AND work.scope_id=f.forecast_id
 		                 AND work.horizon='LATEST' AND work.generation>work.completed_generation)
-		FROM football.product_forecasts f
+		FROM football.product_forecast_lineage f
 		LEFT JOIN LATERAL (
 		    SELECT r.record_bytes, r.record_sha256 FROM football.product_read_reports r
 		    WHERE r.report_kind='INTERPRETATION' AND r.scope_id=f.forecast_id AND r.horizon='LATEST'
 		    ORDER BY r.registered_at DESC, r.input_sha256 LIMIT 1
 		) report ON true
-		WHERE f.fixture_id=$1::uuid AND f.forecast_id=$2::uuid`, fixtureID, forecastID,
+		WHERE $1::uuid IN (f.fixture_id, f.origin_fixture_id) AND f.forecast_id=$2::uuid`, fixtureID, forecastID,
 	).Scan(&payload, &digest, &pending)
 	if err != nil {
 		return ForecastInterpretation{}, productQueryError(err)

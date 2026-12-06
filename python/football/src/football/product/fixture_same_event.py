@@ -91,7 +91,6 @@ REVIEW_REQUIRED = "REVIEW_REQUIRED"
 CONFLICT = "CONFLICT"
 RESOLVED = "RESOLVED"
 UNTRUSTED_SHARED_TEAM = "SHARED_TEAM_NOT_TRUSTED_FOR_EVERY_PROVIDER"
-FORECASTS_ON_ABSORBED_MEMBER = "FORECASTS_ON_ABSORBED_MEMBER"
 
 IDENTICAL = "IDENTICAL"
 CORROBORATED = "CORROBORATED"
@@ -762,10 +761,6 @@ def _member_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
         member.status in FINAL_STATUSES for member in others
     ):
         reasons.append("REPRESENTATIVE_RESULT_NOT_FINAL")
-    # Published forecasts are keyed to their fixture and have no redirect (external
-    # predictions follow the representative); absorbing their copy would strand them.
-    if any(member.has_forecasts for member in others):
-        reasons.append(FORECASTS_ON_ABSORBED_MEMBER)
     return reasons
 
 

@@ -55,7 +55,7 @@ from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LO
 
 RESOLUTION_VERSION = "ProductFixtureRescheduleV1"
 RESOLUTION_REASON = "Unfinished fixture played on another date in the same league"
-FORECASTS_ON_COPY = "FORECASTS_ON_COPY"
+FORECASTS_ON_COPY = "FORECASTS_ON_COPY_FINAL_UNVERIFIED"
 SETTLE = timedelta(hours=24)
 LOOKBACK = timedelta(days=400)
 SPAN = timedelta(days=150)
@@ -155,12 +155,17 @@ LEFT JOIN LATERAL (
 WHERE m.match_id=ANY(%s::uuid[]) AND m.valid_to IS NULL
 """
 
-# Copies holding published forecasts. Forecasts are keyed to their fixture and have no
-# redirect (external predictions follow the representative), so absorbing such a copy
-# would strand them.
+# Copies holding published forecasts whose final twin is not VERIFIED. Forecasts follow
+# a resolution to its served fixture (product_forecast_lineage), but are evaluated and
+# settled only on a verified one; such a copy is kept and the twin's result consolidated
+# onto it instead.
 _FORECAST_HOLDERS = """
-SELECT DISTINCT fixture_id FROM football.product_forecasts
-WHERE fixture_id=ANY(%(ids)s::uuid[])
+SELECT DISTINCT f.fixture_id FROM football.product_forecasts f
+WHERE f.fixture_id=ANY(%(ids)s::uuid[])
+"""
+_VERIFIED = """
+SELECT fixture_id FROM football.product_fixtures
+WHERE fixture_id=ANY(%s::uuid[]) AND identity_status='VERIFIED'
 """
 
 _PLAYED_OBSERVATIONS = """
@@ -363,10 +368,23 @@ def assess(
                 _PLAYED_OBSERVATIONS, ([row["fixture_id"] for row, _ in paired], sorted(PLAYED))
             )
         }
+        verified = {
+            row[0]
+            for row in connection.execute(
+                _VERIFIED, ([UUID(str(twin["fixture_id"])) for _, twin in paired],)
+            )
+        }
         holders = {
             row[0]
             for row in connection.execute(
-                _FORECAST_HOLDERS, {"ids": [row["fixture_id"] for row, _ in paired]}
+                _FORECAST_HOLDERS,
+                {
+                    "ids": [
+                        row["fixture_id"]
+                        for row, twin in paired
+                        if UUID(str(twin["fixture_id"])) not in verified
+                    ]
+                },
             )
         }
     decisions = []

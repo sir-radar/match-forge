@@ -466,16 +466,17 @@ func (store *PostgresProductStore) FixtureContext(ctx context.Context, fixtureID
 
 func (store *PostgresProductStore) ForecastHistory(ctx context.Context, fixtureID string) ([]ForecastRevision, error) {
 	rows, err := store.pool.Query(ctx, `
-		SELECT forecast_id::text, fixture_id::text, created_at, football_cutoff,
-		       knowledge_cutoff, forecast_horizon, supersedes_forecast_id::text,
-		       model_algorithm_version, model_artifact_sha256,
-		       predictive_input_snapshot_sha256, context_snapshot_sha256,
-		       revision_reason_codes, new_information_ids, expected_home_goals,
-               expected_away_goals, probabilities, score_matrix,
-               COALESCE(score_matrix_version, 'legacy-compact-index-v1'), payload_sha256
-		FROM football.product_forecasts
-		WHERE fixture_id::text = $1 AND model_label = 'MVP_FORECAST'
-		ORDER BY created_at, forecast_id`, fixtureID)
+		SELECT f.forecast_id::text, lineage.fixture_id::text, f.created_at, f.football_cutoff,
+		       f.knowledge_cutoff, f.forecast_horizon, f.supersedes_forecast_id::text,
+		       f.model_algorithm_version, f.model_artifact_sha256,
+		       f.predictive_input_snapshot_sha256, f.context_snapshot_sha256,
+		       f.revision_reason_codes, f.new_information_ids, f.expected_home_goals,
+		       f.expected_away_goals, f.probabilities, f.score_matrix,
+		       COALESCE(f.score_matrix_version, 'legacy-compact-index-v1'), f.payload_sha256
+		FROM football.product_forecast_lineage lineage
+		JOIN football.product_forecasts f ON f.forecast_id = lineage.forecast_id
+		WHERE lineage.fixture_id::text = $1 AND f.model_label = 'MVP_FORECAST'
+		ORDER BY f.created_at, f.forecast_id`, fixtureID)
 	if err != nil {
 		return nil, err
 	}
@@ -525,12 +526,15 @@ func (store *PostgresProductStore) Forecast(ctx context.Context, fixtureID, fore
 	var item Forecast
 	var probabilities, matrix []byte
 	err := store.pool.QueryRow(ctx, `
-		SELECT forecast_id::text, fixture_id::text, model_label, model_algorithm_version,
-		       created_at, football_cutoff, knowledge_cutoff, knowledge_mode,
-		       expected_home_goals, expected_away_goals, probabilities, score_matrix,
-		       publication_mode, COALESCE(score_matrix_version, 'legacy-compact-index-v1')
-		FROM football.product_forecasts
-		WHERE fixture_id::text = $1 AND forecast_id::text = $2`, fixtureID, forecastID,
+		SELECT f.forecast_id::text, lineage.fixture_id::text, f.model_label,
+		       f.model_algorithm_version, f.created_at, f.football_cutoff, f.knowledge_cutoff,
+		       f.knowledge_mode, f.expected_home_goals, f.expected_away_goals, f.probabilities,
+		       f.score_matrix, f.publication_mode,
+		       COALESCE(f.score_matrix_version, 'legacy-compact-index-v1')
+		FROM football.product_forecast_lineage lineage
+		JOIN football.product_forecasts f ON f.forecast_id = lineage.forecast_id
+		WHERE $1 IN (lineage.fixture_id::text, lineage.origin_fixture_id::text)
+		  AND lineage.forecast_id::text = $2`, fixtureID, forecastID,
 	).Scan(
 		&item.ID, &item.FixtureID, &item.ModelLabel, &item.ModelAlgorithm,
 		&item.CreatedAt, &item.FootballCutoff, &item.KnowledgeCutoff, &item.KnowledgeMode,

@@ -736,24 +736,26 @@ def test_prediction_ownership_applies_only_to_proven_same_events(
 
 
 @pytest.mark.parametrize("forecasts_on", ["owned", "both"])
-def test_forecast_holder_survives_and_no_forecast_is_absorbed(
+def test_forecast_holder_survives_and_absorbed_forecasts_follow_it(
     connection: Connection[Any], forecasts_on: str
 ) -> None:
-    """The copy holding forecasts is kept; a cluster that would absorb forecasts waits."""
+    """The copy holding forecasts is kept; forecasts on the absorbed copy follow it."""
     first = _fixture(connection, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
                      provider=PROVIDER_A)  # fmt: skip
     owned = _fixture(connection, 2, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
                      provider=PROVIDER_B)  # fmt: skip
-    for fixture in (owned, first) if forecasts_on == "both" else (owned,):
-        forecast(connection, fixture, SATURDAY - timedelta(days=1))
+    holders = (owned, first) if forecasts_on == "both" else (owned,)
+    issued = {forecast(connection, fixture, SATURDAY - timedelta(days=1)) for fixture in holders}
 
     [[decision, _]] = list(classify_clusters(connection, [[first, owned]]))
-    if forecasts_on == "both":
-        assert "FORECASTS_ON_ABSORBED_MEMBER" in decision["reasons"]
-        assert resolve_new_fixtures(connection, [first, owned]) == 0
-    else:
-        assert decision["representative_fixture_id"] == str(owned)
-        assert resolve_new_fixtures(connection, [first, owned]) == 1
+    representative = first if forecasts_on == "both" else owned
+    assert decision["representative_fixture_id"] == str(representative)
+    assert resolve_new_fixtures(connection, [first, owned]) == 1
+    served = connection.execute(
+        "SELECT forecast_id FROM football.product_prematch_forecasts WHERE fixture_id=%s",
+        (representative,),
+    ).fetchall()
+    assert {row[0] for row in served} == issued
 
 
 COPY, COPY_SEASON, OTHER_SEASON = UUID(int=49690), UUID(int=49691), UUID(int=49692)
