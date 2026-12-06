@@ -47,7 +47,8 @@ INTERNET_JOBS = frozenset({"browser", "integration-live"})
 # is older and first on the release agent's PATH; the system Git is current.
 GIT = "/usr/bin/git"
 # A release backup or restore rehearsal ran 1.5-2x slower beside CI jobs (Dec 2026
-# release ledger). A job about to start waits this long for one to finish.
+# release ledger). Jobs about to start wait for one to finish, for at most this long
+# in total per run, so a steady stream of releases can never starve verification.
 RELEASE_YIELD_SECONDS = 60 * 60
 RELEASE_YIELD_POLL = 30
 # Plan job → integration shard used by `make integration-check`.
@@ -367,6 +368,7 @@ class Runner:
         # The signed record rewritten after every job, so an interrupted run resumes.
         self.checkpoint: dict[str, Any] | None = None
         self.lock = threading.Lock()
+        self.yielded = 0.0  # seconds this run has waited for release backups
 
     # -- setup -----------------------------------------------------------
     def prepare_mirror(self) -> None:
@@ -552,17 +554,19 @@ class Runner:
     def yield_to_release(self) -> dict[str, Any]:
         """Let a running release backup finish before starting another heavy job.
 
-        Bounded: after RELEASE_YIELD_SECONDS the job starts anyway, so a stale state
-        file never stalls verification. Returns the wait, recorded with the job.
+        Bounded per run: after RELEASE_YIELD_SECONDS of waiting in total, jobs start
+        regardless, so neither releases nor a stale state file can starve CI.
         """
         started = time.monotonic()
         while (
-            self.release_backing_up()
-            and time.monotonic() - started < RELEASE_YIELD_SECONDS
-            and not self.stop.is_set()
+            not self.stop.is_set()
+            and self.yielded + time.monotonic() - started < RELEASE_YIELD_SECONDS
+            and self.release_backing_up()
         ):
             time.sleep(RELEASE_YIELD_POLL)
         waited = round(time.monotonic() - started, 1)
+        with self.lock:
+            self.yielded += waited
         if waited >= RELEASE_YIELD_POLL:
             LOG.info("Waited %.0fs for a release backup before starting a job.", waited)
             return {"release_wait_seconds": waited}

@@ -1290,3 +1290,14 @@ def test_jobs_wait_for_a_running_release_backup(
     assert not runner.release_backing_up()
     state.write_text("not json")
     assert not runner.release_backing_up()
+
+
+def test_release_yield_is_bounded_per_run(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    state = tmp_path / ".local/release-agent/state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(
+        json.dumps({"releases": [{"backup_progress": {"phase": "RESTORE_REHEARSAL"}}]})
+    )
+    runner.yielded = pr_local_ci.RELEASE_YIELD_SECONDS  # this run already waited its share
+    assert runner.yield_to_release() == {}
