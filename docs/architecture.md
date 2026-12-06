@@ -1315,6 +1315,16 @@ only an empty object/body. No new administration service, security boundary,
 provider request, scheduler or model calculation is introduced. The versioned
 OpenAPI contract documents the routes, metadata, nulls and failure statuses.
 
+Every state-changing `/v1/admin` route is classified in
+`config/admin-action-registry.json`: owning Admin domain, risk class
+(`READ_ONLY`, `ROUTINE`, `GOVERNED`, `PROTECTED`), automation eligibility
+(`AUTOMATIC`, `OWNER_INITIATED`, `OWNER_CONFIRMATION`) and recorded evidence.
+`admin_action_registry_test.go` fails when a route lacks an entry, so new
+administrative capabilities register before they ship; a `PROTECTED` action is
+never `AUTOMATIC`. The Resolution Center overview marks each priority `OWNER`
+or `AUTOMATIC` and lists the owner's decisions first, apart from cases that
+scheduled reconcilers and recovery reassess without the owner.
+
 ### Sync run lanes
 
 Each active sync run claims the lanes that `football.sync_run_lanes` assigns to

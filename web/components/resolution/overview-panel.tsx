@@ -2,6 +2,7 @@ import Link from "next/link";
 import { loadOverview } from "@/lib/resolution-server";
 import { hrefFor, tabForView } from "@/lib/resolution-url";
 import { SectionFailure } from "@/components/resolution/section-state";
+import type { OverviewPriority } from "@/lib/resolution";
 
 const PRIORITY_LABELS: Record<number, string> = {
   1: "Blocking integrity",
@@ -13,6 +14,22 @@ const PRIORITY_LABELS: Record<number, string> = {
 
 function checkedAt(value: string) {
   return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: process.env.NEXT_PUBLIC_TIME_ZONE ?? "Africa/Lagos" }).format(new Date(value));
+}
+
+function PriorityList({ label, items, empty }: { label: string; items: OverviewPriority[]; empty: string }) {
+  return <section aria-label={label} className="grid gap-2">
+    <h3 className="text-base font-semibold">{label}</h3>
+    {items.length ? <ol aria-label={label} className="grid gap-px bg-[var(--high)]">
+      {items.map((item) => <li key={`${item.tab}-${item.title}`} className="flex flex-wrap items-center gap-3 bg-[var(--container)] p-3">
+        <span className="mf-badge" data-priority={item.priority}>{PRIORITY_LABELS[item.priority]}</span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold">{item.title} <span className="tabular-nums">({item.count.toLocaleString("en-GB")})</span></p>
+          <p className="mf-muted text-sm">{item.why}</p>
+        </div>
+        <Link prefetch={false} className={item.decision === "OWNER" ? "mf-button mf-button-primary" : "mf-button"} href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
+      </li>)}
+    </ol> : <p role="status" className="mf-muted text-sm">{empty}</p>}
+  </section>;
 }
 
 // Server Component: counts and priorities arrive in the first HTML response.
@@ -34,15 +51,9 @@ export async function OverviewPanel() {
         <dd className="mf-muted text-xs">{category.description}</dd>
       </div>)}
     </dl>
-    {overview.priorities.length ? <ol aria-label="Recommended next actions" className="grid gap-px bg-[var(--high)]">
-      {overview.priorities.map((item) => <li key={`${item.tab}-${item.title}`} className="flex flex-wrap items-center gap-3 bg-[var(--container)] p-3">
-        <span className="mf-badge" data-priority={item.priority}>{PRIORITY_LABELS[item.priority]}</span>
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold">{item.title} <span className="tabular-nums">({item.count.toLocaleString("en-GB")})</span></p>
-          <p className="mf-muted text-sm">{item.why}</p>
-        </div>
-        <Link prefetch={false} className="mf-button mf-button-primary" href={hrefFor({ ...tabForView(item.tab), ...item.filters })}>{item.action}</Link>
-      </li>)}
-    </ol> : <p role="status" className="mf-notice">{unavailable.length ? "No attention items were found in the sections that answered." : "There are currently no issues requiring attention."}</p>}
+    {overview.priorities.length ? <>
+      <PriorityList label="Needs your decision" items={overview.priorities.filter((item) => item.decision === "OWNER")} empty="Nothing is waiting for your decision." />
+      <PriorityList label="Resolving automatically" items={overview.priorities.filter((item) => item.decision === "AUTOMATIC")} empty="No cases are waiting for automatic reassessment." />
+    </> : <p role="status" className="mf-notice">{unavailable.length ? "No attention items were found in the sections that answered." : "There are currently no issues requiring attention."}</p>}
   </section>;
 }

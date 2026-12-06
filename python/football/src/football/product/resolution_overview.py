@@ -298,6 +298,22 @@ def categories(s: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+# Priorities the system resolves without the owner: a scheduled reconciler or recovery
+# reassesses them when evidence or a dependency changes. Every other priority needs an
+# owner decision and is listed first in the Resolution Center decision inbox.
+AUTOMATIC = frozenset(
+    {
+        ("fixtures", "BLOCKED"),
+        ("fixtures", "NEEDS_REVIEW"),
+        ("identity", "BLOCKED"),
+        ("results", "NOT_YET_CHECKED"),
+        ("results", "RECHECK_DUE"),
+        ("results", "IDENTITY_NOT_VERIFIED"),
+        ("external", "UNMATCHED"),
+    }
+)
+
+
 def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
     identity, fixtures = s.get("identity"), s.get("fixtures")
     results, missing = s.get("results"), s.get("missing")
@@ -457,6 +473,7 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             "title": title,
             "action": label,
             "why": why,
+            "decision": "AUTOMATIC" if (tab, filters.get("status")) in AUTOMATIC else "OWNER",
         }
         # Stable sort: priority first, then the order listed above.
         for rank, tab, filters, count, title, label, why in sorted(candidates, key=lambda c: c[0])
