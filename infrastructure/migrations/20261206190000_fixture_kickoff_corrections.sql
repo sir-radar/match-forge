@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "SCHEMA_ADDITIVE", "previous_build_compatible": true, "reason": "Adds football.fixture_kickoff_corrections, the ledger of kickoffs corrected or left unresolved by a governed cross-kickoff duplicate decision. No existing table, view, function or row changes; the previous build never reads or writes it."}
+-- matchforge-release: {"effect": "SCHEMA_ADDITIVE", "previous_build_compatible": true, "reason": "Adds football.fixture_kickoff_corrections, the ledger of kickoffs corrected or left unresolved by a governed cross-kickoff duplicate decision, and a partial index on inactive resolutions by member (about 26k rows on production) so reversed duplicate decisions are found without scanning every resolution. No existing view, function or row changes; the previous build never reads or writes the ledger."}
 -- +goose Up
 
 -- One row per kickoff a governed duplicate decision corrected (APPLIED) or could not
@@ -28,6 +28,10 @@ CREATE TABLE football.fixture_kickoff_corrections (
 CREATE INDEX fixture_kickoff_corrections_active
     ON football.fixture_kickoff_corrections (fixture_id) WHERE reversed_at IS NULL;
 
+-- Reversed duplicate decisions are looked up by member on every reconciliation pass.
+CREATE INDEX fixture_identity_inactive_member_idx
+    ON football.fixture_identity_resolutions (member_fixture_id) WHERE NOT active;
+
 -- Only the reversal stamp may change; everything else is evidence.
 -- +goose StatementBegin
 CREATE FUNCTION football.fixture_kickoff_corrections_guard() RETURNS trigger
@@ -49,5 +53,6 @@ CREATE TRIGGER fixture_kickoff_corrections_append_only
     FOR EACH ROW EXECUTE FUNCTION football.fixture_kickoff_corrections_guard();
 
 -- +goose Down
+DROP INDEX football.fixture_identity_inactive_member_idx;
 DROP TABLE football.fixture_kickoff_corrections;
 DROP FUNCTION football.fixture_kickoff_corrections_guard();

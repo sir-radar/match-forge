@@ -5,10 +5,10 @@ absorbed into a served fixture (``football.product_fixture_successors``), the na
 later state belongs to the served fixture, so a result can never land only on a hidden
 copy. Routing requires the observation to describe the served fixture's occurrence
 (``SAME_OCCURRENCE``): its kickoff; the same UTC day with the same home and away teams
-(one pair of teams cannot meet twice in a day); or the kickoff the copy showed when a
-governed cross-kickoff decision proved it the same occurrence (recorded in the
-decision's ``kickoff.member_kickoffs``). A native reporting any other kickoff is not
-proven to be the same occurrence and stays on its copy.
+by canonical identity (one pair of teams cannot meet twice in a day); or the kickoff
+the copy showed when a governed cross-kickoff decision proved it the same occurrence
+(recorded in the decision's ``kickoff.member_kickoffs``). A native reporting any other
+kickoff is not proven to be the same occurrence and stays on its copy.
 """
 
 from __future__ import annotations
@@ -32,12 +32,30 @@ _DECIDED_AT = """EXISTS (
           ={kickoff})"""
 
 
+# A team's canonical identity: the survivor of its current team merge, else itself (as
+# football.product_team_merge_at). Only teams that were ever absorbed pay for the lookup,
+# so a scan of every fixture stays cheap.
+CANONICAL_TEAM = """(CASE WHEN {team} IN (SELECT d.absorbed_team_id
+                                         FROM football.product_team_merge_decisions d)
+         THEN football.product_team_merge_at({team},statement_timestamp()) ELSE {team} END)"""
+
+
+def canonical_pairing(alias: str) -> tuple[str, str]:
+    """SQL for the canonical home and away team of the fixture row ``alias``."""
+    return (
+        CANONICAL_TEAM.format(team=f"{alias}.home_team_id"),
+        CANONICAL_TEAM.format(team=f"{alias}.away_team_id"),
+    )
+
+
 def _occurrence(target: str, member: str, kickoff: str) -> str:
+    th, ta = canonical_pairing(target)
+    mh, ma = canonical_pairing(member)
     return (
         f"({target}.kickoff_at={kickoff} OR "
         f"(({target}.kickoff_at AT TIME ZONE 'UTC')::date=({kickoff} AT TIME ZONE 'UTC')::date "
-        f"AND ({target}.home_team_id,{target}.away_team_id)"
-        f"=({member}.home_team_id,{member}.away_team_id)) "
+        f"AND (({target}.home_team_id,{target}.away_team_id)"
+        f"=({member}.home_team_id,{member}.away_team_id) OR ({th},{ta})=({mh},{ma}))) "
         f"OR {_DECIDED_AT.format(member=f'{member}.fixture_id', kickoff=kickoff)})"
     )
 
