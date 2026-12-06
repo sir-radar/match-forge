@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Archival identity retention for governed fixture deletion (#883, AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1). Six append-only evidence references (product_provider_mapping_decisions.candidate_fixture_id, fixture_statistic_observations.fixture_id, fixture_statistic_decisions.fixture_id, official_result_decisions.fixture_id, product_result_review_cases.fixture_id, product_context_snapshots.fixture_id) pinned 43,000 consolidated duplicate copies. Their foreign keys are replaced by two guards that keep the same invariant and add the tombstone: a new or changed evidence row must reference a live fixture (as before), and a fixture row is deleted only when every evidence row that references it resolves through its football.deleted_fixtures tombstone to the survivor. No evidence row changes. The previous build never deletes a fixture and inserts only live references, so it is unaffected."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Archival identity retention for governed fixture deletion (#883, AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1). Ten evidence and publication references (product_provider_mapping_decisions.candidate_fixture_id, fixture_statistic_observations.fixture_id, fixture_statistic_decisions.fixture_id, official_result_decisions.fixture_id, product_result_review_cases.fixture_id, product_context_snapshots.fixture_id, product_forecasts.fixture_id, external_predictions.fixture_id, external_prediction_bindings.fixture_id, external_prediction_context_matches.fixture_id) pinned 43,000 consolidated duplicate copies. Their foreign keys are replaced by two guards that keep the same invariant and add the tombstone: a new or changed evidence row must reference a live fixture (as before), and a fixture row is deleted only when every evidence row that references it resolves through its football.deleted_fixtures tombstone to the survivor. No evidence row changes. The previous build never deletes a fixture and inserts only live references, so it is unaffected."}
 -- +goose Up
 
 -- +goose StatementBegin
@@ -49,7 +49,12 @@ BEGIN
         EXISTS (SELECT 1 FROM football.product_provider_mapping_decisions
                 WHERE candidate_fixture_id = v_id)
         OR EXISTS (SELECT 1 FROM football.official_result_decisions WHERE fixture_id = v_id)
-        OR EXISTS (SELECT 1 FROM football.product_context_snapshots WHERE fixture_id = v_id))
+        OR EXISTS (SELECT 1 FROM football.product_context_snapshots WHERE fixture_id = v_id)
+        OR EXISTS (SELECT 1 FROM football.product_forecasts WHERE fixture_id = v_id)
+        OR EXISTS (SELECT 1 FROM football.external_predictions WHERE fixture_id = v_id)
+        OR EXISTS (SELECT 1 FROM football.external_prediction_bindings WHERE fixture_id = v_id)
+        OR EXISTS (SELECT 1 FROM football.external_prediction_context_matches
+                   WHERE fixture_id = v_id))
     THEN
         RAISE EXCEPTION 'fixture % has append-only evidence and no tombstone', v_id
             USING ERRCODE = 'foreign_key_violation';
@@ -87,6 +92,23 @@ CREATE TRIGGER context_snapshots_live_fixture
     FOR EACH ROW EXECUTE FUNCTION
         football.require_live_fixture_reference('fixture_id', 'product_fixtures');
 
+CREATE TRIGGER product_forecasts_live_fixture
+    BEFORE INSERT OR UPDATE OF fixture_id ON football.product_forecasts
+    FOR EACH ROW EXECUTE FUNCTION
+        football.require_live_fixture_reference('fixture_id', 'product_fixtures');
+CREATE TRIGGER external_predictions_live_fixture
+    BEFORE INSERT OR UPDATE OF fixture_id ON football.external_predictions
+    FOR EACH ROW EXECUTE FUNCTION
+        football.require_live_fixture_reference('fixture_id', 'product_fixtures');
+CREATE TRIGGER external_prediction_bindings_live_fixture
+    BEFORE INSERT OR UPDATE OF fixture_id ON football.external_prediction_bindings
+    FOR EACH ROW EXECUTE FUNCTION
+        football.require_live_fixture_reference('fixture_id', 'product_fixtures');
+CREATE TRIGGER external_prediction_context_matches_live_fixture
+    BEFORE INSERT OR UPDATE OF fixture_id ON football.external_prediction_context_matches
+    FOR EACH ROW EXECUTE FUNCTION
+        football.require_live_fixture_reference('fixture_id', 'product_fixtures');
+
 -- The guards above replace these keys in the same transaction.
 ALTER TABLE football.product_provider_mapping_decisions
     DROP CONSTRAINT product_provider_mapping_decisions_candidate_fixture_id_fkey;
@@ -100,6 +122,12 @@ ALTER TABLE football.product_result_review_cases
     DROP CONSTRAINT product_result_review_cases_fixture_id_fkey;
 ALTER TABLE football.product_context_snapshots
     DROP CONSTRAINT product_context_snapshots_fixture_id_fkey;
+ALTER TABLE football.product_forecasts DROP CONSTRAINT product_forecasts_fixture_id_fkey;
+ALTER TABLE football.external_predictions DROP CONSTRAINT external_predictions_fixture_id_fkey;
+ALTER TABLE football.external_prediction_bindings
+    DROP CONSTRAINT external_prediction_bindings_fixture_id_fkey;
+ALTER TABLE football.external_prediction_context_matches
+    DROP CONSTRAINT external_prediction_context_matches_fixture_id_fkey;
 
 -- +goose Down
 
@@ -124,6 +152,22 @@ ALTER TABLE football.product_context_snapshots
     ADD CONSTRAINT product_context_snapshots_fixture_id_fkey
     FOREIGN KEY (fixture_id) REFERENCES football.product_fixtures (fixture_id) NOT VALID;
 
+ALTER TABLE football.product_forecasts ADD CONSTRAINT product_forecasts_fixture_id_fkey
+    FOREIGN KEY (fixture_id) REFERENCES football.product_fixtures (fixture_id) NOT VALID;
+ALTER TABLE football.external_predictions ADD CONSTRAINT external_predictions_fixture_id_fkey
+    FOREIGN KEY (fixture_id) REFERENCES football.product_fixtures (fixture_id) NOT VALID;
+ALTER TABLE football.external_prediction_bindings
+    ADD CONSTRAINT external_prediction_bindings_fixture_id_fkey
+    FOREIGN KEY (fixture_id) REFERENCES football.product_fixtures (fixture_id) NOT VALID;
+ALTER TABLE football.external_prediction_context_matches
+    ADD CONSTRAINT external_prediction_context_matches_fixture_id_fkey
+    FOREIGN KEY (fixture_id) REFERENCES football.product_fixtures (fixture_id) NOT VALID;
+
+DROP TRIGGER external_prediction_context_matches_live_fixture
+    ON football.external_prediction_context_matches;
+DROP TRIGGER external_prediction_bindings_live_fixture ON football.external_prediction_bindings;
+DROP TRIGGER external_predictions_live_fixture ON football.external_predictions;
+DROP TRIGGER product_forecasts_live_fixture ON football.product_forecasts;
 DROP TRIGGER context_snapshots_live_fixture ON football.product_context_snapshots;
 DROP TRIGGER result_review_cases_live_fixture ON football.product_result_review_cases;
 DROP TRIGGER official_result_decisions_live_fixture ON football.official_result_decisions;

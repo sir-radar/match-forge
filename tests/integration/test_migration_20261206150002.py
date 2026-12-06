@@ -1,4 +1,4 @@
-"""Archival fixture identity (#883): evidence guards replace the six foreign keys,
+"""Archival fixture identity (#883): evidence guards replace the ten foreign keys,
 keep their rule for new rows, and the migration rolls back to NOT VALID keys."""
 
 from __future__ import annotations
@@ -20,6 +20,10 @@ KEYS = (
     "official_result_decisions_fixture_id_fkey",
     "product_result_review_cases_fixture_id_fkey",
     "product_context_snapshots_fixture_id_fkey",
+    "product_forecasts_fixture_id_fkey",
+    "external_predictions_fixture_id_fkey",
+    "external_prediction_bindings_fixture_id_fkey",
+    "external_prediction_context_matches_fixture_id_fkey",
 )
 COMPETITION, SEASON, LIVE, GONE = (UUID(int=n) for n in range(91500, 91504))
 
