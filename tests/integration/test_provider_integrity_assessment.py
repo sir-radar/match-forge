@@ -189,13 +189,15 @@ def test_full_then_verification_confirms_only_from_retained_bytes(
     assert full["health"]["provider"]["health"] in {"WARNING", "INSUFFICIENT_EVIDENCE"}
     full_findings = _findings(connection, full["assessment_id"])
     assert (
-        f"{SOURCE}#1",
+        f"{SOURCE}#Hull City AFC|Ipswich Town FC|1",
         "SCORE_CONTRADICTION",
         "SUSPECTED",
         "SUSPECTED_INVALID",
         "UPSTREAM_2025_26_EN3_EN4_RESULT_BLOCK",
     ) in full_findings
-    assert not [row for row in full_findings if row[0] == f"{SOURCE}#2"]
+    assert not [
+        row for row in full_findings if row[0] == f"{SOURCE}#Ipswich Town FC|Hull City AFC|1"
+    ]
 
     verification = assessment.assess(
         connection, kind="VERIFICATION", policy=POLICY, data_root=tmp_path, actor="test"
@@ -209,7 +211,7 @@ def test_full_then_verification_confirms_only_from_retained_bytes(
     }
     confirmed = _findings(connection, verification["assessment_id"])
     assert (
-        f"{SOURCE}#1",
+        f"{SOURCE}#Hull City AFC|Ipswich Town FC|1",
         "SCORE_CONTRADICTION",
         "CONFIRMED",
         "CONFIRMED_INVALID",
@@ -285,7 +287,7 @@ def test_trial_reads_an_unimported_revision(connection: Connection[Any], tmp_pat
     findings = _findings(connection, result["assessment_id"])
     assert findings == [
         (
-            "2019-20/en.1.json#2",
+            "2019-20/en.1.json#C|D|1",
             "ROUND_ORDER",
             "SUSPECTED",
             "SUSPECTED_INVALID",
