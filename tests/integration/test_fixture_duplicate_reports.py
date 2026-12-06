@@ -359,6 +359,10 @@ def test_uncorroborated_split_names_are_review_candidates_not_aliases(
                     provider=PROVIDER_B)  # fmt: skip
     _round(c, final, copy)
     c.commit()
+    # Alias candidates alone never hold a cluster back from the automatic sweep.
+    with c.transaction():
+        refusal = duplicates._automatic_refusal(c, duplicates.assess(c, [final, copy]))
+    assert "ALIAS_CANDIDATES" not in (refusal or "")
     result = _submit(c, [final, copy])["result"]
     assert result["status"] == "CONSOLIDATED", result
     assert result["aliases"] == []

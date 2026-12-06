@@ -1756,14 +1756,16 @@ LIMIT 1
 
 
 def _automatic_refusal(connection: Connection[Any], assessment: dict[str, Any]) -> str | None:
-    """Why the sweep leaves a cluster to the owner, or None when it may consolidate."""
+    """Why the sweep leaves a cluster to the owner, or None when it may consolidate.
+
+    Alias candidates do not hold a cluster back: consolidation reports them for review and
+    never registers them, as it does for the owner.
+    """
     if assessment["status"] != "QUALIFIED":
         return str(assessment["status"])
     owner = sorted(set(assessment["warnings"]) - AUTOMATIC_WARNINGS)
     if owner:
         return "NEEDS_OWNER:" + ",".join(owner)
-    if assessment["alias_candidates"]:
-        return "NEEDS_OWNER:ALIAS_CANDIDATES"
     if connection.execute(_REVERSED_DECISIONS, (assessment["fixture_ids"],)).fetchone():
         return "PREVIOUSLY_REVERSED_DECISION"
     if connection.execute(_ELSEWHERE, {"ids": assessment["fixture_ids"]}).fetchone():
