@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
@@ -146,6 +147,18 @@ def discover(connection: Connection[Any]) -> dict[UUID, tuple[UUID | None, dict[
         team: native_evidence(connection, team, name, country)
         for team, name, country in connection.execute(_ORPHANS).fetchall()
     }
+
+
+def discover_teams(
+    connection: Connection[Any], teams: Iterable[UUID]
+) -> dict[UUID, tuple[UUID | None, dict[str, Any]]]:
+    """``discover`` limited to the named teams, for a targeted plan."""
+    found: dict[UUID, tuple[UUID | None, dict[str, Any]]] = {}
+    for team in sorted(set(teams), key=str):
+        orphan = connection.execute(_STILL_ORPHANED, {"team": team}).fetchone()
+        if orphan:
+            found[team] = native_evidence(connection, team, orphan[0], orphan[1])
+    return found
 
 
 def _reasons(

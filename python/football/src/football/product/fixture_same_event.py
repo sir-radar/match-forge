@@ -489,6 +489,32 @@ def markers(member: Member, side: str) -> frozenset[str]:
     return name_form(getattr(member, side)).markers | competition_markers(member.competition)
 
 
+def markers_disagree(members: Sequence[Member], facts: Facts, side: str) -> bool:
+    """Women's, youth or reserve markers differ on ``side``, so the copies name
+    different teams.
+
+    RESERVE_ALIAS_V1: a reserve side is also listed under its own name with no marker
+    (Celta Fortuna and Celta de Vigo II in Segunda Division, 6 December 2026). Only a
+    reserve-marker difference is waived, and only when every two differing IDs on the
+    side are the same team or share a corroborated schedule (``corroborated``: the same
+    opponents at other kickoffs, never met, no contradiction), which a senior side and
+    its reserve side, playing different matches, never do.
+    """
+    if len({markers(member, side) for member in members}) <= 1:
+        return False
+    differing = [
+        (left, right)
+        for left, right in combinations(members, 2)
+        if markers(left, side) != markers(right, side)
+    ]
+    if any(markers(left, side) ^ markers(right, side) != {"RESERVE"} for left, right in differing):
+        return True
+    return not all(
+        side_link(facts, left, right, side) in (IDENTICAL, CORROBORATED)
+        for left, right in differing
+    )
+
+
 def round_number(value: str | None) -> str | None:
     """The trailing number of a round name: "Regular Season - 12" and "12" agree."""
     match = re.search(r"(\d+)\s*$", value or "")
@@ -613,7 +639,7 @@ def _self_contradicting(
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
     reasons = _season_conflicts(members)
     for side in ("home", "away"):
-        if len({markers(member, side) for member in members}) > 1:
+        if markers_disagree(members, facts, side):
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
         teams = _side_teams(members, side)
         for left, right in combinations(sorted(teams, key=str), 2):

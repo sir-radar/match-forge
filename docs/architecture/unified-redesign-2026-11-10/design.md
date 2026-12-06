@@ -229,7 +229,15 @@ its first population.
   carried to the verified survivor and checked (`FINAL_RESULT_NOT_CARRIED`).
   Candidates proven to be two matches are dismissed. Everything else is
   `AWAITING_EVIDENCE` (rechecked by the daily run) or, for a reversed decision or
-  conflicting results, `OWNER_DECISION`.
+  conflicting results, `OWNER_DECISION`. The R08 worker reassesses every candidate
+  day of the history once, then the days of the teams each batch merged, without
+  merging teams outside its backup-gated batches; candidate days include copies
+  whose both clubs are split. A disconnected team whose provider native moved to
+  another team is judged by native continuity even when a held name or schedule pair
+  names it (`NATIVE_CONTINUITY_PRECEDENCE_V1`, unless a pair records a score or side
+  conflict). A reserve side listed under its own name without a marker (`RESERVE_ALIAS_V1`)
+  matches its marked IDs only with a corroborated schedule; women's and youth markers
+  never cross.
 
 ### Provider control and integrity (R14–R16, G4)
 
