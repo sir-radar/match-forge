@@ -152,4 +152,3 @@ $$;
 -- +goose StatementEnd
 
 SELECT football.refresh_fixture_successors(NULL);
-

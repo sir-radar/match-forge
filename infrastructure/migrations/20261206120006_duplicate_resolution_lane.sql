@@ -46,4 +46,3 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
     END
 $$;
 -- +goose StatementEnd
-
