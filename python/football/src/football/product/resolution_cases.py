@@ -187,19 +187,7 @@ LATEST_BY_SKIP_SCAN = """latest AS (
 # duplicate, that is not quarantined: the case has no remaining action.
 FIXTURE_CASES = (
     """
-WITH RECURSIVE {latest_cte}, bound AS MATERIALIZED (
-    -- The latest observation of each native under review, found in one pass: a
-    -- correlated probe per native took 0.3 ms each, 16 s of a 24 s page at 56,000
-    -- natives. Ties on observed_at go to the later observation (uuidv7), the order of
-    -- product_provider_fixture_latest_idx; the probe picked one arbitrarily.
-    SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
-           o.provider_code,o.provider_match_id,o.canonical_fixture_id
-    FROM football.product_provider_fixture_observations o
-    JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
-    WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
-      AND o.observed_at<=transaction_timestamp()
-    ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id DESC
-), settled AS MATERIALIZED (
+WITH RECURSIVE {latest_cte}, bound AS MATERIALIZED ({bound}), settled AS MATERIALIZED (
     SELECT b.provider_code,b.provider_match_id FROM bound b
     LEFT JOIN football.fixture_identity_resolutions dr
       ON dr.member_fixture_id=b.canonical_fixture_id AND dr.active
@@ -284,6 +272,34 @@ def fixture_discovery_ready(connection: Connection[Any]) -> bool:
     return bool(row and row[0])
 
 
+# The latest observation of each native under review. With the read model it is one
+# join; without it, one pass over the observations (a probe per native took 16 s of a
+# 24 s page at 56,000 natives, and the pass 54 s at 1.1M). Ties on observed_at go to
+# the later observation (uuidv7), the order of product_provider_fixture_latest_idx.
+BOUND_FROM_READ_MODEL = """
+    SELECT o.provider_code,o.provider_match_id,o.canonical_fixture_id
+    FROM football.native_latest_fixture_observations o
+    JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
+    WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
+"""
+BOUND_FROM_OBSERVATIONS = """
+    SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
+           o.provider_code,o.provider_match_id,o.canonical_fixture_id
+    FROM football.product_provider_fixture_observations o
+    JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
+    WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
+      AND o.observed_at<=transaction_timestamp()
+    ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id DESC
+"""
+
+
+def latest_observation_ready(connection: Connection[Any]) -> bool:
+    row = connection.execute(
+        "SELECT to_regclass('football.native_latest_fixture_observations') IS NOT NULL"
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def native_latest_ready(connection: Connection[Any]) -> bool:
     row = connection.execute(
         "SELECT to_regclass('football.native_latest_mapping_decisions') IS NOT NULL"
@@ -304,7 +320,14 @@ def fixture_cases(connection: Connection[Any]) -> str:
         latest = LATEST_BY_SKIP_SCAN
     else:
         latest = NATIVE_EFFECTIVE if native_state_ready(connection) else NATIVE_LATEST
-    return FIXTURE_CASES.replace("{latest_cte}", latest).replace("{discovery_cases}", discovery)
+    bound = (
+        BOUND_FROM_READ_MODEL if latest_observation_ready(connection) else BOUND_FROM_OBSERVATIONS
+    )
+    return (
+        FIXTURE_CASES.replace("{latest_cte}", latest)
+        .replace("{bound}", bound)
+        .replace("{discovery_cases}", discovery)
+    )
 
 
 # History rows carry light columns only; the full source record is attached to
@@ -360,6 +383,26 @@ HISTORY_DETAIL = """CASE p.source
           AND r.resolution_version=substring(p.event_id FROM '^[^:]+:[^:]+:(.*)$')) END"""
 
 
+def page_cte(view: str, order: str) -> str:
+    """The requested page of ``filtered``.
+
+    History merges its sources newest first: the recorded_at of the page's last row
+    comes from the timestamp indexes (a merge of index scans, no sort), and only
+    rows at or after it are sorted with the event_id tie-break. Sorting all 4.5M
+    rows took 4-15 s a page.
+    """
+    if view != "history":
+        return f""", page AS MATERIALIZED (SELECT * FROM filtered ORDER BY {order}
+            LIMIT %(limit)s OFFSET %(offset)s)"""
+    return f""", cutoff AS MATERIALIZED (
+            SELECT recorded_at FROM filtered ORDER BY recorded_at DESC
+            LIMIT 1 OFFSET %(last)s
+        ), page AS MATERIALIZED (
+            SELECT * FROM filtered
+            WHERE recorded_at>=coalesce((SELECT recorded_at FROM cutoff),'-infinity')
+            ORDER BY {order} LIMIT %(limit)s OFFSET %(offset)s)"""
+
+
 def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> dict[str, Any]:
     queries: dict[str, Callable[[Connection[Any]], str]] = {
         "identity": identity_cases,
@@ -383,7 +426,7 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     }
     params["closed"] = False
     page, size = query.get("page", 1), query.get("page_size", 20)
-    params.update(limit=size, offset=(page - 1) * size)
+    params.update(limit=size, offset=(page - 1) * size, last=page * size - 1)
     order = {
         "history": "recorded_at DESC,event_id DESC",
         # Picks that need a decision come before ones already matched by policy.
@@ -407,9 +450,8 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
     row = connection.execute(
         cte
         + case_groups_cte(view)
-        + """, page AS MATERIALIZED (SELECT * FROM filtered ORDER BY """
-        + order
-        + """ LIMIT %(limit)s OFFSET %(offset)s)
+        + page_cte(view, order)
+        + """
         SELECT (SELECT coalesce(jsonb_agg("""
         + (
             "to_jsonb(p)||jsonb_build_object('detail'," + history_detail(connection) + ")"
