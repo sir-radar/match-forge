@@ -48,6 +48,9 @@ class HistoricalMatch:
     home_goals: int
     away_goals: int
     source_path: str
+    # IDs an earlier parser gave this match. A mapping found under one is carried to
+    # provider_match_id only when the same match is behind it.
+    previous_provider_match_ids: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -301,7 +304,9 @@ class HistoricalBackfillStore:
         )
         if home_id is None or away_id is None or home_id == away_id:
             return "mapping_failure"
-        mapped = self._mapped_match(match.provider_match_id)
+        mapped = self._mapped_match(match.provider_match_id) or self._carry_previous_mapping(
+            match, snapshot_id, observed_at, (competition_id, home_id, away_id)
+        )
         if mapped is not None:
             return self._mapped_result(
                 match, snapshot_id, observed_at, mapped, (competition_id, home_id, away_id)
@@ -853,6 +858,36 @@ class HistoricalBackfillStore:
             )
             rows = cursor.fetchall()
         return tuple(cast(tuple[UUID, UUID, UUID, UUID, int, int], tuple(row)) for row in rows)
+
+    def _carry_previous_mapping(
+        self,
+        match: HistoricalMatch,
+        snapshot_id: UUID,
+        observed_at: datetime,
+        identity: tuple[UUID, UUID, UUID],
+    ) -> UUID | None:
+        """Move a mapping from an earlier ID to the current one when it is the same match.
+
+        Same competition, teams and score; the kickoff may differ and is then held for
+        review by the caller. Another match now behind the earlier ID is ignored.
+        """
+        for previous in match.previous_provider_match_ids:
+            fixture = self._mapped_match(previous)
+            stored = self._history_facts(fixture) if fixture is not None else None
+            if fixture is None or stored is None:
+                continue
+            if stored[:3] != identity or stored[4:] != (match.home_goals, match.away_goals):
+                continue
+            self._ensure_match_mapping(fixture, match.provider_match_id, snapshot_id, observed_at)
+            self.connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to=greatest(clock_timestamp(),coalesce(valid_from,first_seen_at)
+                                         + interval '1 microsecond')
+                   WHERE provider_id=%s AND provider_match_id=%s AND valid_to IS NULL""",
+                (self._provider_id(), previous),
+            )
+            return fixture
+        return None
 
     def _mapped_result(
         self,

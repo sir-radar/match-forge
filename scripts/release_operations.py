@@ -128,7 +128,9 @@ HANDLERS = {
         "Check the exact seed documents and their fixture IDs before retrying.",
     ),
     # V3 R08_ID: merges duplicate canonical teams under the owner-approved
-    # ProductTeamMergeAutomationPolicyV1.1 and ProductTeamContinuityMergeV1, in
+    # ProductTeamMergeAutomationPolicyV1.1, ProductTeamContinuityMergeV1 and
+    # ProductTeamNativeContinuityMergeV1
+    # (AUTHORIZE_EVIDENCE_VERIFIED_TEAM_IDENTITY_RECONCILIATION_V1), in
     # batches of at most 3 and then every eligible unit within a time budget, each
     # after a verified release backup with a restore rehearsal. A failed after-merge
     # check reverses that merge and blocks. It is standing reconciliation, so it
@@ -140,6 +142,7 @@ HANDLERS = {
         (
             "python/football/src/football/product/team_identity_reconciliation.py",
             "python/football/src/football/product/team_merge.py",
+            "python/football/src/football/product/team_native_continuity.py",
         ),
         10,
         "Each applied merge passed the policy's after-merge checks and closed the"

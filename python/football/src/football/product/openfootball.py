@@ -7,6 +7,8 @@ import json
 import logging
 import re
 import subprocess
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import timezone as dt_timezone
@@ -30,7 +32,7 @@ from football.storage.transactions import require_idle_connection
 
 PROVIDER_CODE = "openfootball"
 REPOSITORY_URL = "https://github.com/openfootball/football.json.git"
-PARSER_VERSION = "openfootball-product-v3"
+PARSER_VERSION = "openfootball-product-v4"
 LOGGER = logging.getLogger(__name__)
 _GIT_NETWORK_TIMEOUT_SECONDS = 300.0
 _GIT_LOCAL_TIMEOUT_SECONDS = 30.0
@@ -189,6 +191,8 @@ def parse_competition(entry: OpenFootballCatalogEntry) -> list[HistoricalMatch]:
     competition_id = entry.source_file.stem
     country = _COUNTRIES.get(competition_id.split(".", 1)[0], "World")
     division = _division(competition_id)
+    source_path = f"{entry.season}/{entry.source_file.name}"
+    ids = match_ids(source_path, payload["matches"])
     parsed: list[HistoricalMatch] = []
     for index, raw in enumerate(payload["matches"], start=1):
         if not isinstance(raw, dict):
@@ -209,10 +213,9 @@ def parse_competition(entry: OpenFootballCatalogEntry) -> list[HistoricalMatch]:
         if not home or not away or home == away:
             continue
         kickoff, precision = _kickoff(raw, competition_id)
-        source_path = f"{entry.season}/{entry.source_file.name}"
         parsed.append(
             HistoricalMatch(
-                provider_match_id=f"{source_path}#{index}",
+                provider_match_id=ids[index],
                 provider_competition_id=competition_id,
                 competition_name=entry.competition_name,
                 country=country,
@@ -227,9 +230,30 @@ def parse_competition(entry: OpenFootballCatalogEntry) -> list[HistoricalMatch]:
                 home_goals=full_time[0],
                 away_goals=full_time[1],
                 source_path=source_path,
+                previous_provider_match_ids=(f"{source_path}#{index}",),
             )
         )
     return parsed
+
+
+def match_ids(source_path: str, entries: Iterable[object]) -> dict[int, str]:
+    """Provider match IDs by 1-based entry index: oriented teams and meeting number.
+
+    Position-based IDs moved whenever upstream inserted or reordered an entry. A
+    meeting number counts this pairing's earlier entries in the file, so another
+    match's insertion, a re-dated entry or a corrected score keeps the ID.
+    """
+    ids: dict[int, str] = {}
+    meetings: Counter[tuple[str, str]] = Counter()
+    for index, raw in enumerate(entries, start=1):
+        if not isinstance(raw, dict):
+            continue
+        pair = (_team_name(raw.get("team1")), _team_name(raw.get("team2")))
+        if not all(pair):
+            continue
+        meetings[pair] += 1
+        ids[index] = f"{source_path}#{pair[0]}|{pair[1]}|{meetings[pair]}"
+    return ids
 
 
 def run_backfill(
