@@ -6,7 +6,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from football.product import operational_store
+from football.product import fixture_reconciliation, operational_store
 from football.product.operational_provider_sync import OperationalProviderSync
 
 from tests.integration.test_operational_provider_sync import (
@@ -29,6 +29,7 @@ def test_scoreless_final_observations_are_retained_without_displacing_a_score(
             # Seeding runs today's writer on the old schema: before fixture lineage
             # (20261206043000) every fixture served itself.
             patch.setattr(operational_store, "served_fixture_for", lambda _c, f, _k: f)
+            patch.setattr(fixture_reconciliation, "consolidate_hidden_finals", lambda *_a, **_k: [])
             _, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
             assert _quarantine_state(connection, fixture_id) == (False, True)
         _migrate(url, "up-to", VERSION)
