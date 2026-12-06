@@ -3,6 +3,7 @@
 from datetime import timedelta
 
 import psycopg
+from football.product.external_prediction_matching import POLICY_VERSION
 
 from tests.integration.test_external_contextual_matching import (
     assert_identity_resolution_wakes_prediction,
@@ -81,4 +82,8 @@ def test_season_update_rechecks_an_explicit_edition_without_requeueing_noops(dat
 
 
 def test_current_unmatched_policy_without_candidates_wakes_on_resolution(database):
-    assert_identity_resolution_wakes_prediction(database, "V4")
+    # The current policy's own non-match (V4 became legacy when V5 replaced it). It is not
+    # a legacy decision, so the finalized pick is re-evaluated, its settlement unchanged.
+    assert_identity_resolution_wakes_prediction(
+        database, POLICY_VERSION.rsplit("_", 1)[1], finalized_held=False
+    )

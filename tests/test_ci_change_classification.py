@@ -1023,3 +1023,16 @@ def test_integration_shards_follow_the_import_graph(repository: Path) -> None:
     assert "tests/integration/test_core.py" in tests
     assert "tests/integration/test_api.py" not in tests
     assert classify(repository, base)["integration_tests"] == "all"
+
+
+def test_developer_tooling_target_selects_only_the_scripts_it_runs(repository: Path) -> None:
+    script = "scripts/pr_local_ci.py"
+    base = commit(repository, {"Makefile": MAKEFILE, script: "print()\n"})
+    commit(
+        repository,
+        {"Makefile": edit_makefile("$(if $(RERUN),--rerun)", "$(if $(RERUN),--rerun) --quiet")},
+    )
+    result = classify(repository, base)
+    plan = set(json.loads(result["plan"]))
+    assert result["reason"] != "makefile-shared"
+    assert plan != FULL and not plan & {"rust", "browser", "frontend"}, plan

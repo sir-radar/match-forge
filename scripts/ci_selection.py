@@ -771,7 +771,9 @@ def makefile(base: str) -> Scope:
         return Scope.full("uncertain-makefile")
     # Developer-tooling targets name the scripts they run; those scripts are
     # classified as changed (their tests), not the whole repository.
-    scripts = tuple(sorted(job.removeprefix("script:") for job in jobs if job.startswith("script:")))
+    scripts = tuple(
+        sorted(job.removeprefix("script:") for job in jobs if job.startswith("script:"))
+    )
     jobs -= {f"script:{path}" for path in scripts}
     if not (jobs or scripts) or not jobs <= JOBS | {"go_checks", "numerical"}:
         return Scope.full("makefile-shared")

@@ -369,5 +369,5 @@ def test_trial_records_read_only_scored_entries(tmp_path: Path) -> None:
         ],
     )
     records = trial_records(tmp_path, "b" * 40)
-    assert [r.native_id for r in records] == ["2025-26/en.3.json#1"]
+    assert [r.native_id for r in records] == ["2025-26/en.3.json#Home FC|Away FC|1"]
     assert records[0].subject_kind == "PROVIDER_RECORD"

@@ -120,6 +120,18 @@ def failure_signatures(text: str) -> list[str]:
     return sorted(found)[:500]
 
 
+# A pytest run that reached its summary: some test executed and reported.
+TESTS_RAN = re.compile(r"^=*\s*(?:\d+ \w+, )*\d+ (?:passed|failed)\b.* in [\d.]+s", re.MULTILINE)
+
+
+def setup_failures(name: str, text: str) -> list[str]:
+    """A test job that failed before its tests reported: initialization, an empty
+    or skipped suite, or a crash. It verifies nothing, so it is never pre-existing."""
+    if (name == "python" or name.startswith("integration")) and not TESTS_RAN.search(text):
+        return [f"setup {name}: tests did not run"]
+    return []
+
+
 NO_COMPARISON = "0" * 40  # no such commit: the trusted classifier selects every job
 
 
@@ -467,7 +479,8 @@ class Runner:
             # pre-existing failure cannot hide a new regression elsewhere.
             text = (log.parent / f"{log.stem}.{name}.log").read_text(errors="replace")
             seconds = time.monotonic() - started
-            self.record(name, "failure", seconds, str(error), failure_signatures(text))
+            failures = setup_failures(name, text) + failure_signatures(text)
+            self.record(name, "failure", seconds, str(error), failures)
             return
         self.record(name, "success", time.monotonic() - started)
 
@@ -790,10 +803,13 @@ class Runner:
             commands.append("cd web && pnpm install --frozen-lockfile --prefer-offline")
         if selected & set(SHARDS):
             password = secrets.token_hex(24)
+            # The role is named like production's: its default search_path
+            # ("$user", public) resolves the football schema, which applied
+            # migrations rely on (20261123070013 names sha256_hex unqualified).
             env = (
-                "POSTGRES_DB=football_ci\nPOSTGRES_USER=football_ci\n"
+                "POSTGRES_DB=football_ci\nPOSTGRES_USER=football\n"
                 f"POSTGRES_PASSWORD={password}\nPOSTGRES_PORT=55433\nREDIS_PORT=56379\n"
-                f"DATABASE_URL=postgresql://football_ci:{password}@127.0.0.1:55433/football_ci"
+                f"DATABASE_URL=postgresql://football:{password}@127.0.0.1:55433/football_ci"
                 "?sslmode=disable\nPOSTGRES_ADDR=127.0.0.1:55433\nREDIS_ADDR=127.0.0.1:56379\n"
             )
             path = work / ".env"

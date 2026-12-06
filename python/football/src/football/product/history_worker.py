@@ -68,9 +68,7 @@ class HistorySyncWorker(ProductSync):
     def _claim_history_job(self, batch_started_at: datetime) -> tuple[UUID, int, int, int] | None:
         if self._claim is not None:
             raise WorkContractError("history worker already owns a request")
-        with self.connection.transaction():
-            if not provider_work_claimable(self.connection, PROVIDER_CODE):
-                return None
+        # The schema contract comes first: an older schema has no provider controls either.
         with self.connection.transaction(), self.connection.cursor(row_factory=tuple_row) as cursor:
             ready = cursor.execute(
                 "SELECT to_regprocedure('football.fail_history_work(uuid,text,uuid,bigint,"
@@ -81,6 +79,10 @@ class HistorySyncWorker(ProductSync):
                     "history failure deadlines unavailable; "
                     "deploy migration 202611020200 before claiming work"
                 )
+        with self.connection.transaction():
+            if not provider_work_claimable(self.connection, PROVIDER_CODE):
+                return None
+        with self.connection.transaction(), self.connection.cursor(row_factory=tuple_row) as cursor:
             cursor.execute(
                 """SELECT queue.job_id FROM football.product_history_sync_queue queue
                 WHERE queue.updated_at<%s AND (queue.job_status='PENDING' OR

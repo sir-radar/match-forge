@@ -705,7 +705,11 @@ def _split_fixture(
            WHERE p.code='api_football' AND m.provider_team_id=%s""",
         (str(ARSENAL[0]),),
     ).fetchone()
-    fotmob = OperationalProviderSync(connection, tmp_path, provider_code="fotmob")
+    # FotMob lists no season; the verified competition's calendar supplies it (Gate 5).
+    # Stated here so the test does not depend on the runner's environment.
+    fotmob = OperationalProviderSync(
+        connection, tmp_path, provider_code="fotmob", season_calendar_inference=True
+    )
     rows, snapshot = fotmob_daily(
         fotmob,
         [("Serie A Women", [(6148589, FOTMOB_ARSENAL, FOTMOB_OL_LYONNES)])],

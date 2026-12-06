@@ -93,6 +93,11 @@ func (runner *CommandSyncRunner) BackupView(ctx context.Context, preview bool) (
 		return view, err
 	}
 	view.Availability = availability
+	if availability.State == "MIGRATION_PENDING" {
+		// No backup can have run before its migration, and the run history reads
+		// functions that later migrations add.
+		return view, nil
+	}
 	view.ReminderDue = availability.Scope != ""
 	runs, active, err := runner.backupHistory(ctx)
 	if err != nil {

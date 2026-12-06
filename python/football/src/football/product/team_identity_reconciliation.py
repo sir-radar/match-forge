@@ -37,6 +37,7 @@ from football.product import (
     schedule_corroboration,
     team_admission,
     team_merge,
+    team_native_continuity,
 )
 from football.product.domain import normalize_team_name, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
@@ -1330,6 +1331,13 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
     evaluations, joint = resolve_dependent_holds(
         connection, pairs, evaluate(connection, pairs, census)
     )
+    # Teams a re-pointed provider mapping left disconnected; a team already in a
+    # candidate pair above is judged there instead.
+    evaluations.extend(
+        team_native_continuity.evaluations(
+            connection, frozenset(team for pair in pairs for team in pair)
+        )
+    )
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
     return {
@@ -1366,6 +1374,8 @@ def apply(
     if not evaluation.eligible or evaluation.survivor is None or evaluation.absorbed is None:
         raise ValueError("only an eligible evaluation can be applied")
     in_group = group_decisions is not None
+    if evaluation.contract == team_native_continuity.CONTRACT:
+        return team_native_continuity.apply(connection, evaluation)
     if evaluation.contract == SHARED_POLICY:
         with connection.transaction() as transaction:
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))

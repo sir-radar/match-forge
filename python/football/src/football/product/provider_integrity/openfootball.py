@@ -156,6 +156,7 @@ def raw_entries(path: Path, source_path: str, revision: str) -> dict[int, RawEnt
         completed_match_count=0,
     )
     parsed = {match.provider_match_id: match for match in openfootball.parse_competition(entry)}
+    ids = openfootball.match_ids(source_path, payload.get("matches", []))
     entries: dict[int, RawEntry] = {}
     for index, raw in enumerate(payload.get("matches", []), start=1):
         if not isinstance(raw, dict):
@@ -173,7 +174,8 @@ def raw_entries(path: Path, source_path: str, revision: str) -> dict[int, RawEnt
             and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in full_time)
             else None
         )
-        match = parsed.get(f"{source_path}#{index}")
+        native_id = ids.get(index, f"{source_path}#{index}")
+        match = parsed.get(native_id)
         entries[index] = RawEntry(
             index=index,
             day=day,
@@ -186,6 +188,7 @@ def raw_entries(path: Path, source_path: str, revision: str) -> dict[int, RawEnt
             score_keys=tuple(sorted(str(key) for key in score)),
             parsed_kickoff=match.kickoff_at if match else None,
             parsed_precision=match.kickoff_precision if match else None,
+            native_id=native_id,
         )
     return entries
 
@@ -196,9 +199,13 @@ def _team_name(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _index(native_id: str) -> int | None:
-    tail = native_id.rsplit("#", 1)
-    return int(tail[1]) if len(tail) == 2 and tail[1].isdigit() else None
+def _by_native_id(entries: dict[int, RawEntry]) -> dict[str, RawEntry]:
+    """Raw entries by position-based (``path#7``, before parser v4) and stable IDs."""
+    found = {
+        f"{entry.native_id.split('#', 1)[0]}#{index}": entry for index, entry in entries.items()
+    }
+    found.update((entry.native_id, entry) for entry in entries.values())
+    return found
 
 
 # -- product data -----------------------------------------------------------------------
@@ -358,7 +365,7 @@ def _load(
     retained = RetainedBytes(data_root)
     records: list[Record] = []
     revisions: set[str] = set()
-    parsed: dict[tuple[str, str], dict[int, RawEntry]] = {}
+    parsed: dict[tuple[str, str], dict[str, RawEntry]] = {}
     for (
         fixture_id,
         native_id,
@@ -409,15 +416,16 @@ def _load(
             revisions.add(git_sha)
         bytes_ = retained.read(provider, manifest, identity, registered, source_path)
         record.raw_status = bytes_.status
-        index = _index(native_id)
-        if bytes_.path is not None and index is not None:
+        if bytes_.path is not None:
             key = (manifest, source_path)
             if key not in parsed:
                 try:
-                    parsed[key] = raw_entries(bytes_.path, source_path, git_sha or "")
+                    parsed[key] = _by_native_id(
+                        raw_entries(bytes_.path, source_path, git_sha or "")
+                    )
                 except _RAW_ERRORS:
                     parsed[key] = {}
-            record.raw = parsed[key].get(index)
+            record.raw = parsed[key].get(native_id)
             if record.raw is None:
                 record.raw_status = "ENTRY_MISSING"
         records.append(record)
@@ -862,7 +870,7 @@ def trial_records(mirror: Path, revision: str) -> list[Record]:
     records: list[Record] = []
     for item in openfootball.discover_catalog(mirror, revision):
         source_path = f"{item.season}/{item.source_file.name}"
-        for index, entry in raw_entries(item.source_file, source_path, revision).items():
+        for entry in raw_entries(item.source_file, source_path, revision).values():
             if (
                 entry.score() is None
                 or not entry.home
@@ -870,7 +878,7 @@ def trial_records(mirror: Path, revision: str) -> list[Record]:
                 or entry.home == entry.away
             ):
                 continue
-            native = f"{source_path}#{index}"
+            native = entry.native_id
             records.append(
                 Record(
                     provider=PROVIDER,

@@ -26,6 +26,9 @@ from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
 KickoffPrecision = Literal["EXACT", "DATE_ONLY"]
+ImportResult = Literal[
+    "inserted", "existing", "conflict", "identity_conflict", "kickoff_revision", "mapping_failure"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +48,9 @@ class HistoricalMatch:
     home_goals: int
     away_goals: int
     source_path: str
+    # IDs an earlier parser gave this match. A mapping found under one is carried to
+    # provider_match_id only when the same match is behind it.
+    previous_provider_match_ids: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -66,6 +72,7 @@ class BackfillSummary:
     mapping_failures: int = 0
     result_conflicts: int = 0
     identity_conflicts: int = 0
+    kickoff_revisions: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -153,27 +160,17 @@ class HistoricalBackfillStore:
         return snapshot_id
 
     def resource_already_imported(self, provider_path: str, sha256: str) -> bool:
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT 1
-                FROM football.source_resources resource
-                JOIN football.source_snapshots snapshot
-                  ON snapshot.id = resource.source_snapshot_id
-                JOIN football.providers provider ON provider.id = snapshot.provider_id
-                WHERE provider.code = %s AND resource.provider_path = %s
-                  AND resource.sha256 = %s AND resource.parse_status = 'parsed'
-                  AND resource.validation_status IN ('valid', 'warnings')
-                  AND NOT EXISTS (
-                    SELECT 1 FROM football.product_history_resource_imports progress
-                    WHERE progress.source_resource_id=resource.id AND progress.completed_at IS NULL)
-                LIMIT 1
-                """,
-                (self.provider_code, provider_path, sha256),
-            )
-            return cursor.fetchone() is not None
+        """These bytes were fully imported by the current parser."""
+        return self._imported(provider_path, sha256)
 
     def resource_path_already_imported(self, provider_path: str) -> bool:
+        """Some bytes at this path were fully imported by the current parser."""
+        return self._imported(provider_path, None)
+
+    def _imported(self, provider_path: str, sha256: str | None) -> bool:
+        # A resource imported by an older parser is read again: its stored rows were
+        # never re-parsed otherwise (provider-integrity-center.md, PR 10). A missing
+        # progress row is a legacy import by the resource's own parser.
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -182,15 +179,17 @@ class HistoricalBackfillStore:
                 JOIN football.source_snapshots snapshot
                   ON snapshot.id = resource.source_snapshot_id
                 JOIN football.providers provider ON provider.id = snapshot.provider_id
+                LEFT JOIN football.product_history_resource_imports progress
+                  ON progress.source_resource_id = resource.id
                 WHERE provider.code = %s AND resource.provider_path = %s
+                  AND (%s::text IS NULL OR resource.sha256 = %s)
                   AND resource.parse_status = 'parsed'
                   AND resource.validation_status IN ('valid', 'warnings')
-                  AND NOT EXISTS (
-                    SELECT 1 FROM football.product_history_resource_imports progress
-                    WHERE progress.source_resource_id=resource.id AND progress.completed_at IS NULL)
+                  AND (progress.source_resource_id IS NULL OR progress.completed_at IS NOT NULL)
+                  AND COALESCE(progress.parser_version, resource.parser_version) = %s
                 LIMIT 1
                 """,
-                (self.provider_code, provider_path),
+                (self.provider_code, provider_path, sha256, sha256, self.parser_version),
             )
             return cursor.fetchone() is not None
 
@@ -257,10 +256,19 @@ class HistoricalBackfillStore:
             if cursor.fetchone() != (digest, len(payload), media_type):
                 raise ValueError("immutable historical resource registration conflict")
         if import_pending:
+            # A newer parser restarts a finished import; an unfinished one by the same
+            # parser resumes.
             self.connection.execute(
-                "INSERT INTO football.product_history_resource_imports(source_resource_id) "
-                "VALUES (%s) ON CONFLICT DO NOTHING",
-                (resource_id,),
+                """
+                INSERT INTO football.product_history_resource_imports AS progress
+                    (source_resource_id, parser_version)
+                VALUES (%s, %s)
+                ON CONFLICT (source_resource_id) DO UPDATE
+                SET parser_version = EXCLUDED.parser_version,
+                    started_at = clock_timestamp(), completed_at = NULL
+                WHERE progress.parser_version IS DISTINCT FROM EXCLUDED.parser_version
+                """,
+                (resource_id, self.parser_version),
             )
         return resource_id
 
@@ -274,7 +282,7 @@ class HistoricalBackfillStore:
 
     def import_match(
         self, match: HistoricalMatch, snapshot_id: UUID, observed_at: datetime
-    ) -> Literal["inserted", "existing", "conflict", "identity_conflict", "mapping_failure"]:
+    ) -> ImportResult:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         competition_id, competition_created = self._competition_id(match, snapshot_id, observed_at)
         if competition_id is None:
@@ -296,24 +304,13 @@ class HistoricalBackfillStore:
         )
         if home_id is None or away_id is None or home_id == away_id:
             return "mapping_failure"
-        mapped = self._mapped_match(match.provider_match_id)
+        mapped = self._mapped_match(match.provider_match_id) or self._carry_previous_mapping(
+            match, snapshot_id, observed_at, (competition_id, home_id, away_id)
+        )
         if mapped is not None:
-            mapped_history = self._history_facts(mapped)
-            if mapped_history is None:
-                return "mapping_failure"
-            if mapped_history == (
-                competition_id,
-                home_id,
-                away_id,
-                match.kickoff_at.astimezone(UTC),
-                match.home_goals,
-                match.away_goals,
-            ):
-                return "existing"
-            self._record_identity_conflict(
-                match, snapshot_id, observed_at, (mapped,), "PROVIDER_MATCH_ID_REUSED"
+            return self._mapped_result(
+                match, snapshot_id, observed_at, mapped, (competition_id, home_id, away_id)
             )
-            return "identity_conflict"
         existing = self._existing_match(match, competition_id, home_id, away_id)
         if existing is not None:
             return self._reuse_history_match(match, snapshot_id, observed_at, existing)
@@ -862,6 +859,74 @@ class HistoricalBackfillStore:
             rows = cursor.fetchall()
         return tuple(cast(tuple[UUID, UUID, UUID, UUID, int, int], tuple(row)) for row in rows)
 
+    def _carry_previous_mapping(
+        self,
+        match: HistoricalMatch,
+        snapshot_id: UUID,
+        observed_at: datetime,
+        identity: tuple[UUID, UUID, UUID],
+    ) -> UUID | None:
+        """Move a mapping from an earlier ID to the current one when it is the same match.
+
+        Same competition, teams and score; the kickoff may differ and is then held for
+        review by the caller. Another match now behind the earlier ID is ignored.
+        """
+        for previous in match.previous_provider_match_ids:
+            fixture = self._mapped_match(previous)
+            stored = self._history_facts(fixture) if fixture is not None else None
+            if fixture is None or stored is None:
+                continue
+            if stored[:3] != identity or stored[4:] != (match.home_goals, match.away_goals):
+                continue
+            self._ensure_match_mapping(fixture, match.provider_match_id, snapshot_id, observed_at)
+            self.connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to=greatest(clock_timestamp(),coalesce(valid_from,first_seen_at)
+                                         + interval '1 microsecond')
+                   WHERE provider_id=%s AND provider_match_id=%s AND valid_to IS NULL""",
+                (self._provider_id(), previous),
+            )
+            return fixture
+        return None
+
+    def _mapped_result(
+        self,
+        match: HistoricalMatch,
+        snapshot_id: UUID,
+        observed_at: datetime,
+        mapped: UUID,
+        identity: tuple[UUID, UUID, UUID],
+    ) -> ImportResult:
+        """Compare a provider match already mapped to a fixture with its new reading."""
+        stored = self._history_facts(mapped)
+        if stored is None:
+            return "mapping_failure"
+        kickoff = match.kickoff_at.astimezone(UTC)
+        incoming = (*identity, kickoff, match.home_goals, match.away_goals)
+        if stored == incoming:
+            return "existing"
+        if stored[:3] + stored[4:] == incoming[:3] + incoming[4:]:
+            # Same match read again with another kickoff, typically by a newer parser.
+            # Stored history is corrected only through provider-integrity remediation,
+            # so the reading is recorded for review and the fixture is left unchanged.
+            self._record_identity_conflict(
+                match,
+                snapshot_id,
+                observed_at,
+                (mapped,),
+                "KICKOFF_REVISED",
+                {
+                    "stored_kickoff_at": stored[3].isoformat(),
+                    "kickoff_precision": match.kickoff_precision,
+                    "parser_version": self.parser_version,
+                },
+            )
+            return "kickoff_revision"
+        self._record_identity_conflict(
+            match, snapshot_id, observed_at, (mapped,), "PROVIDER_MATCH_ID_REUSED"
+        )
+        return "identity_conflict"
+
     def _record_identity_conflict(
         self,
         match: HistoricalMatch,
@@ -869,8 +934,9 @@ class HistoricalBackfillStore:
         observed_at: datetime,
         existing_fixture_ids: tuple[UUID, ...],
         reason: str,
+        context: dict[str, object] | None = None,
     ) -> None:
-        facts = {
+        facts: dict[str, object] = {
             "provider_competition_id": match.provider_competition_id,
             "home_provider_team_id": match.home_team_id,
             "away_provider_team_id": match.away_team_id,
@@ -878,6 +944,7 @@ class HistoricalBackfillStore:
             "home_goals": match.home_goals,
             "away_goals": match.away_goals,
             "source_path": match.source_path,
+            **(context or {}),
         }
         conflict_sha = sha256_json(
             {
