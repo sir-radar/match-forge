@@ -395,6 +395,7 @@ def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
     for index in range(15):
         earlier_run(runner, f"{index + 2:040x}", {"go": "failure"})
     earlier_run(runner, "a" * 40, {"frontend": "success"}, status="error")  # interrupted
+    earlier_run(runner, "9" * 40, {"frontend": "success"}, status="unknown")  # unclassifiable
     earlier_run(runner, "b" * 40, {"frontend": "success"}, config="0" * 64)  # other tools
     compared: list[str] = []
 
@@ -411,7 +412,12 @@ def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
         "python_tests": "tests/test_a.py",
     }
     runner.reuse(tmp_path, "f" * 40, plan)
-    assert runner.reused == {"rust": f"{'c' * 40}-{'1' * 40}", "python": f"{'c' * 40}-{'1' * 40}"}
+    # An interrupted run's finished jobs count; its overall status never does.
+    assert runner.reused == {
+        "rust": f"{'c' * 40}-{'1' * 40}",
+        "python": f"{'c' * 40}-{'1' * 40}",
+        "frontend": f"{'c' * 40}-{'a' * 40}",
+    }
     assert compared[0] == "e" * 40  # the same head is compared first
     # A Python result that ran fewer tests than this run needs does not count.
     runner.reused.clear()
@@ -424,6 +430,63 @@ def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
     assert pr_local_ci.python_tests_cover("tests/test_a.py tests/test_b.py", "tests/test_a.py")
     assert not pr_local_ci.python_tests_cover("tests/test_a.py", "all")
     assert pr_local_ci.python_tests_cover("none", "none")
+
+
+def test_interrupted_run_resumes_from_its_signed_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    runner.base, runner.tree = "c" * 40, "1" * 40
+    runner.checkpoint = {
+        "version": pr_local_ci.EVIDENCE_VERSION,
+        "base": runner.base,
+        "tree": runner.tree,
+        "head": "d" * 40,
+        "commit": "e" * 40,
+        "plan": ["go", "python", "rust"],
+        "flags": [],
+        "runner": pr_local_ci.runner_digest(),
+        "config": pr_local_ci.config_digest(runner.state),
+        "host": os.uname().nodename,
+    }
+    runner.record("rust", "success", 1.0)
+    runner.record("go", "reused", 0.0, f"{'c' * 40}-{'7' * 40}")
+    runner.record("python", "failure", 1.0, "exit 1", ["tests/test_x.py::test_y"])
+    # The process dies here: a signed checkpoint survives and is never a pass.
+    saved = pr_local_ci.read_evidence(runner.state, runner.base, runner.tree)
+    assert saved and saved["status"] == "running" and len(saved["jobs"]) == 3
+    resumed = pr_local_ci.Runner(runner.state, tmp_path, runner.base, "d" * 40)
+    resumed.tree = runner.tree
+
+    def unexpected(*_: Any) -> dict[str, Any]:
+        raise AssertionError("the same merge needs no delta classification")
+
+    monkeypatch.setattr(resumed, "delta_plan", unexpected)
+    plan = {"plan": ["go", "python", "rust"], "numerical": "false", "integration": "false"}
+    resumed.reuse(tmp_path, "e" * 40, plan | {"go_checks": "false"})
+    # Finished successes resume; a reused job keeps its original evidence; a failure reruns.
+    assert resumed.reused == {
+        "rust": f"{'c' * 40}-{'1' * 40}",
+        "go": f"{'c' * 40}-{'7' * 40}",
+    }
+    # An interrupted baseline is never combined with a targeted reproduction.
+    assert pr_local_ci.merged_baseline(saved, {"status": "success", "jobs": []}) == {
+        "status": "success",
+        "jobs": [],
+    }
+
+
+def test_earlier_pushes_and_merged_children_rank_before_unrelated_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    earlier_run(runner, "1" * 40, {"rust": "success"}, head="1" * 40, commit="1" * 40)
+    earlier_run(runner, "2" * 40, {"rust": "success"}, head="2" * 40, commit="2" * 40)
+    os.utime(runner.state / "evidence" / f"{'c' * 40}-{'2' * 40}.json", (1, 1))
+    # Head 2 is a child PR merged into this integration branch; head 1 is unrelated.
+    monkeypatch.setattr(runner, "descends_from", lambda head: head == "2" * 40)
+    ranked = [record["head"] for _b, _t, record in runner.reuse_candidates(set())]
+    assert ranked == ["2" * 40, "1" * 40]
 
 
 def test_targeted_python_tests_and_reproduction_plan(tmp_path: Path) -> None:

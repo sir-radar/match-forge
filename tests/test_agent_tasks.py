@@ -177,7 +177,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
 
-PASSED_CI: dict[str, Any] = {"status": "success", "jobs": [{"name": "python", "status": "success"}]}
+PASSED_CI: dict[str, Any] = {
+    "status": "success",
+    "plan": ["python"],
+    "jobs": [{"name": "python", "status": "success"}],
+}
 
 
 def agent(world: dict[str, Any], n: int, github: Any = None) -> at.Agent:
@@ -677,25 +681,49 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     with pytest.raises(at.Blocked, match="no signed local CI evidence"):
         worker.merge(pull)
     go = {"name": "go", "status": "failure", "failures": ["a.go: complexity (cyclop)"]}
-    ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "not_run"}]}
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "not_run"}],
+    }
     with pytest.raises(at.Blocked, match="did not verify every applicable job"):
         worker.merge(pull)
-    ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
+    # An interrupted run's checkpoint, a run missing a planned job, a record without a
+    # plan and a targeted baseline never stand in for a finished run of every job.
+    passed = {"name": "python", "status": "success"}
+    for record in (
+        {"status": "running", "plan": ["python"], "jobs": [passed]},
+        {"status": "success", "plan": ["python", "storage"], "jobs": [passed]},
+        {"status": "success", "jobs": [passed]},
+        {"status": "success", "plan": ["python"], "only": ["python"], "jobs": [passed]},
+    ):
+        ci[(main, head)] = record
+        with pytest.raises(at.Blocked, match="did not verify every applicable job"):
+            worker.merge(pull)
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "success"}],
+    }
     with pytest.raises(at.Blocked, match="no usable baseline"):
         worker.merge(pull)  # signed failed evidence alone never authorizes delivery
     # Only the failed job is reproduced on main, never the whole suite.
     assert ci["reproduced"] == [(main, frozenset({"go"}))]
     unnamed = {"name": "go", "status": "failure", "failures": []}
-    ci[(main, head)] = {"status": "failure", "jobs": [unnamed]}
+    ci[(main, head)] = {"status": "failure", "plan": ["go"], "jobs": [unnamed]}
     with pytest.raises(at.Blocked, match="name no test or finding"):
         worker.merge(pull)
     # A failed migration on both sides never counts as pre-existing: no test ran.
     setup = {"name": "integration-core", "status": "failure", "failures": ["migration 1_a.sql"]}
-    ci[(main, head)] = {"status": "failure", "jobs": [setup]}
+    ci[(main, head)] = {"status": "failure", "plan": ["storage"], "jobs": [setup]}
     ci[(main, main)] = {"status": "failure", "jobs": [setup]}
     with pytest.raises(at.Blocked, match="did not run its tests"):
         worker.merge(pull)
-    ci[(main, head)] = {"status": "failure", "jobs": [go, {"name": "python", "status": "success"}]}
+    ci[(main, head)] = {
+        "status": "failure",
+        "plan": ["go", "python"],
+        "jobs": [go, {"name": "python", "status": "success"}],
+    }
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
     with pytest.raises(at.Blocked, match="not on"):
         worker.merge(pull)  # a failure the baseline does not show is a regression

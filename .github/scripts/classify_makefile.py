@@ -3,7 +3,8 @@
 Usage: classify_makefile.py BASE_SHA
 
 Prints space-separated CI jobs, plus ``go_checks`` when Go language checks
-are needed. Prints ``full`` when the change cannot be attributed to targets
+are needed, and ``script:<path>`` for each script a changed developer-tooling
+target runs (CI classifies those scripts as changed instead of the Makefile). Prints ``full`` when the change cannot be attributed to targets
 with a known, isolated effect: global variables, directives, unknown or
 aggregate targets, operational targets, an added or removed Makefile, or a
 parse it cannot trust. Uses the standard library only.
@@ -83,6 +84,26 @@ TARGETS: dict[str, tuple[str, ...]] = {
     "web-e2e": ("frontend", "browser"),
 }
 
+# Developer and agent tooling: no CI job, deployment or scheduled refresh runs
+# these targets, so a change to one affects only the scripts its recipe runs.
+TOOLING = frozenset(
+    {
+        "local-ci",
+        "migration-new",
+        "migration-reorder",
+        "migration-safety-check",
+        "agent-status",
+        "agent-start",
+        "agent-scope",
+        "agent-checkpoint",
+        "agent-done",
+        "agent-base",
+        "agent-merge",
+        "agent-ready",
+    }
+)
+SCRIPT = re.compile(r"python -m scripts\.([a-z_][a-z0-9_]*)|\b(scripts/[A-Za-z0-9_/.-]+\.(?:py|sh))\b")
+
 RULE = re.compile(r"^([A-Za-z0-9_.%/-]+(?:[ \t]+[A-Za-z0-9_.%/-]+)*)[ \t]*::?(?!=)(.*)$")
 GLOBAL = "<global>"
 PHONY = ".PHONY"
@@ -152,6 +173,14 @@ def consumers(rules: dict[str, list[str]], targets: set[str]) -> set[str]:
             return expanded - (PASSTHROUGH - targets)
 
 
+def scripts(lines: list[str]) -> set[str]:
+    return {
+        f"script:scripts/{module}.py" if module else f"script:{path}"
+        for line in lines
+        for module, path in SCRIPT.findall(line)
+    }
+
+
 def classify(base_text: str, head_text: str) -> set[str]:
     base, base_phony = sections(base_text)
     head, head_phony = sections(head_text)
@@ -159,6 +188,9 @@ def classify(base_text: str, head_text: str) -> set[str]:
     changed |= base_phony ^ head_phony
     selected: set[str] = set()
     for name in consumers(base, changed) | consumers(head, changed):
+        if name in TOOLING:
+            selected |= scripts(base.get(name, []) + head.get(name, []))
+            continue
         jobs = TARGETS.get(name)
         if jobs is None:
             return {"full"}
