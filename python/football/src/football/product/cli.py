@@ -181,6 +181,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="historical sweep: every UTC day from --matchday to this day that holds a "
         "candidate duplicate, one committed day at a time (rerun resumes)",
     )
+    duplicates.add_argument(
+        "--governed-deletion-minutes",
+        type=int,
+        help="then run governed duplicate deletion (#883) for at most this many minutes",
+    )
+    duplicates.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     deletion = commands.add_parser(
         "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
     )
@@ -1246,8 +1256,21 @@ def _resolve_duplicates(
     if getattr(args, "to_date", None) is not None:
         from football.product.fixture_matchday_duplicates import resolve_range
 
-        return resolve_range(connection, args.matchday, args.to_date)
-    return resolve_matchday(connection, args.matchday, args.timezone)
+        result = resolve_range(connection, args.matchday, args.to_date)
+    else:
+        result = resolve_matchday(connection, args.matchday, args.timezone)
+    minutes = getattr(args, "governed_deletion_minutes", None)
+    if minutes:
+        from football.product import fixture_deletion
+
+        connection.commit()
+        result = {
+            **result,
+            "governed_deletion": fixture_deletion.run_cycle(
+                connection, args.data_root, budget=timedelta(minutes=minutes)
+            ),
+        }
+    return result
 
 
 def _fixture_deletion(

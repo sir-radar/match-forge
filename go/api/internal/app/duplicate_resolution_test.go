@@ -84,3 +84,17 @@ func TestDuplicateResolutionReusesARecentRun(t *testing.T) {
 		t.Fatalf("diagnostics leaked: %v", result)
 	}
 }
+
+// The nightly sweep's last run also runs the bounded governed deletion cycle (#883).
+func TestScheduledLastRunRunsGovernedDeletion(t *testing.T) {
+	request := SyncRequest{Type: SyncResultRecovery, DuplicateResolutionMatchday: "2030-01-05",
+		DuplicateResolutionTimezone: "UTC", DuplicateResolutionDeletion: true}
+	args, ok := duplicateResolutionArgs(request)
+	if !ok || !strings.HasSuffix(strings.Join(args, " "), "--governed-deletion-minutes 45") {
+		t.Fatalf("args = %v", args)
+	}
+	request.DuplicateResolutionDeletion = false
+	if args, _ := duplicateResolutionArgs(request); strings.Contains(strings.Join(args, " "), "governed-deletion") {
+		t.Fatalf("a matchday run deletes nothing: %v", args)
+	}
+}
