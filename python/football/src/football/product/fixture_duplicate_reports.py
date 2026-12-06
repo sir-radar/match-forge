@@ -1755,17 +1755,25 @@ LIMIT 1
 )
 
 
-def _automatic_refusal(connection: Connection[Any], assessment: dict[str, Any]) -> str | None:
+def _automatic_refusal(
+    connection: Connection[Any],
+    assessment: dict[str, Any],
+    accepted: frozenset[str] = AUTOMATIC_WARNINGS,
+) -> str | None:
     """Why the sweep leaves a cluster to the owner, or None when it may consolidate.
 
     Alias candidates do not hold a cluster back: consolidation reports them for review and
-    never registers them, as it does for the owner.
+    never registers them, as it does for the owner. A split team identity is accepted
+    only when ``accepted`` allows it and every split side is schedule-corroborated (no
+    alias candidate), so a name alone never joins two teams.
     """
     if assessment["status"] != "QUALIFIED":
         return str(assessment["status"])
-    owner = sorted(set(assessment["warnings"]) - AUTOMATIC_WARNINGS)
+    owner = sorted(set(assessment["warnings"]) - accepted)
     if owner:
         return "NEEDS_OWNER:" + ",".join(owner)
+    if "SPLIT_TEAM_IDENTITY" in assessment["warnings"] and assessment["alias_candidates"]:
+        return "NEEDS_OWNER:UNCORROBORATED_TEAM_ALIAS"
     if connection.execute(_REVERSED_DECISIONS, (assessment["fixture_ids"],)).fetchone():
         return "PREVIOUSLY_REVERSED_DECISION"
     if connection.execute(_ELSEWHERE, {"ids": assessment["fixture_ids"]}).fetchone():
@@ -1773,7 +1781,13 @@ def _automatic_refusal(connection: Connection[Any], assessment: dict[str, Any]) 
     return None
 
 
-def _automatic(connection: Connection[Any], ids: Sequence[UUID], apply: bool) -> dict[str, Any]:
+def _automatic(
+    connection: Connection[Any],
+    ids: Sequence[UUID],
+    apply: bool,
+    accepted: frozenset[str] = AUTOMATIC_WARNINGS,
+    actor: str = AUTOMATIC_ACTOR,
+) -> dict[str, Any]:
     """Assess one cluster and, when eligible and ``apply``, consolidate it atomically.
 
     The first assessment holds no lock, so clusters left to the owner never stall
@@ -1782,7 +1796,7 @@ def _automatic(connection: Connection[Any], ids: Sequence[UUID], apply: bool) ->
     """
     with connection.transaction():
         assessment = assess(connection, ids)
-        refusal = _automatic_refusal(connection, assessment)
+        refusal = _automatic_refusal(connection, assessment, accepted)
     report = {
         "fixture_ids": assessment["fixture_ids"],
         "survivor_id": assessment["survivor_id"],
@@ -1790,6 +1804,8 @@ def _automatic(connection: Connection[Any], ids: Sequence[UUID], apply: bool) ->
                     for k in ("status", "authority", "recommended_kickoff_at")},
         "blockers": assessment["blockers"],
         "warnings": assessment["warnings"],
+        "aliases": assessment["aliases"],
+        "alias_candidates": assessment["alias_candidates"],
         "refusal": refusal,
     }  # fmt: skip
     if refusal is not None or not apply:
@@ -1803,18 +1819,18 @@ def _automatic(connection: Connection[Any], ids: Sequence[UUID], apply: bool) ->
         if _replayed(connection, request_id, digest) is not None:
             return {**report, "refusal": "ALREADY_APPLIED"}
         current = assess(connection, ids)
-        if current["evidence_version"] != version or _automatic_refusal(connection, current):
+        if current["evidence_version"] != version or _automatic_refusal(
+            connection, current, accepted
+        ):
             return {**report, "refusal": "CHANGED_DURING_SWEEP"}
         outcome = retry_deadlocks(
             connection,
-            lambda: _consolidate(
-                connection, current, request_id, AUTOMATIC_ACTOR, AUTOMATIC_POLICY
-            ),
+            lambda: _consolidate(connection, current, request_id, actor, AUTOMATIC_POLICY),
         )
         outcome["assessment"] = current
         event = {"request_id": request_id, "case_key": key, "reason": AUTOMATIC_REASON,
                  "evidence_version": version, "action": "RESOLVE_DUPLICATE"}  # fmt: skip
-        append_event(connection, event, AUTOMATIC_ACTOR, digest, outcome)
+        append_event(connection, event, actor, digest, outcome)
     return {**report, "request_id": request_id, "status": "CONSOLIDATED",
             "kickoff_correction": outcome["kickoff_correction"]}  # fmt: skip
 

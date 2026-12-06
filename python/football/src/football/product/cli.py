@@ -167,6 +167,11 @@ def build_parser() -> argparse.ArgumentParser:
             type=Path,
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
         )
+    duplicates = commands.add_parser(
+        "resolve-duplicates", help="Fixtures Resolve Duplicates for one local matchday"
+    )
+    duplicates.add_argument("--matchday", type=date.fromisoformat, required=True)
+    duplicates.add_argument("--timezone", default="UTC", help="time zone of --matchday")
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
@@ -629,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         "backfill-football-data-uk",
         "backfill-history",
         "recover-results",
+        "resolve-duplicates",
         "soccerway-backfill",
         "soccerway-live",
         "refresh-forecasts",
@@ -1199,6 +1205,19 @@ def _refresh_scores(
     return refresh_summary(connection, window, results, errors)
 
 
+def _resolve_duplicates(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Resolve Duplicates for one local matchday (``fixture_matchday_duplicates``)."""
+    from football.product.fixture_matchday_duplicates import resolve_matchday
+
+    try:
+        ZoneInfo(args.timezone)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    return resolve_matchday(connection, args.matchday, args.timezone)
+
+
 _DATA_OPERATIONS: dict[
     str, Callable[[psycopg.Connection[Any], argparse.Namespace], dict[str, object]]
 ] = {
@@ -1206,6 +1225,7 @@ _DATA_OPERATIONS: dict[
     "backfill-football-data-uk": lambda connection, args: _football_data_uk(connection, args),
     "backfill-history": lambda connection, args: _history_backfill(connection, args),
     "recover-results": lambda connection, args: _recover_results(connection, args),
+    "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
 }
