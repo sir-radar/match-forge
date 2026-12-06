@@ -415,7 +415,7 @@ REASSESS_BATCH = 1000
 
 # Fixtures to weigh again: a survivor whose newest live correction left the kickoff
 # unresolved, and a served fixture whose in-play or final reports (its own natives' or
-# an absorbed copy's) all name one kickoff other than the served one. A final freezes
+# an absorbed copy's) name a kickoff other than the served one or disagree. A final freezes
 # provider kickoff writes (``sync_storage``), so a placeholder that held when the result
 # landed stays wrong until the evidence is weighed here (#910). The window bounds the
 # fixtures' kickoffs; a full census passes none.
@@ -452,7 +452,7 @@ WITH unresolved AS (
     WHERE (%(start)s::timestamptz IS NULL OR f.kickoff_at>=%(start)s)
       AND (%(end)s::timestamptz IS NULL OR f.kickoff_at<%(end)s)
     GROUP BY w.fixture_id,f.kickoff_at
-    HAVING count(DISTINCT w.kickoff_at)=1 AND min(w.kickoff_at)<>f.kickoff_at
+    HAVING count(DISTINCT w.kickoff_at)>1 OR min(w.kickoff_at)<>f.kickoff_at
 )
 SELECT c.fixture_id,
        ARRAY(SELECT r.member_fixture_id FROM football.fixture_identity_resolutions r
