@@ -1405,6 +1405,57 @@ def resolve_dependent_holds(
     return [item for unit in ordered for item in unit], stats
 
 
+# Held reasons that say the two IDs' records disagree about a shared match: native
+# continuity does not look at shared matches, so these keep the pair held.
+NATIVE_PRECEDENCE_VETOES = frozenset({"SCORE_CONFLICT", "SIDE_CONFLICT"})
+NATIVE_FIRST = "NATIVE_CONTINUITY_FIRST"
+
+
+def native_continuity_precedence(
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    orphans: dict[UUID, tuple[UUID | None, dict[str, Any]]],
+) -> list[PairEvaluation]:
+    """NATIVE_CONTINUITY_PRECEDENCE_V1: add each disconnected team's native continuity
+    evaluation (AUTHORIZE_EVIDENCE_VERIFIED_TEAM_IDENTITY_RECONCILIATION_V1).
+
+    A team no candidate pair names is judged as before. A team a pair names was left
+    to that pair, whose name and schedule thresholds (SEASON_BELOW_THRESHOLD,
+    PAIR_NOT_ONE_TO_ONE, ...) then held it although its own provider native moved to
+    the other team: Sevilla 73327b37 was FotMob 8302 until 15 October and 8302 is
+    c582622a now. When no pair of the orphan or of its native target is eligible in
+    this plan, and no pair of the two records a score or side conflict, the native
+    evidence decides under its own gates; the held pairs wait for it
+    (NATIVE_CONTINUITY_FIRST) and are restated on the merge roots by the next plan.
+    """
+    by_team: dict[UUID, list[PairEvaluation]] = {}
+    for item in evaluations:
+        for team in set(item.teams):
+            by_team.setdefault(team, []).append(item)
+    result = list(evaluations)
+    for team, (survivor, native) in sorted(orphans.items(), key=lambda entry: str(entry[0])):
+        paired = by_team.get(team, []) + (by_team.get(survivor, []) if survivor else [])
+        if not paired:
+            result.append(team_native_continuity.evaluate(connection, team, survivor, native))
+            continue
+        if survivor is None or team not in by_team or any(item.eligible for item in paired):
+            continue
+        vetoed = any(
+            set(item.teams) == {team, survivor}
+            and {reason.split(":")[0] for reason in item.reasons} & NATIVE_PRECEDENCE_VETOES
+            for item in paired
+        )
+        if vetoed:
+            continue
+        candidate = team_native_continuity.evaluate(connection, team, survivor, native)
+        if not candidate.eligible:
+            continue
+        for item in paired:
+            item.reasons.append(NATIVE_FIRST)
+        result.append(candidate)
+    return result
+
+
 def plan(connection: Connection[Any]) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome."""
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
@@ -1417,12 +1468,9 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
     evaluations, joint = resolve_dependent_holds(
         connection, pairs, evaluate(connection, pairs, census)
     )
-    # Teams a re-pointed provider mapping left disconnected; a team already in a
-    # candidate pair above is judged there instead.
-    evaluations.extend(
-        team_native_continuity.evaluations(
-            connection, frozenset(team for pair in pairs for team in pair)
-        )
+    # Teams a re-pointed provider mapping left disconnected.
+    evaluations = native_continuity_precedence(
+        connection, evaluations, team_native_continuity.discover(connection)
     )
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
@@ -1514,6 +1562,11 @@ def _targeted_plan(
     if not pairs:
         return {"pairs": 0, "eligible": 0, "evaluations": [], "joint_dependent_merges": {}}
     evaluations, joint = resolve_dependent_holds(connection, pairs, evaluate(connection, pairs, {}))
+    evaluations = native_continuity_precedence(
+        connection,
+        evaluations,
+        team_native_continuity.discover_teams(connection, {t for pair in pairs for t in pair}),
+    )
     return {
         "pairs": len(evaluations),
         "eligible": sum(item.eligible for item in evaluations),
