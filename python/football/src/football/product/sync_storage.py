@@ -23,9 +23,12 @@ from football.product.domain import (
     stable_id,
 )
 from football.product.fixture_attribution import fixture_attribution
+from football.product.fixture_kickoff_authority import (
+    OFFICIAL_SCHEDULE_CORRECTION,
+    REJECTED_KICKOFF,
+)
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import (
-    OFFICIAL_SCHEDULE_CORRECTION,
     SCHEDULE_REVISION,
     fixture_schedule_candidates,
     record_fixture_mapping_decision,
@@ -570,10 +573,12 @@ class ProductStorageMixin(ProductIdentityMixin):
                         WHERE r.canonical_real_fixture_id=f.fixture_id AND r.active
                           AND r.resolution_status='DUPLICATE_RESOLVED'
                           AND r.evidence_json ? 'schedule_move'
-                      )
+                      ) OR """
+            + REJECTED_KICKOFF.format(fixture="f.fixture_id", kickoff="%s::timestamptz")
+            + """
                FROM football.product_fixtures f
                WHERE f.fixture_id=%s AND f.kickoff_at<>%s""",
-            (SCHEDULE_REVISION, OFFICIAL_SCHEDULE_CORRECTION, mapped, kickoff),
+            (SCHEDULE_REVISION, OFFICIAL_SCHEDULE_CORRECTION, kickoff, mapped, kickoff),
         ).fetchone()
         incoming_round = regular_round(round_name)
         if lock is None or not (

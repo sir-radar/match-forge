@@ -12,19 +12,23 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from football.product import fixture_duplicate_reports as duplicates
+from football.product.fixture_lineage import served_fixture_for
+from football.product.fixture_schedule import conflicts_with_official_kickoff
 from football.product.fixture_same_event import MIN_CORROBORATING_KICKOFFS, resolve_new_fixtures
 from football.product.resolution_center import execute
 from football.product.resolution_errors import ResolutionError
 from psycopg import Connection
 
 from tests.integration.test_fixture_same_event import (
+    BODO,
     IPSWICH_A,
+    LUDOGORETS,
     IPSWICH_B,
     PROVIDER_A,
     PROVIDER_B,
@@ -575,3 +579,226 @@ def test_a_reschedule_beyond_150_days_needs_the_provider_own_move(
     assert "product_provider_fixture_observations.canonical_fixture_id" in retained["mutable"]
     assert "match_provider_mappings.match_id" in retained["mutable"]
     assert retained["evidence"] == []
+
+
+# ----------------------------------------------------------------- cross-kickoff copies
+
+SOCCERWAY = UUID(int=49690)
+SOCCERWAY_SNAPSHOT = UUID(int=49691)
+
+
+def _soccerway(c: Connection[Any], fixture: UUID, native: str, kickoff: datetime) -> None:
+    """Soccerway binds ``fixture`` and last observed it at ``kickoff``."""
+    c.execute(
+        """INSERT INTO football.providers (id,code,name,source_type)
+           VALUES (%s,'soccerway','Soccerway','http_api') ON CONFLICT DO NOTHING""",
+        (SOCCERWAY,),
+    )
+    c.execute(
+        """INSERT INTO football.source_snapshots (id,provider_id,source_identity,source_revision,
+               acquired_at,manifest_path,manifest_sha256,status)
+           VALUES (%s,%s,'soccerway-test','v1',%s,'tests/soccerway.json',%s,'validated')
+           ON CONFLICT DO NOTHING""",
+        (SOCCERWAY_SNAPSHOT, SOCCERWAY, SATURDAY - timedelta(days=60), "d" * 64),
+    )
+    c.execute(
+        """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+        (fixture, SOCCERWAY, native, kickoff, kickoff, SOCCERWAY_SNAPSHOT),
+    )
+    c.execute(
+        """INSERT INTO football.product_provider_fixture_observations (semantic_sha256,
+               provider_code,provider_match_id,provider_competition_id,canonical_fixture_id,
+               source_snapshot_id,kickoff_at,canonical_status,result_score_basis,observed_at,
+               stale_after,last_fetched_at)
+           VALUES (md5(%s::text)||md5(%s::text),'soccerway',%s,'league',%s,%s,%s,'SCHEDULED',
+                   'UNKNOWN',%s,%s,%s)""",
+        (uuid4(), uuid4(), native, fixture, SOCCERWAY_SNAPSHOT, kickoff,
+         SATURDAY - timedelta(days=1), SATURDAY, SATURDAY),
+    )  # fmt: skip
+
+
+def _kickoff(c: Connection[Any], fixture: UUID) -> datetime:
+    row = c.execute(
+        "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone()
+    assert row is not None
+    return cast(datetime, row[0])
+
+
+def test_same_day_copies_consolidate_and_take_the_soccerway_kickoff(
+    connection: Connection[Any],
+) -> None:
+    c = connection
+    played = SATURDAY + timedelta(hours=1)
+    # The verified final shows a kickoff an hour early; no copy has a round.
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, played, score=None, verified=False,
+                    provider=PROVIDER_B)  # fmt: skip
+    _observe(c, copy, PROVIDER_B, "2", played)
+    _soccerway(c, copy, "sw-1", played)
+    # Issued between the wrong and the real kickoff: pre-match only once corrected.
+    issued = forecast(c, copy, SATURDAY + timedelta(minutes=30))
+    c.commit()
+
+    submitted = _submit(c, [final, copy])
+    preview, result = submitted["preview"], submitted["result"]
+    assert preview["status"] == "QUALIFIED", preview
+    # The copy is past its kickoff unplayed, so the reschedule rule also pairs it.
+    assert "CROSS_KICKOFF_OCCURRENCE" in preview["kickoff_proof"]
+    assert preview["survivor_id"] == str(final)
+    kickoff = preview["kickoff"]
+    assert (kickoff["status"], kickoff["authority"]) == ("ACCEPTED", "SOCCERWAY")
+    assert kickoff["supported_by"] == ["same_event_b"]
+    assert kickoff["recommended_kickoff_at"] == played.isoformat()
+    assessed = {item["provider"]: item["assessment"] for item in kickoff["evidence"]}
+    assert assessed == {"same_event_a": "OUTDATED_SCHEDULE", "same_event_b": "SUPPORTS",
+                        "soccerway": "SUPPORTS"}  # fmt: skip
+
+    assert result["status"] == "CONSOLIDATED", result
+    assert result["kickoff_correction"] == {
+        "status": "APPLIED",
+        "prior_kickoff_at": SATURDAY.isoformat(),
+        "kickoff_at": played.isoformat(),
+        "authority": "SOCCERWAY",
+    }
+    c.commit()
+    assert _served(c, final, copy) == {final}
+    assert _kickoff(c, final) == played
+    # Pre-match eligibility follows the corrected kickoff; publication time is kept.
+    prematch = c.execute(
+        "SELECT forecast_id,created_at FROM football.product_prematch_forecasts "
+        "WHERE fixture_id=%s",
+        (final,),
+    ).fetchall()
+    assert [(row[0], row[1]) for row in prematch] == [(issued, SATURDAY + timedelta(minutes=30))]
+    ledger = c.execute(
+        """SELECT status,prior_kickoff_at,kickoff_at,rejected_kickoffs,authority
+           FROM football.fixture_kickoff_corrections WHERE fixture_id=%s""",
+        (final,),
+    ).fetchall()
+    assert ledger == [("APPLIED", SATURDAY, played, [SATURDAY], "SOCCERWAY")]
+    # A provider re-reporting the rejected kickoff cannot move the survivor back; a
+    # new kickoff still needs no review.
+    assert conflicts_with_official_kickoff(c, final, SATURDAY)
+    assert not conflicts_with_official_kickoff(c, final, played + timedelta(days=3))
+    # The hidden copy's later results reach the survivor at its decided slot.
+    assert served_fixture_for(c, copy, played) == final
+
+    reversal = {"submission_request_id": submitted["body"]["request_id"],
+                "reason": "Owner corrected the decision", "request_id": str(uuid4())}  # fmt: skip
+    undone = _bridge(c, "duplicate_reverse", reversal, OWNER)
+    assert undone["status"] == "REVERSED", undone
+    assert undone["restored_kickoff"]["restored_kickoff_at"] == SATURDAY.isoformat()
+    c.commit()
+    assert _kickoff(c, final) == SATURDAY
+    assert _served(c, final, copy) == {final, copy}
+    assert not conflicts_with_official_kickoff(c, final, SATURDAY)
+
+
+def test_an_inconclusive_kickoff_is_tracked_not_invented(connection: Connection[Any]) -> None:
+    c = connection
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(minutes=30), score=(1, 0),
+                    verified=True, provider=PROVIDER_B)  # fmt: skip
+    c.commit()
+    result = _submit(c, [final, copy])["result"]
+    assert result["status"] == "CONSOLIDATED", result
+    assert result["assessment"]["kickoff"]["status"] == "INCONCLUSIVE"
+    assert result["kickoff_correction"]["status"] == "UNRESOLVED"
+    c.commit()
+    survivor = UUID(result["survivor_id"])
+    before = {final: SATURDAY, copy: SATURDAY + timedelta(minutes=30)}[survivor]
+    assert _kickoff(c, survivor) == before
+    assert c.execute(
+        "SELECT status,kickoff_at FROM football.fixture_kickoff_corrections WHERE fixture_id=%s",
+        (survivor,),
+    ).fetchall() == [("UNRESOLVED", None)]
+
+
+def test_cross_kickoff_safeguards(connection: Connection[Any]) -> None:
+    c = connection
+    first = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=3), score=None,
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    c.commit()
+    body = {"fixture_ids": [str(first), str(copy)]}
+    assert _bridge(c, "duplicate_preview", body)["status"] == "QUALIFIED"
+
+    # Another meeting of the pairing ten days later: the copies are not proven unique.
+    later = _fixture(c, 3, SPURS_A, IPSWICH_A, SATURDAY + timedelta(days=10), score=None,
+                     verified=True)  # fmt: skip
+    c.commit()
+    preview = _bridge(c, "duplicate_preview", body)
+    assert "OCCURRENCE_UNPROVEN" in preview["blockers"]
+    assert preview["nearby_meetings"] == [str(later)]
+    c.execute("DELETE FROM football.product_fixtures WHERE fixture_id=%s", (later,))
+    c.execute("DELETE FROM football.matches WHERE id=%s", (later,))
+
+    # Outside a league one day can hold two meetings: no round, no final, no proof; and
+    # a provider listing both copies says they are two matches.
+    c.execute("UPDATE football.product_competitions SET competition_type='CUP'")
+    c.commit()
+    assert "OCCURRENCE_UNPROVEN" in _bridge(c, "duplicate_preview", body)["blockers"]
+    c.execute(
+        """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'9',%s,%s,'deterministic',1,%s)""",
+        (copy, PROVIDER_A, SATURDAY, SATURDAY, SNAPSHOTS[PROVIDER_A]),
+    )
+    _round(c, first, copy, name="Quarter-finals")
+    c.commit()
+    assert "PROVIDER_LISTS_SEPARATE_MATCHES" in _bridge(c, "duplicate_preview", body)["blockers"]
+    c.execute("DELETE FROM football.match_provider_mappings WHERE provider_match_id='9'")
+    c.commit()
+    assert _bridge(c, "duplicate_preview", body)["kickoff_proof"] == ["CROSS_KICKOFF_OCCURRENCE"]
+
+    # More than 36 hours apart with nothing else in common stays unproven.
+    c.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s,round_name=NULL WHERE fixture_id=%s",
+        (SATURDAY + timedelta(hours=40), copy),
+    )
+    c.execute("UPDATE football.product_competitions SET competition_type='LEAGUE'")
+    c.commit()
+    assert "OCCURRENCE_UNPROVEN" in _bridge(c, "duplicate_preview", body)["blockers"]
+
+
+def test_the_sweep_consolidates_eligible_copies_and_respects_reversals(
+    connection: Connection[Any],
+) -> None:
+    c = connection
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(3, 1), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=2), score=(3, 1),
+                    verified=True, provider=PROVIDER_B)  # fmt: skip
+    _soccerway(c, final, "sw-9", SATURDAY)
+    # An unrelated fixture at the same kickoff is untouched.
+    other = _fixture(c, 5, BODO, LUDOGORETS, SATURDAY, score=None, verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    c.commit()
+
+    dry = duplicates.resolve_cross_kickoff(c, apply=False)
+    assert [r["refusal"] for r in dry] == [None] and _served(c, final, copy) == {final, copy}
+    reports = duplicates.resolve_cross_kickoff(c)
+    assert [r.get("status") for r in reports] == ["CONSOLIDATED"], reports
+    assert reports[0]["kickoff"]["authority"] == "SOCCERWAY"
+    assert _served(c, final, copy, other) == {final, other}
+    event = c.execute(
+        "SELECT actor,action FROM football.resolution_review_events WHERE request_id=%s",
+        (reports[0]["request_id"],),
+    ).fetchone()
+    assert event == (duplicates.AUTOMATIC_ACTOR, "RESOLVE_DUPLICATE")
+    assert duplicates.resolve_cross_kickoff(c) == []
+
+    # The owner reverses the automatic decision; the sweep never redoes it.
+    _bridge(c, "duplicate_reverse", {"submission_request_id": reports[0]["request_id"],
+                                     "reason": "Two matches", "request_id": str(uuid4())},
+            OWNER)  # fmt: skip
+    assert _served(c, final, copy) == {final, copy}
+    again = duplicates.resolve_cross_kickoff(c)
+    assert [r["refusal"] for r in again] == ["PREVIOUSLY_REVERSED_DECISION"]
+    assert _served(c, final, copy) == {final, copy}

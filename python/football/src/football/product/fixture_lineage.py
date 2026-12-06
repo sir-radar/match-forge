@@ -4,9 +4,11 @@ A provider native stays bound to the copy it was first admitted to. When that co
 absorbed into a served fixture (``football.product_fixture_successors``), the native's
 later state belongs to the served fixture, so a result can never land only on a hidden
 copy. Routing requires the observation to describe the served fixture's occurrence
-(``SAME_OCCURRENCE``): its kickoff, or the same UTC day with the same home and away
-teams (one pair of teams cannot meet twice in a day). A native reporting another day is
-not proven to be the same occurrence and stays on its copy.
+(``SAME_OCCURRENCE``): its kickoff; the same UTC day with the same home and away teams
+(one pair of teams cannot meet twice in a day); or the kickoff the copy showed when a
+governed cross-kickoff decision proved it the same occurrence (recorded in the
+decision's ``kickoff.member_kickoffs``). A native reporting any other kickoff is not
+proven to be the same occurrence and stays on its copy.
 """
 
 from __future__ import annotations
@@ -21,23 +23,34 @@ from psycopg.errors import CheckViolation
 from football.product.fixture_attribution import fixture_attribution
 from football.product.history_corrections import correct_stale_history
 
-# One real match: the same kickoff, or the same UTC day with the same home and away
-# teams. Format with the target and member aliases.
-SAME_OCCURRENCE = (
-    "({t}.kickoff_at={m}.kickoff_at OR "
-    "(({t}.kickoff_at AT TIME ZONE 'UTC')::date=({m}.kickoff_at AT TIME ZONE 'UTC')::date "
-    "AND ({t}.home_team_id,{t}.away_team_id)=({m}.home_team_id,{m}.away_team_id)))"
-)
+# The kickoff a governed cross-kickoff decision recorded for the hidden copy.
+_DECIDED_AT = """EXISTS (
+    SELECT 1 FROM football.fixture_identity_resolutions decided
+    WHERE decided.member_fixture_id={member} AND decided.active
+      AND decided.resolution_status='DUPLICATE_RESOLVED'
+      AND (decided.evidence_json->'kickoff'->'member_kickoffs'->>({member}::text))::timestamptz
+          ={kickoff})"""
 
-_SERVED = """
+
+def _occurrence(target: str, member: str, kickoff: str) -> str:
+    return (
+        f"({target}.kickoff_at={kickoff} OR "
+        f"(({target}.kickoff_at AT TIME ZONE 'UTC')::date=({kickoff} AT TIME ZONE 'UTC')::date "
+        f"AND ({target}.home_team_id,{target}.away_team_id)"
+        f"=({member}.home_team_id,{member}.away_team_id)) "
+        f"OR {_DECIDED_AT.format(member=f'{member}.fixture_id', kickoff=kickoff)})"
+    )
+
+
+# One real match (see the module docstring). Format with the target and member aliases.
+SAME_OCCURRENCE = _occurrence("{t}", "{m}", "{m}.kickoff_at")
+
+_SERVED = f"""
 SELECT s.successor_fixture_id FROM football.product_fixture_successors s
 JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
 JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
 WHERE s.member_fixture_id=%(member)s
-  AND (target.kickoff_at=%(kickoff)s
-       OR ((target.kickoff_at AT TIME ZONE 'UTC')::date=(%(kickoff)s AT TIME ZONE 'UTC')::date
-           AND (target.home_team_id,target.away_team_id)
-               =(member.home_team_id,member.away_team_id)))
+  AND {_occurrence("target", "member", "%(kickoff)s")}
 """
 
 

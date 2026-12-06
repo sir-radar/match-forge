@@ -13,28 +13,32 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.product.domain import sha256_json
+from football.product.fixture_kickoff_authority import (
+    OFFICIAL_SCHEDULE_CORRECTION,
+    REJECTED_KICKOFF,
+)
 from football.product.identity_admission import RetainedIdentityVerifier
 from football.product.operational_support import FixtureObservation, _fotmob_season_rows
 from football.providers.fotmob import FotmobLiveScore, FotmobResponse, normalize_daily_matches
 
 SCHEDULE_REVISION = "trusted native fixture schedule revised"
-OFFICIAL_SCHEDULE_CORRECTION = "official fixture schedule corrected"
 
 
 def conflicts_with_official_kickoff(
     connection: Connection[Any], fixture: UUID, kickoff: datetime
 ) -> bool:
-    """Require a new reviewed decision before a provider can move an official kickoff."""
+    """Require a new reviewed decision before a provider can move an official kickoff,
+    or move a consolidated survivor back to a kickoff its correction rejected."""
     return (
         connection.execute(
-            """SELECT 1 FROM football.product_fixtures f
-           WHERE f.fixture_id=%s AND f.kickoff_at<>%s AND EXISTS (
+            f"""SELECT 1 FROM football.product_fixtures f
+           WHERE f.fixture_id=%(fixture)s AND f.kickoff_at<>%(kickoff)s AND (EXISTS (
                SELECT 1 FROM football.product_provider_mapping_decisions d
                WHERE d.candidate_fixture_id=f.fixture_id
-                 AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%s
-           )
+                 AND d.disposition='MANUAL_ACCEPTED' AND d.reason=%(reason)s
+           ) OR {REJECTED_KICKOFF.format(fixture="f.fixture_id", kickoff="%(kickoff)s")})
            LIMIT 1""",
-            (fixture, kickoff, OFFICIAL_SCHEDULE_CORRECTION),
+            {"fixture": fixture, "kickoff": kickoff, "reason": OFFICIAL_SCHEDULE_CORRECTION},
         ).fetchone()
         is not None
     )
