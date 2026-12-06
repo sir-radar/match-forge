@@ -869,14 +869,17 @@ def test_pr_815_shape_runs_only_the_registered_shard(repository: Path) -> None:
     result = classify(repository, base)
     assert set(json.loads(result["plan"])) == {"policy", "storage", "go"}
     assert result["python_tests"] == "none"
-    # An unregistered new integration test, or a move between shards, runs full CI.
+    assert result["integration_tests"] == test
+    # An unregistered new integration test runs full CI.
     registered = rev(repository, "HEAD")
     unregistered = commit(repository, {"tests/integration/test_other.py": "x = 1\n"})
     assert set(json.loads(classify(repository, registered)["plan"])) == set(FULL)
     commit(repository, {manifest: f"identity tests/integration/test_team.py\nlive {test}\n"})
-    assert set(json.loads(classify(repository, unregistered)["plan"])) == {
+    # The shard the test left has nothing new to verify; only the test's new shard runs.
+    moved = classify(repository, unregistered)
+    assert moved["integration_tests"] == test
+    assert set(json.loads(moved["plan"])) == {
         "policy",
-        "storage",
         "live",
         "go",
         "frontend",
@@ -917,3 +920,64 @@ def test_python_tests_follow_the_import_graph(repository: Path) -> None:
     source = commit(repository, {"python/football/src/football/normalization/score.py": "x = 1\n"})
     assert classify(repository, before)["python_tests"] == "all"
     assert classify(repository, source)["python_tests"] == "none"
+
+
+def test_integration_shards_follow_the_import_graph(repository: Path) -> None:
+    """Pull requests run only the integration tests that can execute a changed module."""
+    src = "python/football/src/football/"
+    base = commit(
+        repository,
+        {
+            "scripts/storage-integration-tests.txt": (
+                "critical tests/integration/test_core.py\n"
+                "identity tests/integration/test_names.py\n"
+                "live tests/integration/test_api.py\n"
+                "feature tests/integration/test_console.py\n"
+            ),
+            src + "__init__.py": "",
+            src + "product/__init__.py": "",
+            src + "product/names.py": "from .shared import VALUE\n",
+            src + "product/shared.py": "VALUE = 1\n",
+            src + "product/cli.py": "import football.product.served\n",
+            src + "product/served.py": "VALUE = 2\n",
+            src + "product/alone.py": "VALUE = 3\n",
+            src + "product/harness.py": "VALUE = 4\n",
+            src + "cli/__init__.py": "",
+            "go/api/main.go": 'var args = []string{"-m", "football.product.cli"}\n',
+            "tests/integration/conftest.py": "from tests.integration import helper\n",
+            "tests/integration/helper.py": "from football.product import harness\n",
+            "tests/integration/test_core.py": "from football.product.shared import VALUE\n",
+            "tests/integration/test_names.py": "from football.product import names\n",
+            "tests/integration/test_api.py": "BINARY = '.local/bin/football-api'\n",
+            "tests/integration/test_console.py": "ARGS = ['football', 'sync']\n",
+        },
+    )
+
+    def focus(files: dict[str, str]) -> tuple[list[str], list[str]]:
+        before = rev(repository, "HEAD")
+        commit(repository, files)
+        result = classify(repository, before)
+        return result["integration_tests"].split(), json.loads(result["plan"])
+
+    tests, plan = focus({src + "product/shared.py": "VALUE = 5\n"})
+    assert tests == ["tests/integration/test_core.py", "tests/integration/test_names.py"]
+    assert {"storage", "storage-identity"} <= set(plan)
+    assert not {"live", "storage-recovery"} & set(plan)
+    # A module the Go API spawns reaches every test that starts the Go API.
+    tests, plan = focus({src + "product/served.py": "VALUE = 6\n"})
+    assert tests == ["tests/integration/test_api.py"]
+    assert "live" in plan and not STORAGE_JOBS & set(plan)
+    # Nothing reaches it: no integration shard runs.
+    tests, plan = focus({src + "product/alone.py": "VALUE = 7\n"})
+    assert tests == ["none"] and not (STORAGE_JOBS | {"live"}) & set(plan)
+    # Reaching the shared harness, or a main push, runs every selected shard.
+    assert focus({src + "product/harness.py": "VALUE = 8\n"})[0] == ["all"]
+    before = rev(repository, "HEAD")
+    commit(repository, {src + "product/shared.py": "VALUE = 9\n"})
+    assert classify(repository, before, "main")["integration_tests"] == "all"
+    # A changed integration test runs itself; a migration keeps every shard.
+    tests, plan = focus({"tests/integration/test_names.py": "from football.product import x\n"})
+    assert tests == ["tests/integration/test_names.py"] and "storage" not in plan
+    focus_all = focus({"infrastructure/migrations/1_x.sql": "SELECT 1;\n"})
+    assert focus_all[0] == ["all"]
+    assert classify(repository, base)["integration_tests"] == "all"

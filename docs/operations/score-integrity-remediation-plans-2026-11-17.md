@@ -401,6 +401,32 @@ is settled rather than held.
   refuses a changed lineage (`REFUSED_LINEAGE_CHANGED`). Reversing the later
   merge leaves the earlier ones in force.
 
+### Corrected merge gates
+
+On 5 December 2026 the owner directed that unnecessarily restrictive gates be
+corrected without loosening identity accuracy
+([decision](../evidence/owner-decision-correct-team-merge-gates-2026-12-05.json),
+`CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1`). Every other gate still applies.
+
+- **Settled copies (`SETTLED_DUPLICATE_COPIES_V1`).** Copies that active
+  duplicate resolutions already serve as one representative, followed through
+  chains, are one match rather than `PAIR_NOT_ONE_TO_ONE`; nothing is resolved
+  and retired copies need no score. One further unresolved copy that pairs
+  exactly with that representative (or with a copy served as a third ID's copy)
+  is resolved into it, unless only that copy is eligible history.
+- **Season window (`SEASON_OVERLAP_WINDOW_V1`).** A season's threshold counts
+  only fixtures in the stretch both IDs cover. A season without overlap asks for
+  no pairs if another season shows the full minimum, else
+  `SEASON_WINDOWS_DISJOINT` holds the pair.
+- **Exclusions.** An `OPERATOR_HOLD` quarantine made only of duplicate-copy
+  categories no longer excludes the pair. A provisional or unresolved upcoming
+  fixture holds it only when another ID of the club plays in the same
+  competition within 36 hours, or its schedule is `CONTRADICTED`.
+- **Partial groups.** A group member held only by holds that wait for evidence
+  is `GROUP_MEMBER_PENDING`; the passing members merge into the same survivor as
+  their own group. A conflict, meeting or category or survivor disagreement
+  still holds the whole group.
+
 ### Owner decisions
 
 - Approve the merge contract.

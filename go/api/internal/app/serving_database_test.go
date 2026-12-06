@@ -144,7 +144,10 @@ func TestServingDatabaseDurableJobOutlivesRequestAndThirtySeconds(t *testing.T) 
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	runner := NewCommandSyncRunner(parent, pool, root, logger)
-	application := NewWithSyncRunner(Config{Address: "127.0.0.1:8080", AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 100 * time.Millisecond}, logger, readinessStub{}, unavailableProductStore{}, runner)
+	// The production budget: the 31-second job must outlive the request and the
+	// whole handler timeout. A tighter budget only measured host contention (a
+	// loaded host's cold-pool submission reached 359 ms), not job durability.
+	application := NewWithSyncRunner(Config{Address: "127.0.0.1:8080", AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: defaultHandlerTimeout}, logger, readinessStub{}, unavailableProductStore{}, runner)
 	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/sync/openfootball", strings.NewReader("{}"))
 	request.RemoteAddr = "127.0.0.1:1234"
 	request.Header.Set("Origin", "http://127.0.0.1:3000")
@@ -164,7 +167,7 @@ func TestServingDatabaseDurableJobOutlivesRequestAndThirtySeconds(t *testing.T) 
 	if err := waitSuccessfulJob(ctx, runner, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(started) < 30*time.Second {
+	if time.Since(started) <= defaultHandlerTimeout {
 		t.Fatal("long durable job was not exercised")
 	}
 }

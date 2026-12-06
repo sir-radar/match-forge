@@ -105,6 +105,9 @@ def test_canonical_duplicate_team_is_never_mapped_but_does_not_block_others() ->
     result = align(observed, canonical, {}, names=names)
     assert result.reason == "ALIGNED" and "pA" not in result.teams
     assert result.evidence["canonical_duplicate_teams"] == ["pA"]
+    assert result.evidence["canonical_duplicate_team_groups"] == {
+        "pA": sorted([str(team("Alpha Town")), str(duplicate)])
+    }
     assert all("pA" not in (row.home, row.away) for row, _ in result.fixtures)
 
 

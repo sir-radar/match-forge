@@ -67,6 +67,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /version", application.version)
 	mux.HandleFunc("GET /v1/competitions", application.listCompetitions)
 	mux.HandleFunc("GET /v1/fixtures", application.listFixtures)
+	mux.HandleFunc("POST /v1/score-refresh", application.startScoreRefresh)
+	mux.HandleFunc("GET /v1/score-refresh/{run_id}", application.scoreRefreshStatus)
 	mux.HandleFunc("GET /v1/international-break", application.internationalBreak)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/live", application.liveFixture)
 	mux.HandleFunc("GET /v1/fixtures/{fixture_id}/context", application.fixtureContext)
@@ -288,6 +290,15 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context, wake <-c
 }
 
 func (application *App) enqueueOperationalProvider(ctx context.Context, syncType SyncType) {
+	if runner, ok := application.syncRunner.(*CommandSyncRunner); ok && syncType != SyncSoccerwayLive {
+		until, err := providerAccessCoolingUntil(ctx, runner.pool, syncType, time.Now())
+		if err == nil && !until.IsZero() {
+			return // the provider refused access; Data Sync shows the failed runs
+		}
+		if err != nil && ctx.Err() == nil {
+			application.logger.Warn("provider access cooldown check failed", "sync_type", syncType, "error", err)
+		}
+	}
 	_, err := application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(syncType, time.Now()))
 	if err != nil && !routineStartRefusal(err) {
 		application.logger.Warn("scheduled provider sync failed to start", "sync_type", syncType, "error", err)

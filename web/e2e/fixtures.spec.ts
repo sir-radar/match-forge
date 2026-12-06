@@ -119,7 +119,9 @@ test("fixture expands inline", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await page.goto("/");
-  await expect(page.locator("svg[data-icon]")).toHaveCount(11);
+  // Toolbar icons include the matchday score refresh (refresh icon).
+  await expect(page.locator("svg[data-icon]")).toHaveCount(12);
+  await expect(page.locator('svg[data-icon="refresh"]')).toHaveCount(1);
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("width", "16px");
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("height", "16px");
   const fixtureRow = page.getByRole("button", { name: /Arsenal.*Chelsea/ });

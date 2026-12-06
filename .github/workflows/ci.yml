@@ -33,6 +33,7 @@ jobs:
       reason: ${{ steps.classify.outputs.reason }}
       integration: ${{ steps.classify.outputs.integration }}
       python_tests: ${{ steps.classify.outputs.python_tests }}
+      integration_tests: ${{ steps.classify.outputs.integration_tests }}
 
     steps:
       - name: Check out repository
@@ -514,6 +515,7 @@ jobs:
     uses: ./.github/workflows/ci-integration.yml
     with:
       shard: core
+      tests: ${{ needs.changes.outputs.integration_tests }}
 
   storage-identity:
     name: Integration (identity and history)
@@ -522,6 +524,7 @@ jobs:
     uses: ./.github/workflows/ci-integration.yml
     with:
       shard: identity
+      tests: ${{ needs.changes.outputs.integration_tests }}
 
   storage-recovery:
     name: Integration (release and recovery)
@@ -530,6 +533,7 @@ jobs:
     uses: ./.github/workflows/ci-integration.yml
     with:
       shard: recovery
+      tests: ${{ needs.changes.outputs.integration_tests }}
 
   go-serving:
     name: Integration (Go serving)
@@ -546,6 +550,7 @@ jobs:
     uses: ./.github/workflows/ci-integration.yml
     with:
       shard: live
+      tests: ${{ needs.changes.outputs.integration_tests }}
 
   rehearsal:
     name: Scheduled PITR and retention rehearsal

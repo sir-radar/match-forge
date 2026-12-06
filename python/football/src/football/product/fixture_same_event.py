@@ -49,7 +49,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import batched, combinations, groupby
 from pathlib import Path
 from typing import Any, TextIO
@@ -156,7 +156,14 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
-       e.round_name,m.season_id,
+       e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       season.start_date AS season_start,season.end_date AS season_end,
+       -- A governed rehoming moves the served row to the root competition and leaves
+       -- the permanent anchor on the redirected copy and its season.
+       EXISTS (SELECT 1 FROM football.competition_fixture_moves mv
+               WHERE mv.relation='product_fixtures' AND mv.fixture_id=e.fixture_id
+                 AND mv.reversed_at IS NULL AND mv.from_competition_id=m.competition_id
+                 AND mv.to_competition_id=e.competition_id) AS anchor_rehomed,
        ARRAY(
            SELECT linked.prediction_id FROM (
                SELECT ep.prediction_id FROM football.external_predictions ep
@@ -198,6 +205,7 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
        ) AS external_prediction_ids
 FROM football.product_effective_fixtures e
 JOIN football.matches m ON m.id=e.fixture_id
+JOIN football.seasons season ON season.id=m.season_id
 JOIN football.product_competitions c ON c.competition_id=e.competition_id
 JOIN football.product_teams home ON home.team_id=e.home_team_id
 JOIN football.product_teams away ON away.team_id=e.away_team_id
@@ -405,6 +413,10 @@ class Member:
     providers: tuple[str, ...]
     round_name: str | None = None
     season_id: UUID | None = None
+    anchor_competition_id: UUID | None = None
+    anchor_rehomed: bool = False
+    season_start: date | None = None
+    season_end: date | None = None
     external_prediction_ids: tuple[UUID, ...] = ()
 
 
@@ -545,7 +557,9 @@ def representative(members: Sequence[Member]) -> Member:
             member.representative_fixture_id in ids - {member.fixture_id}
         ):
             return next(m for m in members if m.fixture_id == member.representative_fixture_id)
-    verified = [member for member in members if member.identity_status == "VERIFIED"]
+    verified = [member for member in members if member.identity_status == "VERIFIED"] or list(
+        members
+    )
     owned = [member for member in verified if member.external_prediction_ids]
     return min(
         verified,
@@ -583,9 +597,7 @@ def _self_contradicting(
 
 
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
-    reasons: list[str] = []
-    if len({member.season_id for member in members}) > 1:
-        reasons.append("SEASON_CONFLICT")
+    reasons = _season_conflicts(members)
     for side in ("home", "away"):
         if len({markers(member, side) for member in members}) > 1:
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
@@ -604,6 +616,42 @@ def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
     if any(facts.elsewhere.get((team, kickoff), set()) - cluster for team in teams_in_cluster):
         reasons.append("DIFFERING_TEAM_PLAYS_ELSEWHERE_AT_KICKOFF")
     return sorted(set(reasons))
+
+
+def _season_conflicts(members: Sequence[Member]) -> list[str]:
+    """Seasons compare only within one anchor competition.
+
+    A rehomed member's anchor keeps the redirected copy's season, which never equals a
+    season of the root competition it is served in. Only an active rehoming move
+    explains an anchor in another competition. Within one competition, providers keep
+    separate season rows, so differing rows conflict only when one is dated and
+    excludes the shared kickoff.
+    """
+    reasons = []
+    if any(
+        member.anchor_competition_id not in (None, member.competition_id)
+        and not member.anchor_rehomed
+        for member in members
+    ):
+        reasons.append("ANCHOR_COMPETITION_UNRESOLVED")
+    seasons: dict[UUID | None, list[Member]] = defaultdict(list)
+    for member in members:
+        seasons[member.anchor_competition_id].append(member)
+    if any(
+        len({member.season_id for member in group}) > 1
+        and any(not _season_contains_kickoff(member) for member in group)
+        for group in seasons.values()
+    ):
+        reasons.append("SEASON_CONFLICT")
+    return reasons
+
+
+def _season_contains_kickoff(member: Member) -> bool:
+    """Each provider records its own season row; only a dated row can exclude a kickoff."""
+    day = member.kickoff_at.astimezone(UTC).date()
+    return (member.season_start is None or member.season_start <= day) and (
+        member.season_end is None or day <= member.season_end
+    )
 
 
 def _team_pair_conflicts(
@@ -629,7 +677,11 @@ def _team_pair_conflicts(
 
 def _reviews(members: Sequence[Member], facts: Facts) -> list[str]:
     return sorted(
-        set(_state_reviews(members) + _link_reviews(members, facts) + _member_reviews(members))
+        set(
+            _state_reviews(members)
+            + _link_reviews(members, facts)
+            + _member_reviews(members, facts)
+        )
     )
 
 
@@ -669,9 +721,19 @@ def _link_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
     return reasons
 
 
-def _member_reviews(members: Sequence[Member]) -> list[str]:
+def _identical_copies(members: Sequence[Member], facts: Facts) -> bool:
+    """Every pair holds the same effective team IDs on both sides."""
+    return all(
+        links(facts, left, right) == (IDENTICAL, IDENTICAL)
+        for left, right in combinations(members, 2)
+    )
+
+
+def _member_reviews(members: Sequence[Member], facts: Facts) -> list[str]:
+    # Identical copies of one provisional fixture need no verified member: nothing
+    # about the teams is inferred, and the representative keeps its own status.
     verified = [member for member in members if member.identity_status == "VERIFIED"]
-    if not verified:
+    if not verified and not _identical_copies(members, facts):
         return ["NO_VERIFIED_MEMBER"]
     chosen = representative(members)
     reasons = []
@@ -1056,6 +1118,10 @@ def member_records(members: Sequence[Member]) -> list[dict[str, Any]]:
             "providers": list(member.providers),
             "external_prediction_ids": [str(value) for value in member.external_prediction_ids],
             "season_id": str(member.season_id) if member.season_id else None,
+            "anchor_competition_id": (
+                str(member.anchor_competition_id) if member.anchor_competition_id else None
+            ),
+            "anchor_rehomed": member.anchor_rehomed,
             "home_team_id": str(member.home_team_id),
             "home": member.home,
             "away_team_id": str(member.away_team_id),

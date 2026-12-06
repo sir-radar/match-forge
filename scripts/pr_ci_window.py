@@ -43,6 +43,8 @@ ZERO_SPEND_CI_WINDOW = "ZERO_SPEND_CI_WINDOW"
 MAX_WINDOW = timedelta(days=14)
 SAFETY_MARGIN = timedelta(seconds=30)
 ERROR_RETRY = timedelta(minutes=10)
+# Host-local hours in which the comprehensive nightly regression of main may start.
+NIGHT_HOURS = range(1, 6)
 # Issue #393: the owner authorized hosted CI off until 1 December 2026 00:00 UTC.
 ISSUE_393 = "ISSUE_393"
 ISSUE_393_START = datetime(2026, 11, 21, tzinfo=UTC)
@@ -388,6 +390,38 @@ class LocalVerification:
                 callback()
 
             threading.Thread(target=notify, daemon=True).start()
+
+    def nightly(self, source: Path, main: str) -> bool:
+        """Start the comprehensive regression of main once per main commit, overnight.
+
+        Runs only in the host's quiet hours (NIGHT_HOURS, local time), while no pull
+        request verification is running, and only when the latest nightly summary is
+        for another main commit or ended in a runner error long enough ago.
+        """
+        if self.authorized_time() is None or not SHA.fullmatch(main):
+            return False
+        if self.clock().astimezone().hour not in NIGHT_HOURS:
+            return False
+        if any(process.poll() is None for process in self.running.values()):
+            return False
+        try:
+            last = json.loads((self.directory / pr_local_ci.NIGHTLY).read_text())
+        except (OSError, ValueError):
+            last = {}
+        if last.get("main") == main:
+            try:
+                retry = last.get("status") == "error" and (
+                    self.clock() - datetime.fromisoformat(last["finished_at"]) >= ERROR_RETRY
+                )
+            except (KeyError, TypeError, ValueError):
+                retry = True
+            if not retry:
+                return False
+        argv = [sys.executable, "-m", "scripts.pr_local_ci", "--state", str(self.directory)]
+        self.running[("nightly", main)] = self.launch(
+            [*argv, "nightly", "--source", str(source), main]
+        )
+        return True
 
     def spawn(self, argv: list[str]) -> subprocess.Popen[bytes]:
         log = (self.directory / "runner.log").open("ab")

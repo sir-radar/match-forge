@@ -37,7 +37,10 @@ from uuid import UUID
 from psycopg import Error
 
 from football.product.domain import normalize_team_name, stable_id
-from football.product.fixture_reconciliation import reconcile_product_fixtures
+from football.product.fixture_reconciliation import (
+    drain_same_event_queue,
+    reconcile_product_fixtures,
+)
 from football.product.history_requests import HistoryDeferred
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
@@ -207,23 +210,24 @@ def recover_soccerway_results(
     day: date | None = None,
     fixture_id: UUID | None = None,
     routes: Sequence[str] = (),
+    window: tuple[datetime, datetime] | None = None,
 ) -> dict[str, object]:
     """One bounded Soccerway acquisition, alignment and recovery pass.
 
     ``routes`` names competition result pages to read now (for example an
     archived season, ``england/premier-league-2015-2016``) instead of the
-    automatically targeted ones.
+    automatically targeted ones. A score refresh ``window`` reads only the daily
+    listings of the UTC dates it spans and no competition pages.
     """
     run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
     competitions: dict[str, str] = {}
+    window_days = _window_days(window)
     try:
-        today = datetime.now(UTC).date()
-        for age in range(DAY_WINDOW + 1):
-            listed = today - timedelta(days=age)
-            if day is None or day == listed:
-                _read_listing(run, listed, forced=day is not None)
+        _read_listings(run, day, window_days)
         forced = bool(routes) or fixture_id is not None
         targets = [_Target(route, None, None) for route in routes] or _targets(sync, fixture_id)
+        if window_days is not None and not routes:
+            targets = []
         for target in targets[: len(routes) or COMPETITIONS_PER_RUN]:
             read = _read_competition(run, target.route, forced=forced)
             if read is None:
@@ -240,7 +244,7 @@ def recover_soccerway_results(
             operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
             requestable=client.requestable,
         ),
-        RecoveryRequest(limit, day, fixture_id),
+        RecoveryRequest(limit, day, fixture_id, window),
     )
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
@@ -253,6 +257,31 @@ def recover_soccerway_results(
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
     }
+
+
+def _read_listings(run: _Run, day: date | None, window_days: frozenset[date] | None) -> None:
+    """Read the recent daily listings in scope; a requested date is read even if fresh.
+
+    A score refresh keeps the listings' freshness pacing: recovery itself still
+    requests a date whose fixtures need it, so repeated refreshes add no reads.
+    """
+    today = datetime.now(UTC).date()
+    for age in range(DAY_WINDOW + 1):
+        listed = today - timedelta(days=age)
+        if window_days is not None:
+            if listed in window_days:
+                _read_listing(run, listed, forced=False)
+        elif day is None or day == listed:
+            _read_listing(run, listed, forced=day is not None)
+
+
+def _window_days(window: tuple[datetime, datetime] | None) -> frozenset[date] | None:
+    """UTC dates whose daily listing can hold a kickoff inside ``window``."""
+    if window is None:
+        return None
+    start = window[0].astimezone(UTC).date()
+    end = (window[1] - timedelta(microseconds=1)).astimezone(UTC).date()
+    return frozenset(start + timedelta(days=n) for n in range((end - start).days + 1))
 
 
 def backfill_soccerway_history(
@@ -300,6 +329,7 @@ def backfill_soccerway_history(
     ):
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
+        drain_same_event_queue(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
     elapsed = max(clock() - started, 1e-9)
