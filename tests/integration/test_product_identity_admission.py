@@ -542,6 +542,63 @@ def test_serving_review_fixture_is_independent_of_host_clock_skew(
         assert member is not None and member != fixture
 
 
+def _active_duplicates(connection: Connection[Any]) -> set[tuple[Any, Any]]:
+    return set(
+        connection.execute(
+            """SELECT member_fixture_id,representative_fixture_id
+               FROM football.fixture_identity_resolutions
+               WHERE active AND resolution_status='DUPLICATE_RESOLVED'"""
+        ).fetchall()
+    )
+
+
+@pytest.mark.parametrize("target_final", [True, False])
+def test_review_never_resolves_two_copies_into_each_other(
+    tmp_path: Path, target_final: bool
+) -> None:
+    """A reviewed target already resolved into the original takes over as representative,
+    unless only the original is final; the two never name each other (which hides both)."""
+    with psycopg.connect(DATABASE_URL) as c, c.transaction(force_rollback=True):
+        sync, fixture, snapshot, row = _review_pair(c, tmp_path)
+        original = sync._create_provider_scoped_fixture(row, snapshot, season_label="2026/2027")
+        assert original is not None and original != fixture
+        target = c.execute(
+            """SELECT fixture_id,competition_id,home_team_id,away_team_id
+               FROM football.product_fixtures WHERE fixture_id=%s""",
+            (fixture,),
+        ).fetchone()
+        if not target_final:
+            c.execute(
+                """UPDATE football.product_fixtures SET status='SCHEDULED',home_score=NULL,
+                   away_score=NULL WHERE fixture_id=%s""",
+                (fixture,),
+            )
+        c.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                 canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                 resolution_status,resolution_reason,evidence_json,evidence_sha256,
+                 resolution_version,active,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','same event','{}'::jsonb,%s,
+                       'test-same-event',true,clock_timestamp())""",
+            (original, fixture, original, "c" * 64),
+        )
+        sync._resolve_reviewed_member(original, target, row, snapshot, uuid4())
+        expected = {(original, fixture)} if target_final else {(fixture, original)}
+        assert _active_duplicates(c) == expected
+        # The database refuses the reverse write whichever writer attempts it.
+        member, representative = next(iter(expected))
+        c.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                 canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                 resolution_status,resolution_reason,evidence_json,evidence_sha256,
+                 resolution_version,active,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','reverse','{}'::jsonb,%s,
+                       'test-reverse',true,clock_timestamp())""",
+            (member, representative, member, "d" * 64),
+        )
+        assert _active_duplicates(c) == expected
+
+
 def test_review_fixture_is_verifiable_when_database_clock_is_ahead(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

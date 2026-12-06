@@ -114,6 +114,9 @@ type SyncRequest struct {
 	BackupScope             string   `json:"-"`
 	BackupUnavailableSHA256 string   `json:"-"`
 	BackupGovernedSHA256    string   `json:"-"`
+	// A Fixtures score refresh: result recovery limited to one local matchday.
+	ScoreRefreshMatchday string `json:"-"`
+	ScoreRefreshTimezone string `json:"-"`
 
 	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
@@ -540,12 +543,14 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
 		"initiator": request.Initiator,
 		"scope":     request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
-		"governed_sha256":  request.BackupGovernedSHA256,
-		"source":           request.ExternalSource,
-		"source_operation": request.ExternalOperation,
-		"source_timezone":  request.ExternalTimezone,
-		"source_version":   request.ExternalVersion,
-		"official_scope":   request.OfficialScope,
+		"governed_sha256":        request.BackupGovernedSHA256,
+		"source":                 request.ExternalSource,
+		"source_operation":       request.ExternalOperation,
+		"source_timezone":        request.ExternalTimezone,
+		"source_version":         request.ExternalVersion,
+		"official_scope":         request.OfficialScope,
+		"score_refresh_matchday": request.ScoreRefreshMatchday,
+		"score_refresh_timezone": request.ScoreRefreshTimezone,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -612,6 +617,7 @@ func (runner *CommandSyncRunner) execute(
 	if !runner.markRunning(ctx, runID) {
 		return
 	}
+	defer stayAwake()()
 	defer runner.startLiveDeadline(runID, request.Type, control)()
 	heartbeatContext, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
@@ -902,6 +908,7 @@ func (runner *CommandSyncRunner) runCommand(
 }
 
 func isolateCommand(command *exec.Cmd) {
+	runInBackgroundBand(command)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		if command.Process == nil {
@@ -1635,6 +1642,10 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	case SyncResultRecovery:
 		if request.FixtureID != "" {
 			args = append(args, "--fixture-id", request.FixtureID)
+		}
+		if request.ScoreRefreshMatchday != "" {
+			args = append(args, "--matchday", request.ScoreRefreshMatchday,
+				"--timezone", request.ScoreRefreshTimezone)
 		}
 	case SyncForecastRefresh, SyncExternalSettlement:
 		if request.PendingOnly {

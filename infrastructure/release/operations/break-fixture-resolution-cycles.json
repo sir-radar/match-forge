@@ -1,0 +1,18 @@
+{
+    "version": 1,
+    "classification": "REQUIRED",
+    "operations": [
+        {
+            "id": "verify-fixture-resolution-cycles-broken",
+            "handler": "verify-migration-ledger@1",
+            "classification": "AUTOMATIC",
+            "purpose": "Verify that duplicate-resolution cycles were broken so each affected match is served once, and that the cycle guard trigger is installed.",
+            "environment": "operating",
+            "database": "football",
+            "migrations": [
+                "20261205180002"
+            ],
+            "depends_on": []
+        }
+    ]
+}

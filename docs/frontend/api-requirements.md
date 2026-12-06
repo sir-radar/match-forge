@@ -82,6 +82,14 @@ dates, `expires_at` and the returning men's leagues. The Matches page renders it
 its own Suspense boundary and keys dismissal on the window ID. Rules:
 [international break reminder](../operations/international-break-reminder.md).
 
+### Score refresh
+
+The Fixtures toolbar's "Refresh scores" icon posts `POST /v1/score-refresh` with the
+selected `date` and `DISPLAY_TIME_ZONE`, then follows `GET /v1/score-refresh/{run_id}`
+until it finishes. Scores arrive through the fixture-day events as they commit; the
+finished report (recovered count and per-state counts) is shown only for the day it
+was started on, and the day reloads once at the end. Future days disable the control.
+
 ### Implemented live match extension
 
 `GET /v1/fixtures` accepts `date=YYYY-MM-DD` and an optional IANA `timezone`.

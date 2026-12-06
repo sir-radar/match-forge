@@ -38,6 +38,16 @@ def run(*args: str, input_text: str | None = None, timeout: int | None = None) -
     return result.stdout.strip()
 
 
+def remote_git(*args: str) -> str:
+    """Fetch or push through the agent tooling's bounded transport retry."""
+    from scripts import agent_tasks
+
+    try:
+        return agent_tasks.git(*args)
+    except agent_tasks.Unavailable as error:
+        raise Blocked(f"GitHub is unreachable; retry later: {error}") from error
+
+
 def anchor() -> tuple[str, str]:
     branch = run("git", "branch", "--show-current")
     if branch in {"", MAIN} or not Path(".git").is_file():
@@ -93,7 +103,7 @@ def sync() -> None:
             raise Blocked("The saved synchronization belongs to a different task branch.")
     else:
         base_ref, draft = target_base(branch)
-        run("git", "fetch", "origin", base_ref)
+        remote_git("fetch", "origin", base_ref)
         state = {
             "branch": branch,
             "base_ref": base_ref,
@@ -218,7 +228,7 @@ def deliver(title: str, body_file: Path) -> None:
     path = f"repos/{REPOSITORY}/pulls?{query}"
     pulls = github(path)
     if not pulls:
-        run("git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
+        remote_git("push", "-u", "origin", f"HEAD:refs/heads/{branch}")
         print(
             run(
                 "gh",
