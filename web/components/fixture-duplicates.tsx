@@ -256,7 +256,7 @@ function retainedCount(outcome: DuplicateOutcome) {
   return (outcome.cleanup ?? []).filter((entry) => entry.retention?.startsWith("RETAINED")).length;
 }
 
-export function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {
+export function OwnerUnlock({ onUnlocked, label = "Unlock and merge" }: { onUnlocked: () => void; label?: string }) {
   const [credential, setCredential] = useState("");
   const [error, setError] = useState<string | null>(null);
   const unlock = async (event: FormEvent) => {
@@ -270,7 +270,7 @@ export function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {
   };
   return <form onSubmit={(event) => void unlock(event)} className="flex flex-wrap items-end gap-2 text-sm" aria-label="Unlock owner actions">
     <label className="flex flex-col">Owner credential<Input type="password" autoComplete="current-password" value={credential} onChange={(event) => setCredential(event.target.value)} /></label>
-    <button type="submit" disabled={!credential}>Unlock and merge</button>
+    <button type="submit" disabled={!credential}>{label}</button>
     {error && <p role="alert">{error}</p>}
   </form>;
 }

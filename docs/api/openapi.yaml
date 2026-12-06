@@ -1787,7 +1787,7 @@ paths:
         parity run. Errors carry a stable code and a retryable flag.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
-        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, results, parity, cutover, history, detail, overview] } }
+        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, results, parity, cutover, history, detail, overview, deletions], description: 'deletions lists the latest governed duplicate deletion manifests (#883): status, fixtures, rows per table, retained reasons, backup_id, rehearsal, whether the owner confirmed it, and the execution receipt.' } }
         - { $ref: '#/components/parameters/AdminPage' }
         - { $ref: '#/components/parameters/AdminPageSize' }
         - { name: q, in: query, schema: { type: string, maxLength: 256 } }

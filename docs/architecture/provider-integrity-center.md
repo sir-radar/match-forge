@@ -881,6 +881,22 @@ Procedure:
 6. After each commit, count the rows deleted per table and append the receipt to
    the incident (`REMEDIATION_EXECUTED`).
 
+Implemented for consolidated duplicate fixtures (#883,
+`football.product.fixture_deletion`, migration `20261206150000`):
+`python -m football.product.cli fixture-deletion` reports the assessment,
+`--prepare` stores the backed-up and rehearsed manifest in
+`football.fixture_deletion_manifests`, the owner confirms it in the Resolution
+Center (Duplicate deletion manifests), and `--execute <manifest_sha256>` deletes in
+batches of 200. A copy qualifies only when every reference to it is a provider mapping
+or observation (moved to the survivor), an operational queue, its own lineage rows or a
+team-history row whose result the survivor already holds; anything else keeps it with
+the exact reason (for example `APPEND_ONLY_EVIDENCE:product_provider_mapping_decisions.candidate_fixture_id`).
+Execution re-plans each fixture and skips any whose rows changed since the
+confirmation. `football.deleted_fixtures` records where each deleted identity lives;
+`live_fixture_id()` resolves it, sync writers follow it, and a trigger refuses to
+recreate a deleted fixture. Migration `20261206150001` adds the four missing fixture
+reference indexes concurrently.
+
 Never deleted: raw bytes, `source_snapshots`, and the append-only ledgers
 (history decisions, effect journal, mapping history, quarantines, dispositions,
 assessments, incident events).

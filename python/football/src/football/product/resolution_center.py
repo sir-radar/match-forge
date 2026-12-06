@@ -37,6 +37,7 @@ VIEWS = {
     "history",
     "detail",
     "overview",
+    "deletions",
 }
 
 ACTIONS = {
@@ -139,6 +140,10 @@ def read_view(
         raise invalid_request("unsupported resolution view")
     if view == "detail":
         return case_detail(connection, root, query.get("case_key", ""))
+    if view == "deletions":
+        from football.product.fixture_deletion import pending_manifests
+
+        return {"items": pending_manifests(connection)}
     if view == "overview":
         url = os.environ["DATABASE_URL"]
         return overview(lambda: psycopg.connect(url, connect_timeout=5), repo, root)
