@@ -8,56 +8,80 @@ import (
 	"time"
 )
 
+type duplicateRouteCase struct {
+	name, method, path, body string
+	headers                  map[string]string
+	code                     int
+	operation                string
+}
+
 // Mark as Duplicate stays routed: search and preview need Admin access only,
 // submissions and reversals need the owner credential or an owner session.
 func TestFixtureDuplicateRoutesAndOwnerGate(t *testing.T) {
 	runner := &resolutionStub{}
 	application := newAdminTestApp(runner)
 	application.config.AdminCLIToken = "owner-secret"
-	serve := func(method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
-		request := localAdminTestRequest(method, path, strings.NewReader(body))
-		if method == http.MethodPost {
-			request.Header.Set("Content-Type", "application/json")
-		}
-		for key, value := range headers {
-			request.Header.Set(key, value)
-		}
-		response := httptest.NewRecorder()
-		application.Handler().ServeHTTP(response, request)
-		return response
-	}
-	if response := serve("GET", "/v1/admin/fixture-duplicates/search?q=barcelona&from=2026-12-01", "", nil); response.Code != 200 ||
-		runner.input.Operation != "duplicate_search" || !strings.Contains(string(runner.input.Body), `"q":"barcelona"`) {
-		t.Fatalf("search: %d %s", response.Code, runner.input.Body)
-	}
-	if response := serve("GET", "/v1/admin/fixture-duplicates/submissions?request_id=nope", "", nil); response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid status filter accepted: %d", response.Code)
-	}
-	selection := `{"fixture_ids":["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]}`
-	if response := serve("POST", "/v1/admin/fixture-duplicates/preview", selection, nil); response.Code != 200 || runner.input.Operation != "duplicate_preview" || runner.input.Actor != "" {
-		t.Fatalf("preview: %d", response.Code)
-	}
-	calls := runner.calls
-	for _, path := range []string{"/v1/admin/fixture-duplicates/submit", "/v1/admin/fixture-duplicates/reverse"} {
-		if response := serve("POST", path, selection, nil); response.Code != http.StatusForbidden || runner.calls != calls {
-			t.Fatalf("%s accepted without the owner: %d", path, response.Code)
-		}
-		if response := serve("POST", path, selection, map[string]string{"Authorization": "Bearer wrong"}); response.Code != http.StatusForbidden {
-			t.Fatalf("%s accepted a wrong credential: %d", path, response.Code)
-		}
-	}
-	if response := serve("POST", "/v1/admin/fixture-duplicates/submit", selection, map[string]string{"Authorization": "Bearer owner-secret"}); response.Code != 200 ||
-		runner.input.Operation != "duplicate_submit" || !strings.HasPrefix(runner.input.Actor, "owner:") || strings.Contains(runner.input.Actor, "secret") {
-		t.Fatalf("owner submit: %d %q", response.Code, runner.input.Actor)
-	}
 	session, err := issueOwnerSession("owner-secret", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response := serve("POST", "/v1/admin/fixture-duplicates/reverse", `{}`, map[string]string{ownerSessionHeader: session.Token}); response.Code != 200 || runner.input.Operation != "duplicate_reverse" {
-		t.Fatalf("owner session reverse: %d", response.Code)
+	selection := `{"fixture_ids":["00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"]}`
+	owner := map[string]string{"Authorization": "Bearer owner-secret"}
+	wrong := map[string]string{"Authorization": "Bearer wrong"}
+	cases := []duplicateRouteCase{
+		{"search", "GET", "/v1/admin/fixture-duplicates/search?q=barcelona&from=2026-12-01", "", nil, 200, "duplicate_search"},
+		{"bad status filter", "GET", "/v1/admin/fixture-duplicates/submissions?request_id=nope", "", nil, http.StatusBadRequest, ""},
+		{"preview", "POST", "/v1/admin/fixture-duplicates/preview", selection, nil, 200, "duplicate_preview"},
+		{"submit without owner", "POST", "/v1/admin/fixture-duplicates/submit", selection, nil, http.StatusForbidden, ""},
+		{"submit wrong credential", "POST", "/v1/admin/fixture-duplicates/submit", selection, wrong, http.StatusForbidden, ""},
+		{"reverse without owner", "POST", "/v1/admin/fixture-duplicates/reverse", selection, nil, http.StatusForbidden, ""},
+		{"reverse wrong credential", "POST", "/v1/admin/fixture-duplicates/reverse", selection, wrong, http.StatusForbidden, ""},
+		{"owner submit", "POST", "/v1/admin/fixture-duplicates/submit", selection, owner, 200, "duplicate_submit"},
+		{"owner session reverse", "POST", "/v1/admin/fixture-duplicates/reverse", `{}`, map[string]string{ownerSessionHeader: session.Token}, 200, "duplicate_reverse"},
+		{"non-object body", "POST", "/v1/admin/fixture-duplicates/preview", `[1]`, nil, http.StatusBadRequest, ""},
 	}
-	if response := serve("POST", "/v1/admin/fixture-duplicates/preview", `[1]`, nil); response.Code != http.StatusBadRequest {
-		t.Fatalf("non-object body accepted: %d", response.Code)
+	for _, item := range cases {
+		calls := runner.calls
+		response := serveDuplicateRoute(application, item)
+		if response.Code != item.code {
+			t.Fatalf("%s: %d %s", item.name, response.Code, response.Body.String())
+		}
+		if item.operation == "" && item.code == http.StatusForbidden && runner.calls != calls {
+			t.Fatalf("%s reached the worker", item.name)
+		}
+		if item.operation != "" && runner.input.Operation != item.operation {
+			t.Fatalf("%s: operation %q", item.name, runner.input.Operation)
+		}
+	}
+	if !strings.Contains(string(runner.input.Body), "{}") {
+		t.Fatalf("reverse body not forwarded: %s", runner.input.Body)
+	}
+	assertOwnerActor(t, application, runner, selection)
+}
+
+func serveDuplicateRoute(application *App, item duplicateRouteCase) *httptest.ResponseRecorder {
+	request := localAdminTestRequest(item.method, item.path, strings.NewReader(item.body))
+	if item.method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	for key, value := range item.headers {
+		request.Header.Set(key, value)
+	}
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, request)
+	return response
+}
+
+// The worker sees a hashed owner identity, never the credential, and reads only Admin search terms.
+func assertOwnerActor(t *testing.T, application *App, runner *resolutionStub, selection string) {
+	t.Helper()
+	serveDuplicateRoute(application, duplicateRouteCase{method: "POST", path: "/v1/admin/fixture-duplicates/submit", body: selection,
+		headers: map[string]string{"Authorization": "Bearer owner-secret"}})
+	if !strings.HasPrefix(runner.input.Actor, "owner:") || strings.Contains(runner.input.Actor, "secret") {
+		t.Fatalf("owner actor %q", runner.input.Actor)
+	}
+	serveDuplicateRoute(application, duplicateRouteCase{method: "GET", path: "/v1/admin/fixture-duplicates/search?q=barcelona"})
+	if runner.input.Actor != "" || !strings.Contains(string(runner.input.Body), `"q":"barcelona"`) {
+		t.Fatalf("search forwarded %q %s", runner.input.Actor, runner.input.Body)
 	}
 }
