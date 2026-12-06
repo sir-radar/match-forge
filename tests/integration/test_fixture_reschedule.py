@@ -168,8 +168,11 @@ def test_forecasts_on_a_stale_copy_follow_it_or_hold_it(
     final = _fixture(c, 2, played, "FINISHED", score=(1, 0), provider=PROVIDER_B,
                      identity=final_identity)  # fmt: skip
     early = forecast(c, copy, POSTPONED_AT - timedelta(days=1))
-    # Issued after the real kickoff but before the copy's stale one: never pre-match.
+    # Issued after the real kickoff (as legacy rows on a copy whose kickoff was stale
+    # were): never pre-match. The insert guard would refuse it today, so bypass it.
+    c.execute("SET session_replication_role = replica")
     forecast(c, copy, played + timedelta(hours=1))
+    c.execute("SET session_replication_role = DEFAULT")
     c.commit()
 
     if final_identity == "PROVISIONAL":

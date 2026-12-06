@@ -162,7 +162,7 @@ def forecast(c: Connection[Any], fixture: UUID, created_at: datetime) -> UUID:
                    '["INITIAL_FORECAST"]','[]')""",
         (
             forecast_id, forecast_id, fixture, fixture, "f" * 64, created_at, created_at,
-            created_at, "1" * 64, "2" * 64, "3" * 64,
+            created_at, "1" * 64, forecast_id.hex * 2, "3" * 64,
         ),
     )  # fmt: skip
     return forecast_id

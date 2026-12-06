@@ -16,6 +16,7 @@ import psycopg
 import pytest
 from football.product.fixture_lineage import consolidate_hidden_finals, served_fixture_for
 from football.product.fixture_same_event import resolve_new_fixtures
+from football.product.prediction_integrity import prediction_integrity_census
 from psycopg import Connection
 
 from tests.integration.test_fixture_same_event import (
@@ -64,7 +65,8 @@ def _final_on_hidden(c: Connection[Any], hidden: UUID, score: tuple[int, int]) -
             canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,home_score,
             away_score,provider_home_team_id,provider_away_team_id,observed_at,stale_after,
             last_fetched_at,result_score_basis)
-           VALUES (md5('hidden-final'),'same_event_b','2','league',%s,%s,%s,'FINISHED',%s,%s,
+           VALUES (md5('hidden-final')||md5('hidden-final'),'same_event_b','2','league',
+                   %s,%s,%s,'FINISHED',%s,%s,
                    'home','away',%s,%s,%s,'REGULATION_90')""",
         (hidden, SNAPSHOT_B, SATURDAY, *score, *(SATURDAY + timedelta(hours=2),) * 3),
     )
@@ -73,6 +75,9 @@ def _final_on_hidden(c: Connection[Any], hidden: UUID, score: tuple[int, int]) -
 def test_hidden_copys_final_is_consolidated_onto_the_served_fixture(c: Connection[Any]) -> None:
     served, hidden, issued = _scheduled_pair(c)
     _final_on_hidden(c, hidden, (2, 1))
+    census = prediction_integrity_census(c)
+    assert census["hidden_only_finals"] == 1
+    assert census["stranded_hidden_forecasts"] == 0
 
     [decision] = consolidate_hidden_finals(c)
     assert decision["applied"] and decision["served_fixture_id"] == str(served)
@@ -81,6 +86,7 @@ def test_hidden_copys_final_is_consolidated_onto_the_served_fixture(c: Connectio
         (served,),
     ).fetchone() == ("FINISHED", 2, 1)
     assert consolidate_hidden_finals(c) == []
+    assert not any(prediction_integrity_census(c).values())
     assert c.execute(
         "SELECT forecast_id FROM football.product_performance_forecasts(%s,0)", ([LEAGUE],)
     ).fetchall() == [(issued,)]
@@ -94,7 +100,8 @@ def test_disagreeing_hidden_finals_are_held(c: Connection[Any]) -> None:
                member_fixture_id,representative_fixture_id,resolution_status,
                selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
                resolution_version,active,created_at)
-           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'test','{}',md5('t'),'test',true,%s)""",
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'test','{}',md5('t')||md5('t'),'test',
+                   true,%s)""",
         (served, third, served, LEAGUE, SATURDAY - timedelta(days=2)),
     )
     _final_on_hidden(c, hidden, (2, 1))
@@ -109,7 +116,8 @@ def test_disagreeing_hidden_finals_are_held(c: Connection[Any]) -> None:
             canonical_fixture_id,source_snapshot_id,kickoff_at,canonical_status,home_score,
             away_score,provider_home_team_id,provider_away_team_id,observed_at,stale_after,
             last_fetched_at,result_score_basis)
-           VALUES (md5('third-final'),'same_event_b','3','league',%s,%s,%s,'FINISHED',1,1,
+           VALUES (md5('third-final')||md5('third-final'),'same_event_b','3','league',
+                   %s,%s,%s,'FINISHED',1,1,
                    'home','away',%s,%s,%s,'REGULATION_90')""",
         (third, SNAPSHOT_B, SATURDAY, *(SATURDAY + timedelta(hours=2),) * 3),
     )
