@@ -14,8 +14,15 @@ competitions, using the rules that already govern duplicates rather than a new e
    Duplicate assesses an owner selection. One that is QUALIFIED, has no reversed
    decision and whose split team sides are all schedule-corroborated is consolidated
    automatically, its kickoff corrected and its corroborated names recorded as aliases;
-   name similarity alone never merges anything. Every other candidate is reported with
-   its blockers so the owner can settle it with Mark as Duplicate.
+   name similarity alone never merges anything. Occurrence evidence that does not rest
+   on the team IDs (a provider moving the match, one team on one day) consolidates a
+   candidate whose split side is not yet corroborated; the alias is not written.
+4. Prerequisites (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1): the split team identities
+   behind the remaining clusters go to R08 (``team_identity_reconciliation.targeted_plan``
+   and ``run_batch``: its gates, joint closures and after-merge checks), and every
+   remaining cluster is assessed again, once. A candidate the evidence proves to be two
+   matches is dismissed; what is left is classified as awaiting evidence or, only when
+   no automatic rule may settle it, as an owner decision.
 
 The scan covers the local day plus ``CROSS_KICKOFF_WINDOW`` on each side, so adjacent
 day copies, time-zone slips and recent reschedules are found. Each cluster commits in
@@ -31,6 +38,7 @@ import argparse
 import json
 import os
 import time as clock
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -45,7 +53,8 @@ from psycopg.rows import dict_row
 
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_same_day as same_day
-from football.product.domain import normalize_team_name
+from football.product import team_identity_reconciliation as team_identity
+from football.product.domain import normalize_team_name, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_same_day import SERVED
 from football.product.fixture_same_event import clusters
@@ -57,11 +66,19 @@ ACTOR = "system:matchday-duplicate-resolution"
 # Differences the one-click resolution accepts beyond the sweep's own: a split team
 # identity (only when every split side is schedule-corroborated) and another
 # competition identity of the same competition root (different roots always block).
-ACCEPTED_WARNINGS = reports.AUTOMATIC_WARNINGS | {"SPLIT_TEAM_IDENTITY", "DIFFERENT_COMPETITIONS"}
+# Copies with no verified member are accepted only with occurrence proof and a settled
+# kickoff (``reports._automatic_refusal``).
+ACCEPTED_WARNINGS = reports.AUTOMATIC_WARNINGS | {
+    "SPLIT_TEAM_IDENTITY", "DIFFERENT_COMPETITIONS", "NO_VERIFIED_MEMBER"}  # fmt: skip
+# Blockers that prove the candidates are two matches: the candidate is dismissed.
+DISTINCT = frozenset({"DIFFERING_TEAMS_HAVE_MET", "REVERSED_PAIRING_IS_ANOTHER_MEETING",
+                      "PROVIDER_LISTS_SEPARATE_MATCHES"})  # fmt: skip
+# Left for the owner: a decision the owner reversed, or two results that contradict.
+OWNER = frozenset({"PREVIOUSLY_REVERSED_DECISION", "SCORE_CONFLICT"})
+MAX_TEAM_MERGES = 64
 WINDOW = reports.CROSS_KICKOFF_WINDOW
 # A day whose discovery finds more clusters than this is resolved in part and says so.
 MAX_CLUSTERS = 400
-MIN_NAME_TOKEN = 4
 
 _FIXTURES = """
 SELECT f.fixture_id,f.kickoff_at,f.competition_id,m.season_id,
@@ -91,20 +108,7 @@ def _names(name: str, aliases: Sequence[str]) -> set[str]:
     return {n for n in (normalize_team_name(name), *aliases) if n}
 
 
-def _similar(left: set[str], right: set[str]) -> bool:
-    """Equal normalized names or aliases, or one name's distinctive words inside the other's.
-
-    Only a reason to investigate: the assessment decides whether the teams are one.
-    """
-    if left & right:
-        return True
-    for a in left:
-        for b in right:
-            words_a = {w for w in a.split() if len(w) >= MIN_NAME_TOKEN}
-            words_b = {w for w in b.split() if len(w) >= MIN_NAME_TOKEN}
-            if words_a and words_b and (words_a <= words_b or words_b <= words_a):
-                return True
-    return False
+_similar = similar_names
 
 
 def _side(left: dict[str, Any], right: dict[str, Any], side: str) -> str:
@@ -148,6 +152,17 @@ def candidate_pairs(rows: Sequence[dict[str, Any]], anchors: set[UUID]) -> list[
 SETTLED = frozenset({"RESOLVED", "ELIGIBLE", "ALREADY_RESOLVED", "ALREADY_APPLIED"})
 
 
+def disposition(record: dict[str, Any]) -> str:
+    """DISMISSED (proven two matches), OWNER_DECISION or AWAITING_EVIDENCE."""
+    codes = {str(item).split(":")[0] for item in record.get("blockers", [])}
+    refusal = str(record.get("refusal") or "")
+    if codes & DISTINCT:
+        return "DISMISSED"
+    if codes & OWNER or refusal.split(":")[0] in OWNER:
+        return "OWNER_DECISION"
+    return "AWAITING_EVIDENCE"
+
+
 def _summary_of(record: dict[str, Any]) -> str:
     """RESOLVED, ELIGIBLE (dry run) or the refusal code."""
     if record.get("status") == "CONSOLIDATED" or (
@@ -163,7 +178,8 @@ def _remaining(connection: Connection[Any], ids: Sequence[UUID]) -> dict[str, An
     with connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
             """SELECT f.fixture_id,f.kickoff_at,c.name AS competition,
-                      home.name AS home,away.name AS away,f.status
+                      home.name AS home,away.name AS away,f.status,
+                      f.home_team_id,f.away_team_id
                FROM football.product_fixtures f
                JOIN football.product_competitions c ON c.competition_id=f.competition_id
                JOIN football.product_teams home ON home.team_id=f.home_team_id
@@ -177,6 +193,8 @@ def _remaining(connection: Connection[Any], ids: Sequence[UUID]) -> dict[str, An
                 **row,
                 "fixture_id": str(row["fixture_id"]),
                 "kickoff_at": row["kickoff_at"].isoformat(),
+                "home_team_id": str(row["home_team_id"]),
+                "away_team_id": str(row["away_team_id"]),
             }
             for row in rows
         ]
@@ -191,6 +209,7 @@ class _Tally:
     corrections: list[dict[str, Any]] = field(default_factory=list)
     aliases: list[dict[str, Any]] = field(default_factory=list)
     remaining: list[dict[str, Any]] = field(default_factory=list)
+    dismissed: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     def add(self, key: str, record: dict[str, Any], rule: str) -> None:
@@ -199,6 +218,15 @@ class _Tally:
             self.aliases += record.get("aliases", [])
             if record.get("kickoff_correction"):
                 self.corrections.append({"rule": rule, **record["kickoff_correction"]})
+
+
+def _settled(tally: _Tally, unsettled: list[list[UUID]], record: dict[str, Any], rule: str) -> None:
+    """Count a stage 1-2 record that settled; keep the others for stage 3."""
+    key = _summary_of(record)
+    if key in SETTLED:
+        tally.add(key, record, rule)
+    elif record.get("fixture_ids"):
+        unsettled.append(sorted((UUID(str(i)) for i in record["fixture_ids"]), key=str))
 
 
 def _idle(connection: Connection[Any]) -> None:
@@ -225,10 +253,19 @@ def _candidates(connection: Connection[Any], tally: _Tally, ids: list[UUID], app
         tally.add("ERROR", {}, POLICY)
         return
     key = _summary_of(record)
+    entry = {"blockers": record.get("blockers", []), "refusal": record.get("refusal")}
+    if key not in SETTLED and disposition(entry) == "DISMISSED":
+        key = "DISMISSED"
     tally.add(key, record, POLICY)
-    if key not in SETTLED:
+    if key == "DISMISSED":
+        tally.dismissed.append(
+            {"fixture_ids": record["fixture_ids"], "blockers": record.get("blockers", [])}
+            | _remaining(connection, [UUID(i) for i in record["fixture_ids"]])
+        )
+    elif key not in SETTLED:
         tally.remaining.append(
             {
+                "disposition": disposition(entry),
                 "fixture_ids": record["fixture_ids"],
                 "survivor_id": record.get("survivor_id"),
                 "refusal": record.get("refusal"),
@@ -239,6 +276,62 @@ def _candidates(connection: Connection[Any], tally: _Tally, ids: list[UUID], app
             }
             | _remaining(connection, [UUID(i) for i in record["fixture_ids"]])
         )
+
+
+def _split_pairs(remaining: Sequence[dict[str, Any]]) -> set[tuple[UUID, UUID]]:
+    pairs: set[tuple[UUID, UUID]] = set()
+    for cluster in remaining:
+        for side in ("home_team_id", "away_team_id"):
+            teams = sorted({UUID(f[side]) for f in cluster.get("fixtures", [])}, key=str)
+            pairs.update(combinations(teams, 2))
+    return pairs
+
+
+def _team_prerequisites(connection: Connection[Any], tally: _Tally, apply: bool) -> dict[str, Any]:
+    """Settle the split team identities behind the remaining clusters through R08, then
+    assess every remaining cluster again (once: no merge-reassess loop)."""
+    seeds = _split_pairs(tally.remaining)
+    if not seeds:
+        return {"seeds": 0, "evaluated": 0, "eligible": 0, "merged": 0}
+    started = clock.monotonic()
+    plan = team_identity.targeted_plan(connection, seeds)
+    connection.commit()
+    held = Counter(
+        reason.split(":")[0]
+        for item in plan["evaluations"] if not item.eligible for reason in set(item.reasons)
+    )  # fmt: skip
+    summary: dict[str, Any] = {
+        "seeds": len(seeds), "evaluated": plan["pairs"], "eligible": plan["eligible"],
+        "merged": 0, "held_reasons": dict(held.most_common(8)),
+    }  # fmt: skip
+    if apply and plan["eligible"]:
+        batch = team_identity.run_batch(connection, plan["evaluations"], MAX_TEAM_MERGES)
+        connection.commit()
+        merged = [
+            item for item in batch["applied"]
+            if item.get("apply", {}).get("status") == "APPLIED" and not item.get("reversed")
+        ]  # fmt: skip
+        summary.update(merged=len(merged), stopped=batch["stopped"],
+                       lock_waits=batch["lock_waits"])  # fmt: skip
+    summary["duration_ms"] = round((clock.monotonic() - started) * 1000)
+    if summary["merged"]:
+        again, tally.remaining = tally.remaining, []
+        for cluster in again:
+            tally.outcomes[_bucket(cluster)] -= 1
+            _candidates(connection, tally, [UUID(i) for i in cluster["fixture_ids"]], apply)
+    return summary
+
+
+def _bucket(cluster: dict[str, Any]) -> str:
+    refusal = str(cluster.get("refusal") or "")
+    return refusal.split(":")[0] if refusal else "TOO_MANY_COPIES"
+
+
+def _dispositions(tally: _Tally) -> dict[str, int]:
+    counts = Counter(item["disposition"] for item in tally.remaining if "disposition" in item)
+    counts["RESOLVED"] = tally.outcomes.get("RESOLVED", 0)
+    counts["DISMISSED"] = len(tally.dismissed)
+    return dict(sorted(counts.items()))
 
 
 def resolve_matchday(
@@ -261,15 +354,18 @@ def resolve_matchday(
     tally = _Tally()
 
     _idle(connection)  # 1. Same canonical pairing on one UTC day.
+    # A cluster an earlier stage leaves unsettled is assessed once more in stage 3,
+    # so each conflict is counted, and listed, exactly once.
+    unsettled: list[list[UUID]] = []
     for record in same_day.resolve_same_day(connection, start=scan[0], end=scan[1], apply=apply):
-        tally.add(_summary_of(record), record, same_day.RESOLUTION_VERSION)
+        _settled(tally, unsettled, record, same_day.RESOLUTION_VERSION)
     report("same_day", dict(tally.outcomes))
 
     _idle(connection)  # 2. Same pairing, root and season across midnight.
     for record in reports.resolve_cross_kickoff(
         connection, start=scan[0], end=scan[1], apply=apply
     ):
-        tally.add(_summary_of(record), record, reports.AUTOMATIC_POLICY)
+        _settled(tally, unsettled, record, reports.AUTOMATIC_POLICY)
     report("cross_kickoff", dict(tally.outcomes))
 
     _idle(connection)  # 3. Alias, identifier and competition-identity candidates.
@@ -277,9 +373,15 @@ def resolve_matchday(
         rows = cursor.execute(_FIXTURES, {"start": scan[0], "end": scan[1]}).fetchall()
         anchors = {r[0] for r in connection.execute(_IN_DAY, {"start": start, "end": end})}
     groups = [sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))]
-    for ids in groups[:MAX_CLUSTERS]:
+    covered = {fixture for group in groups[:MAX_CLUSTERS] for fixture in group}
+    carried = [ids for ids in unsettled if not set(ids) <= covered]
+    for ids in groups[:MAX_CLUSTERS] + carried:
         _candidates(connection, tally, ids, apply)
     report("candidates", dict(tally.outcomes))
+
+    _idle(connection)  # 4. Team identity prerequisites, then one more assessment.
+    identity = _team_prerequisites(connection, tally, apply)
+    report("identity", identity)
     moved = {
         str(c[k])[:10] for c in tally.corrections for k in ("prior_kickoff_at", "kickoff_at")
         if c.get(k)
@@ -297,11 +399,78 @@ def resolve_matchday(
         "kickoff_corrections": tally.corrections,
         "aliases": tally.aliases,
         "remaining": tally.remaining,
+        "dismissed": tally.dismissed,
+        "dispositions": _dispositions(tally),
+        "team_identity": identity,
         "unexamined_clusters": max(0, len(groups) - MAX_CLUSTERS),
         "cluster_errors": tally.errors[:20],
         "duration_ms": round((clock.monotonic() - started) * 1000),
         # Kickoff corrections can move fixtures to other days; the page refreshes these.
         "affected_dates": sorted({day.isoformat()} | moved),
+    }
+
+
+# UTC days where one served team ID plays twice within the window (any competition):
+# every cluster the matchday rules can act on has one side's ID in two copies, except
+# copies whose both sides are split, which the Fixtures button still finds.
+_CANDIDATE_DAYS = """
+WITH served AS MATERIALIZED (
+    SELECT f.fixture_id,f.kickoff_at,f.home_team_id,f.away_team_id
+    FROM football.product_fixtures f
+    WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
+), sides AS MATERIALIZED (
+    SELECT fixture_id,kickoff_at,home_team_id AS team FROM served
+    UNION ALL SELECT fixture_id,kickoff_at,away_team_id FROM served
+)
+SELECT DISTINCT (a.kickoff_at AT TIME ZONE 'UTC')::date
+FROM sides a
+JOIN sides b
+  ON b.team=a.team AND b.fixture_id<>a.fixture_id
+ AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
+ORDER BY 1
+""".format(served=SERVED.format(f="f"))
+
+
+def candidate_days(connection: Connection[Any], first: date, last: date) -> list[date]:
+    start, _ = matchday_window(first, "UTC")
+    _, end = matchday_window(last, "UTC")
+    rows = connection.execute(_CANDIDATE_DAYS, {"start": start, "end": end, "window": WINDOW})
+    days = [row[0] for row in rows]
+    _idle(connection)
+    return days
+
+
+def resolve_range(
+    connection: Connection[Any], first: date, last: date, *, apply: bool = True
+) -> dict[str, Any]:
+    """The historical sweep: every candidate UTC day in ``[first, last]``, each committed
+    on its own, so an interrupted sweep loses at most one day and a rerun skips what is
+    already settled. One day's failure is recorded and the sweep goes on."""
+    started = clock.monotonic()
+    days = candidate_days(connection, first, last)
+    totals: Counter[str] = Counter()
+    failed: list[dict[str, str]] = []
+    for day in days:
+        try:
+            result = resolve_matchday(connection, day, "UTC", apply=apply)
+        except (psycopg.Error, ValueError, ResolutionError) as error:
+            if connection.info.transaction_status != TransactionStatus.IDLE:
+                connection.rollback()
+            failed.append({"date": day.isoformat(), "error": str(error)[:300]})
+            continue
+        totals.update(result["dispositions"])
+        totals["TEAM_MERGES"] += int(result["team_identity"].get("merged", 0))
+        print(json.dumps({"date": day.isoformat(), "dispositions": result["dispositions"],
+                          "ms": result["duration_ms"]}), flush=True)  # fmt: skip
+    return {
+        "status": "COMPLETED" if not failed else "COMPLETED_WITH_FAILURES",
+        "policy_version": POLICY,
+        "from": first.isoformat(),
+        "to": last.isoformat(),
+        "candidate_days": len(days),
+        "totals": dict(sorted(totals.items())),
+        "failed_days": failed,
+        "duration_ms": round((clock.monotonic() - started) * 1000),
     }
 
 

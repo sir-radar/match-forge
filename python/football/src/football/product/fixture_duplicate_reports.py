@@ -62,7 +62,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
-from football.product.domain import normalize_team_name, sha256_json
+from football.product.domain import normalize_team_name, sha256_json, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
@@ -133,6 +133,11 @@ ALIAS_PROVIDER = "owner_review"
 SEARCH_LIMIT = 50
 SEARCH_MAX_DAYS = 31
 REASON = "Owner reported the same real match"
+# Proofs that tie copies to one occurrence without relying on the copies' team IDs
+# (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1); with one, an alias candidate does not hold an
+# automatic consolidation back (it is reported for team identity review, never written).
+IDENTITY_FREE_PROOFS = frozenset({"PROVIDER_MOVED_THE_MATCH", "RESCHEDULE_RULE",
+                                  "SHARED_TEAM_SAME_DAY", "SAME_ROUND"})  # fmt: skip
 
 
 def _not_found(message: str) -> ResolutionError:
@@ -552,7 +557,60 @@ def _pair_proofs(evidence: Evidence, left: Member, right: Member) -> set[str]:
         proofs.add("RESCHEDULE_RULE")
     if sides and _cross_kickoff_occurrence(evidence, left, right):
         proofs.add("CROSS_KICKOFF_OCCURRENCE")
+    if _shared_team_same_day(evidence, left, right):
+        proofs.add("SHARED_TEAM_SAME_DAY")
     return proofs
+
+
+def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bool:
+    """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: one team plays one match a day in one
+    competition. Copies of one competition root and season on one UTC day with one side
+    the same team, in the same position, record one occurrence (in a league, also within
+    ``CROSS_KICKOFF_WINDOW`` across midnight) when the other side's
+    two IDs carry a similar name, the same category markers and nothing that says they
+    are two clubs: they never met, their schedules never contradict and no provider
+    keys them apart. In the same slot (one exact kickoff) both sides may be such
+    aliases (Mechelen II v RFC Wetteren and KV Mechelen 2 v Wetteren, 5 December 2026).
+    Only the copies are tied; the team IDs stay for R08 to judge.
+    """
+    a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    if (a["competition_root"], a["season_id"]) != (b["competition_root"], b["season_id"]):
+        return False
+    # Across midnight only in a league (one home meeting per opponent in a round),
+    # within the cross-kickoff window and with no other meeting of the pairing.
+    across = left.kickoff_at.astimezone(UTC).date() != right.kickoff_at.astimezone(UTC).date()
+    if across and not (
+        abs(left.kickoff_at - right.kickoff_at) <= CROSS_KICKOFF_WINDOW
+        and a["competition_type"] == b["competition_type"] == "LEAGUE"
+        and not evidence.nearby
+    ):
+        return False
+    if _separate_natives(evidence, left, right):
+        return False
+    same = [side for side in ("home", "away")
+            if getattr(left, side + "_team_id") == getattr(right, side + "_team_id")]  # fmt: skip
+    # Both sides may differ only in the same slot: one exact kickoff, both sides aliases.
+    if len(same) != 1 and not (not same and left.kickoff_at == right.kickoff_at):
+        return False
+    return all(
+        _alias_side(evidence, left, right, side) for side in ("home", "away") if side not in same
+    )
+
+
+def _alias_side(evidence: Evidence, left: Member, right: Member, side: str) -> bool:
+    """The side's two IDs may be one club: never met, no contradicting schedule, not
+    keyed apart, the same category markers and a similar name."""
+    teams = frozenset((getattr(left, side + "_team_id"), getattr(right, side + "_team_id")))
+    schedule = evidence.facts.teams.get(teams)
+    if teams in evidence.facts.met or (
+        schedule is not None and (schedule.different or schedule.contradictions)
+    ):
+        return False
+    names = (
+        {normalize_team_name(getattr(left, side))},
+        {normalize_team_name(getattr(right, side))},
+    )
+    return markers(left, side) == markers(right, side) and similar_names(*names)
 
 
 def _cross_kickoff_occurrence(evidence: Evidence, left: Member, right: Member) -> bool:
@@ -778,12 +836,20 @@ def _survivor_blockers(
     finals = [m for m in others if m.status in FINAL_STATUSES]
     if chosen.status not in FINAL_STATUSES and finals:
         # A final at the survivor's kickoff is carried onto it; one at another kickoff
-        # would be lost, and one only on a split-team copy needs the teams merged first.
+        # would be lost. A final only on a split-team copy is carried by the decision's
+        # member kickoffs when occurrence evidence ties that copy to the survivor
+        # (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1; verify checks it arrived); otherwise
+        # the teams must be merged first.
         if all(m not in _eligible(members) for m in finals):
-            reasons.append("RESULT_ONLY_ON_SPLIT_TEAM_COPY")
+            if not all(_pair_proofs(evidence, m, chosen) for m in finals):
+                reasons.append("RESULT_ONLY_ON_SPLIT_TEAM_COPY")
         elif any(m.kickoff_at != target for m in finals):
             reasons.append("SURVIVOR_LACKS_FINAL_RESULT")
-    if not chosen.has_history and any(m.has_history for m in others):
+    # History of a final the decision carries onto the survivor follows that final.
+    carried = {m.fixture_id for m in finals if _pair_proofs(evidence, m, chosen)}
+    if not chosen.has_history and any(
+        m.has_history and m.fixture_id not in carried for m in others
+    ):
         reasons.append("SURVIVOR_LACKS_HISTORY")
     if chosen not in _eligible(members):
         reasons.append("SURVIVOR_NOT_VERIFIED")
@@ -1420,6 +1486,17 @@ def verify(connection: Connection[Any], survivor: UUID, hidden: Sequence[UUID]) 
         }
         if set(hidden) - routed:
             failures.append("PREDICTION_LINEAGE_NOT_ROUTED")
+    # Every final a hidden copy holds is now the survivor's (consolidated or equal).
+    lost = connection.execute(
+        """SELECT m.fixture_id FROM football.product_fixtures m
+           JOIN football.product_fixtures s ON s.fixture_id=%s
+           WHERE m.fixture_id=ANY(%s::uuid[]) AND m.status IN ('FINISHED','AWARDED')
+             AND m.home_score IS NOT NULL
+             AND (s.status NOT IN ('FINISHED','AWARDED') OR s.home_score IS NULL)""",
+        (survivor, list(hidden)),
+    ).fetchall()
+    if lost:
+        failures.append("FINAL_RESULT_NOT_CARRIED")
     return {"status": "VERIFIED" if not failures else "FAILED", "failures": failures}
 
 
@@ -1772,8 +1849,21 @@ def _automatic_refusal(
     owner = sorted(set(assessment["warnings"]) - accepted)
     if owner:
         return "NEEDS_OWNER:" + ",".join(owner)
-    if "SPLIT_TEAM_IDENTITY" in assessment["warnings"] and assessment["alias_candidates"]:
+    proven = bool(IDENTITY_FREE_PROOFS & set(assessment["kickoff_proof"]))
+    if (
+        "SPLIT_TEAM_IDENTITY" in assessment["warnings"]
+        and assessment["alias_candidates"]
+        and not proven
+    ):
         return "NEEDS_OWNER:UNCORROBORATED_TEAM_ALIAS"
+    # Copies with no verified member are merged only on occurrence evidence and a
+    # kickoff the authority settles, never on proximity alone.
+    if "NO_VERIFIED_MEMBER" in assessment["warnings"] and not (
+        assessment["kickoff_proof"]
+        and assessment["kickoff"]["status"]
+        in (kickoff_authority.ACCEPTED, kickoff_authority.CONFIRMED)
+    ):
+        return "AWAITING_EVIDENCE:NO_VERIFIED_MEMBER"
     if connection.execute(_REVERSED_DECISIONS, (assessment["fixture_ids"],)).fetchone():
         return "PREVIOUSLY_REVERSED_DECISION"
     if connection.execute(_ELSEWHERE, {"ids": assessment["fixture_ids"]}).fetchone():

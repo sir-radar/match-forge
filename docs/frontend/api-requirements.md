@@ -115,8 +115,10 @@ through the Admin bridge and follows `GET /v1/admin/duplicate-resolution/{run_id
 run ID is kept per day in session storage, so navigation and reloads rejoin it.
 Corrected fixtures arrive through the fixture-day events; at the end the day reloads and
 the report lists resolved conflicts, corrected and unresolved kickoffs, reconciled
-aliases, duration and every remaining conflict with a "Review in Mark as Duplicate"
-action that preselects its fixtures.
+aliases, merged split teams, dismissed candidates proven to be separate matches,
+duration and every remaining conflict, labelled "Awaiting evidence" (rechecked by the
+daily run) or "Needs your decision", with a "Review in Mark as Duplicate" action that
+preselects its fixtures.
 
 ### Implemented live match extension
 

@@ -6,6 +6,10 @@
   those two teams a candidate pair, so a club's unnamed third ID is discovered.
 - A schedule quarantine whose twin's opponent is an already merged copy of the same
   opponent is explained by the pair, like a twin with the identical opponent.
+- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: a provisional provider-identity quarantine on
+  a copy the pair explains is superseded by the merge and restored by its reversal;
+  one the pair does not explain stays on its row and holds nothing; targeted discovery
+  names the opponents' pair when both clubs of a match are split.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from uuid import UUID
 
 import psycopg
 from football.product import team_identity_reconciliation as reconciliation
-from football.product.team_merge import _team_pair, apply_merge, preview
+from football.product.team_merge import _team_pair, apply_merge, preview, reverse_merge
 from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_merge import (
@@ -36,7 +40,11 @@ from tests.integration.test_team_merge_apply import connection as connection  # 
 
 
 def _resolution(
-    c: psycopg.Connection[Any], member: UUID, representative: UUID, status: str
+    c: psycopg.Connection[Any],
+    member: UUID,
+    representative: UUID,
+    status: str,
+    reason: str = "test",
 ) -> None:
     c.execute(
         "UPDATE football.fixture_identity_resolutions SET active=false "
@@ -48,8 +56,17 @@ def _resolution(
                member_fixture_id,representative_fixture_id,resolution_status,
                selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
                resolution_version,active,created_at)
-           VALUES (%s,%s,%s,%s,%s,'test',%s,%s,'test',true,clock_timestamp())""",
-        (representative, member, representative, status, COMPETITION, Jsonb({}), "c" * 64),
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'test',true,clock_timestamp())""",
+        (
+            representative,
+            member,
+            representative,
+            status,
+            COMPETITION,
+            reason,
+            Jsonb({}),
+            "c" * 64,
+        ),  # fmt: skip
     )
 
 
@@ -150,3 +167,66 @@ def test_a_copy_the_gate_cannot_pair_holds_the_merge_instead_of_failing_after_it
     assert not gate["passed"]
     assert f"UNPAIRED_SAME_DATE:{_fixture_id('operational', 0)}" in gate["failures"]
     assert f"UNPAIRED_SAME_DATE:{_fixture_id('historical', 0)}" in gate["failures"]
+
+
+PROVISIONAL = ("AMBIGUOUS_QUARANTINED", "PROVISIONAL_PROVIDER_IDENTITY")
+
+
+def _active(c: psycopg.Connection[Any], fixture: UUID) -> tuple[Any, ...] | None:
+    return c.execute(
+        """SELECT resolution_status,resolution_reason FROM football.fixture_identity_resolutions
+           WHERE active AND member_fixture_id=%s""",
+        (fixture,),
+    ).fetchone()
+
+
+def test_a_provisional_identity_quarantine_the_pair_explains_is_superseded(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held = _fixture_id("operational", 1)
+    # The twin's opponent is an already merged copy of the same club.
+    _merge(connection, HISTORICAL_OPPONENTS[1], OPERATIONAL_OPPONENTS[1])
+    _resolution(connection, held, held, *PROVISIONAL)
+    # A provisional copy of another match, which no copy under the other ID explains.
+    alone = UUID(int=9731)
+    _fixture(connection, alone, OPERATIONAL, OPERATIONAL_OPPONENTS[2],
+             KICKOFF + timedelta(days=400), "ops_test", (1, 0))  # fmt: skip
+    _resolution(connection, alone, alone, *PROVISIONAL)
+    connection.commit()
+    pair = (OPERATIONAL, HISTORICAL)
+    explained = reconciliation.explained_quarantines(connection, pair)
+    assert str(held) in explained and str(alone) not in explained
+    assert not [
+        r for r in reconciliation._exclusions(connection, pair) if r.startswith("ACTIVE_RES")
+    ]
+    applied = apply_merge(connection, OPERATIONAL, HISTORICAL, 3, APPROVAL, confirm=True,
+                          superseded_quarantines=explained)  # fmt: skip
+    connection.commit()
+    assert applied["status"] == "APPLIED" and applied["blocked"] == [], applied
+    assert _active(connection, held)[0] in {"UNIQUE", "DUPLICATE_RESOLVED"}  # type: ignore[index]
+    assert _active(connection, alone) == PROVISIONAL
+    reverse_merge(connection, HISTORICAL, APPROVAL, confirm=True)
+    connection.commit()
+    assert _active(connection, held) == PROVISIONAL
+
+
+def test_targeted_discovery_names_the_opponents_when_both_clubs_are_split(
+    connection: psycopg.Connection[Any],
+) -> None:
+    kickoff = KICKOFF + timedelta(days=300)
+    quarantined, twin = UUID(int=9741), UUID(int=9742)
+    _fixture(connection, quarantined, HISTORICAL, HISTORICAL_OPPONENTS[1], kickoff,
+             "hist_test", (0, 0))  # fmt: skip
+    # The other provider lists the match two and a half hours later on the same day.
+    _fixture(connection, twin, OPERATIONAL, OPERATIONAL_OPPONENTS[1],
+             kickoff + timedelta(minutes=150), "ops_test", (0, 0))  # fmt: skip
+    _resolution(connection, quarantined, quarantined, *PROVISIONAL)
+    connection.commit()
+    found = {
+        _team_pair(*row)
+        for row in connection.execute(
+            reconciliation._TARGETED_TWIN_PAIRS,
+            {"left": [HISTORICAL], "right": [OPERATIONAL]},
+        )
+    }
+    assert _team_pair(HISTORICAL_OPPONENTS[1], OPERATIONAL_OPPONENTS[1]) in found

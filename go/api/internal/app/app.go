@@ -208,6 +208,7 @@ func (application *App) Run(ctx context.Context) error {
 	}
 	if application.config.ResultRecoveryInterval > 0 {
 		go application.runResultRecoverySchedule(ctx, resultWake)
+		go application.runDuplicateResolutionSchedule(ctx)
 	}
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)

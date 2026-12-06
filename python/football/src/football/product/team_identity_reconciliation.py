@@ -39,7 +39,7 @@ from football.product import (
     team_merge,
     team_native_continuity,
 )
-from football.product.domain import normalize_team_name, stable_id
+from football.product.domain import normalize_team_name, similar_names, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -47,6 +47,8 @@ SHARED_POLICY = "ProductTeamMergeAutomationPolicyV1.1"
 SHARED_DECISION = "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1"
 CONTINUITY_CONTRACT = "ProductTeamContinuityMergeV1"
 CONTINUITY_DECISION = "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1"
+INTERLEAVED_MODE = "INTERLEAVED_COVERAGE_V1"
+INTERLEAVED_DECISION = "EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1"
 OUTCOME_RULE = "team_identity_merge_resolved_v1"
 GROUP_CONTRACT = "ProductTeamGroupMergeV1"
 GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1"
@@ -360,6 +362,15 @@ def _planned_root(team: str) -> str:
 # are one club: the same merge root, or (JOINT_DEPENDENT_TEAM_MERGES) the root a
 # dependent closure in the same plan gives them. The last two columns name the
 # opponents' current roots, so a closure knows which other merges it relies on.
+# The copy of the match under the other ID: the exact kickoff for an impossible-schedule
+# quarantine; for a provisional provider-identity quarantine the same UTC day, since
+# those providers list some kickoffs at another time (owner same-day rule, #888).
+_TWIN_KICKOFF = """
+     g.kickoff_at>=date_trunc('day',f.kickoff_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+ AND g.kickoff_at<(date_trunc('day',f.kickoff_at AT TIME ZONE 'UTC')
+                  + interval '1 day') AT TIME ZONE 'UTC'
+ AND (g.kickoff_at=f.kickoff_at OR r.resolution_status='AMBIGUOUS_QUARANTINED')"""
+
 _EXPLAINED_QUARANTINES = f"""
 SELECT DISTINCT f.fixture_id::text,
        football.product_team_merge_at(CASE WHEN side.home THEN f.away_team_id
@@ -369,11 +380,12 @@ SELECT DISTINCT f.fixture_id::text,
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures g
-  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+  ON g.fixture_id<>f.fixture_id
  AND football.product_competition_root(g.competition_id)
      = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
 CROSS JOIN LATERAL (VALUES (true), (false)) side(home)
-WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
   AND (f.home_team_id = ANY(%(teams)s) OR f.away_team_id = ANY(%(teams)s))
   -- RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: the opponent is the same club when
   -- both copies resolve to one merge root (an opponent duplicate already merged).
@@ -438,23 +450,24 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
 # and one side's club, the teams on the other side are copies of one club: a
 # candidate pair (the gates still decide). Without it the quarantine holds the merges
 # around that club while nothing ever proposes the merge that would settle it.
-_QUARANTINE_TWIN_PAIRS = """
+_QUARANTINE_TWIN_PAIRS = f"""
 SELECT DISTINCT
        CASE WHEN home.same THEN f.away_team_id ELSE f.home_team_id END,
        CASE WHEN home.same THEN g.away_team_id ELSE g.home_team_id END
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures g
-  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+  ON g.fixture_id<>f.fixture_id
  AND football.product_competition_root(g.competition_id)
      = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
 CROSS JOIN LATERAL (VALUES (
     football.product_team_merge_at(f.home_team_id, statement_timestamp())
         = football.product_team_merge_at(g.home_team_id, statement_timestamp()),
     football.product_team_merge_at(f.away_team_id, statement_timestamp())
         = football.product_team_merge_at(g.away_team_id, statement_timestamp())
 )) home(same, away_same)
-WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
   AND home.same <> home.away_same
 """
 
@@ -510,6 +523,11 @@ def _exclusions(
                JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
                WHERE r.active AND %s IN (f.home_team_id,f.away_team_id)
                  AND r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                 -- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: a provisional provider-identity
+                 -- quarantine stays on its row and a merge leaves it unchanged; one on a
+                 -- copy of a match the other ID holds is judged with the pair instead.
+                 AND NOT (r.resolution_status='AMBIGUOUS_QUARANTINED'
+                          AND r.resolution_reason='PROVISIONAL_PROVIDER_IDENTITY')
                  AND f.fixture_id::text <> ALL(%s) LIMIT 1""",
             (team, list(explained)),
         ).fetchone()
@@ -882,8 +900,7 @@ def evaluate_continuity(
     last_earlier = copies[earlier][-1][2]
     first_later = copies[later][0][2]
     if last_earlier >= first_later:
-        result.reasons.append("CONTINUITY_HISTORIES_OVERLAP")
-        return result
+        return _evaluate_interleaved(connection, teams, names, copies, result)
     meets = connection.execute(
         """SELECT count(*) FROM football.product_fixtures
            WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
@@ -922,6 +939,75 @@ def evaluate_continuity(
         "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
     }
     result.survivor, result.absorbed = later, earlier
+    return result
+
+
+def _evaluate_interleaved(
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    names: dict[UUID, str],
+    copies: dict[UUID, list[tuple[Any, ...]]],
+    result: PairEvaluation,
+) -> PairEvaluation:
+    """INTERLEAVED_COVERAGE_V1: one club whose providers cover different matches.
+
+    EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1 (owner directive 6 December
+    2026). A provider that covers only a club's European or cup matches mints a second ID
+    whose history interleaves with the first and shares no stored match. The same
+    provider evidence as a continuity merge then decides: a native mapped to one ID
+    aligns with the other ID's matches, an independent provider family corroborates and
+    no native claims a third team. Two sides never play on one day, never meet, carry
+    the same category markers and similar names, so a reserve, youth or women's side or
+    another club of one city is never joined.
+    """
+    reasons = ["CONTINUITY_HISTORIES_OVERLAP"]
+    days = [{row[2].date() for row in copies[team]} for team in teams]
+    shared_days = len(days[0] & days[1])
+    if shared_days:
+        reasons.append(f"INTERLEAVED_SAME_DAY:{shared_days}")
+    meets = connection.execute(
+        """SELECT count(*) FROM football.product_fixtures
+           WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
+        {"a": teams[0], "b": teams[1]},
+    ).fetchone()
+    if meets and meets[0]:
+        reasons.append(f"TEAMS_MEET:{meets[0]}")
+    markers = {str(team): sorted(category(names.get(team, ""))) for team in teams}
+    if markers[str(teams[0])] != markers[str(teams[1])]:
+        reasons.append("CATEGORY_MARKERS_DIFFER")
+    labels = [{normalize_team_name(names.get(team) or "")} - {""} for team in teams]
+    if not similar_names(labels[0], labels[1]):
+        reasons.append("INTERLEAVED_NAMES_DIFFER")
+    for team in teams:
+        if _provider_scoped(team, connection):
+            reasons.append(f"PROVIDER_SCOPED_TEAM:{team}")
+    survivor, absorbed = sorted(teams, key=lambda team: (-len(copies[team]), str(team)))
+    continuity, continuity_reasons = _provider_continuity(connection, absorbed, survivor)
+    if not shared_days and not continuity_reasons and len(reasons) == 1:
+        reasons = []  # the provider evidence settles the overlap
+    reasons.extend(continuity_reasons)
+    result.reasons.extend(reasons)
+    result.evidence = {
+        "contract": CONTINUITY_CONTRACT,
+        "decision": CONTINUITY_DECISION,
+        "mode": INTERLEAVED_MODE,
+        "mode_decision": INTERLEAVED_DECISION,
+        "survivor_team_id": str(survivor),
+        "absorbed_team_id": str(absorbed),
+        "names": {"survivor": names.get(survivor), "absorbed": names.get(absorbed)},
+        "name_support": name_support(names.get(survivor), names.get(absorbed)),
+        "thresholds": {
+            "min_provider_aligned": MIN_PROVIDER_ALIGNED,
+            "min_corroboration_aligned": MIN_CORROBORATION_ALIGNED,
+            "kickoff_window_minutes": int(PAIR_WINDOW / timedelta(minutes=1)),
+        },
+        "history_copies": {str(team): len(copies[team]) for team in teams},
+        "shared_days": shared_days,
+        "category": markers,
+        "provider_continuity": continuity,
+        "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
+    }
+    result.survivor, result.absorbed = survivor, absorbed
     return result
 
 
@@ -1034,7 +1120,7 @@ def _evaluate_pair(
     if _shares_stored_matches(connection, pair):
         return evaluate_shared(connection, pair, names, survivor, club)
     result = evaluate_continuity(connection, pair, names)
-    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons:
+    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons and not result.evidence:
         result.reasons.append("INTERLEAVED_WITHOUT_SHARED_MATCHES")
     if survivor is not None and result.survivor not in (None, survivor):
         result.reasons.append("CONTINUITY_SURVIVOR_DIFFERS_FROM_GROUP")
@@ -1174,7 +1260,7 @@ def _dependent_hold(reason: str) -> bool:
     if kind == "ACTIVE_RESOLUTION":
         return reason.startswith("ACTIVE_RESOLUTION:IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED:")
     if kind == "RESOLUTION_HELD":
-        return reason.endswith(":IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED")
+        return reason.rsplit(":", 1)[1] in team_merge.SUPERSEDABLE_STATUSES
     return kind in {"GROUP_MEMBER_HELD", "GROUP_MEMBER_PENDING"}
 
 
@@ -1346,6 +1432,91 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
         "eligible": sum(item.eligible for item in evaluations),
         "counts": {f"{contract}:{status}": n for (contract, status), n in sorted(counts.items())},
         "held_reasons": dict(reasons.most_common()),
+        "joint_dependent_merges": joint,
+        "evaluations": evaluations,
+    }
+
+
+# The quarantine twins of named teams only (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1).
+# A side counts as the same club when its two IDs are the same or a candidate pair, so
+# a match whose both clubs are split names the opponents' pair too.
+_TARGETED_TWIN_PAIRS = f"""
+WITH club(a,b) AS MATERIALIZED (
+    SELECT x,y FROM unnest(%(left)s::uuid[],%(right)s::uuid[]) p(x,y)
+    UNION SELECT y,x FROM unnest(%(left)s::uuid[],%(right)s::uuid[]) p(x,y)
+), quarantined AS MATERIALIZED (
+    SELECT r.member_fixture_id,r.resolution_status FROM football.fixture_identity_resolutions r
+    JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+    WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
+      AND (f.home_team_id IN (SELECT a FROM club) OR f.away_team_id IN (SELECT a FROM club))
+)
+SELECT DISTINCT
+       CASE WHEN side.home THEN f.away_team_id ELSE f.home_team_id END,
+       CASE WHEN side.home THEN g.away_team_id ELSE g.home_team_id END
+FROM quarantined r
+JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+JOIN football.product_fixtures g
+  ON g.fixture_id<>f.fixture_id
+ AND football.product_competition_root(g.competition_id)
+     = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
+CROSS JOIN LATERAL (VALUES (true), (false)) side(home)
+WHERE CASE WHEN side.home
+           THEN f.home_team_id=g.home_team_id
+                OR (f.home_team_id,g.home_team_id) IN (SELECT a,b FROM club)
+           ELSE f.away_team_id=g.away_team_id
+                OR (f.away_team_id,g.away_team_id) IN (SELECT a,b FROM club)
+      END
+  AND CASE WHEN side.home THEN f.away_team_id<>g.away_team_id
+           ELSE f.home_team_id<>g.home_team_id END
+"""
+TARGETED_ROUNDS = 3
+MAX_TARGETED_PAIRS = 48
+
+
+def targeted_plan(
+    connection: Connection[Any], seeds: Iterable[tuple[UUID, UUID]]
+) -> dict[str, Any]:
+    """The plan for the teams one duplicate cluster splits, without a global scan.
+
+    AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: Resolve Duplicates hands the split team
+    pairs that block a fixture consolidation to the same contracts, gates and joint
+    closures ``plan`` uses. Only the seeds and the other clubs their duplicate-caused
+    quarantines name (both clubs of a match split) are discovered, a few rounds deep,
+    so a matchday costs its own teams, not the whole history.
+    """
+    with team_history_pass(connection):
+        return _targeted_plan(connection, seeds)
+
+
+def _targeted_plan(
+    connection: Connection[Any], seeds: Iterable[tuple[UUID, UUID]]
+) -> dict[str, Any]:
+    pairs = merge_roots(connection, {team_merge._team_pair(*seed): 0 for seed in seeds})
+    names: dict[UUID, str] = {}
+    for _ in range(TARGETED_ROUNDS):
+        teams = sorted({team for pair in pairs for team in pair}, key=str)
+        if not teams or len(pairs) >= MAX_TARGETED_PAIRS:
+            break
+        found = connection.execute(
+            _TARGETED_TWIN_PAIRS,
+            {"left": [pair[0] for pair in pairs], "right": [pair[1] for pair in pairs]},
+        ).fetchall()
+        names |= _names(connection, {team for row in found for team in row} - set(names))
+        grown = dict(pairs)
+        for left, right in found:
+            if category(names.get(left, "")) == category(names.get(right, "")):
+                grown.setdefault(team_merge._team_pair(left, right), 0)
+        grown = merge_roots(connection, grown)
+        if grown.keys() == pairs.keys():
+            break
+        pairs = dict(list(grown.items())[:MAX_TARGETED_PAIRS])
+    if not pairs:
+        return {"pairs": 0, "eligible": 0, "evaluations": [], "joint_dependent_merges": {}}
+    evaluations, joint = resolve_dependent_holds(connection, pairs, evaluate(connection, pairs, {}))
+    return {
+        "pairs": len(evaluations),
+        "eligible": sum(item.eligible for item in evaluations),
         "joint_dependent_merges": joint,
         "evaluations": evaluations,
     }
@@ -1798,8 +1969,8 @@ def _closure_unsettled(connection: Connection[Any], unit: list[PairEvaluation]) 
     is settled, so no merge stands on an explanation that did not hold."""
     planned = sorted({fixture for member in unit for fixture in member.superseded})
     rows = connection.execute(
-        """SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
-           WHERE active AND resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+        f"""SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
+           WHERE active AND {team_merge.SUPERSEDABLE_QUARANTINES}
              AND member_fixture_id::text = ANY(%s)""",
         (planned,),
     ).fetchall()

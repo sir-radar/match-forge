@@ -212,6 +212,24 @@ its first population.
   finalized settlements.
 - **Resolution Center** shows cases, progress, evidence, outcomes and
   exceptions. It is not an approval step.
+- **Duplicate prerequisites** (`AUTONOMOUS_DUPLICATE_PREREQUISITES_V1`, owner
+  directive of 6 December 2026, #900). Resolve Duplicates hands the split team
+  pairs behind the clusters it cannot settle to R08
+  (`team_identity_reconciliation.targeted_plan`, then `run_batch`), discovering only
+  those teams and the opponents their quarantines name, and assesses each cluster
+  once more. A provisional provider-identity quarantine (`AMBIGUOUS_QUARANTINED`,
+  `PROVISIONAL_PROVIDER_IDENTITY`) on a copy the pair explains on the same UTC day
+  is superseded by the merge, like an impossible-schedule quarantine, and is
+  restored by its reversal. Schedule comparison no longer counts an awarded result
+  against the score on the field, or a mirrored side swap against the same opponent,
+  as two clubs. Fixture copies are consolidated without a team merge when evidence
+  that does not rest on the team IDs ties them (`SHARED_TEAM_SAME_DAY`: one team
+  in the same position on one UTC day, or in a league within 36 hours, the other
+  side's IDs similarly named and never contradicted). A final on such a copy is
+  carried to the verified survivor and checked (`FINAL_RESULT_NOT_CARRIED`).
+  Candidates proven to be two matches are dismissed. Everything else is
+  `AWAITING_EVIDENCE` (rechecked by the daily run) or, for a reversed decision or
+  conflicting results, `OWNER_DECISION`.
 
 ### Provider control and integrity (R14–R16, G4)
 

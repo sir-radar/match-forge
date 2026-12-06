@@ -287,14 +287,24 @@ def test_category_markers_and_renames(database: str) -> None:
         assert evaluation.eligible
 
 
-def test_overlapping_histories_are_held_as_interleaved(database: str) -> None:
+def test_interleaved_histories_are_settled_by_provider_evidence(database: str) -> None:
+    # EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1: an overlap without a
+    # shared day is decided by the same provider continuity evidence.
     with _seeded(database) as c:
         _fixture(c, _fixture_id(EARLY, 50), EARLY, OPPONENTS[6], LATE_KICKOFF + timedelta(days=3))
         c.commit()
         evaluation = _evaluation(c)
-        assert {"CONTINUITY_HISTORIES_OVERLAP", "INTERLEAVED_WITHOUT_SHARED_MATCHES"} <= set(
-            evaluation.reasons
-        )
+        assert evaluation.evidence["mode"] == reconciliation.INTERLEAVED_MODE
+        assert evaluation.evidence["shared_days"] == 0
+        assert evaluation.eligible, evaluation.reasons
+    with isolated_database() as url, _seeded(url) as c:
+        # A shared match day never takes the interleaved path: the shared-history
+        # contract must pair the fixtures, and here it cannot.
+        _fixture(c, _fixture_id(EARLY, 50), EARLY, OPPONENTS[6], LATE_KICKOFF + timedelta(hours=3))
+        c.commit()
+        evaluation = _evaluation(c)
+        assert evaluation.evidence.get("mode") != reconciliation.INTERLEAVED_MODE
+        assert not evaluation.eligible
 
 
 def test_failed_after_merge_check_reverses_and_reopens(

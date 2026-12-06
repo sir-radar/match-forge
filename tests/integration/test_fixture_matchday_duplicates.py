@@ -3,6 +3,10 @@
 Both teams listed under other identities and names, at another kickoff, consolidate
 when the schedules corroborate the teams; a similar name alone is only reported; a
 dry run changes nothing; a repeat is a no-op; a reversed decision is never redone.
+A final only on a split-team copy of one team's match that day is carried to the
+verified survivor; candidates the evidence proves to be two matches are dismissed;
+provider errors on one match (an awarded result, a mirrored side swap) do not make
+two clubs (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1).
 """
 
 from __future__ import annotations
@@ -17,15 +21,16 @@ import pytest
 from football.product import fixture_duplicate_reports as duplicates
 from football.product import fixture_matchday_duplicates as matchday
 from football.product.fixture_lineage import served_fixture_for
-from football.product.fixture_same_event import MIN_CORROBORATING_KICKOFFS
+from football.product.fixture_same_event import MIN_CORROBORATING_KICKOFFS, team_evidence
 from psycopg import Connection
 
-from tests.integration.test_fixture_duplicate_reports import OWNER, _bridge, _served
+from tests.integration.test_fixture_duplicate_reports import OWNER, _bridge, _observe, _served
 from tests.integration.test_fixture_same_event import (
     BODO,
     IPSWICH_A,
     IPSWICH_B,
     LUDOGORETS,
+    OPPONENTS_A,
     PROVIDER_A,
     PROVIDER_B,
     SATURDAY,
@@ -146,3 +151,66 @@ def test_candidate_pairs_need_a_selected_day_copy_and_similar_sides() -> None:
     assert matchday.candidate_pairs(rows, {UUID(int=1)}) == [(UUID(int=1), UUID(int=2))]
     assert matchday.candidate_pairs(rows, {UUID(int=3)}) == []
     assert timedelta(hours=40) > duplicates.CROSS_KICKOFF_WINDOW
+
+
+def _result(c: Connection[Any], fixture: UUID) -> tuple[Any, ...] | None:
+    return c.execute(
+        "SELECT status,home_score,away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone()
+
+
+def test_a_final_on_a_split_team_copy_is_carried_to_the_verified_survivor(
+    connection: Connection[Any],
+) -> None:
+    c = connection
+    # The verified listing has no result; another provider lists the final 2.5 hours
+    # later under its own Ipswich ID, with no earlier schedule to corroborate it.
+    survivor = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True,
+                        provider=PROVIDER_A)  # fmt: skip
+    late = SATURDAY + timedelta(minutes=150)
+    final = _fixture(c, 2, SPURS_A, IPSWICH_B, late, score=(2, 0), verified=False,
+                     provider=PROVIDER_B)  # fmt: skip
+    _observe(c, final, PROVIDER_B, "2", late, "FINISHED", (2, 0))
+    c.commit()
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 1 and result["remaining"] == [], result
+    assert _served(c, survivor, final) == {survivor}
+    assert _result(c, survivor) == ("FINISHED", 2, 0)
+    # The uncorroborated name is reported, never written as an alias.
+    assert not c.execute("SELECT 1 FROM football.product_team_aliases").fetchone()
+
+
+def test_candidates_proven_to_be_two_matches_are_dismissed(connection: Connection[Any]) -> None:
+    c = connection
+    # Tottenham and "Tottenham Hotspur FC" have met, so they are two clubs.
+    _fixture(c, 9, SPURS_A, SPURS_B, SATURDAY - timedelta(days=30), score=(1, 1), verified=True)
+    first = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    second = _fixture(c, 2, SPURS_B, IPSWICH_A, SATURDAY + timedelta(hours=3), score=(0, 1),
+                      verified=True, provider=PROVIDER_B)  # fmt: skip
+    c.commit()
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["remaining"] == [] and result["dispositions"]["DISMISSED"] == 1, result
+    [dismissed] = result["dismissed"]
+    assert set(dismissed["fixture_ids"]) == {str(first), str(second)}
+    assert _served(c, first, second) == {first, second}
+
+
+def test_an_awarded_result_and_a_mirrored_side_swap_are_not_two_clubs(
+    connection: Connection[Any],
+) -> None:
+    c = connection
+    week = timedelta(days=7)
+    # Played 1-1, awarded 0-2 later: one provider has each.
+    _fixture(c, 1, SPURS_A, OPPONENTS_A[0], SATURDAY - week, score=(1, 1), verified=True)
+    awarded = _fixture(c, 2, SPURS_B, OPPONENTS_A[0], SATURDAY - week, score=(0, 2),
+                       verified=False)  # fmt: skip
+    c.execute("UPDATE football.product_fixtures SET status='AWARDED' WHERE fixture_id=%s",
+              (awarded,))  # fmt: skip
+    # One provider swapped home and away on a 2-2 draw.
+    _fixture(c, 3, SPURS_A, OPPONENTS_A[1], SATURDAY - 2 * week, score=(2, 2), verified=True)
+    _fixture(c, 4, OPPONENTS_A[1], SPURS_B, SATURDAY - 2 * week, score=(2, 2), verified=False)
+    c.commit()
+    [evidence] = team_evidence(c, [(SPURS_A, SPURS_B)]).values()
+    assert evidence.contradictions == 0, evidence

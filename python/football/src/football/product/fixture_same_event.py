@@ -337,8 +337,13 @@ _COMPARE = """compared AS MATERIALIZED (
     SELECT least(a.team,b.team) AS x,greatest(a.team,b.team) AS y,a.kickoff_at,
            a.side=b.side AND a.home IS NOT NULL AND b.home IS NOT NULL
                AND (a.home,a.away)=(b.home,b.away) AS agree,
-           a.side<>b.side OR (a.home IS NOT NULL AND b.home IS NOT NULL
-               AND (a.home,a.away)<>(b.home,b.away))
+           -- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: provider errors on one match are
+           -- not two clubs. A side swap against the same opponent with the mirrored
+           -- score, and an awarded result against the score on the field, are neutral.
+           (a.side<>b.side AND NOT (a.opponent=b.opponent AND a.home IS NOT NULL
+               AND b.home IS NOT NULL AND (a.home,a.away)=(b.away,b.home)))
+           OR (a.home IS NOT NULL AND b.home IS NOT NULL
+               AND (a.home,a.away)<>(b.home,b.away) AND NOT (a.awarded OR b.awarded))
            OR (a.opponent<>b.opponent AND coalesce(
                ox.providers && oy.providers AND NOT ox.ids && oy.ids, false)) AS disagree
     FROM played a
@@ -358,7 +363,8 @@ GROUP BY c.x,c.y,kx.providers,kx.ids,ky.providers,ky.ids
 """
 
 _SCORES = """CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.home_score END AS home,
-           CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END AS away"""
+           CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END AS away,
+           f.status='AWARDED' AS awarded"""
 
 _NAMED_PAIRS = "WHERE (least(a.team,b.team),greatest(a.team,b.team)) IN (SELECT x,y FROM pairs)"
 
