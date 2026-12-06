@@ -175,12 +175,15 @@ def test_a_copy_listed_under_a_merged_away_team_is_the_same_match(c: Connection[
         "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,'Spurs',now())",
         (split,),
     )
+    # The merge's own gate is tested in test_team_merge; seed only its outcome here.
+    c.execute("SET LOCAL session_replication_role = replica")
     c.execute(
         """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
                absorbed_team_id,evidence,evidence_sha256,approval_reference)
            VALUES ('MERGED',%s,%s,'{}',repeat('b',64),'test')""",
         (SPURS_A, split),
     )
+    c.execute("SET LOCAL session_replication_role = DEFAULT")
     real = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=True)
     later = SATURDAY + timedelta(minutes=30)
     copy = _fixture(c, 2, split, IPSWICH_A, later, score=(1, 0), verified=True)
