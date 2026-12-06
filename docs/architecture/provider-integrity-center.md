@@ -819,7 +819,8 @@ empty `from_rule` for a case's first disposition. Seeded pairs:
 
 `CONSOLIDATED_DUPLICATE_V1` is installed (migration `20261206120000`) and
 recorded by owner Mark as Duplicate for each hidden record, with its `retention`
-(`fixture_duplicate_reports.retention`): `RETAINED_EVIDENCE` when an append-only
+at that moment (`fixture_duplicate_reports.retention`; reassessed by the governed
+cleanup, #883): `RETAINED_EVIDENCE` when an append-only
 table, a forecast or match history refers to the record, `RETAINED_UNVERIFIED_REFERENCES`
 when a reference cannot be checked through an index, otherwise `DELETION_ELIGIBLE`.
 Reversal reopens the case with `NEW_EVIDENCE_REOPEN_V1`. Until the transitions

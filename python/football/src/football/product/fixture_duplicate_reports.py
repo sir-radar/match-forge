@@ -24,8 +24,9 @@ finals are carried onto it, provider natives keep updating it and the live view 
 the hidden copies' events and statistics, so synchronization cannot recreate the
 duplicate. Names become owner aliases only for schedule-corroborated teams. Each
 hidden record is closed in the cleanup ledger with ``CONSOLIDATED_DUPLICATE_V1`` and
-its ``retention``: a record that append-only evidence or published predictions refer
-to is kept, because deleting it would destroy them. Every submission is an
+its ``retention`` at that moment: a record that append-only evidence or published
+predictions refer to is kept for now, because deleting it would destroy them; the
+governed cleanup (#883) reassesses it. Every submission is an
 append-only Resolution Center event; ``reverse`` restores exactly what one changed."""
 
 from __future__ import annotations
@@ -1123,11 +1124,12 @@ EVIDENCE_TABLES = frozenset(
 
 
 def retention(connection: Connection[Any], fixture: UUID) -> dict[str, Any]:
-    """Why a consolidated record is kept, or that nothing but its own rows refers to it.
+    """Why a consolidated record is kept now, or that nothing but its own rows refers to it.
 
     Physical deletion would destroy append-only evidence and published predictions
-    that still refer to the record, so a record holding any stays retained: hidden,
-    routed to its survivor and terminal in the cleanup ledger. References the
+    that still refer to the record, so such a record is retained for now: hidden,
+    routed to its survivor and terminal in the cleanup ledger. This is a point-in-time
+    assessment; the governed cleanup (#883) reassesses it before any deletion. References the
     database cannot check through an index are reported as unverified and also keep
     the record.
     """

@@ -224,7 +224,7 @@ function OutcomeView({ outcome }: { outcome: DuplicateOutcome }) {
     {outcome.preserved && <p>Kept with the surviving fixture: {outcome.preserved.forecasts} forecasts, {outcome.preserved.external_predictions} external predictions, {outcome.preserved.provider_mappings} provider mappings.</p>}
     {outcome.aliases && outcome.aliases.length > 0 && <p>Stored team aliases: {outcome.aliases.map((alias) => alias.name).join(", ")}</p>}
     {outcome.alias_candidates && outcome.alias_candidates.length > 0 && <p>Sent to team review: {outcome.alias_candidates.map((entry) => entry.refusal ? `${entry.name} (${explainReason(entry.refusal)})` : entry.name).join(", ")}</p>}
-    {outcome.cleanup && outcome.cleanup.length > 0 && <p>Closed in governed cleanup: {outcome.cleanup.filter((entry) => entry.status === "TERMINAL_REJECTED").length} of {outcome.cleanup.length} merged records{retainedCount(outcome) > 0 && <>; {retainedCount(outcome)} kept because published predictions or evidence still refer to them</>}.</p>}
+    {outcome.cleanup && outcome.cleanup.length > 0 && <p>Closed in governed cleanup: {outcome.cleanup.filter((entry) => entry.status === "TERMINAL_REJECTED").length} of {outcome.cleanup.length} merged records{retainedCount(outcome) > 0 && <>; {retainedCount(outcome)} kept for now because published predictions or evidence still refer to them</>}.</p>}
     {outcome.reopened_cleanup && outcome.reopened_cleanup.length > 0 && <p>Removed from cleanup: {outcome.reopened_cleanup.length} records.</p>}
     {outcome.verification && <p>Verification: {outcome.verification.status}</p>}
     {outcome.blockers && outcome.blockers.length > 0 && <ul className="list-disc pl-5">{outcome.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul>}
