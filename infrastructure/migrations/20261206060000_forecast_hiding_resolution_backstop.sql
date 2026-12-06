@@ -171,6 +171,15 @@ BEGIN
                      served boolean NOT NULL,
                      graph boolean NOT NULL) ON COMMIT DROP';
     END IF;
+    IF NOT graph THEN
+        -- A forecast or prediction write serves or hides only its own fixture, which
+        -- is judged at commit as written; nothing upstream changes.
+        EXECUTE 'INSERT INTO pg_temp.fixture_dependents_watch
+                 SELECT x, true, true, false FROM unnest($1) x WHERE x IS NOT NULL
+                 ON CONFLICT (member_fixture_id) DO UPDATE SET direct = true'
+            USING fixture_ids;
+        RETURN;
+    END IF;
     EXECUTE 'INSERT INTO pg_temp.fixture_dependents_watch
              SELECT u.fixture_id, u.fixture_id IS NOT DISTINCT FROM $2,
                     football.fixture_dependents_unserved(u.fixture_id) IS NULL, $3
@@ -255,15 +264,16 @@ BEGIN
             hashtextextended('football.fixture_dependents_backstop', 0));
     END IF;
     -- Members whose chains concurrent commits now run through this transaction's
-    -- fixtures; each passed its own commit check, so lineage then served it.
-    EXECUTE 'INSERT INTO pg_temp.fixture_dependents_watch
-             SELECT u.fixture_id, false,
-                    EXISTS (SELECT 1 FROM football.product_fixture_successors s
-                            WHERE s.member_fixture_id = u.fixture_id), false
-             FROM football.fixture_upstream(
-                 ARRAY(SELECT member_fixture_id FROM pg_temp.fixture_dependents_watch)) u
-             ON CONFLICT (member_fixture_id) DO NOTHING';
+    -- fixtures; each passed its own commit check, so lineage then served it. A
+    -- dependents-only transaction changes no chain, so it judges just what it wrote.
     IF exclusive THEN
+        EXECUTE 'INSERT INTO pg_temp.fixture_dependents_watch
+                 SELECT u.fixture_id, false,
+                        EXISTS (SELECT 1 FROM football.product_fixture_successors s
+                                WHERE s.member_fixture_id = u.fixture_id), false
+                 FROM football.fixture_upstream(
+                     ARRAY(SELECT member_fixture_id FROM pg_temp.fixture_dependents_watch)) u
+                 ON CONFLICT (member_fixture_id) DO NOTHING';
         EXECUTE 'SELECT football.refresh_fixture_successors(
                      ARRAY(SELECT member_fixture_id FROM pg_temp.fixture_dependents_watch))';
     END IF;
