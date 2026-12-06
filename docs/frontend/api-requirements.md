@@ -57,9 +57,12 @@ probabilities from an unpublished candidate.
 ### Duplicate fixture visibility
 
 The public `GET /v1/fixtures` list and targeted refreshes serve the
-representative for each accepted fixture merge. Eligible unresolved duplicates
-can still be returned. The fixture explorer renders every row the API actually
-returns, including repeated IDs.
+representative for each accepted fixture merge whose chain reaches a served
+fixture, on the LEGACY and V2 routes alike. Every other stored fixture stays
+listed: quarantined possible copies are served as before, and merges whose
+survivor is unavailable and provisional records no provider maps carry
+`visibility` with the reason, which the explorer labels. The fixture
+explorer renders every row the API actually returns, including repeated IDs.
 
 External prediction candidate lists and Resolution Center counts use distinct
 effective fixture IDs. Resolution Center case details retain each recorded
