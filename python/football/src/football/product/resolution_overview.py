@@ -326,7 +326,11 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(fixtures, "BLOCKED"),
             "Quarantined fixtures",
             "Inspect history qualification",
-            "Quarantined fixtures are kept out of team history and forecasts.",
+            (
+                "Kept out of history and forecasts. Team identity reconciliation (Releases, "
+                "v3-r08-id-"
+                "team-reconciliation) re-checks them after each merge; a paused operation stops it."
+            ),
         ),
         (
             1,
@@ -416,7 +420,10 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(fixtures, "NEEDS_REVIEW"),
             "Fixtures with provisional identity",
             "Review fixture identity",
-            "Provisional fixtures wait for a verified provider mapping.",
+            (
+                "Waiting for a verified provider mapping: Soccerway backfill and team identity "
+                "reconciliation verify them; most are FotMob-only copies of split teams."
+            ),
         ),
         (
             3,
@@ -425,7 +432,7 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(results, "IDENTITY_NOT_VERIFIED"),
             "Results blocked by identity",
             "Verify fixture identity first",
-            "Result recovery waits for a verified fixture identity.",
+            "Result recovery starts on its own once the fixture identity is verified.",
         ),
         (
             4,
@@ -434,7 +441,11 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(identity, "BLOCKED"),
             "Mappings awaiting provider evidence",
             "Find missing provider evidence",
-            "No retained source proves these mappings yet.",
+            (
+                "No retained source proves these mappings yet; the next acquisition of the "
+                "provider "
+                "re-checks them."
+            ),
         ),
         (
             4,
@@ -452,7 +463,10 @@ def priorities(s: dict[str, Any]) -> list[dict[str, Any]]:
             total(external, "UNMATCHED"),
             "External predictions with no fixture found",
             "Re-run fixture matching",
-            "No recorded fixture fits yet; rerun matching after fixtures or identities change.",
+            (
+                "No recorded fixture fits yet; the nightly external reconciliation re-matches them "
+                "after fixtures or identities change."
+            ),
         ),
         (
             5,
