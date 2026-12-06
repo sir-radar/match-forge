@@ -56,13 +56,14 @@ REPOINT = (
 )
 # Operational rows removed with the copy, in deletion order; each is kept in the receipt.
 DELETE = (
-    ("product_team_match_history", "fixture_id"),
     ("product_context_report_refresh_work", "fixture_id"),
     ("product_forecast_refresh_work", "fixture_id"),
     ("product_result_recovery_state", "fixture_id"),
     # Successor rows first: removing a resolution refreshes its member's lineage.
     ("product_fixture_successors", "member_fixture_id"),
     ("fixture_identity_resolutions", "member_fixture_id"),
+    # After the resolutions, whose trigger takes the identity-admission lock first.
+    ("product_team_match_history", "fixture_id"),
     ("product_fixtures", "fixture_id"),
     ("matches", "id"),
 )
@@ -410,8 +411,6 @@ def _apply_batch(
         table: _rows(connection, table, column, ids) for table, column in (*REPOINT, *DELETE)
     }
     reasons = _record_cases(connection, batch, receipts, deletion)
-    connection.execute("SELECT football.lock_history_qualification(%s::uuid[])", (ids,))
-    connection.execute(_INELIGIBLE_HISTORY, (list(reasons), list(reasons.values())))
     counts: Counter[str] = Counter()
     for table, column in REPOINT:
         result = connection.execute(
@@ -423,6 +422,8 @@ def _apply_batch(
         )
         counts[f"repoint:{table}.{column}"] = result.rowcount
     for table, column in DELETE:
+        if table == "product_team_match_history":
+            connection.execute(_INELIGIBLE_HISTORY, (list(reasons), list(reasons.values())))
         result = connection.execute(
             sql.SQL("DELETE FROM {t} WHERE {c}=ANY(%s::uuid[])").format(
                 t=sql.Identifier("football", table), c=sql.Identifier(column)

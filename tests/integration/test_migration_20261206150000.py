@@ -34,6 +34,7 @@ def _record(c: psycopg.Connection[object], key: str, rule: str, evidence: dict[s
 
 
 REVIEWED = {"contradicting_source": "x", "checked_alternatives": "x"}
+EXHAUSTED = dict.fromkeys(("reassessments", "recovery_paths_tried", "missing_evidence"), "x")
 
 
 def test_transitions_confirmation_tombstones_and_rollback() -> None:
@@ -45,8 +46,7 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
                            {"new_evidence": "x"}, first, None)  # fmt: skip
         _record(c, "fixture_record:old", "REVIEWED_INVALID_RECORD_V1", REVIEWED, reopened)
         with pytest.raises(psycopg.errors.CheckViolation, match="cannot move"):
-            _record(c, "fixture_record:old", "REASSESSMENT_EXHAUSTED_V1",
-                    dict.fromkeys(("reassessments", "recovery_paths_tried", "missing_evidence"), "x"), first)  # fmt: skip
+            _record(c, "fixture_record:old", "REASSESSMENT_EXHAUSTED_V1", EXHAUSTED, first)
         # A deletion cites an owner confirmation of exactly its manifest.
         case = _record(c, "fixture_record:new", "REVIEWED_INVALID_RECORD_V1", REVIEWED)
         evidence = dict.fromkeys(
@@ -77,8 +77,10 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
         )
         assert c.execute("SELECT football.live_fixture_id(%s)", (COPY,)).fetchone() == (REAL,)
         with pytest.raises(psycopg.Error, match="deleted as a duplicate"):
-            c.execute("INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
-                      (COPY, COMPETITION, SEASON))  # fmt: skip
+            c.execute(
+                "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+                (COPY, COMPETITION, SEASON),
+            )
         with pytest.raises(psycopg.Error, match="append-only"):
             c.execute("DELETE FROM football.deleted_fixtures")
 
