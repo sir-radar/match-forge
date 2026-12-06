@@ -51,6 +51,25 @@ TRUSTED_BINDING_RULE = "trusted_native_binding_requalified_v1"
 NATIVE_COLLISION = "PROVIDER_NATIVE_COLLISION"
 REISSUE_RULE = "provider_native_reissue_v1"
 REISSUED_STATUSES = frozenset({"SCHEDULED", "POSTPONED", "CANCELLED", "ABANDONED", "SUSPENDED"})
+# Resolving the original into the target would hide its final (the target lacks or
+# contradicts it), or its forecasts that lineage would not serve or evaluate there:
+# another season at another kickoff, or a verified copy resolved into an unverified one.
+# The database refuses both, so the reviewed copy stays served alongside instead.
+_DEPENDENTS_LEFT_BEHIND = """
+SELECT 1 FROM football.product_fixtures o
+JOIN football.matches om ON om.id=o.fixture_id
+LEFT JOIN football.product_fixtures t ON t.fixture_id=%(target)s
+LEFT JOIN football.matches tm ON tm.id=%(target)s
+WHERE o.fixture_id=%(original)s
+  AND ((o.status IN ('FINISHED','AWARDED') AND o.home_score IS NOT NULL
+        AND (t.fixture_id IS NULL OR t.status NOT IN ('FINISHED','AWARDED')
+             OR (t.home_score,t.away_score) IS DISTINCT FROM (o.home_score,o.away_score)))
+       OR EXISTS (SELECT 1 FROM football.product_forecasts f WHERE f.fixture_id=o.fixture_id)
+  AND (t.fixture_id IS NULL
+       OR (tm.season_id IS DISTINCT FROM om.season_id
+           AND t.kickoff_at IS DISTINCT FROM o.kickoff_at)
+       OR (o.identity_status='VERIFIED' AND t.identity_status<>'VERIFIED')))
+"""
 
 
 class OperationalIdentityMixin(OperationalSeasonMixin):
@@ -1889,6 +1908,13 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND resolution_status='DUPLICATE_RESOLVED' AND active""",
             (original, target[0]),
         ).fetchone():
+            return
+        if self.connection.execute(
+            _DEPENDENTS_LEFT_BEHIND, {"original": original, "target": target[0]}
+        ).fetchone():
+            # Forecast lineage (#869) serves a resolved copy's forecasts only within its
+            # season or kickoff and evaluates them only on a verified fixture; otherwise the
+            # reviewed copy is served alongside rather than hiding the forecasts.
             return
         if self._resolves_into(target[0], original):
             # The target is already a copy of the original. Pointing the original at it

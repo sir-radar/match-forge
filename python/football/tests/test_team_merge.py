@@ -32,6 +32,7 @@ from psycopg import Connection
 SURVIVOR = UUID(int=1)
 ABSORBED = UUID(int=2)
 COMPETITION = UUID(int=3)
+SEASON = UUID(int=4)
 OPP_S = UUID(int=4)
 OPP_A = UUID(int=5)
 KICKOFF = datetime(2024, 9, 14, 13, 30, tzinfo=UTC)
@@ -285,10 +286,18 @@ def test_validation_keeps_multi_id_groups_and_held_resolutions_in_review(
 def _preview_connection(
     *, meetings: int = 0, survivor_ids: list[str] | None = None
 ) -> FakeConnection:
-    pairs = [
-        _pair(absorbed_fixture=UUID(int=100 + n), survivor_fixture=UUID(int=200 + n))
-        for n in range(3)
-    ]
+    def copies(params: dict[str, Any]) -> list[tuple[Any, ...]]:
+        team, opponent, base = (
+            (SURVIVOR, OPP_S, 200) if params["team"] == SURVIVOR else (ABSORBED, OPP_A, 100)
+        )
+        return [
+            (UUID(int=base + n), COMPETITION, KICKOFF + timedelta(days=n), "FINISHED", 2, 1)
+            + (team, opponent)
+            for n in range(3)
+        ]
+
+    def flags(params: tuple[list[UUID]]) -> list[tuple[Any, ...]]:
+        return [(fixture, True, False, SEASON, True, True) for fixture in params[0]]
 
     def season_fixtures(params: dict[str, Any]) -> list[tuple[Any, ...]]:
         return [(COMPETITION, KICKOFF)] * 3
@@ -302,11 +311,12 @@ def _preview_connection(
 
     return FakeConnection(
         [
-            ("WITH absorbed AS", pairs),
+            ("SELECT count(*),", [(3, 3, 1)]),
+            ("WHERE %(team)s IN (f.home_team_id,f.away_team_id)", copies),
+            ("pf.fixture_id=f.id", flags),
             ("SELECT competition_id,kickoff_at FROM football.product_fixtures", season_fixtures),
             ("(home_team_id,away_team_id) IN", [(meetings,)]),
             ("FROM football.team_provider_mappings m", providers),
-            ("SELECT count(*),", [(3, 3, 1)]),
             ("FROM football.product_teams", [(SURVIVOR, "Club"), (ABSORBED, "Club FC")]),
         ]
     )

@@ -104,6 +104,8 @@ def test_disagreeing_hidden_finals_are_held(c: Connection[Any]) -> None:
                    true,%s)""",
         (served, third, served, LEAGUE, SATURDAY - timedelta(days=2)),
     )
+    # The merge happened before kickoff; both finals arrive later.
+    c.commit()
     _final_on_hidden(c, hidden, (2, 1))
     c.execute(
         """UPDATE football.product_fixtures SET status='FINISHED',home_score=1,away_score=1,
@@ -133,3 +135,31 @@ def test_a_hidden_copys_native_routes_to_the_served_fixture_at_its_kickoff(
     # Another kickoff is not proven to be the same occurrence.
     assert served_fixture_for(c, hidden, SATURDAY + timedelta(days=1)) == hidden
     assert served_fixture_for(c, served, SATURDAY) == served
+
+
+def test_a_late_final_consolidation_cannot_carry_is_shown_again(c: Connection[Any]) -> None:
+    served, hidden, _ = _scheduled_pair(c)
+    c.commit()  # merged before kickoff
+    # The served fixture moved to another kickoff, so the copy's final cannot be carried.
+    # The correction and the late final commit together: provider data is never refused.
+    c.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 day' "
+        "WHERE fixture_id=%s",
+        (served,),
+    )
+    _final_on_hidden(c, hidden, (2, 1))
+    c.commit()
+    assert prediction_integrity_census(c)["unconsolidated_hidden_finals"] == 1
+    [decision] = consolidate_hidden_finals(c)
+    assert decision["action"] == "REVEAL_UNCONSOLIDATED_FINAL" and decision["applied"]
+    c.commit()
+    assert c.execute(
+        """SELECT count(*) FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND active AND resolution_status='DUPLICATE_RESOLVED'
+             AND representative_fixture_id<>member_fixture_id""",
+        (hidden,),
+    ).fetchone() == (0,)
+    census = prediction_integrity_census(c)
+    assert census["hidden_only_finals"] == census["unconsolidated_hidden_finals"] == 0
+    # The next sync does not hide it again: reconciliation leaves the shown copy alone.
+    assert consolidate_hidden_finals(c) == []

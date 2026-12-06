@@ -50,6 +50,8 @@ def test_forecast_cutoffs_must_precede_issue_and_issued_forecasts_survive(
                 _copy(connection, issued, football, knowledge)
         with connection.transaction():
             _copy(connection, issued, issued - timedelta(hours=1), issued - timedelta(minutes=5))
+        # Commit the copy so its deferred dependents check runs before the TRUNCATE.
+        connection.commit()
         with pytest.raises(psycopg.errors.RaiseException), connection.transaction():
             connection.execute("TRUNCATE football.product_forecasts CASCADE")
         after = connection.execute("SELECT count(*) FROM football.product_forecasts").fetchone()

@@ -12,6 +12,9 @@ day. ``--details`` lists the fixtures behind each count.
   final twin kicked off (counted pre-match only while the twins stay apart);
 * ``hidden_only_finals``: a hidden copy holds a final its served fixture at the same
   kickoff lacks (consolidation backlog);
+* ``unconsolidated_hidden_finals``: a hidden copy's final its served fixture lacks at
+  another kickoff or without lineage, not yet revealed (refused, quarantined or in
+  conflict); retried every sync;
 * ``stranded_hidden_forecasts`` / ``stranded_hidden_predictions``: forecasts or
   external predictions on a hidden fixture with no served successor;
 * ``unsettled_finished_predictions``: external predictions effective on a finished,
@@ -86,6 +89,24 @@ WHERE m.status IN ('FINISHED','AWARDED') AND m.home_score IS NOT NULL
   AND t.kickoff_at=m.kickoff_at
 """
 
+# Hidden finals consolidation cannot carry (another kickoff or no lineage) and that are
+# still hidden: a reveal the backstop refused, or a case held by an open quarantine or
+# result conflict. Every operational sync retries them (consolidate_hidden_finals).
+_UNCONSOLIDATED_FINALS = """
+SELECT r.member_fixture_id AS fixture_id,
+       COALESCE(s.successor_fixture_id,r.representative_fixture_id) AS served_fixture_id
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures m ON m.fixture_id=r.member_fixture_id
+LEFT JOIN football.product_fixture_successors s ON s.member_fixture_id=r.member_fixture_id
+JOIN football.product_fixtures t
+  ON t.fixture_id=COALESCE(s.successor_fixture_id,r.representative_fixture_id)
+WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+  AND r.member_fixture_id<>r.representative_fixture_id
+  AND m.status IN ('FINISHED','AWARDED') AND m.home_score IS NOT NULL
+  AND t.status NOT IN ('FINISHED','AWARDED')
+  AND (s.member_fixture_id IS NULL OR t.kickoff_at<>m.kickoff_at)
+"""
+
 _STRANDED_FORECASTS = f"""
 SELECT f.fixture_id, count(*) AS forecasts
 FROM football.product_forecasts f
@@ -124,6 +145,7 @@ def prediction_integrity_census(
     with connection.cursor(row_factory=dict_row) as cursor:
         twins = cursor.execute(_TWINS).fetchall()
         hidden_finals = cursor.execute(_HIDDEN_ONLY_FINALS).fetchall()
+        unconsolidated = cursor.execute(_UNCONSOLIDATED_FINALS).fetchall()
         forecasts = cursor.execute(_STRANDED_FORECASTS).fetchall()
         predictions = cursor.execute(_STRANDED_PREDICTIONS).fetchall()
         unsettled = cursor.execute(_UNSETTLED).fetchall()
@@ -132,6 +154,7 @@ def prediction_integrity_census(
         "unresolved_twin_forecasts": sum(row["forecasts"] for row in twins),
         "twin_forecasts_after_real_kickoff": sum(row["after_real_kickoff"] for row in twins),
         "hidden_only_finals": len(hidden_finals),
+        "unconsolidated_hidden_finals": len(unconsolidated),
         "stranded_hidden_forecast_fixtures": len(forecasts),
         "stranded_hidden_forecasts": sum(row["forecasts"] for row in forecasts),
         "stranded_hidden_prediction_fixtures": len(predictions),
@@ -142,6 +165,7 @@ def prediction_integrity_census(
         report["details"] = {
             "unresolved_twins": twins,
             "hidden_only_finals": hidden_finals,
+            "unconsolidated_hidden_finals": unconsolidated,
             "stranded_hidden_forecasts": forecasts,
             "stranded_hidden_predictions": predictions,
             "unsettled_finished_predictions": unsettled,

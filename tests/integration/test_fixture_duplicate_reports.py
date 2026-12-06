@@ -183,6 +183,10 @@ def test_cross_date_split_copy_consolidates_keeps_predictions_and_reverses(
         (final,),
     ).fetchall()
     assert issued in {row[0] for row in lineage}
+    # The owner proved the reschedule, so accepted external predictions follow it too.
+    assert c.execute("SELECT football.external_fixture_representative(%s)", (copy,)).fetchone() == (
+        final,
+    )
     aliases = c.execute(
         "SELECT team_id FROM football.product_team_aliases WHERE provider_code='owner_review'"
     ).fetchall()
