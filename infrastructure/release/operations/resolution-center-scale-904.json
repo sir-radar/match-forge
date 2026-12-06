@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-resolution-center-scale-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the latest-fixture-observation read model and History indexes are applied, so Resolution Center pages answer within the 20 s deadline.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261206180104"],
+      "depends_on": []
+    }
+  ]
+}
