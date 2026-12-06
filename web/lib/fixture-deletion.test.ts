@@ -16,5 +16,8 @@ describe("fixture deletion manifests", () => {
       shown: { tables: { "delete:matches.id": 2 }, fixtures: 2, backup_id: "fixture-deletion/x/y", rehearsal: { counts_match_manifest: true, rolled_back: true, duration_ms: 1200 } },
     });
     expect(() => parseDeletionManifests({ items: [{ manifest_sha256: "short", status: "AWAITING_OWNER" }] })).toThrow();
+    const [failed] = parseDeletionManifests({ items: [{ manifest_sha256: sha, status: "FAILED", execution: { error: "batch verification failed" } }] });
+    expect(failed).toMatchObject({ status: "FAILED", error: "batch verification failed", deleted: null });
+    expect(parseDeletionManifests({ items: [{ manifest_sha256: sha, status: "READY" }] })[0].status).toBe("READY");
   });
 });

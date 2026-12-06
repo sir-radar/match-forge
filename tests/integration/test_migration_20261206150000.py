@@ -1,6 +1,7 @@
 """Governed deletion ledger (#883): existing disposition chains still validate,
-transitions follow the previous rule, a deletion needs the owner's confirmation of
-its manifest, deleted fixtures cannot be recreated, and the migration rolls back."""
+transitions follow the previous rule, a deletion needs its rehearsed manifest and the
+owner's standing authorization in force or confirmation of that manifest, deleted
+fixtures cannot be recreated, and the migration rolls back."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ COMPETITION, SEASON, REAL, COPY = (UUID(int=n) for n in range(91400, 91404))
 RECEIPT = json.dumps({"subjects": [{"kind": "test"}]})
 
 
-def _record(c: psycopg.Connection[object], key: str, rule: str, evidence: dict[str, str],
+def _record(c: psycopg.Connection[object], key: str, rule: str, evidence: dict[str, object],
             supersedes: object = None, receipt: str | None = RECEIPT) -> object:  # fmt: skip
     row = c.execute(
         """INSERT INTO football.resolution_case_dispositions (case_key,disposition,rule,actor,
@@ -47,15 +48,24 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
         _record(c, "fixture_record:old", "REVIEWED_INVALID_RECORD_V1", REVIEWED, reopened)
         with pytest.raises(psycopg.errors.CheckViolation, match="cannot move"):
             _record(c, "fixture_record:old", "REASSESSMENT_EXHAUSTED_V1", EXHAUSTED, first)
-        # A deletion cites an owner confirmation of exactly its manifest.
+        # A deletion cites the stored, rehearsed manifest in execution and an
+        # authorization in force: the standing grant, or the owner's confirmation.
         case = _record(c, "fixture_record:new", "REVIEWED_INVALID_RECORD_V1", REVIEWED)
-        evidence = dict.fromkeys(
-            ("backup_id", "rehearsal_receipt_sha256", "verification_assessment_id",
-             "dependency_check_sha256", "incident_id", "standing_authorization"), "x",
-        )  # fmt: skip
-        evidence["manifest_sha256"] = "a" * 64
-        evidence["owner_manifest_confirmation"] = str(UUID(int=1))
-        with pytest.raises(psycopg.Error, match="owner's confirmation of manifest"):
+        evidence: dict[str, object] = dict.fromkeys(
+            ("verification_assessment_id", "dependency_check_sha256", "incident_id"), "x"
+        )
+        evidence |= {"manifest_sha256": "a" * 64, "backup_id": "b",
+                     "rehearsal_receipt_sha256": "c" * 64,
+                     "authorization": {"kind": "OWNER_CONFIRMATION", "id": str(UUID(int=1))}}  # fmt: skip
+        with pytest.raises(psycopg.Error, match="not a stored, rehearsed manifest"):
+            _record(c, "fixture_record:new", "PROVIDER_INTEGRITY_DELETION_V1", evidence, case)
+        c.execute(
+            """INSERT INTO football.fixture_deletion_manifests (manifest_sha256,manifest,summary,
+                   backup_id,backup_sha256,rehearsal,rehearsal_receipt_sha256,status)
+               VALUES (repeat('a',64),'{}','{}','b',repeat('d',64),'{}',repeat('c',64),
+                       'EXECUTING')"""
+        )
+        with pytest.raises(psycopg.Error, match="owner's authorization of manifest"):
             _record(c, "fixture_record:new", "PROVIDER_INTEGRITY_DELETION_V1", evidence, case)
         confirmation = c.execute(
             """SELECT confirmation_id FROM football.record_owner_confirmation('DELETION_MANIFEST',
@@ -64,8 +74,24 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
                    clock_timestamp()+interval '5 minutes')"""
         ).fetchone()
         assert confirmation is not None
-        evidence["owner_manifest_confirmation"] = str(confirmation[0])
+        evidence["authorization"] = {"kind": "OWNER_CONFIRMATION", "id": str(confirmation[0])}
         _record(c, "fixture_record:new", "PROVIDER_INTEGRITY_DELETION_V1", evidence, case)
+        # The migration records the owner's standing grant; a revoked one is refused.
+        standing = c.execute("SELECT football.standing_deletion_authorization()").fetchone()
+        assert standing is not None and standing[0] is not None
+        other = _record(c, "fixture_record:other", "REVIEWED_INVALID_RECORD_V1", REVIEWED)
+        evidence["authorization"] = {"kind": "STANDING", "id": str(standing[0])}
+        c.execute("SELECT football.revoke_standing_deletion_authorization('test')")
+        with pytest.raises(psycopg.Error, match="not in force"):
+            _record(c, "fixture_record:other", "PROVIDER_INTEGRITY_DELETION_V1", evidence, other)
+        granted = c.execute(
+            "SELECT football.grant_standing_deletion_authorization('X','test')"
+        ).fetchone()
+        assert granted is not None
+        evidence["authorization"] = {"kind": "STANDING", "id": str(granted[0])}
+        _record(c, "fixture_record:other", "PROVIDER_INTEGRITY_DELETION_V1", evidence, other)
+        with pytest.raises(psycopg.Error, match="append-only"):
+            c.execute("DELETE FROM football.standing_deletion_authorizations")
         # A deleted fixture is never recreated; its identity lives on the survivor.
         c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (COMPETITION,))
         c.execute("INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
@@ -92,3 +118,6 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
             "WHERE rule='PROVIDER_INTEGRITY_DELETION_V1'"
         ).fetchone() == (0,)
         assert c.execute("SELECT to_regclass('football.deleted_fixtures')").fetchone() == (None,)
+        assert c.execute(
+            "SELECT to_regclass('football.standing_deletion_authorizations')"
+        ).fetchone() == (None,)

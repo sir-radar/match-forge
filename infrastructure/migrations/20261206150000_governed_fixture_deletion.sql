@@ -7,10 +7,106 @@ VALUES
     ('PROVIDER_INTEGRITY_DELETION_V1', 'DELETED',
      ARRAY['manifest_sha256', 'backup_id', 'rehearsal_receipt_sha256',
            'verification_assessment_id', 'dependency_check_sha256', 'incident_id',
-           'standing_authorization', 'owner_manifest_confirmation'],
-     'A proven-invalid or consolidated duplicate record was physically removed by an '
-     'owner-confirmed, rehearsed deletion manifest after a verified backup. Its mutable '
-     'references were moved to the survivor first; append-only evidence is never removed.');
+           'authorization'],
+     'A proven-invalid or consolidated duplicate record was physically removed by a '
+     'rehearsed deletion manifest after a verified backup, under the owner''s standing '
+     'authorization in force at commit or the owner''s confirmation of that manifest. Its '
+     'mutable references were moved to the survivor first; append-only evidence is never '
+     'removed.');
+
+-- AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1: the owner's standing, revocable
+-- authorization, as append-only GRANT and REVOKE events. Only the owner (database
+-- owner or the API runtime behind an owner session) grants or revokes; the worker
+-- that deletes never can.
+CREATE TABLE football.standing_deletion_authorizations (
+    event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    authorization_id uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('GRANT', 'REVOKE')),
+    decision_id text NOT NULL CHECK (decision_id <> ''),
+    reason text NOT NULL CHECK (reason <> ''),
+    recorded_by text NOT NULL DEFAULT session_user,
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE UNIQUE INDEX standing_deletion_authorizations_once
+    ON football.standing_deletion_authorizations (authorization_id, kind);
+
+CREATE TRIGGER standing_deletion_authorizations_append_only BEFORE UPDATE OR DELETE
+    ON football.standing_deletion_authorizations FOR EACH ROW
+    EXECUTE FUNCTION football.reject_dependency_lineage_mutation();
+CREATE TRIGGER standing_deletion_authorizations_no_truncate BEFORE TRUNCATE
+    ON football.standing_deletion_authorizations FOR EACH STATEMENT
+    EXECUTE FUNCTION football.reject_dependency_lineage_mutation();
+
+-- +goose StatementBegin
+-- The authorization in force: the latest grant not revoked, else NULL.
+CREATE FUNCTION football.standing_deletion_authorization() RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog AS $$
+    SELECT g.authorization_id FROM football.standing_deletion_authorizations g
+    WHERE g.kind = 'GRANT' AND NOT EXISTS (
+        SELECT 1 FROM football.standing_deletion_authorizations r
+        WHERE r.authorization_id = g.authorization_id AND r.kind = 'REVOKE')
+    ORDER BY g.event_id DESC LIMIT 1
+$$;
+
+-- Revoking waits for any deletion batch in flight (they hold the lock shared), so
+-- no batch commits after the revocation does.
+CREATE FUNCTION football.revoke_standing_deletion_authorization(p_reason text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    v_id uuid;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('standing-deletion-authorization', 0));
+    v_id := football.standing_deletion_authorization();
+    IF v_id IS NOT NULL THEN
+        INSERT INTO football.standing_deletion_authorizations
+            (authorization_id, kind, decision_id, reason, recorded_by)
+        VALUES (v_id, 'REVOKE', 'AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1',
+                p_reason, session_user);
+    END IF;
+    RETURN v_id;
+END;
+$$;
+
+CREATE FUNCTION football.grant_standing_deletion_authorization(p_decision_id text, p_reason text)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    v_id uuid := football.standing_deletion_authorization();
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('standing-deletion-authorization', 0));
+    IF v_id IS NULL THEN
+        v_id := gen_random_uuid();
+        INSERT INTO football.standing_deletion_authorizations
+            (authorization_id, kind, decision_id, reason, recorded_by)
+        VALUES (v_id, 'GRANT', p_decision_id, p_reason, session_user);
+    END IF;
+    RETURN v_id;
+END;
+$$;
+-- +goose StatementEnd
+
+REVOKE ALL ON FUNCTION football.revoke_standing_deletion_authorization(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION football.grant_standing_deletion_authorization(text, text) FROM PUBLIC;
+
+-- +goose StatementBegin
+DO $$
+DECLARE
+    v_role text;
+BEGIN
+    FOR v_role IN SELECT rolname FROM pg_roles WHERE rolname LIKE '%matchforge\_worker' LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION football.revoke_standing_deletion_authorization(text) FROM %I', v_role);
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION football.grant_standing_deletion_authorization(text, text) FROM %I', v_role);
+        EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON football.standing_deletion_authorizations FROM %I', v_role);
+    END LOOP;
+END;
+$$;
+-- +goose StatementEnd
+
+-- The owner's decision of 6 December 2026 (docs/evidence/
+-- owner-decision-automated-duplicate-deletion-2026-12-06.json).
+SELECT football.grant_standing_deletion_authorization(
+    'AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1',
+    'Owner instruction, 6 December 2026: fully automate governed duplicate deletion under standing, revocable owner authorization (#883).');
 
 -- The allowed next rule for each previous rule; '' is a case's first disposition.
 CREATE TABLE football.resolution_disposition_transitions (
@@ -91,14 +187,37 @@ BEGIN
         RAISE EXCEPTION 'a deletion keeps the receipt of the record it removes'
             USING ERRCODE = 'check_violation';
     END IF;
-    IF NEW.rule = 'PROVIDER_INTEGRITY_DELETION_V1' AND NOT EXISTS (
-        SELECT 1 FROM football.owner_confirmations c
-        WHERE c.subject_kind = 'DELETION_MANIFEST'
-          AND c.confirmation_id::text = NEW.evidence->>'owner_manifest_confirmation'
-          AND c.subject_sha256 = NEW.evidence->>'manifest_sha256'
-    ) THEN
-        RAISE EXCEPTION 'a governed deletion needs the owner''s confirmation of manifest %',
-            NEW.evidence->>'manifest_sha256' USING ERRCODE = 'MFP03';
+    IF NEW.rule = 'PROVIDER_INTEGRITY_DELETION_V1' THEN
+        -- The manifest must be the stored, backed-up and rehearsed one being executed.
+        IF NOT EXISTS (
+            SELECT 1 FROM football.fixture_deletion_manifests m
+            WHERE m.manifest_sha256 = NEW.evidence->>'manifest_sha256'
+              AND m.backup_id = NEW.evidence->>'backup_id'
+              AND m.rehearsal_receipt_sha256 = NEW.evidence->>'rehearsal_receipt_sha256'
+              AND m.status = 'EXECUTING'
+        ) THEN
+            RAISE EXCEPTION 'manifest % is not a stored, rehearsed manifest in execution',
+                NEW.evidence->>'manifest_sha256' USING ERRCODE = 'MFP03';
+        END IF;
+        IF NEW.evidence->'authorization'->>'kind' = 'STANDING' THEN
+            -- Held until commit: a revocation waits for this batch, and a batch that
+            -- starts after a revocation sees it.
+            PERFORM pg_advisory_xact_lock_shared(
+                hashtextextended('standing-deletion-authorization', 0));
+            IF football.standing_deletion_authorization() IS DISTINCT FROM
+                    (NEW.evidence->'authorization'->>'id')::uuid THEN
+                RAISE EXCEPTION 'the standing deletion authorization % is not in force',
+                    NEW.evidence->'authorization'->>'id' USING ERRCODE = 'MFP03';
+            END IF;
+        ELSIF NOT (NEW.evidence->'authorization'->>'kind' = 'OWNER_CONFIRMATION'
+                   AND EXISTS (
+                       SELECT 1 FROM football.owner_confirmations c
+                       WHERE c.subject_kind = 'DELETION_MANIFEST'
+                         AND c.confirmation_id::text = NEW.evidence->'authorization'->>'id'
+                         AND c.subject_sha256 = NEW.evidence->>'manifest_sha256')) THEN
+            RAISE EXCEPTION 'a governed deletion needs the owner''s authorization of manifest %',
+                NEW.evidence->>'manifest_sha256' USING ERRCODE = 'MFP03';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -175,7 +294,10 @@ CREATE TABLE football.fixture_deletion_manifests (
     backup_sha256 text NOT NULL CHECK (backup_sha256 ~ '^[0-9a-f]{64}$'),
     rehearsal jsonb NOT NULL CHECK (jsonb_typeof(rehearsal) = 'object'),
     rehearsal_receipt_sha256 text NOT NULL CHECK (rehearsal_receipt_sha256 ~ '^[0-9a-f]{64}$'),
-    status text NOT NULL CHECK (status IN ('AWAITING_OWNER', 'EXECUTING', 'EXECUTED', 'SUPERSEDED')),
+    -- READY: prepared under the standing authorization; AWAITING_OWNER: none in force;
+    -- FAILED: a check failed and the owner is told (escalation).
+    status text NOT NULL CHECK (status IN ('READY', 'AWAITING_OWNER', 'EXECUTING', 'EXECUTED',
+                                           'SUPERSEDED', 'FAILED')),
     prepared_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     execution jsonb,
     executed_at timestamptz
@@ -185,6 +307,10 @@ CREATE INDEX fixture_deletion_manifests_status ON football.fixture_deletion_mani
 -- +goose Down
 
 DROP TABLE football.fixture_deletion_manifests;
+DROP FUNCTION football.grant_standing_deletion_authorization(text, text);
+DROP FUNCTION football.revoke_standing_deletion_authorization(text);
+DROP FUNCTION football.standing_deletion_authorization();
+DROP TABLE football.standing_deletion_authorizations;
 
 DROP TRIGGER matches_refuse_deleted_fixture ON football.matches;
 DROP FUNCTION football.refuse_deleted_fixture();

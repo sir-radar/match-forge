@@ -1,9 +1,11 @@
-// Governed deletion manifests (#883): what the owner confirms before any consolidated
-// duplicate is physically removed. The confirmation binds the exact manifest_sha256.
+// Governed deletion manifests (#883). Under the owner's standing, revocable
+// authorization (AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1) a manifest is READY
+// and runs automatically; without it the owner confirms the exact manifest_sha256.
+// FAILED is the only escalation: a check failed and the owner investigates.
 
 export type DeletionManifest = {
   manifest_sha256: string;
-  status: "AWAITING_OWNER" | "EXECUTING" | "EXECUTED" | "SUPERSEDED";
+  status: "READY" | "AWAITING_OWNER" | "EXECUTING" | "EXECUTED" | "SUPERSEDED" | "FAILED";
   fixtures: number;
   tables: Record<string, number>;
   retained_records: number;
@@ -13,13 +15,14 @@ export type DeletionManifest = {
   prepared_at: string;
   confirmed: boolean;
   deleted: number | null;
+  error: string | null;
 };
 
 const object = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 const counts = (value: unknown): Record<string, number> =>
   Object.fromEntries(Object.entries(object(value)).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
-const STATUSES = new Set(["AWAITING_OWNER", "EXECUTING", "EXECUTED", "SUPERSEDED"]);
+const STATUSES = new Set(["READY", "AWAITING_OWNER", "EXECUTING", "EXECUTED", "SUPERSEDED", "FAILED"]);
 
 export function parseDeletionManifests(value: unknown): DeletionManifest[] {
   const items = object(value).items;
@@ -47,6 +50,7 @@ export function parseDeletionManifests(value: unknown): DeletionManifest[] {
       prepared_at: typeof item.prepared_at === "string" ? item.prepared_at : "",
       confirmed: item.confirmed === true,
       deleted: typeof execution.deleted === "number" ? execution.deleted : null,
+      error: typeof execution.error === "string" ? execution.error : null,
     };
   });
 }

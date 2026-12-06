@@ -185,7 +185,14 @@ def build_parser() -> argparse.ArgumentParser:
         "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
     )
     deletion.add_argument("--prepare", action="store_true", help="build, back up and rehearse")
-    deletion.add_argument("--execute", metavar="MANIFEST_SHA256", help="run a confirmed manifest")
+    deletion.add_argument("--execute", metavar="MANIFEST_SHA256", help="run an authorized manifest")
+    deletion.add_argument(
+        "--cycle",
+        action="store_true",
+        help="prepare and execute under the standing authorization until no safe progress",
+    )
+    deletion.add_argument("--rounds", type=int, default=5, help="at most this many manifests")
+    deletion.add_argument("--budget-minutes", type=int, help="stop starting manifests after this")
     deletion.add_argument("--limit", type=int, help="at most this many fixtures in the manifest")
     deletion.add_argument(
         "--data-root",
@@ -1246,9 +1253,14 @@ def _resolve_duplicates(
 def _fixture_deletion(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """Prepare, or execute after the owner's confirmation, a deletion manifest."""
+    """Prepare, execute an authorized manifest, or run the automatic cycle."""
     from football.product import fixture_deletion
 
+    if args.cycle:
+        budget = timedelta(minutes=args.budget_minutes) if args.budget_minutes else None
+        return fixture_deletion.run_cycle(
+            connection, args.data_root, limit=args.limit, rounds=args.rounds, budget=budget
+        )
     if args.execute:
         return fixture_deletion.execute(connection, args.execute)
     if args.prepare:

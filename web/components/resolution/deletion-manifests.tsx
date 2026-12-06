@@ -38,7 +38,9 @@ export function DeletionManifests() {
     {items.map((manifest) => <article key={manifest.manifest_sha256} className="space-y-1 text-sm">
       <p><strong>{manifest.fixtures.toLocaleString()} hidden duplicates</strong> · {manifest.status.replaceAll("_", " ").toLowerCase()}
         {manifest.deleted !== null && ` · ${manifest.deleted.toLocaleString()} deleted`}
-        {manifest.status === "AWAITING_OWNER" && (manifest.confirmed ? " · confirmed, deletion runs next" : "")}</p>
+        {manifest.status === "AWAITING_OWNER" && (manifest.confirmed ? " · confirmed, deletion runs next" : "")}
+        {manifest.status === "READY" && " · runs automatically under your standing authorization"}</p>
+      {manifest.error && <p role="alert">Stopped and needs you: <code>{manifest.error}</code></p>}
       <p>Manifest <code>{manifest.manifest_sha256}</code></p>
       <p>Backup <code>{manifest.backup_id}</code> · rehearsal {manifest.rehearsal.counts_match_manifest && manifest.rehearsal.rolled_back ? "matched the manifest and was rolled back" : "did not match"} ({(manifest.rehearsal.duration_ms / 1000).toFixed(1)} s)</p>
       <table><thead><tr><th scope="col">Rows</th><th scope="col">Count</th></tr></thead>

@@ -885,14 +885,39 @@ Implemented for consolidated duplicate fixtures (#883,
 `football.product.fixture_deletion`, migration `20261206150000`):
 `python -m football.product.cli fixture-deletion` reports the assessment,
 `--prepare` stores the backed-up and rehearsed manifest in
-`football.fixture_deletion_manifests`, the owner confirms it in the Resolution
-Center (Duplicate deletion manifests), and `--execute <manifest_sha256>` deletes in
-batches of 200. A copy qualifies only when every reference to it is a provider mapping
-or observation (moved to the survivor), an operational queue, its own lineage rows or a
-team-history row whose result the survivor already holds; anything else keeps it with
-the exact reason (for example `APPEND_ONLY_EVIDENCE:product_provider_mapping_decisions.candidate_fixture_id`).
-Execution re-plans each fixture and skips any whose rows changed since the
-confirmation. `football.deleted_fixtures` records where each deleted identity lives;
+`football.fixture_deletion_manifests`, and `--execute <manifest_sha256>` deletes in
+batches of 200. Under the owner's standing, revocable authorization
+(`AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1`,
+[owner decision](../evidence/owner-decision-automated-duplicate-deletion-2026-12-06.json))
+a manifest is `READY` and `--cycle` prepares and executes manifests until nothing more
+is eligible, a round deletes nothing or its budget is spent; the nightly duplicate sweep
+runs it. The grant lives in the append-only `football.standing_deletion_authorizations`;
+only the owner runs `football.revoke_standing_deletion_authorization(reason)` or
+`grant_standing_deletion_authorization(decision, reason)`, and the disposition
+validator checks the grant at every batch's commit, so no batch commits after a
+revocation. Without a grant a manifest is `AWAITING_OWNER` and the owner confirms it in
+the Resolution Center (Duplicate deletion manifests). A failed backup, rehearsal or
+batch check marks the manifest `FAILED` with its error, the only escalation; lock
+contention leaves it `EXECUTING` and the next cycle resumes it.
+
+A copy qualifies only when every reference to it is a provider mapping, fixture or
+resource observation (moved to the survivor), an operational queue or discovery state,
+its own lineage rows, a team-history row whose result the survivor already holds, or
+append-only evidence kept by archival identity retention (below). Its survivor is the
+final served fixture of its successor chain. A copy whose final, history or statistic
+decisions the survivor lacks is kept (`RESULT_NOT_ON_SURVIVOR`,
+`HISTORY_NOT_ON_SURVIVOR`, `STATISTICS_NOT_ON_SURVIVOR`), as is any other reference with
+its exact reason (for example `PUBLISHED_FORECAST:product_forecasts.fixture_id`).
+Execution re-plans each fixture and skips any whose rows changed since the rehearsal;
+each round reassesses the retained copies, so a representative is deleted once its own
+members are.
+
+Archival identity retention (migration `20261206150002`): six append-only evidence
+references (provider mapping decisions' candidate fixture, statistic observations and
+decisions, official result decisions, result review cases, context snapshots) no longer
+use foreign keys. Guards keep the keys' rule for new rows, and refuse to delete a fixture
+row with such evidence unless its tombstone exists, so the evidence stays whole and
+resolves through `live_fixture_id()` to the survivor. `football.deleted_fixtures` records where each deleted identity lives;
 `live_fixture_id()` resolves it, sync writers follow it, and a trigger refuses to
 recreate a deleted fixture. Migration `20261206150001` adds the four missing fixture
 reference indexes concurrently.

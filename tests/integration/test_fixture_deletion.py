@@ -56,6 +56,11 @@ def _confirm(c: Connection[Any], sha: str) -> UUID:
     return UUID(str(row[0]))
 
 
+def _revoke(c: Connection[Any]) -> None:
+    c.execute("SELECT football.revoke_standing_deletion_authorization('test: owner revokes')")
+    c.commit()
+
+
 def _pair(c: Connection[Any], number: int, home: UUID, away: UUID) -> tuple[UUID, UUID]:
     final = _fixture(c, number, home, away, SATURDAY, score=(2, 0), verified=True,
                      provider=PROVIDER_A)  # fmt: skip
@@ -69,6 +74,7 @@ def test_a_confirmed_manifest_deletes_a_consolidated_copy_and_keeps_evidence(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
     c = connection
+    _revoke(c)  # without the standing authorization, each manifest waits for the owner
     final, copy = _pair(c, 1, SPURS_A, IPSWICH_A)
     kept_final, kept_copy = _pair(c, 11, BODO, LUDOGORETS)
     forecast(c, kept_copy, SATURDAY - timedelta(days=1))
@@ -117,7 +123,7 @@ def test_a_confirmed_manifest_deletes_a_consolidated_copy_and_keeps_evidence(
         (f"fixture_record:{copy}",),
     ).fetchone()
     assert evidence is not None
-    assert evidence[0]["owner_manifest_confirmation"] == str(confirmation)
+    assert evidence[0]["authorization"] == {"kind": "OWNER_CONFIRMATION", "id": str(confirmation)}
     assert evidence[0]["deleted_rows"]["product_fixtures"][0]["fixture_id"] == str(copy)
     # The retained copy and its forecast are untouched.
     assert c.execute(
@@ -138,7 +144,7 @@ def test_a_confirmed_manifest_deletes_a_consolidated_copy_and_keeps_evidence(
     assert deletion.prepare(c, tmp_path)["status"] == "NOTHING_TO_DELETE"
 
 
-def test_a_deletion_without_the_owner_confirmation_of_its_manifest_is_refused(
+def test_a_deletion_without_a_rehearsed_manifest_in_execution_is_refused(
     connection: Connection[Any],
 ) -> None:
     c = connection
@@ -149,10 +155,12 @@ def test_a_deletion_without_the_owner_confirmation_of_its_manifest_is_refused(
     evidence = {
         key: "x"
         for key in ("backup_id", "rehearsal_receipt_sha256", "verification_assessment_id",
-                    "dependency_check_sha256", "incident_id", "standing_authorization")
+                    "dependency_check_sha256", "incident_id")
     }  # fmt: skip
-    evidence |= {"manifest_sha256": "a" * 64, "owner_manifest_confirmation": str(UUID(int=7))}
-    with pytest.raises(psycopg.Error, match="owner's confirmation of manifest"):
+    standing = deletion.standing_authorization(c)
+    evidence |= {"manifest_sha256": "a" * 64,
+                 "authorization": {"kind": "STANDING", "id": str(standing)}}  # fmt: skip
+    with pytest.raises(psycopg.Error, match="not a stored, rehearsed manifest"):
         record_disposition(
             c, case_key=f"fixture_record:{copy}", rule=deletion.POLICY,
             actor="test", reason="no confirmation", evidence=evidence,
@@ -165,3 +173,101 @@ def test_a_deletion_without_the_owner_confirmation_of_its_manifest_is_refused(
             reason="x", evidence=evidence, reconstruction={"subjects": []},
         )  # fmt: skip
     c.rollback()
+
+
+def test_standing_authorization_deletes_automatically_keeps_archived_evidence_and_revokes(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1 and archival identity retention."""
+    c = connection
+    final, copy = _pair(c, 31, SPURS_A, IPSWICH_A)
+    other_final, other_copy = _pair(c, 41, BODO, LUDOGORETS)
+    c.commit()
+    for pair in ((final, copy), (other_final, other_copy)):
+        assert _submit(c, list(pair))["result"]["status"] == "CONSOLIDATED"
+        c.commit()
+    # Append-only evidence names the copy; it no longer pins it.
+    c.execute("INSERT INTO football.product_result_review_cases (fixture_id) VALUES (%s)", (copy,))
+    c.commit()
+    # The evidence guard keeps the foreign key's rule: a fixture with evidence is
+    # never deleted without its tombstone.
+    with pytest.raises(psycopg.errors.ForeignKeyViolation, match="no tombstone"):
+        c.execute("DELETE FROM football.matches WHERE id=%s", (copy,))
+    c.rollback()
+
+    report = deletion.run_cycle(c, tmp_path, limit=1)
+    # One fixture per manifest: two rounds delete both, the third finds nothing left.
+    assert report["deleted"] == 2 and report["status"] == "NOTHING_TO_DELETE", report
+    assert _matches(c, copy) == 0 and _matches(c, other_copy) == 0
+    assert c.execute(
+        "SELECT count(*) FROM football.product_result_review_cases WHERE fixture_id=%s", (copy,)
+    ).fetchone() == (1,)
+    assert deletion.live_fixture_id(c, copy) == final
+    statuses = [row[0] for row in c.execute(
+        "SELECT status FROM football.fixture_deletion_manifests ORDER BY prepared_at")]  # fmt: skip
+    assert statuses == ["EXECUTED", "EXECUTED"]
+    evidence = c.execute(
+        """SELECT evidence->'authorization' FROM football.resolution_case_dispositions
+           WHERE case_key=%s AND disposition='DELETED'""",
+        (f"fixture_record:{copy}",),
+    ).fetchone()
+    assert evidence is not None and evidence[0]["kind"] == "STANDING"
+    # New evidence must name a live fixture, as the foreign key required.
+    with pytest.raises(psycopg.errors.ForeignKeyViolation, match="not a live fixture"):
+        c.execute(
+            "INSERT INTO football.product_result_review_cases (fixture_id) VALUES (%s)",
+            (other_copy,),
+        )
+    c.rollback()
+
+    # Revoked: the next copy waits for the owner; nothing is deleted.
+    late_final, late_copy = _pair(c, 51, SPURS_A, LUDOGORETS)
+    c.commit()
+    assert _submit(c, [late_final, late_copy])["result"]["status"] == "CONSOLIDATED"
+    c.commit()
+    _revoke(c)
+    assert deletion.standing_authorization(c) is None
+    report = deletion.run_cycle(c, tmp_path)
+    assert report["status"] == "AWAITING_OWNER" and report["deleted"] == 0, report
+    assert _matches(c, late_copy) == 1
+
+
+def test_a_revocation_stops_a_manifest_between_batches_and_a_new_grant_resumes_it(
+    connection: Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = connection
+    pairs = [_pair(c, 61, SPURS_A, IPSWICH_A), _pair(c, 71, BODO, LUDOGORETS)]
+    c.commit()
+    for pair in pairs:
+        assert _submit(c, list(pair))["result"]["status"] == "CONSOLIDATED"
+        c.commit()
+    monkeypatch.setattr(deletion, "BATCH", 1)
+    prepared = deletion.prepare(c, tmp_path)
+    c.commit()
+    assert prepared["status"] == "READY" and prepared["fixtures"] == 2, prepared
+    applied = deletion._apply_batch
+    calls: list[int] = []
+
+    def revoke_before_second(*args: Any) -> dict[str, int]:
+        calls.append(1)
+        if len(calls) == 2:
+            # The owner revokes from another session between the two batches.
+            with psycopg.connect(c.info.dsn, password=c.info.password) as owner:
+                owner.execute("SELECT football.revoke_standing_deletion_authorization('test')")
+        return applied(*args)
+
+    monkeypatch.setattr(deletion, "_apply_batch", revoke_before_second)
+    result = deletion.execute(c, prepared["manifest_sha256"])
+    assert result["status"] == "REVOKED" and result["deleted"] == 1, result
+    assert sorted(_matches(c, copy) for _, copy in pairs) == [0, 1]
+    monkeypatch.setattr(deletion, "_apply_batch", applied)
+    # Nothing resumes while no authorization is in force.
+    assert deletion.run_cycle(c, tmp_path)["status"] == "AWAITING_OWNER"
+    c.execute(
+        "SELECT football.grant_standing_deletion_authorization(%s, 'test: owner grants again')",
+        (deletion.DECISION,),
+    )
+    c.commit()
+    report = deletion.run_cycle(c, tmp_path)
+    assert report["deleted"] == 1 and report["status"] == "NOTHING_TO_DELETE", report
+    assert [_matches(c, copy) for _, copy in pairs] == [0, 0]
