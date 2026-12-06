@@ -117,6 +117,9 @@ type SyncRequest struct {
 	// A Fixtures score refresh: result recovery limited to one local matchday.
 	ScoreRefreshMatchday string `json:"-"`
 	ScoreRefreshTimezone string `json:"-"`
+	// Fixtures Resolve Duplicates: the duplicate rules limited to one local matchday.
+	DuplicateResolutionMatchday string `json:"-"`
+	DuplicateResolutionTimezone string `json:"-"`
 
 	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
@@ -543,14 +546,16 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
 		"initiator": request.Initiator,
 		"scope":     request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
-		"governed_sha256":        request.BackupGovernedSHA256,
-		"source":                 request.ExternalSource,
-		"source_operation":       request.ExternalOperation,
-		"source_timezone":        request.ExternalTimezone,
-		"source_version":         request.ExternalVersion,
-		"official_scope":         request.OfficialScope,
-		"score_refresh_matchday": request.ScoreRefreshMatchday,
-		"score_refresh_timezone": request.ScoreRefreshTimezone,
+		"governed_sha256":               request.BackupGovernedSHA256,
+		"source":                        request.ExternalSource,
+		"source_operation":              request.ExternalOperation,
+		"source_timezone":               request.ExternalTimezone,
+		"source_version":                request.ExternalVersion,
+		"official_scope":                request.OfficialScope,
+		"score_refresh_matchday":        request.ScoreRefreshMatchday,
+		"score_refresh_timezone":        request.ScoreRefreshTimezone,
+		"duplicate_resolution_matchday": request.DuplicateResolutionMatchday,
+		"duplicate_resolution_timezone": request.DuplicateResolutionTimezone,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -1627,6 +1632,10 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
+	}
+	if request.Type == SyncResultRecovery && request.DuplicateResolutionMatchday != "" {
+		return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
+			"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}, nil
 	}
 	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", command}
 	args = appendSyncDateArgs(args, request)

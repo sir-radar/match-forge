@@ -6,10 +6,10 @@
       "id": "verify-fixture-kickoff-corrections-migration",
       "handler": "verify-migration-ledger@1",
       "classification": "AUTOMATIC",
-      "purpose": "Verify the kickoff correction ledger and the cross-kickoff prediction representative exist before duplicate consolidation corrects or tracks survivor kickoffs.",
+      "purpose": "Verify the kickoff correction ledger, the cross-kickoff prediction representative and the Resolve Duplicates lane exist before duplicate consolidation corrects or tracks survivor kickoffs.",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261206120004", "20261206120005"],
+      "migrations": ["20261206120004", "20261206120005", "20261206120006"],
       "depends_on": []
     }
   ]
