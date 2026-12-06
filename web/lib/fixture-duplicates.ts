@@ -21,6 +21,21 @@ export type DuplicateMember = {
 
 export type AliasPlanEntry = { fixture_id: string; side: "home" | "away"; name: string; team_id: string; source_team_id: string; refusal?: string };
 
+// The kickoff the surviving fixture will show, chosen from provider evidence with
+// Soccerway as the primary authority; INCONCLUSIVE keeps the survivor's kickoff.
+export type KickoffEvidence = {
+  fixture_id: string; provider: string; native: string; kickoff_at: string; status: string | null;
+  observed_at: string | null; source: "OBSERVATION" | "FIXTURE_ROW"; assessment: string;
+};
+export type KickoffDecision = {
+  status: "ACCEPTED" | "CONFIRMED" | "INCONCLUSIVE"; authority: string;
+  survivor_kickoff_at: string; recommended_kickoff_at: string | null; supported_by: string[];
+  differs: boolean; evidence: KickoffEvidence[];
+};
+export type KickoffCorrection = {
+  status: "APPLIED" | "UNRESOLVED"; prior_kickoff_at: string; kickoff_at: string | null; authority: string;
+};
+
 export type DuplicateAssessment = {
   case_key: string; fixture_ids: string[]; status: "QUALIFIED" | "BLOCKED" | "ALREADY_RESOLVED";
   recommended_survivor_id: string; survivor_id: string; preferred_survivor_id: string | null;
@@ -28,7 +43,7 @@ export type DuplicateAssessment = {
   // Fixtures the backend added because they are tied to the selection.
   added_fixtures?: { fixture_id: string; reason: string }[];
   kickoff_proof?: string[]; aliases?: AliasPlanEntry[]; alias_candidates?: AliasPlanEntry[];
-  unexamined_fixture_ids?: string[];
+  unexamined_fixture_ids?: string[]; kickoff?: KickoffDecision; nearby_meetings?: string[];
 };
 
 export type DuplicateOutcome = {
@@ -41,7 +56,8 @@ export type DuplicateOutcome = {
   added_fixtures?: { fixture_id: string; reason: string }[];
   alias_candidates?: AliasPlanEntry[];
   cleanup?: { fixture_id: string; status: string; rule?: string; retention?: string }[];
-  reopened_cleanup?: string[];
+  reopened_cleanup?: string[]; kickoff_correction?: KickoffCorrection | null;
+  restored_kickoff?: { restored_kickoff_at: string | null } | null;
 };
 
 export type DuplicateSubmission = DuplicateOutcome & {
@@ -97,7 +113,25 @@ const REASONS: Record<string, string> = {
   SCORE_CONFLICT: "The fixtures have different final scores, so they are different matches.",
   REVERSED_PAIRING_IS_ANOTHER_MEETING: "Home and away are swapped: that is the other meeting between these teams.",
   KICKOFFS_MORE_THAN_150_DAYS_APART: "The kickoffs are more than 150 days apart and no provider shows this match moving between them, so these are separate meetings.",
-  OCCURRENCE_UNPROVEN: "Nothing but closeness in time ties these fixtures: they need the same kickoff, the same numbered round, or a provider showing the match moved.",
+  OCCURRENCE_UNPROVEN: "Nothing ties these fixtures to one match: they need the same kickoff, the same numbered round, a provider showing the match moved, or the same teams of one competition and season within 36 hours with no other meeting of the pairing nearby.",
+  CROSS_KICKOFF_OCCURRENCE: "Same teams, competition and season listed within 36 hours, and no other meeting of the pairing nearby: one match listed at different times.",
+  SAME_TEAMS_NEAR_KICKOFF: "Same teams as a selected fixture, listed within 36 hours of it.",
+  CORRECTED_KICKOFF_COLLIDES: "A team already has another fixture at the recommended kickoff. Add that fixture or review the schedule first.",
+  PROVIDER_LISTS_BOTH_COPIES: "One provider lists both fixtures under separate IDs. Confirm it duplicated its own listing.",
+  SOCCERWAY: "Soccerway, the primary schedule authority",
+  UNCONTESTED: "every provider agrees",
+  PROVIDER_CONSENSUS: "most providers agree",
+  OFFICIAL_SCHEDULE: "an official schedule correction",
+  GOVERNED_CORRECTION: "an earlier governed kickoff correction",
+  CONFLICTING_EVIDENCE: "providers disagree and no authority settles it",
+  NO_QUALIFIED_EVIDENCE: "no provider gives a usable kickoff",
+  OUTDATED_SCHEDULE: "outdated schedule",
+  TIMEZONE_DISCREPANCY: "time-zone offset",
+  PLACEHOLDER_TIME: "placeholder time (date only)",
+  SLOT_NOT_PLAYED: "postponed or cancelled slot",
+  INCORRECT_PROVIDER_OBSERVATION: "provider error",
+  PROVIDER_CONTRADICTS_ITSELF: "provider lists conflicting times",
+  SUPPORTS: "supports",
   CLUSTER_EXCEEDS_LIMIT: "More fixtures are tied to this match than one decision can examine. They stay visible; merge this group, then report the rest.",
   SAME_ROUND: "The fixtures share a numbered round of one competition.",
   KICKOFF_DIFFERENCE_UNPROVEN: "The kickoffs are more than 60 days apart and no provider shows the match moving. Wait for the provider to confirm the new date.",
@@ -126,7 +160,7 @@ const REASONS: Record<string, string> = {
   SURVIVOR_LACKS_FINAL_RESULT: "The chosen survivor has no final result while another fixture does. Keep the recommended survivor.",
   SURVIVOR_LACKS_HISTORY: "The chosen survivor has no qualified history while another fixture does.",
   SURVIVOR_NOT_VERIFIED: "The chosen survivor is provisional while another fixture is verified.",
-  DIFFERENT_KICKOFFS: "Kickoffs differ; the survivor's kickoff is kept.",
+  DIFFERENT_KICKOFFS: "Kickoffs differ; the surviving fixture takes the recommended kickoff, or keeps its own when the evidence is inconclusive.",
   DIFFERENT_COMPETITIONS: "Competitions differ; the survivor's competition is kept.",
   SPLIT_TEAM_IDENTITY: "A team appears under two records. Names are stored as aliases only when the team schedules confirm they are one club.",
   DATE_ONLY_KICKOFF: "A fixture has only a kickoff date, not a time.",

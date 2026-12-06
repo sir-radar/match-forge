@@ -77,8 +77,9 @@ dates, filters and pages. The client uses `/v1/admin/fixture-duplicates/search`,
 bridge. Submit and reverse are owner only; a 403 `owner_approval_required` shows
 the owner unlock. The page shows the server's verdict, blockers and warnings
 verbatim by code and never decides identity itself, including fixtures the server
-added to the cluster, kickoff proof, team names sent to review instead of stored as
-aliases, and the cleanup queue state. A merge changes the served fixture through
+added to the cluster, kickoff proof, the recommended kickoff with its authority and
+each provider's classified evidence, the kickoff correction, team names sent to review
+instead of stored as aliases, and the cleanup queue state. A merge changes the served fixture through
 existing identity events, so the fixture list updates live.
 
 ### Implemented rivalry extension
@@ -105,6 +106,17 @@ selected `date` and `DISPLAY_TIME_ZONE`, then follows `GET /v1/score-refresh/{ru
 until it finishes. Scores arrive through the fixture-day events as they commit; the
 finished report (recovered count and per-state counts) is shown only for the day it
 was started on, and the day reloads once at the end. Future days disable the control.
+
+### Resolve Duplicates
+
+Beside "Refresh scores", "Resolve Duplicates" (owner only, any day) posts
+`POST /v1/admin/duplicate-resolution` with the selected `date` and `DISPLAY_TIME_ZONE`
+through the Admin bridge and follows `GET /v1/admin/duplicate-resolution/{run_id}`. The
+run ID is kept per day in session storage, so navigation and reloads rejoin it.
+Corrected fixtures arrive through the fixture-day events; at the end the day reloads and
+the report lists resolved conflicts, corrected and unresolved kickoffs, reconciled
+aliases, duration and every remaining conflict with a "Review in Mark as Duplicate"
+action that preselects its fixtures.
 
 ### Implemented live match extension
 

@@ -262,12 +262,14 @@ def drain_same_event_queue(
 
 def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]:
     """Post-ingestion identity work every sync runs: same-event queue, reschedules, then
-    same-day copies (one pairing on one UTC day at different kickoffs).
+    same-day copies (one pairing on one UTC day at different kickoffs), then copies of
+    one match listed across midnight in the sync window.
 
     Reschedule twins used to resolve only after a successful result recovery, so a
     failing recovery left stale copies served beside their finals for days.
-    Returns (claimed, same-event written, reschedules and same-day written).
+    Returns (claimed, same-event written, reschedules and same-match copies written).
     """
+    from football.product.fixture_duplicate_reports import resolve_cross_kickoff
     from football.product.fixture_reschedule import resolve_reschedules
     from football.product.fixture_same_day import settle_same_day
 
@@ -275,7 +277,15 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     if connection.info.transaction_status != TransactionStatus.IDLE:
         return claimed, written, 0
     rescheduled = resolve_reschedules(connection)
-    return claimed, written, rescheduled + settle_same_day(connection)
+    same_day = settle_same_day(connection)
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        connection.commit()
+    start, end = sync_window(datetime.now(UTC))
+    consolidated = sum(
+        report.get("status") == "CONSOLIDATED"
+        for report in resolve_cross_kickoff(connection, start=start, end=end)
+    )
+    return claimed, written, rescheduled + same_day + consolidated
 
 
 def fixture_neighborhood(

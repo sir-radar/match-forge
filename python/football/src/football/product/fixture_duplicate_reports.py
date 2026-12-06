@@ -8,16 +8,29 @@ members, adding a fixture only when it adds no contradiction.
 
 The owner's confirmation never stands in for occurrence evidence. Every member must
 be tied to the others by the same slot (same or schedule-corroborated teams), the
-same numbered round of one competition root, or proof the match moved (a provider
-native observed at the other kickoff, or the reschedule rule pairing the copies).
-Kickoffs more than 60 days apart need that proof; beyond 150 days only the
-provider's own move counts. Contradictions always block: different final scores,
-rounds, seasons, competition roots or team categories, teams that have met or play
-apart, a reversed pairing, another meeting of the same teams between the kickoffs,
-a team with another fixture at a member's kickoff, a member served by a fixture
-outside the cluster, a provider listing separate matches.
+same numbered round of one competition root, proof the match moved (a provider
+native observed at the other kickoff, or the reschedule rule pairing the copies), or a
+cross-kickoff occurrence: the same teams of one competition root and season within
+``CROSS_KICKOFF_WINDOW`` (wrong time zones, stale schedules, date-only placeholders),
+with no other meeting of the pairing within ``UNIQUE_MEETING_WINDOW`` and, outside a
+league, an equal round or the same final score. A kickoff difference is a correctable
+attribute, not an identity conflict. Kickoffs more than 60 days apart need proof the
+match moved; beyond 150 days only the provider's own move counts. Contradictions
+always block: different final scores, rounds, seasons, competition roots or team
+categories, teams that have met or play apart, a reversed pairing, another meeting of
+the same teams between the kickoffs, a team with another fixture at a member's kickoff
+(or at the corrected kickoff), a member served by a fixture outside the cluster, a
+provider listing separate matches.
 
-Applying writes ``DUPLICATE_RESOLVED`` rows (version ``OwnerFixtureDuplicateV1:<request>``).
+The preview recommends the survivor's kickoff (``fixture_kickoff_authority``: Soccerway
+first, corroborated by the other providers); applying corrects it atomically, keeps the
+prior kickoff in ``football.fixture_kickoff_corrections`` and leaves an inconclusive
+kickoff unresolved there instead of inventing one. ``resolve_cross_kickoff`` applies the
+same assessment automatically to served copies of one pairing listed at different
+kickoffs, only when no warning needs the owner and no decision was reversed.
+
+Applying writes ``DUPLICATE_RESOLVED`` rows (version ``OwnerFixtureDuplicateV1:<request>``,
+or ``FixtureCrossKickoffV1:<request>`` for the automatic sweep).
 Source rows, mappings, forecasts, external predictions, settlements and history stay
 where they are: ``product_fixture_successors`` routes them to the survivor, hidden
 finals are carried onto it, provider natives keep updating it and the live view reads
@@ -31,20 +44,29 @@ append-only Resolution Center event; ``reverse`` restores exactly what one chang
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from typing import Any, cast
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
+import psycopg
 from psycopg import Connection, sql
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product.domain import normalize_team_name, sha256_json
+from football.product.fixture_lineage import canonical_pairing
+from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
+from football.product.fixture_same_day import REVERSED, SERVED
 from football.product.fixture_same_event import (
     _MEMBERS,
     CORROBORATED,
@@ -92,6 +114,19 @@ CLUSTER_LIMIT, CLUSTER_ROUNDS = 48, 6
 # rule's span no proof suffices.
 UNPROVEN_KICKOFF_GAP = timedelta(days=60)
 MAX_KICKOFF_GAP = timedelta(days=150)
+# Copies of one match listed at different times around one day: a time zone applied
+# twice, a stale schedule, a date-only placeholder, a UTC date boundary.
+CROSS_KICKOFF_WINDOW = timedelta(hours=36)
+# No other meeting of the pairing may be listed this close to the copies; repeated
+# league meetings and two-legged ties are weeks apart and reverse the pairing.
+UNIQUE_MEETING_WINDOW = timedelta(days=14)
+AUTOMATIC_POLICY = "FixtureCrossKickoffV1"
+AUTOMATIC_ACTOR = "system:cross-kickoff-reconciliation"
+AUTOMATIC_REASON = "Same teams, competition and season listed at different kickoffs"
+AUTOMATIC_LOCK = LockRequest(LockClass.CONTROL, "resolution:fixture_duplicate:automatic")
+# Warnings the automatic sweep accepts; any other one needs the owner.
+AUTOMATIC_WARNINGS = frozenset({"DIFFERENT_KICKOFFS", "DATE_ONLY_KICKOFF",
+                                "UNSETTLED_FIXTURE_STATUS"})  # fmt: skip
 CLEANUP_RULE = "CONSOLIDATED_DUPLICATE_V1"
 REOPEN_RULE = "NEW_EVIDENCE_REOPEN_V1"
 ALIAS_PROVIDER = "owner_review"
@@ -265,6 +300,8 @@ SELECT f.fixture_id,
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=f.fixture_id AND mm.valid_to IS NULL),'[]') AS mappings,
        football.product_competition_root(f.competition_id) AS competition_root,
+       (SELECT c.competition_type FROM football.product_competitions c
+        WHERE c.competition_id=f.competition_id) AS competition_type,
        m.season_id,
        r.canonical_real_fixture_id,r.resolution_version
 FROM football.product_fixtures f
@@ -292,8 +329,42 @@ WHERE (f.home_team_id,f.away_team_id) IN (SELECT * FROM unnest(%s::uuid[],%s::uu
   AND f.kickoff_at>%s AND f.kickoff_at<%s AND f.fixture_id<>ALL(%s::uuid[])
 """
 
+# Served meetings of the members' pairings (effective team IDs) in their competition
+# roots near the members' kickoffs, outside the selection.
+_NEARBY_MEETINGS = """
+WITH RECURSIVE aliases(raw, depth) AS (
+    -- Every raw team ID that may resolve to a member's effective team (merge chains
+    -- included); the serving view's effective IDs decide below.
+    SELECT t.team_id, 0 FROM unnest(%(teams)s::uuid[]) AS t(team_id)
+    UNION
+    SELECT d.absorbed_team_id, a.depth + 1
+    FROM aliases a
+    JOIN football.product_team_merge_decisions d
+      ON d.survivor_team_id=a.raw AND d.disposition='MERGED'
+    WHERE a.depth < 8
+), candidates AS MATERIALIZED (
+    SELECT f.fixture_id FROM football.product_fixtures f
+    JOIN aliases h ON h.raw=f.home_team_id
+    JOIN aliases a ON a.raw=f.away_team_id
+    WHERE f.kickoff_at BETWEEN %(start)s AND %(end)s AND f.fixture_id<>ALL(%(ids)s::uuid[])
+)
+SELECT DISTINCT s.fixture_id FROM football.product_serving_fixtures s
+WHERE s.fixture_id IN (SELECT fixture_id FROM candidates)
+  AND (s.home_team_id,s.away_team_id) IN (
+          SELECT * FROM unnest(%(homes)s::uuid[],%(aways)s::uuid[]))
+  AND football.product_competition_root(s.competition_id)=ANY(%(roots)s::uuid[])
+"""
+
+# Served fixtures of the survivor's teams at a corrected kickoff, outside the selection.
+_KICKOFF_COLLISIONS = """
+SELECT DISTINCT f.fixture_id FROM football.product_serving_fixtures f
+WHERE f.kickoff_at=%(kickoff)s AND f.fixture_id<>ALL(%(ids)s::uuid[])
+  AND (f.home_team_id=ANY(%(teams)s::uuid[]) OR f.away_team_id=ANY(%(teams)s::uuid[]))
+"""
+
 # Fixtures the backend already ties to the selection: the fixture a member is served
-# through, and other copies with both team IDs of a member at its kickoff.
+# through, other copies with both team IDs of a member at its kickoff, and copies with
+# both team IDs within the cross-kickoff window.
 _TIED = """
 SELECT r.representative_fixture_id,'SERVES_SELECTED_FIXTURE'
 FROM football.fixture_identity_resolutions r
@@ -305,6 +376,14 @@ FROM football.product_fixtures f
 JOIN football.product_fixtures other
   ON other.kickoff_at=f.kickoff_at AND other.home_team_id=f.home_team_id
  AND other.away_team_id=f.away_team_id AND other.fixture_id<>f.fixture_id
+WHERE f.fixture_id=ANY(%(ids)s::uuid[])
+UNION
+SELECT other.fixture_id,'SAME_TEAMS_NEAR_KICKOFF'
+FROM football.product_fixtures f
+JOIN football.product_fixtures other
+  ON other.home_team_id=f.home_team_id AND other.away_team_id=f.away_team_id
+ AND other.kickoff_at BETWEEN f.kickoff_at-%(window)s AND f.kickoff_at+%(window)s
+ AND other.kickoff_at<>f.kickoff_at AND other.fixture_id<>f.fixture_id
 WHERE f.fixture_id=ANY(%(ids)s::uuid[])
 """
 
@@ -332,7 +411,9 @@ def _support(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, dic
 def _candidates(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, str]:
     """Fixtures the existing reconciliation backend ties to the selection."""
     found: dict[UUID, str] = {}
-    for fixture, reason in connection.execute(_TIED, {"ids": list(ids)}):
+    rows = connection.execute(_TIED, {"ids": list(ids), "window": CROSS_KICKOFF_WINDOW}).fetchall()
+    # The strongest tie names the candidate: an exact kickoff before a near one.
+    for fixture, reason in sorted(rows, key=lambda row: row[1] == "SAME_TEAMS_NEAR_KICKOFF"):
         found.setdefault(fixture, reason)
     for group in clusters(same_event_edges(connection, fixture_ids=list(ids))):
         if set(group) & set(ids):
@@ -351,6 +432,10 @@ class Evidence:
     moved: set[tuple[UUID, datetime]]
     meetings: set[UUID]
     reschedules: dict[UUID, UUID]
+    # Cross-kickoff evidence: other meetings of the pairing near the copies, and each
+    # member's active provider natives with their newest observation.
+    nearby: set[UUID] = field(default_factory=set)
+    natives: dict[UUID, list[Native]] = field(default_factory=dict)
 
 
 def _evidence(connection: Connection[Any], ids: Sequence[UUID]) -> Evidence:
@@ -388,10 +473,45 @@ def _evidence(connection: Connection[Any], ids: Sequence[UUID]) -> Evidence:
                 for decision in reschedule_assess(connection, fixture_ids=unfinished)
                 if decision.representative is not None
             }
+    support = _support(connection, ids)
+    nearby, natives = _cross_kickoff_evidence(connection, members, support, kickoffs)
     return Evidence(
-        members, _support(connection, ids), _facts(connection, [members]), moved, meetings,
-        reschedules,
+        members, support, _facts(connection, [members]), moved, meetings, reschedules,
+        nearby, natives,
     )  # fmt: skip
+
+
+def _cross_kickoff_evidence(
+    connection: Connection[Any],
+    members: Sequence[Member],
+    support: dict[UUID, dict[str, Any]],
+    kickoffs: Sequence[datetime],
+) -> tuple[set[UUID], dict[UUID, list[Native]]]:
+    """Other meetings of the pairing near the copies, and the members' provider natives."""
+    if len(kickoffs) < 2 or kickoffs[-1] - kickoffs[0] > CROSS_KICKOFF_WINDOW:
+        return set(), {}
+    ids = [member.fixture_id for member in members]
+    nearby = {
+        row[0]
+        for row in connection.execute(
+            _NEARBY_MEETINGS,
+            {
+                "roots": sorted({support[i]["competition_root"] for i in ids}, key=str),
+                "start": kickoffs[0] - UNIQUE_MEETING_WINDOW,
+                "end": kickoffs[-1] + UNIQUE_MEETING_WINDOW,
+                "ids": ids,
+                "homes": [m.home_team_id for m in members],
+                "aways": [m.away_team_id for m in members],
+                "teams": sorted(
+                    {t for m in members for t in (m.home_team_id, m.away_team_id)}, key=str
+                ),
+            },  # fmt: skip
+        )
+    }
+    natives: dict[UUID, list[Native]] = {fixture: [] for fixture in ids}
+    for fixture, code, native, status, kickoff, home, away in connection.execute(_NATIVES, (ids,)):
+        natives[fixture].append(Native(code, native, status, kickoff, (home, away)))
+    return nearby, natives
 
 
 def _pair_proofs(evidence: Evidence, left: Member, right: Member) -> set[str]:
@@ -430,7 +550,53 @@ def _pair_proofs(evidence: Evidence, left: Member, right: Member) -> set[str]:
         evidence.reschedules.get(right.fixture_id) == left.fixture_id
     ):
         proofs.add("RESCHEDULE_RULE")
+    if sides and _cross_kickoff_occurrence(evidence, left, right):
+        proofs.add("CROSS_KICKOFF_OCCURRENCE")
     return proofs
+
+
+def _cross_kickoff_occurrence(evidence: Evidence, left: Member, right: Member) -> bool:
+    """One unique occurrence listed at two kickoffs of about one day.
+
+    The same teams (checked by the caller) of one competition root and season, no
+    other meeting of the pairing near the copies, no provider listing them as two
+    matches; outside a league, where one day can hold two meetings (friendly double
+    headers, tournaments), also an equal round or the same final score.
+    """
+    gap = abs(left.kickoff_at - right.kickoff_at)
+    if not timedelta(0) < gap <= CROSS_KICKOFF_WINDOW or evidence.nearby:
+        return False
+    a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    if (a["competition_root"], a["season_id"]) != (b["competition_root"], b["season_id"]):
+        return False
+    if _separate_natives(evidence, left, right):
+        return False
+    if a["competition_type"] == "LEAGUE" and b["competition_type"] == "LEAGUE":
+        return True
+    return _round_relation(left.round_name, right.round_name) == "EQUAL" or (
+        left.status in FINAL_STATUSES
+        and right.status in FINAL_STATUSES
+        and (left.home_score, left.away_score) == (right.home_score, right.away_score)
+    )
+
+
+def _separate_natives(evidence: Evidence, left: Member, right: Member) -> list[str]:
+    """Providers listing both copies under different natives, both still to be played
+    or played: the provider says they are two matches (or contradicts itself)."""
+
+    def listed(member: Member) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for item in evidence.natives.get(member.fixture_id, []):
+            if (item.status or member.status) not in kickoff_authority.NOT_PLAYED:
+                found.setdefault(item.provider, set()).add(item.native)
+        return found
+
+    a, b = listed(left), listed(right)
+    return sorted(
+        provider
+        for provider in (set(a) & set(b)) - NAME_KEYED_PROVIDERS
+        if a[provider] != b[provider]
+    )
 
 
 def _kickoff_proof(evidence: Evidence) -> tuple[list[str], list[str]]:
@@ -476,6 +642,11 @@ def _blockers(evidence: Evidence) -> list[str]:
         reasons.append("DIFFERENT_COMPETITION_ROOTS")
     reasons += _team_blockers(members, facts) + _pair_blockers(members)
     reasons += _placement_blockers(members, facts) + _kickoff_proof(evidence)[0]
+    for left, right in combinations(members, 2):
+        types = {evidence.support[m.fixture_id]["competition_type"] for m in (left, right)}
+        if types != {"LEAGUE"} and _separate_natives(evidence, left, right):
+            # Outside a league one provider can list two meetings in one day.
+            reasons.append("PROVIDER_LISTS_SEPARATE_MATCHES")
     return sorted(set(reasons))
 
 
@@ -531,9 +702,13 @@ def _placement_blockers(members: Sequence[Member], facts: Facts) -> list[str]:
     return reasons
 
 
-def _warnings(members: Sequence[Member]) -> list[str]:
+def _warnings(evidence: Evidence) -> list[str]:
     """Differences the owner's same-occurrence confirmation accepts."""
+    members = evidence.members
     checks = {
+        "PROVIDER_LISTS_BOTH_COPIES": any(
+            _separate_natives(evidence, left, right) for left, right in combinations(members, 2)
+        ),
         "DIFFERENT_KICKOFFS": len({m.kickoff_at for m in members}) > 1,
         "DIFFERENT_COMPETITIONS": len({m.competition_id for m in members}) > 1,
         "SPLIT_TEAM_IDENTITY": len({m.home_team_id for m in members}) > 1
@@ -590,8 +765,12 @@ def _recommend(members: Sequence[Member]) -> Member:
     )
 
 
-def _survivor_blockers(chosen: Member, evidence: Evidence) -> list[str]:
+def _survivor_blockers(
+    chosen: Member, evidence: Evidence, kickoff: datetime | None = None
+) -> list[str]:
+    """``kickoff`` is the kickoff the survivor will show (a recommended correction)."""
     members, support = evidence.members, evidence.support
+    target = kickoff or chosen.kickoff_at
     others = [member for member in members if member is not chosen]
     reasons: list[str] = []
     if not support[chosen.fixture_id]["servable"]:
@@ -602,7 +781,7 @@ def _survivor_blockers(chosen: Member, evidence: Evidence) -> list[str]:
         # would be lost, and one only on a split-team copy needs the teams merged first.
         if all(m not in _eligible(members) for m in finals):
             reasons.append("RESULT_ONLY_ON_SPLIT_TEAM_COPY")
-        elif any(m.kickoff_at != chosen.kickoff_at for m in finals):
+        elif any(m.kickoff_at != target for m in finals):
             reasons.append("SURVIVOR_LACKS_FINAL_RESULT")
     if not chosen.has_history and any(m.has_history for m in others):
         reasons.append("SURVIVOR_LACKS_HISTORY")
@@ -693,7 +872,22 @@ def assess(
     blockers = _blockers(evidence)
     if overflow:
         blockers.append(f"CLUSTER_EXCEEDS_LIMIT:{len(overflow)}")
-    survivor_blockers = _survivor_blockers(chosen, evidence)
+    kickoff = kickoff_authority.decide(connection, members, chosen)
+    corrected = (
+        datetime.fromisoformat(kickoff["recommended_kickoff_at"])
+        if kickoff["status"] == kickoff_authority.ACCEPTED
+        else None
+    )
+    if corrected is not None:
+        blockers += [
+            f"CORRECTED_KICKOFF_COLLIDES:{row[0]}"
+            for row in connection.execute(
+                _KICKOFF_COLLISIONS,
+                {"kickoff": corrected, "ids": ids,
+                 "teams": [chosen.home_team_id, chosen.away_team_id]},
+            )
+        ]  # fmt: skip
+    survivor_blockers = _survivor_blockers(chosen, evidence, corrected)
     support = evidence.support
     resolved = all(
         member.fixture_id == chosen.fixture_id
@@ -738,8 +932,10 @@ def assess(
         "survivor_id": str(chosen.fixture_id),
         "preferred_survivor_id": str(preferred) if preferred else None,
         "blockers": blockers + survivor_blockers,
-        "warnings": _warnings(members),
+        "warnings": _warnings(evidence),
         "kickoff_proof": _kickoff_proof(evidence)[1],
+        "kickoff": kickoff,
+        "nearby_meetings": sorted(str(item) for item in evidence.nearby),
         **_alias_plan(chosen, evidence),
         "members": records,
     }
@@ -853,7 +1049,7 @@ def submit(connection: Connection[Any], request: dict[str, Any], actor: str) -> 
             append_event(connection, {**event, "action": action}, actor, digest, outcome)
             return outcome
         outcome = retry_deadlocks(
-            connection, lambda: _consolidate(connection, current, request_id, actor)
+            connection, lambda: _consolidate(connection, current, request_id, actor, POLICY)
         )
         outcome["assessment"] = current
         append_event(connection, {**event, "action": "RESOLVE_DUPLICATE"}, actor, digest, outcome)
@@ -861,19 +1057,29 @@ def submit(connection: Connection[Any], request: dict[str, Any], actor: str) -> 
 
 
 def _consolidate(
-    connection: Connection[Any], assessment: dict[str, Any], request_id: str, actor: str
+    connection: Connection[Any],
+    assessment: dict[str, Any],
+    request_id: str,
+    actor: str,
+    policy: str,
 ) -> dict[str, Any]:
     survivor = UUID(assessment["survivor_id"])
     members = {UUID(record["fixture_id"]): record for record in assessment["members"]}
-    version = f"{POLICY}:{request_id}"
+    version = f"{policy}:{request_id}"
+    kickoff = assessment["kickoff"]
     evidence = {
-        "policy_version": POLICY,
+        "policy_version": policy,
         "request_id": request_id,
         "case_key": assessment["case_key"],
         "survivor_id": str(survivor),
         "warnings_confirmed_by_owner": assessment["warnings"],
+        "kickoff_proof": assessment["kickoff_proof"],
+        # member_kickoffs routes each hidden copy's later results to the survivor.
+        "kickoff": {key: kickoff[key] for key in (
+            "status", "authority", "recommended_kickoff_at", "member_kickoffs",
+            "rejected_kickoffs")},
         "members": assessment["members"],
-    }
+    }  # fmt: skip
     competition = connection.execute(
         "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s", (survivor,)
     ).fetchone()
@@ -950,6 +1156,7 @@ def _consolidate(
         )
     aliases, refused = _record_aliases(connection, assessment["aliases"])
     before = _result(connection, survivor)
+    correction = kickoff_authority.apply(connection, kickoff, survivor, request_id, version, actor)
     finals = _consolidate_finals(connection, survivor)
     verification = verify(connection, survivor, [UUID(item) for item in hidden])
     if verification["status"] != "VERIFIED":
@@ -966,9 +1173,11 @@ def _consolidate(
     )
     return {
         "status": "CONSOLIDATED",
+        "resolution_version": version,
         "fixture_ids": assessment["fixture_ids"],
         "added_fixtures": assessment["added_fixtures"],
         "survivor_id": str(survivor),
+        "kickoff_correction": correction,
         "survivor_result_before": before,
         "alias_candidates": assessment["alias_candidates"] + refused,
         "cleanup": cleanup,
@@ -1285,7 +1494,7 @@ def _undo(
         for item in connection.execute(
             """UPDATE football.fixture_identity_resolutions SET active=false
                WHERE active AND resolution_version=%s RETURNING member_fixture_id""",
-            (f"{POLICY}:{original}",),
+            (detail.get("resolution_version") or f"{POLICY}:{original}",),
         )
     ]
     if not removed:
@@ -1310,6 +1519,7 @@ def _undo(
         ).rowcount
     survivor = UUID(detail["survivor_id"])
     result = _restore_result(connection, survivor, detail)
+    kickoff = kickoff_authority.reverse(connection, original, request_id)
     reopened = []
     for fixture in hidden:
         key = f"fixture_record:{fixture}"
@@ -1336,6 +1546,7 @@ def _undo(
         "restored_resolutions": restored,
         "removed_aliases": aliases,
         "restored_result": result,
+        "restored_kickoff": kickoff,
         "reopened_cleanup": reopened,
         "verification": verification,
         "recorded_at": datetime.now(UTC).isoformat(),
@@ -1467,7 +1678,9 @@ def submissions(connection: Connection[Any], query: dict[str, Any]) -> dict[str,
                 "reason": row["reason"],
                 "recorded_at": row["recorded_at"].isoformat(),
                 "status": status,
+                "actor": row["actor"],
                 "survivor_id": detail.get("survivor_id"),
+                "kickoff_correction": detail.get("kickoff_correction"),
                 "hidden_fixture_ids": detail.get("hidden_fixture_ids", []),
                 "blockers": detail.get("blockers", []),
                 "preserved": detail.get("preserved"),
@@ -1478,3 +1691,210 @@ def submissions(connection: Connection[Any], query: dict[str, Any]) -> dict[str,
             }
         )
     return {"items": items}
+
+
+# ------------------------------------------------------------------- automatic sweep
+
+# Served fixtures of one pairing (merged teams), competition root and season listed at
+# different kickoffs within the cross-kickoff window.
+# Copies of one pairing on one UTC day belong to the same-day rule
+# (fixture_same_day, ProductFixtureSameDayV1); the sweep takes the rest of the window,
+# such as a time-zone slip across midnight.
+_CROSS_KICKOFF_PAIRS = """
+WITH served AS MATERIALIZED (
+    SELECT f.fixture_id,f.kickoff_at,m.season_id,
+           football.product_competition_root(f.competition_id) AS root,
+           football.product_team_merge_at(f.home_team_id,statement_timestamp()) AS home,
+           football.product_team_merge_at(f.away_team_id,statement_timestamp()) AS away
+    FROM football.product_serving_fixtures f
+    JOIN football.matches m ON m.id=f.fixture_id
+    WHERE f.kickoff_at BETWEEN %(start)s AND %(end)s
+)
+SELECT a.fixture_id,b.fixture_id
+FROM served a
+JOIN served b
+  ON (b.home,b.away,b.root,b.season_id)=(a.home,a.away,a.root,a.season_id)
+ AND b.fixture_id>a.fixture_id AND b.kickoff_at<>a.kickoff_at
+ AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
+WHERE (a.kickoff_at AT TIME ZONE 'UTC')::date<>(b.kickoff_at AT TIME ZONE 'UTC')::date
+ORDER BY 1,2
+"""
+
+# A member of a duplicate decision that was reversed (same-day, owner or automatic).
+_REVERSED_DECISIONS = f"""
+SELECT 1 FROM unnest(%s::uuid[]) member(fixture_id)
+WHERE {REVERSED.format(f="member.fixture_id")}
+LIMIT 1
+"""
+
+# Either team has another served fixture on a UTC day a copy is listed on: a data error
+# the same-day rule leaves for review too.
+_ELSEWHERE = """
+SELECT 1 FROM football.product_fixtures f
+CROSS JOIN LATERAL (SELECT {fh} AS home,{fa} AS away) canonical
+CROSS JOIN LATERAL (
+    SELECT canonical.home,canonical.away,
+           ARRAY[canonical.home,canonical.away]
+           || ARRAY(SELECT d.absorbed_team_id FROM football.product_team_merge_decisions d
+                    WHERE d.survivor_team_id IN (canonical.home,canonical.away)) AS aliases
+) team
+JOIN football.product_fixtures o
+  ON o.kickoff_at>=(((f.kickoff_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC')
+ AND o.kickoff_at<(((f.kickoff_at AT TIME ZONE 'UTC')::date+1)::timestamp AT TIME ZONE 'UTC')
+ AND (o.home_team_id=ANY(team.aliases) OR o.away_team_id=ANY(team.aliases))
+ AND ({oh} IN (team.home,team.away) OR {oa} IN (team.home,team.away))
+WHERE f.fixture_id=ANY(%(ids)s::uuid[]) AND o.fixture_id<>ALL(%(ids)s::uuid[])
+  AND {served}
+LIMIT 1
+""".format(
+    fh=canonical_pairing("f")[0],
+    fa=canonical_pairing("f")[1],
+    oh=canonical_pairing("o")[0],
+    oa=canonical_pairing("o")[1],
+    served=SERVED.format(f="o"),
+)
+
+
+def _automatic_refusal(
+    connection: Connection[Any],
+    assessment: dict[str, Any],
+    accepted: frozenset[str] = AUTOMATIC_WARNINGS,
+) -> str | None:
+    """Why the sweep leaves a cluster to the owner, or None when it may consolidate.
+
+    Alias candidates do not hold a cluster back: consolidation reports them for review and
+    never registers them, as it does for the owner. A split team identity is accepted
+    only when ``accepted`` allows it and every split side is schedule-corroborated (no
+    alias candidate), so a name alone never joins two teams.
+    """
+    if assessment["status"] != "QUALIFIED":
+        return str(assessment["status"])
+    owner = sorted(set(assessment["warnings"]) - accepted)
+    if owner:
+        return "NEEDS_OWNER:" + ",".join(owner)
+    if "SPLIT_TEAM_IDENTITY" in assessment["warnings"] and assessment["alias_candidates"]:
+        return "NEEDS_OWNER:UNCORROBORATED_TEAM_ALIAS"
+    if connection.execute(_REVERSED_DECISIONS, (assessment["fixture_ids"],)).fetchone():
+        return "PREVIOUSLY_REVERSED_DECISION"
+    if connection.execute(_ELSEWHERE, {"ids": assessment["fixture_ids"]}).fetchone():
+        return "TEAM_PLAYS_ANOTHER_FIXTURE_THAT_DAY"
+    return None
+
+
+def _automatic(
+    connection: Connection[Any],
+    ids: Sequence[UUID],
+    apply: bool,
+    accepted: frozenset[str] = AUTOMATIC_WARNINGS,
+    actor: str = AUTOMATIC_ACTOR,
+) -> dict[str, Any]:
+    """Assess one cluster and, when eligible and ``apply``, consolidate it atomically.
+
+    The first assessment holds no lock, so clusters left to the owner never stall
+    ingestion; an eligible one is re-assessed under the identity locks (which also
+    serialize the sweep with owner submissions) and applied only if nothing changed.
+    """
+    with connection.transaction():
+        assessment = assess(connection, ids)
+        refusal = _automatic_refusal(connection, assessment, accepted)
+    report = {
+        "fixture_ids": assessment["fixture_ids"],
+        "survivor_id": assessment["survivor_id"],
+        "kickoff": {k: assessment["kickoff"][k]
+                    for k in ("status", "authority", "recommended_kickoff_at")},
+        "blockers": assessment["blockers"],
+        "warnings": assessment["warnings"],
+        "aliases": assessment["aliases"],
+        "alias_candidates": assessment["alias_candidates"],
+        "refusal": refusal,
+    }  # fmt: skip
+    if refusal is not None or not apply:
+        return report
+    version = assessment["evidence_version"]
+    key = assessment["case_key"]
+    request_id = str(uuid5(NAMESPACE_URL, f"matchforge:{AUTOMATIC_POLICY}:{key}:{version}"))
+    digest = sha256_json({"policy": AUTOMATIC_POLICY, "case_key": key, "evidence": version})
+    with connection.transaction():
+        acquire_locks(connection, (AUTOMATIC_LOCK, IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        if _replayed(connection, request_id, digest) is not None:
+            return {**report, "refusal": "ALREADY_APPLIED"}
+        current = assess(connection, ids)
+        if current["evidence_version"] != version or _automatic_refusal(
+            connection, current, accepted
+        ):
+            return {**report, "refusal": "CHANGED_DURING_SWEEP"}
+        outcome = retry_deadlocks(
+            connection,
+            lambda: _consolidate(connection, current, request_id, actor, AUTOMATIC_POLICY),
+        )
+        outcome["assessment"] = current
+        event = {"request_id": request_id, "case_key": key, "reason": AUTOMATIC_REASON,
+                 "evidence_version": version, "action": "RESOLVE_DUPLICATE"}  # fmt: skip
+        append_event(connection, event, actor, digest, outcome)
+    return {**report, "request_id": request_id, "status": "CONSOLIDATED",
+            "kickoff_correction": outcome["kickoff_correction"]}  # fmt: skip
+
+
+def resolve_cross_kickoff(
+    connection: Connection[Any],
+    *,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    apply: bool = True,
+) -> list[dict[str, Any]]:
+    """Consolidate served copies of one match listed at different kickoffs.
+
+    Every cluster is assessed exactly as an owner submission is, in its own transaction
+    under the identity locks; one that is QUALIFIED with no warning needing the owner,
+    no alias candidate and no reversed decision is consolidated and its kickoff
+    corrected (or recorded as unresolved). Returns one report per cluster. Inside a
+    caller's transaction each cluster is a savepoint of it.
+    """
+    owned = connection.info.transaction_status == TransactionStatus.IDLE
+    rows = connection.execute(
+        _CROSS_KICKOFF_PAIRS,
+        {
+            "start": start or datetime(1900, 1, 1, tzinfo=UTC),
+            "end": end or datetime(2200, 1, 1, tzinfo=UTC),
+            "window": CROSS_KICKOFF_WINDOW,
+        },
+    ).fetchall()
+    if owned:
+        connection.commit()  # each cluster then runs in its own short transaction
+    reports = []
+    for group in clusters((row[0], row[1]) for row in rows):
+        ids = sorted(group, key=str)
+        if len(ids) > MAX_FIXTURES:
+            reports.append({"fixture_ids": [str(i) for i in ids], "refusal": "TOO_MANY_COPIES"})
+            continue
+        try:
+            reports.append(_automatic(connection, ids, apply))
+        except (ValueError, ResolutionError) as error:
+            reports.append({"fixture_ids": [str(i) for i in ids], "refusal": f"ERROR:{error}"})
+    return reports
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Assess (default) or apply the automatic cross-kickoff sweep; prints JSON lines."""
+    parser = argparse.ArgumentParser(description=resolve_cross_kickoff.__doc__)
+    parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
+    parser.add_argument("--apply", action="store_true", help="consolidate eligible clusters")
+    parser.add_argument("--from", dest="start", type=date.fromisoformat)
+    parser.add_argument("--to", dest="end", type=date.fromisoformat)
+    args = parser.parse_args(argv)
+    start = datetime.combine(args.start, datetime.min.time(), UTC) if args.start else None
+    end = datetime.combine(args.end, datetime.min.time(), UTC) if args.end else None
+    with psycopg.connect(args.database_url) as connection:
+        reports = resolve_cross_kickoff(connection, start=start, end=end, apply=args.apply)
+    counts: dict[str, int] = {}
+    for report in reports:
+        key = report.get("status") or (report.get("refusal") or "ELIGIBLE").split(":")[0]
+        counts[key] = counts.get(key, 0) + 1
+    print(json.dumps({"clusters": len(reports), "outcomes": dict(sorted(counts.items()))}))
+    for report in reports:
+        print(json.dumps(report, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
