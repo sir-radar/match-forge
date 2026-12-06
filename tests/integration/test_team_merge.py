@@ -738,16 +738,29 @@ def test_an_unverified_survivor_copy_swaps_or_holds(
     _forecast(connection, survivor)
     evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
     assert evidence["gate"] == {"passed": True, "failures": []}
-    other_season = uuid4()  # lineage never crosses a season
-    connection.execute(
-        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
-        (other_season, COMPETITION),
-    )
-    connection.execute(
-        "UPDATE football.matches SET season_id=%s WHERE id=%s", (other_season, survivor)
-    )
-    gate = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]
-    assert gate["failures"] == [f"FORECASTS_ON_ABSORBED_COPY:{held}"]
+    # Another season at another kickoff: lineage serves neither direction, so it holds.
+    pair = {
+        "absorbed_fixture": held,
+        "survivor_fixture": survivor,
+        "competition_id": COMPETITION,
+        "kickoff_at": KICKOFF,
+        "absorbed_status": "FINISHED",
+        "survivor_status": "FINISHED",
+        "absorbed_home": 2,
+        "absorbed_away": 0,
+        "survivor_home": 2,
+        "survivor_away": 0,
+        "same_side": True,
+        "same_kickoff": False,
+        "absorbed_in_history": True,
+        "survivor_in_history": True,
+        "absorbed_forecasts": True,
+        "survivor_forecasts": True,
+        "absorbed_lineage": (SEASON, True, True),
+        "survivor_lineage": (uuid4(), True, False),
+    }
+    outcome = team_merge._classify_pair(pair)
+    assert outcome.failures == (f"FORECASTS_ON_ABSORBED_COPY:{held}",)
 
 
 def test_an_applied_merge_leaves_every_forecast_served(
@@ -836,6 +849,12 @@ def test_changes_downstream_of_a_served_member_cannot_hide_it(
     connection.execute(
         "UPDATE football.matches SET season_id=%s WHERE id=%s", (season, representative)
     )
+    connection.commit()  # a parallel season row at the same kickoff is the same event
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour' "
+        "WHERE fixture_id=%s",
+        (representative,),
+    )
     _refused(connection, "NO_LINEAGE")
     connection.execute(
         """INSERT INTO football.fixture_identity_resolutions (
@@ -899,6 +918,9 @@ def test_a_concurrent_commit_cannot_leave_lineage_stale(
     downstream = _fixture_id("historical", 1)
     _forecast(connection, upstream)
     _unverify(connection, downstream)
+    connection.execute(  # the same final on every copy: only the forecasts are at stake
+        "UPDATE football.product_fixtures SET away_score=0 WHERE fixture_id=%s", (downstream,)
+    )
     connection.commit()
     with psycopg.connect(make_conninfo(DATABASE_URL, dbname=connection.info.dbname)) as other:
         _resolve_into(other, middle, downstream)  # nothing on middle to hide
@@ -937,3 +959,15 @@ def test_crosswalk_keeps_verified_forecasts_off_unverified_copies(
         _unverify(connection, other)
         kept = _without_new_forecast_absorption(cursor, rows)
     assert [(row[0], row[1]) for row in kept] == [(other, held), plain]
+
+
+def test_a_resolution_never_strands_the_only_final(connection: psycopg.Connection[Any]) -> None:
+    member, representative = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    connection.execute(
+        """UPDATE football.product_fixtures
+           SET status='SCHEDULED',home_score=NULL,away_score=NULL WHERE fixture_id=%s""",
+        (representative,),
+    )
+    connection.commit()
+    _resolve_into(connection, member, representative)
+    _refused(connection, "RESULT_STRANDED")

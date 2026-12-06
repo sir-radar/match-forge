@@ -271,6 +271,7 @@ def _pair_fixtures(
                     "survivor_home": s[4],
                     "survivor_away": s[5],
                     "same_side": a_home == s_home,
+                    "same_kickoff": s[2] == a[2],
                     "absorbed_opponent": a_opponent,
                     "survivor_opponent": s_opponent,
                 }
@@ -298,7 +299,8 @@ def _lineage_serves(pair: dict[str, Any], member: UUID, representative: UUID) ->
     """Whether forecast lineage serves ``member``'s forecasts under ``representative``.
 
     ``football.product_fixture_successors`` follows a duplicate resolution to a served
-    product fixture of the same season and competition root (R08 pairs share the root).
+    product fixture of the same competition root (R08 pairs share it) and the same season
+    or kickoff.
     Evaluation and settlement read only VERIFIED fixtures, so a verified copy never
     resolves into an unverified one. Pairs without lineage facts never qualify.
     """
@@ -307,7 +309,8 @@ def _lineage_serves(pair: dict[str, Any], member: UUID, representative: UUID) ->
     held, served = facts.get(member), facts.get(representative)
     if held is None or served is None:
         return False
-    return served[1] and held[0] is not None and held[0] == served[0] and (served[2] or not held[2])
+    same_event = (held[0] is not None and held[0] == served[0]) or pair.get("same_kickoff", False)
+    return served[1] and same_event and (served[2] or not held[2])
 
 
 @dataclass(frozen=True, slots=True)
