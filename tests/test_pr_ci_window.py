@@ -1036,6 +1036,24 @@ def test_failed_job_signs_its_failures_and_other_jobs_still_run(
     ]
 
 
+def test_a_test_job_that_never_reported_is_a_setup_failure() -> None:
+    from scripts import pr_local_ci
+
+    ran = "....F\nFAILED tests/a.py::t - x\n1 failed, 4 passed, 2 skipped in 9.81s\n"
+    assert pr_local_ci.setup_failures("integration-core", ran) == []
+    assert pr_local_ci.setup_failures("python", "== 3 passed in 1.20s ==") == []
+    for log in (
+        "goose run: ERROR 1_a.sql: failed",
+        "Integration shard is empty: core",
+        "no tests ran in 0.01s",
+        "failed to create network: all predefined address pools have been fully subnetted",
+    ):
+        assert pr_local_ci.setup_failures("integration-core", log) == [
+            "setup integration-core: tests did not run"
+        ]
+    assert pr_local_ci.setup_failures("go", "--- FAIL: TestX") == []
+
+
 def test_nightly_regression_runs_once_per_main_commit_in_quiet_hours(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
