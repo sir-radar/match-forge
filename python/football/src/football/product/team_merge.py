@@ -223,8 +223,11 @@ SELECT f.id,
                  FROM football.product_match_history_decisions h
                  WHERE h.fixture_id=f.id AND h.decided_at <= statement_timestamp()
                  ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false),
-       EXISTS (SELECT 1 FROM football.product_forecasts pf WHERE pf.fixture_id=f.id)
+       EXISTS (SELECT 1 FROM football.product_forecasts pf WHERE pf.fixture_id=f.id),
+       m.season_id, pf.fixture_id IS NOT NULL, pf.identity_status='VERIFIED'
 FROM unnest(%s::uuid[]) AS f(id)
+LEFT JOIN football.matches m ON m.id=f.id
+LEFT JOIN football.product_fixtures pf ON pf.fixture_id=f.id
 """
 
 
@@ -279,17 +282,32 @@ def _pair_fixtures(
         {pair[side] for pair in found for side in ("absorbed_fixture", "survivor_fixture")}
     )
     flags = {
-        fixture: (bool(history), bool(forecasts))
-        for fixture, history, forecasts in (
-            connection.execute(_PAIR_FLAGS, (ids,)).fetchall() if ids else ()
-        )
+        row[0]: row[1:]
+        for row in (connection.execute(_PAIR_FLAGS, (ids,)).fetchall() if ids else ())
     }
     for pair in found:
         for role in ("absorbed", "survivor"):
-            history, forecasts = flags[pair[f"{role}_fixture"]]
-            pair[f"{role}_in_history"] = history
-            pair[f"{role}_forecasts"] = forecasts
+            history, forecasts, season, served, verified = flags[pair[f"{role}_fixture"]]
+            pair[f"{role}_in_history"] = bool(history)
+            pair[f"{role}_forecasts"] = bool(forecasts)
+            pair[f"{role}_lineage"] = (season, bool(served), bool(verified))
     return found
+
+
+def _lineage_serves(pair: dict[str, Any], member: UUID, representative: UUID) -> bool:
+    """Whether forecast lineage serves ``member``'s forecasts under ``representative``.
+
+    ``football.product_fixture_successors`` follows a duplicate resolution to a served
+    product fixture of the same season and competition root (R08 pairs share the root).
+    Evaluation and settlement read only VERIFIED fixtures, so a verified copy never
+    resolves into an unverified one. Pairs without lineage facts never qualify.
+    """
+    roles = {pair["absorbed_fixture"]: "absorbed", pair["survivor_fixture"]: "survivor"}
+    facts = {fixture: pair.get(f"{role}_lineage") for fixture, role in roles.items()}
+    held, served = facts.get(member), facts.get(representative)
+    if held is None or served is None:
+        return False
+    return served[1] and held[0] is not None and held[0] == served[0] and (served[2] or not held[2])
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,23 +356,27 @@ def _classify_pair(
     else:
         representative, member = pair["survivor_fixture"], fixture
         member_in_history = pair["absorbed_in_history"]
-    # Published forecasts are keyed to their fixture and nothing redirects them, so a
-    # copy holding forecasts is never resolved into another (#869). It becomes the
-    # representative when that keeps the match's eligible history; otherwise the pair
-    # holds until forecast lineage can follow a merge.
+    # Forecasts on a resolved copy are served under the representative through forecast
+    # lineage (#869). A pair whose lineage would not serve them swaps representative
+    # when that keeps eligible history and serves the other copy's forecasts; otherwise
+    # it holds, and both copies stay served.
     forecasts = {
         fixture: bool(pair.get("absorbed_forecasts")),
         pair["survivor_fixture"]: bool(pair.get("survivor_forecasts")),
     }
-    if member is not None and forecasts[member]:
+    if (
+        member is not None
+        and forecasts[member]
+        and not _lineage_serves(pair, member, representative)
+    ):
         history = {
             fixture: pair["absorbed_in_history"],
             pair["survivor_fixture"]: pair["survivor_in_history"],
         }
         if (
             settled is None
-            and not forecasts[representative]
             and (history[member] or not history[representative])
+            and (not forecasts[representative] or _lineage_serves(pair, representative, member))
         ):
             representative, member = member, representative
             member_in_history = history[member]

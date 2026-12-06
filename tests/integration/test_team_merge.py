@@ -14,10 +14,11 @@ from football.product import team_merge
 from football.product.fixture_reconciliation import _without_new_forecast_absorption
 from football.product.team_identity_reconciliation import hidden
 from football.product.team_merge import census, football_season, preview
+from psycopg.conninfo import make_conninfo
 from psycopg.errors import RaiseException
 from psycopg.types.json import Jsonb
 
-from tests.integration.test_team_identity_correction import isolated_database
+from tests.integration.test_team_identity_correction import DATABASE_URL, isolated_database
 
 COMPETITION = UUID(int=9100)
 SEASON = UUID(int=9101)
@@ -692,25 +693,60 @@ def _forecast(c: psycopg.Connection[Any], fixture: UUID) -> None:
     )  # fmt: skip
 
 
-def test_a_forecast_bearing_absorbed_copy_becomes_the_representative(
+def _unverify(c: psycopg.Connection[Any], fixture: UUID) -> None:
+    c.execute(
+        "UPDATE football.product_fixtures SET identity_status='PROVISIONAL' WHERE fixture_id=%s",
+        (fixture,),
+    )
+
+
+def _resolve_into(c: psycopg.Connection[Any], member: UUID, representative: UUID) -> None:
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (
+               canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+               resolution_status,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','test','{}',repeat('a',64),'test',true,now())""",
+        (representative, member, representative),
+    )
+
+
+def test_lineage_serves_a_forecast_bearing_absorbed_copy(
     connection: psycopg.Connection[Any],
 ) -> None:
     held = _fixture_id("historical", 0)
     _forecast(connection, held)
+    _forecast(connection, _fixture_id("operational", 0))
     evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
     assert evidence["gate"] == {"passed": True, "failures": []}
     pair = next(p for p in evidence["pairs"] if p["absorbed_fixture_id"] == str(held))
-    assert pair["representative_fixture_id"] == str(held)
-    assert pair["member_fixture_id"] == str(_fixture_id("operational", 0))
-    assert pair["forecasts"] == [True, False]
+    assert pair["representative_fixture_id"] == str(_fixture_id("operational", 0))
+    assert pair["member_fixture_id"] == str(held)
+    assert pair["forecasts"] == [True, True]
 
 
-def test_forecasts_on_both_copies_hold_the_merge(connection: psycopg.Connection[Any]) -> None:
-    held = _fixture_id("historical", 0)
+def test_an_unverified_survivor_copy_swaps_or_holds(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, survivor = _fixture_id("historical", 0), _fixture_id("operational", 0)
     _forecast(connection, held)
-    _forecast(connection, _fixture_id("operational", 0))
+    _unverify(connection, survivor)
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    pair = next(p for p in evidence["pairs"] if p["absorbed_fixture_id"] == str(held))
+    assert pair["representative_fixture_id"] == str(held)
+    # An unverified copy's forecasts follow it into a verified one: the swap serves both.
+    _forecast(connection, survivor)
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    assert evidence["gate"] == {"passed": True, "failures": []}
+    other_season = uuid4()  # lineage never crosses a season
+    connection.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
+        (other_season, COMPETITION),
+    )
+    connection.execute(
+        "UPDATE football.matches SET season_id=%s WHERE id=%s", (other_season, survivor)
+    )
     gate = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]
-    assert not gate["passed"]
     assert gate["failures"] == [f"FORECASTS_ON_ABSORBED_COPY:{held}"]
 
 
@@ -724,47 +760,180 @@ def test_an_applied_merge_leaves_every_forecast_served(
         connection, OPERATIONAL, HISTORICAL, 3, "owner-decision:test", confirm=True
     )
     assert applied["status"] == "APPLIED", applied
+    connection.commit()  # the forecast backstop runs at commit
     after = hidden(connection, OPERATIONAL, HISTORICAL)
     assert before == after == {"forecast": frozenset(), "result": frozenset()}
     assert connection.execute(
-        """SELECT count(*) FROM football.fixture_identity_resolutions
-           WHERE active AND member_fixture_id=%s
-             AND representative_fixture_id<>member_fixture_id""",
+        """SELECT l.fixture_id FROM football.product_forecast_lineage l
+           JOIN football.product_prematch_forecasts p ON p.forecast_id=l.forecast_id
+           WHERE l.origin_fixture_id=%s""",
         (held,),
-    ).fetchone() == (0,)
+    ).fetchall() == [(_fixture_id("operational", 0),)]
 
 
-def test_hidden_names_a_forecast_resolved_into_another_copy(
+def test_hidden_names_a_forecast_lineage_does_not_serve(
     connection: psycopg.Connection[Any],
 ) -> None:
     held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
     _forecast(connection, held)
+    _resolve_into(connection, held, other)
+    assert hidden(connection, OPERATIONAL, HISTORICAL)["forecast"] == frozenset()
+    _unverify(connection, other)
+    assert len(hidden(connection, OPERATIONAL, HISTORICAL)["forecast"]) == 1
+    connection.rollback()  # the backstop would refuse this state at commit
+
+
+def _refused(c: psycopg.Connection[Any], reason: str) -> None:
+    with pytest.raises(psycopg.errors.CheckViolation, match=reason):
+        c.commit()
+    c.rollback()
+
+
+def _set_active(c: psycopg.Connection[Any], member: UUID, active: bool) -> None:
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=%s WHERE member_fixture_id=%s",
+        (active, member),
+    )
+
+
+def test_the_database_refuses_a_resolution_that_hides_forecasts(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    _forecast(connection, held)
+    _unverify(connection, other)
+    connection.commit()
+    _resolve_into(connection, held, other)
+    _refused(connection, "FORECASTS_UNVERIFIED")
+    # Served by lineage under a verified successor: allowed.
+    member, representative = _fixture_id("historical", 1), _fixture_id("operational", 1)
+    _forecast(connection, member)
+    _resolve_into(connection, member, representative)
+    connection.commit()
+    # Reactivating a recorded pair is judged like a new resolution.
+    _set_active(connection, member, False)
+    _unverify(connection, representative)
+    connection.commit()
+    _set_active(connection, member, True)
+    _refused(connection, "FORECASTS_UNVERIFIED")
+
+
+def test_changes_downstream_of_a_served_member_cannot_hide_it(
+    connection: psycopg.Connection[Any],
+) -> None:
+    member, representative = _fixture_id("historical", 1), _fixture_id("operational", 1)
+    _forecast(connection, member)
+    _resolve_into(connection, member, representative)
+    connection.commit()
+    # The representative becomes unverified, moves season, or is quarantined.
+    _unverify(connection, representative)
+    _refused(connection, "FORECASTS_UNVERIFIED")
+    season = uuid4()
+    connection.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (season, COMPETITION)
+    )
+    connection.commit()
+    connection.execute(
+        "UPDATE football.matches SET season_id=%s WHERE id=%s", (season, representative)
+    )
+    _refused(connection, "NO_LINEAGE")
     connection.execute(
         """INSERT INTO football.fixture_identity_resolutions (
                canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
                resolution_status,resolution_reason,evidence_json,evidence_sha256,
                resolution_version,active,created_at)
-           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','test','{}',repeat('a',64),'test',true,now())""",
-        (other, held, other),
+           VALUES (%s,%s,%s,'AMBIGUOUS_QUARANTINED','test','{}',repeat('a',64),'test-q',
+                   true,now())""",
+        (representative, representative, representative),
     )
-    assert len(hidden(connection, OPERATIONAL, HISTORICAL)["forecast"]) == 1
+    _refused(connection, "NO_LINEAGE")
 
 
-def test_crosswalk_never_newly_absorbs_a_forecast_bearing_copy(
+def test_dependents_written_onto_a_hidden_copy_must_be_served(
+    connection: psycopg.Connection[Any],
+) -> None:
+    member, representative = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    _unverify(connection, representative)
+    _resolve_into(connection, member, representative)  # nothing to hide yet
+    connection.commit()
+    _forecast(connection, member)
+    _refused(connection, "FORECASTS_UNVERIFIED")
+
+
+def test_a_rolled_back_savepoint_takes_its_hiding_write_with_it(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    _forecast(connection, held)
+    _unverify(connection, other)
+    connection.commit()
+    connection.execute("SAVEPOINT interrupted")
+    _resolve_into(connection, held, other)
+    connection.execute("ROLLBACK TO SAVEPOINT interrupted")
+    connection.commit()  # the outer transaction keeps nothing to refuse
+    assert hidden(connection, OPERATIONAL, HISTORICAL)["forecast"] == frozenset()
+
+
+def test_an_untouched_legacy_hidden_copy_does_not_block_other_work(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    connection.execute("SET session_replication_role = replica")  # seed pre-backstop state
+    _forecast(connection, held)
+    _unverify(connection, other)
+    _resolve_into(connection, held, other)
+    connection.execute("SET session_replication_role = DEFAULT")
+    connection.commit()
+    season = uuid4()  # a change reaching the legacy copy's representative
+    connection.execute(
+        "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (season, COMPETITION)
+    )
+    connection.execute("UPDATE football.matches SET season_id=%s WHERE id=%s", (season, other))
+    connection.commit()
+
+
+def test_a_concurrent_commit_cannot_leave_lineage_stale(
+    connection: psycopg.Connection[Any],
+) -> None:
+    upstream, middle = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    downstream = _fixture_id("historical", 1)
+    _forecast(connection, upstream)
+    _unverify(connection, downstream)
+    connection.commit()
+    with psycopg.connect(make_conninfo(DATABASE_URL, dbname=connection.info.dbname)) as other:
+        _resolve_into(other, middle, downstream)  # nothing on middle to hide
+        _resolve_into(connection, upstream, middle)  # served under the verified middle
+        connection.commit()
+        _refused(other, "FORECASTS_UNVERIFIED")  # sees the committed chain at commit
+
+
+def test_a_resolution_never_hides_a_contradicting_final(
+    connection: psycopg.Connection[Any],
+) -> None:
+    member, representative = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    connection.execute(
+        "UPDATE football.product_fixtures SET home_score=home_score+1 WHERE fixture_id=%s",
+        (representative,),
+    )
+    connection.commit()
+    _resolve_into(connection, member, representative)
+    _refused(connection, "RESULT_CONFLICT")
+
+
+def test_crosswalk_keeps_verified_forecasts_off_unverified_copies(
     connection: psycopg.Connection[Any],
 ) -> None:
     held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
     plain = (_fixture_id("historical", 1), _fixture_id("operational", 1))
     _forecast(connection, held)
     pair = (None, None, None, KICKOFF, "FINISHED", KICKOFF, "FINISHED", KICKOFF)
+    rows = [
+        (held, other, *pair[2:], True),  # the forecast copy would be the member
+        (other, held, *pair[2:], True),  # the forecast copy stays representative
+        (*plain, *pair[2:], False),
+    ]
     with connection.cursor() as cursor:
-        kept = _without_new_forecast_absorption(
-            cursor,
-            [
-                (held, other, *pair[2:], True),  # the forecast copy would be the member
-                (other, held, *pair[2:], True),  # the forecast copy stays representative
-                (other, held, *pair[2:], False),  # either copy may become the member
-                (*plain, *pair[2:], False),
-            ],
-        )
-    assert [(row[0], row[1], row[8]) for row in kept] == [(other, held, True), (*plain, False)]
+        assert _without_new_forecast_absorption(cursor, rows) == rows  # lineage serves all
+        _unverify(connection, other)
+        kept = _without_new_forecast_absorption(cursor, rows)
+    assert [(row[0], row[1]) for row in kept] == [(other, held), plain]

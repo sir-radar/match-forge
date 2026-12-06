@@ -1506,18 +1506,27 @@ WITH copies AS (
     SELECT fixture_id FROM football.product_fixtures
     WHERE home_team_id = ANY(%(teams)s) OR away_team_id = ANY(%(teams)s)
 ), hidden AS (
-    SELECT r.member_fixture_id AS member, r.representative_fixture_id AS representative
-    FROM football.fixture_identity_resolutions r JOIN copies c ON c.fixture_id=r.member_fixture_id
+    SELECT r.member_fixture_id AS member,
+           COALESCE(s.successor_fixture_id, r.representative_fixture_id) AS served,
+           s.successor_fixture_id IS NOT NULL AS followed
+    FROM football.fixture_identity_resolutions r
+    JOIN copies c ON c.fixture_id=r.member_fixture_id
+    LEFT JOIN football.product_fixture_successors s ON s.member_fixture_id=r.member_fixture_id
     WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
       AND r.member_fixture_id<>r.representative_fixture_id
 )
 SELECT 'forecast', pf.forecast_id::text
-FROM hidden h JOIN football.product_forecasts pf ON pf.fixture_id=h.member
+FROM hidden h
+JOIN football.product_forecasts pf ON pf.fixture_id=h.member
+JOIN football.product_fixtures m ON m.fixture_id=h.member
+LEFT JOIN football.product_fixtures p ON p.fixture_id=h.served
+WHERE NOT h.followed
+   OR (m.identity_status='VERIFIED' AND p.identity_status IS DISTINCT FROM 'VERIFIED')
 UNION ALL
 SELECT 'result', h.member::text
 FROM hidden h
 JOIN football.product_fixtures m ON m.fixture_id=h.member
-JOIN football.product_fixtures p ON p.fixture_id=h.representative
+JOIN football.product_fixtures p ON p.fixture_id=h.served
 WHERE m.status='FINISHED' AND m.home_score IS NOT NULL
   AND (p.status<>'FINISHED' OR p.home_score IS NULL
        OR (p.home_score,p.away_score) IS DISTINCT FROM (m.home_score,m.away_score))
@@ -1527,9 +1536,11 @@ WHERE m.status='FINISHED' AND m.home_score IS NOT NULL
 def hidden(connection: Connection[Any], *teams: UUID) -> dict[str, frozenset[str]]:
     """Forecasts and final results of the teams' fixtures that no served copy shows.
 
-    A forecast is hidden when its fixture is resolved into another copy (forecasts do
-    not follow a resolution, #869); a final result is hidden when its copy is resolved
-    into one without that final score. The after-merge check compares these by ID, so
+    A forecast on a resolved copy is served through forecast lineage
+    (``product_fixture_successors``); it is hidden when lineage does not follow the
+    resolution, or follows it from a verified copy to an unverified one (no evaluation
+    or settlement). A final result is hidden when its copy is resolved into a served
+    fixture without that final score. The after-merge check compares these by ID, so
     a merge may never add one, and unrelated concurrent work cannot fail a merge.
     """
     found: dict[str, set[str]] = {"forecast": set(), "result": set()}

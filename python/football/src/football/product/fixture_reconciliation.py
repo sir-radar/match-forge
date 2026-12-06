@@ -151,39 +151,9 @@ def reconcile_product_fixtures(
                 json.dumps(desired),
             ),
         )
-        for (
-            source,
-            target,
-            competition,
-            kickoff,
-            source_status,
-            source_at,
-            target_status,
-            target_at,
-            target_has_history,
-        ) in pairs:
-            priority = {
-                "SCHEDULED": 0,
-                "LIVE": 1,
-                "HALF_TIME": 1,
-                "INTERRUPTED": 1,
-                "SUSPENDED": 1,
-                "FINISHED": 2,
-                "POSTPONED": 2,
-                "CANCELLED": 2,
-                "ABANDONED": 2,
-                "AWARDED": 2,
-            }
-            representative = (
-                target
-                if target_has_history
-                else max(
-                    (
-                        (priority[source_status], source_at, str(source), source),
-                        (priority[target_status], target_at, str(target), target),
-                    ),
-                )[3]
-            )
+        for pair in pairs:
+            source, target, competition, kickoff, *_, target_has_history = pair
+            representative = _crosswalk_representative(pair)
             evidence = {
                 "source_fixture_id": str(source),
                 "target_fixture_id": str(target),
@@ -324,30 +294,62 @@ def fixture_neighborhood(
     return tuple(row[0] for row in rows)
 
 
+_PRIORITY = {
+    "SCHEDULED": 0,
+    "LIVE": 1,
+    "HALF_TIME": 1,
+    "INTERRUPTED": 1,
+    "SUSPENDED": 1,
+    "FINISHED": 2,
+    "POSTPONED": 2,
+    "CANCELLED": 2,
+    "ABANDONED": 2,
+    "AWARDED": 2,
+}
+
+
+def _crosswalk_representative(pair: tuple[Any, ...]) -> Any:
+    """The target when it holds history, otherwise the most advanced, newest copy."""
+    source, target, _, _, source_status, source_at, target_status, target_at, history = pair
+    if history:
+        return target
+    return max(
+        (_PRIORITY[source_status], source_at, str(source), source),
+        (_PRIORITY[target_status], target_at, str(target), target),
+    )[3]
+
+
 def _without_new_forecast_absorption(
     cursor: Any, pairs: list[tuple[Any, ...]]
 ) -> list[tuple[Any, ...]]:
-    """Drop pairs that would newly resolve a forecast-bearing copy into another.
+    """Drop pairs whose resolution would leave a copy's forecasts unevaluated.
 
-    Published forecasts are keyed to their fixture and nothing redirects them (#869),
-    so such a pair stays unresolved and both copies stay visible until forecast
-    lineage can follow a consolidation. A copy that already carries an active crosswalk
-    resolution keeps it; remediating those is #869's system-wide stage.
+    Both copies share competition, season and kickoff, so forecast lineage (#869)
+    serves a resolved copy's forecasts under the representative. Evaluation and
+    settlement read only VERIFIED fixtures, so a verified forecast-bearing copy is never
+    newly resolved into an unverified one; such a pair stays unresolved and both copies
+    stay served. A copy that already carries an active crosswalk resolution keeps it.
     """
-    members = {pair[0] for pair in pairs} | {pair[1] for pair in pairs if not pair[8]}
+    members = {pair[0] for pair in pairs} | {pair[1] for pair in pairs}
     if not members:
         return pairs
-    held = {
-        row[0]
-        for row in cursor.execute(
-            """SELECT f.id FROM unnest(%s::uuid[]) AS f(id)
-               WHERE EXISTS (SELECT 1 FROM football.product_forecasts pf
-                             WHERE pf.fixture_id=f.id)
-                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
-                                 WHERE r.member_fixture_id=f.id AND r.active
-                                   AND r.resolution_version='ProductFixtureCrosswalkV1')""",
-            (list(members),),
-        ).fetchall()
-    }
-    # Without target history both copies are written and either may be the member.
-    return [pair for pair in pairs if pair[0] not in held and (pair[8] or pair[1] not in held)]
+    rows = cursor.execute(
+        """SELECT f.id,
+                  EXISTS (SELECT 1 FROM football.product_forecasts pf WHERE pf.fixture_id=f.id)
+                  AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                                  WHERE r.member_fixture_id=f.id AND r.active
+                                    AND r.resolution_version='ProductFixtureCrosswalkV1'),
+                  COALESCE(p.identity_status='VERIFIED', false)
+           FROM unnest(%s::uuid[]) AS f(id)
+           LEFT JOIN football.product_fixtures p ON p.fixture_id=f.id""",
+        (list(members),),
+    ).fetchall()
+    holds = {row[0]: bool(row[1]) for row in rows}
+    verified = {row[0]: bool(row[2]) for row in rows}
+
+    def safe(pair: tuple[Any, ...]) -> bool:
+        representative = _crosswalk_representative(pair)
+        member = pair[1] if representative == pair[0] else pair[0]
+        return not (holds[member] and verified[member] and not verified[representative])
+
+    return [pair for pair in pairs if safe(pair)]

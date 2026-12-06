@@ -32,6 +32,7 @@ from psycopg import Connection
 SURVIVOR = UUID(int=1)
 ABSORBED = UUID(int=2)
 COMPETITION = UUID(int=3)
+SEASON = UUID(int=4)
 OPP_S = UUID(int=4)
 OPP_A = UUID(int=5)
 KICKOFF = datetime(2024, 9, 14, 13, 30, tzinfo=UTC)
@@ -296,7 +297,7 @@ def _preview_connection(
         ]
 
     def flags(params: tuple[list[UUID]]) -> list[tuple[Any, ...]]:
-        return [(fixture, True, False) for fixture in params[0]]
+        return [(fixture, True, False, SEASON, True, True) for fixture in params[0]]
 
     def season_fixtures(params: dict[str, Any]) -> list[tuple[Any, ...]]:
         return [(COMPETITION, KICKOFF)] * 3
