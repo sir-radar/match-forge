@@ -1501,6 +1501,43 @@ def snapshot(connection: Connection[Any]) -> dict[str, Any]:
     }
 
 
+_HIDDEN = """
+WITH copies AS (
+    SELECT fixture_id FROM football.product_fixtures
+    WHERE home_team_id = ANY(%(teams)s) OR away_team_id = ANY(%(teams)s)
+), hidden AS (
+    SELECT r.member_fixture_id AS member, r.representative_fixture_id AS representative
+    FROM football.fixture_identity_resolutions r JOIN copies c ON c.fixture_id=r.member_fixture_id
+    WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+      AND r.member_fixture_id<>r.representative_fixture_id
+)
+SELECT 'forecast', pf.forecast_id::text
+FROM hidden h JOIN football.product_forecasts pf ON pf.fixture_id=h.member
+UNION ALL
+SELECT 'result', h.member::text
+FROM hidden h
+JOIN football.product_fixtures m ON m.fixture_id=h.member
+JOIN football.product_fixtures p ON p.fixture_id=h.representative
+WHERE m.status='FINISHED' AND m.home_score IS NOT NULL
+  AND (p.status<>'FINISHED' OR p.home_score IS NULL
+       OR (p.home_score,p.away_score) IS DISTINCT FROM (m.home_score,m.away_score))
+"""
+
+
+def hidden(connection: Connection[Any], *teams: UUID) -> dict[str, frozenset[str]]:
+    """Forecasts and final results of the teams' fixtures that no served copy shows.
+
+    A forecast is hidden when its fixture is resolved into another copy (forecasts do
+    not follow a resolution, #869); a final result is hidden when its copy is resolved
+    into one without that final score. The after-merge check compares these by ID, so
+    a merge may never add one, and unrelated concurrent work cannot fail a merge.
+    """
+    found: dict[str, set[str]] = {"forecast": set(), "result": set()}
+    for kind, key in connection.execute(_HIDDEN, {"teams": list(teams)}):
+        found[kind].add(key)
+    return {kind: frozenset(keys) for kind, keys in found.items()}
+
+
 def duplicate_dates(connection: Connection[Any], team: UUID) -> set[tuple[Any, Any]]:
     """(competition, date) slots where ``team`` holds more than one eligible match."""
     return {
@@ -1542,6 +1579,13 @@ def verify(
         failures.append(f"ABSORBED_HISTORY_LEFT:{left[0]}")
     if _forecast_digest(connection, before["forecast_ids"]) != before["forecasts"]:
         failures.append("PUBLISHED_FORECASTS_CHANGED")
+    earlier = before.get("hidden", {}).get(absorbed)
+    if earlier is not None:
+        now = hidden(connection, survivor, absorbed)
+        for kind, code in (("forecast", "FORECASTS_HIDDEN"), ("result", "RESULTS_HIDDEN")):
+            added = now[kind] - earlier[kind]
+            if added:
+                failures.append(f"{code}:{len(added)}")
     after = snapshot(connection)["settlements"]
     if any(
         after.get(prediction) != accepted for prediction, accepted in before["settlements"].items()
@@ -1847,6 +1891,11 @@ def _prepare_and_apply(
     while True:
         try:
             before = snapshot(connection)
+            before["hidden"] = {
+                member.absorbed: hidden(connection, member.survivor, member.absorbed)
+                for member in unit
+                if member.survivor is not None and member.absorbed is not None
+            }
             existing = {
                 member.absorbed: frozenset(
                     duplicate_dates(connection, member.survivor)

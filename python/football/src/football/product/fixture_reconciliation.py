@@ -123,6 +123,7 @@ def reconcile_product_fixtures(
         pairs = cursor.fetchall()
         membership = Counter(member for pair in pairs for member in pair[:2])
         pairs = [pair for pair in pairs if membership[pair[0]] == membership[pair[1]] == 1]
+        pairs = _without_new_forecast_absorption(cursor, pairs)
         # Deactivate only crosswalk rows this run no longer asserts. Deactivating every
         # row and reactivating the same ones flipped each resolution twice per run,
         # and every flip re-queued settlement, reports, history and product events.
@@ -297,3 +298,32 @@ def fixture_neighborhood(
     if not rows:
         raise ValueError("fixture neighborhood contains no fixtures")
     return tuple(row[0] for row in rows)
+
+
+def _without_new_forecast_absorption(
+    cursor: Any, pairs: list[tuple[Any, ...]]
+) -> list[tuple[Any, ...]]:
+    """Drop pairs that would newly resolve a forecast-bearing copy into another.
+
+    Published forecasts are keyed to their fixture and nothing redirects them (#869),
+    so such a pair stays unresolved and both copies stay visible until forecast
+    lineage can follow a consolidation. A copy that already carries an active crosswalk
+    resolution keeps it; remediating those is #869's system-wide stage.
+    """
+    members = {pair[0] for pair in pairs} | {pair[1] for pair in pairs if not pair[8]}
+    if not members:
+        return pairs
+    held = {
+        row[0]
+        for row in cursor.execute(
+            """SELECT f.id FROM unnest(%s::uuid[]) AS f(id)
+               WHERE EXISTS (SELECT 1 FROM football.product_forecasts pf
+                             WHERE pf.fixture_id=f.id)
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                                 WHERE r.member_fixture_id=f.id AND r.active
+                                   AND r.resolution_version='ProductFixtureCrosswalkV1')""",
+            (list(members),),
+        ).fetchall()
+    }
+    # Without target history both copies are written and either may be the member.
+    return [pair for pair in pairs if pair[0] not in held and (pair[8] or pair[1] not in held)]

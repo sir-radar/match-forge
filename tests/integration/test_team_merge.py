@@ -6,11 +6,13 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from football.product import team_merge
+from football.product.fixture_reconciliation import _without_new_forecast_absorption
+from football.product.team_identity_reconciliation import hidden
 from football.product.team_merge import census, football_season, preview
 from psycopg.errors import RaiseException
 from psycopg.types.json import Jsonb
@@ -664,3 +666,105 @@ def test_football_season_buckets_july_to_june() -> None:
     assert football_season(datetime(2024, 7, 1, tzinfo=UTC)) == "2024-25"
     assert football_season(datetime(2025, 6, 30, tzinfo=UTC)) == "2024-25"
     assert football_season(datetime(2099, 8, 1, tzinfo=UTC)) == "2099-00"
+
+
+def _forecast(c: psycopg.Connection[Any], fixture: UUID) -> None:
+    forecast_id = uuid4()
+    row = c.execute(
+        "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone()
+    assert row is not None
+    created_at = row[0] - timedelta(days=1)  # MVP forecasts are stored before kickoff
+    c.execute(
+        """INSERT INTO football.product_forecasts
+           (forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
+            model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
+            expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
+            publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
+            context_snapshot_sha256,revision_reason_codes,new_information_ids)
+           VALUES (%s,md5(%s::text)||md5(%s::text),%s,'MVP_FORECAST','test-only',%s,%s,%s,%s,
+                   'bitemporal',1.2,1.1,'{}','[]',%s,'MVP_OWNER_AUTHORIZED','24H',%s,%s,
+                   '["INITIAL_FORECAST"]','[]')""",
+        (
+            forecast_id, forecast_id, fixture, fixture, "f" * 64, created_at, created_at,
+            created_at, "1" * 64, "2" * 64, "3" * 64,
+        ),
+    )  # fmt: skip
+
+
+def test_a_forecast_bearing_absorbed_copy_becomes_the_representative(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held = _fixture_id("historical", 0)
+    _forecast(connection, held)
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    assert evidence["gate"] == {"passed": True, "failures": []}
+    pair = next(p for p in evidence["pairs"] if p["absorbed_fixture_id"] == str(held))
+    assert pair["representative_fixture_id"] == str(held)
+    assert pair["member_fixture_id"] == str(_fixture_id("operational", 0))
+    assert pair["forecasts"] == [True, False]
+
+
+def test_forecasts_on_both_copies_hold_the_merge(connection: psycopg.Connection[Any]) -> None:
+    held = _fixture_id("historical", 0)
+    _forecast(connection, held)
+    _forecast(connection, _fixture_id("operational", 0))
+    gate = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]
+    assert not gate["passed"]
+    assert gate["failures"] == [f"FORECASTS_ON_ABSORBED_COPY:{held}"]
+
+
+def test_an_applied_merge_leaves_every_forecast_served(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held = _fixture_id("historical", 0)
+    _forecast(connection, held)
+    before = hidden(connection, OPERATIONAL, HISTORICAL)
+    applied = team_merge.apply_merge(
+        connection, OPERATIONAL, HISTORICAL, 3, "owner-decision:test", confirm=True
+    )
+    assert applied["status"] == "APPLIED", applied
+    after = hidden(connection, OPERATIONAL, HISTORICAL)
+    assert before == after == {"forecast": frozenset(), "result": frozenset()}
+    assert connection.execute(
+        """SELECT count(*) FROM football.fixture_identity_resolutions
+           WHERE active AND member_fixture_id=%s
+             AND representative_fixture_id<>member_fixture_id""",
+        (held,),
+    ).fetchone() == (0,)
+
+
+def test_hidden_names_a_forecast_resolved_into_another_copy(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    _forecast(connection, held)
+    connection.execute(
+        """INSERT INTO football.fixture_identity_resolutions (
+               canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+               resolution_status,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED','test','{}',repeat('a',64),'test',true,now())""",
+        (other, held, other),
+    )
+    assert len(hidden(connection, OPERATIONAL, HISTORICAL)["forecast"]) == 1
+
+
+def test_crosswalk_never_newly_absorbs_a_forecast_bearing_copy(
+    connection: psycopg.Connection[Any],
+) -> None:
+    held, other = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    plain = (_fixture_id("historical", 1), _fixture_id("operational", 1))
+    _forecast(connection, held)
+    pair = (None, None, None, KICKOFF, "FINISHED", KICKOFF, "FINISHED", KICKOFF)
+    with connection.cursor() as cursor:
+        kept = _without_new_forecast_absorption(
+            cursor,
+            [
+                (held, other, *pair[2:], True),  # the forecast copy would be the member
+                (other, held, *pair[2:], True),  # the forecast copy stays representative
+                (other, held, *pair[2:], False),  # either copy may become the member
+                (*plain, *pair[2:], False),
+            ],
+        )
+    assert [(row[0], row[1], row[8]) for row in kept] == [(other, held, True), (*plain, False)]

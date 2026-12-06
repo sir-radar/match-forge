@@ -1877,6 +1877,13 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             (original, target[0]),
         ).fetchone():
             return
+        if self.connection.execute(
+            "SELECT 1 FROM football.product_forecasts WHERE fixture_id=%s LIMIT 1", (original,)
+        ).fetchone():
+            # Published forecasts are keyed to their fixture and nothing redirects them
+            # (#869): the reviewed copy is served alongside until forecast lineage can
+            # follow a consolidation, rather than hiding the forecasts.
+            return
         if self._resolves_into(target[0], original):
             # The target is already a copy of the original. Pointing the original at it
             # as well would hide both. The review hands representation to the target,

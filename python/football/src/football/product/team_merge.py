@@ -17,7 +17,6 @@ from uuid import UUID
 
 import psycopg
 from psycopg import Connection
-from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -185,6 +184,10 @@ WHERE %(team)s IN (h.home_team_id,h.away_team_id)
 _COPIES_CACHE: ContextVar[dict[UUID, list[tuple[Any, ...]]] | None] = ContextVar(
     "team_copies", default=None
 )
+# Each team's impact counts, read once per pass: a team appears in many candidates.
+_IMPACT_CACHE: ContextVar[dict[UUID, dict[str, int]] | None] = ContextVar(
+    "team_impact", default=None
+)
 
 
 @contextmanager
@@ -194,9 +197,11 @@ def copies_pass() -> Iterator[None]:
         yield
         return
     token = _COPIES_CACHE.set({})
+    impact_token = _IMPACT_CACHE.set({})
     try:
         yield
     finally:
+        _IMPACT_CACHE.reset(impact_token)
         _COPIES_CACHE.reset(token)
 
 
@@ -212,49 +217,79 @@ def team_copies(connection: Connection[Any], team: UUID) -> list[tuple[Any, ...]
     return rows
 
 
-def _team_copies(role: str) -> str:
-    return _TEAM_COPIES.replace("%(team)s", f"%({role})s")
-
-
-_PAIR_FIXTURES = f"""
-WITH absorbed AS (
-    SELECT f.*,f.home_team_id=%(absorbed)s AS is_home,
-           CASE WHEN f.home_team_id=%(absorbed)s THEN f.away_team_id ELSE f.home_team_id END
-               AS opponent
-    FROM ({_team_copies("absorbed")}) f
-), survivor AS (
-    SELECT f.*,f.home_team_id=%(survivor)s AS is_home,
-           CASE WHEN f.home_team_id=%(survivor)s THEN f.away_team_id ELSE f.home_team_id END
-               AS opponent
-    FROM ({_team_copies("survivor")}) f
-)
-SELECT a.fixture_id AS absorbed_fixture,s.fixture_id AS survivor_fixture,
-       a.competition_id,a.kickoff_at,
-       a.status AS absorbed_status,s.status AS survivor_status,
-       a.home_score AS absorbed_home,a.away_score AS absorbed_away,
-       s.home_score AS survivor_home,s.away_score AS survivor_away,
-       a.is_home=s.is_home AS same_side,a.opponent AS absorbed_opponent,
-       s.opponent AS survivor_opponent,
+_PAIR_FLAGS = """
+SELECT f.id,
        COALESCE((SELECT h.eligible AND h.source_known_at <= statement_timestamp()
                  FROM football.product_match_history_decisions h
-                 WHERE h.fixture_id=a.fixture_id AND h.decided_at <= statement_timestamp()
-                 ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)
-           AS absorbed_in_history,
-       COALESCE((SELECT h.eligible AND h.source_known_at <= statement_timestamp()
-                 FROM football.product_match_history_decisions h
-                 WHERE h.fixture_id=s.fixture_id AND h.decided_at <= statement_timestamp()
-                 ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false)
-           AS survivor_in_history
-FROM absorbed a
-JOIN survivor s ON s.competition_id=a.competition_id
- AND (s.kickoff_at=a.kickoff_at
-      OR (s.kickoff_at::date=a.kickoff_at::date
-          AND (s.home_score,s.away_score) IS NOT DISTINCT FROM (a.home_score,a.away_score)
-          AND a.home_score IS NOT NULL AND a.away_score IS NOT NULL
-          -- Only with the same opponent; a split opponent needs an equal kickoff.
-          AND s.opponent=a.opponent))
-ORDER BY a.kickoff_at,a.fixture_id,s.fixture_id
+                 WHERE h.fixture_id=f.id AND h.decided_at <= statement_timestamp()
+                 ORDER BY h.decided_at DESC,h.decision_id DESC LIMIT 1), false),
+       EXISTS (SELECT 1 FROM football.product_forecasts pf WHERE pf.fixture_id=f.id)
+FROM unnest(%s::uuid[]) AS f(id)
 """
+
+
+def _pair_fixtures(
+    connection: Connection[Any], survivor: UUID, absorbed: UUID
+) -> list[dict[str, Any]]:
+    """Every (absorbed copy, survivor copy) of one match in the same competition root.
+
+    Copies pair on an equal kickoff, or on the same date with the same final score and
+    the same opponent (a split opponent needs an equal kickoff). Pairs are built from
+    ``team_copies``, so a planning pass reads each team's copies once instead of
+    rescanning eligible history for every candidate pair.
+    """
+    by_day: dict[tuple[Any, Any], list[tuple[Any, ...]]] = {}
+    for row in team_copies(connection, survivor):
+        by_day.setdefault((row[1], row[2].date()), []).append(row)
+    found: list[dict[str, Any]] = []
+    for a in team_copies(connection, absorbed):
+        a_home = a[6] == absorbed
+        a_opponent = a[7] if a_home else a[6]
+        for s in by_day.get((a[1], a[2].date()), ()):
+            s_home = s[6] == survivor
+            s_opponent = s[7] if s_home else s[6]
+            if s[2] != a[2] and not (
+                a[4] is not None
+                and a[5] is not None
+                and (s[4], s[5]) == (a[4], a[5])
+                and s_opponent == a_opponent
+            ):
+                continue
+            found.append(
+                {
+                    "absorbed_fixture": a[0],
+                    "survivor_fixture": s[0],
+                    "competition_id": a[1],
+                    "kickoff_at": a[2],
+                    "absorbed_status": a[3],
+                    "survivor_status": s[3],
+                    "absorbed_home": a[4],
+                    "absorbed_away": a[5],
+                    "survivor_home": s[4],
+                    "survivor_away": s[5],
+                    "same_side": a_home == s_home,
+                    "absorbed_opponent": a_opponent,
+                    "survivor_opponent": s_opponent,
+                }
+            )
+    found.sort(
+        key=lambda pair: (pair["kickoff_at"], pair["absorbed_fixture"], pair["survivor_fixture"])
+    )
+    ids = sorted(
+        {pair[side] for pair in found for side in ("absorbed_fixture", "survivor_fixture")}
+    )
+    flags = {
+        fixture: (bool(history), bool(forecasts))
+        for fixture, history, forecasts in (
+            connection.execute(_PAIR_FLAGS, (ids,)).fetchall() if ids else ()
+        )
+    }
+    for pair in found:
+        for role in ("absorbed", "survivor"):
+            history, forecasts = flags[pair[f"{role}_fixture"]]
+            pair[f"{role}_in_history"] = history
+            pair[f"{role}_forecasts"] = forecasts
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +338,28 @@ def _classify_pair(
     else:
         representative, member = pair["survivor_fixture"], fixture
         member_in_history = pair["absorbed_in_history"]
+    # Published forecasts are keyed to their fixture and nothing redirects them, so a
+    # copy holding forecasts is never resolved into another (#869). It becomes the
+    # representative when that keeps the match's eligible history; otherwise the pair
+    # holds until forecast lineage can follow a merge.
+    forecasts = {
+        fixture: bool(pair.get("absorbed_forecasts")),
+        pair["survivor_fixture"]: bool(pair.get("survivor_forecasts")),
+    }
+    if member is not None and forecasts[member]:
+        history = {
+            fixture: pair["absorbed_in_history"],
+            pair["survivor_fixture"]: pair["survivor_in_history"],
+        }
+        if (
+            settled is None
+            and not forecasts[representative]
+            and (history[member] or not history[representative])
+        ):
+            representative, member = member, representative
+            member_in_history = history[member]
+        else:
+            failures.append(f"FORECASTS_ON_ABSORBED_COPY:{member}")
     record = {
         "absorbed_fixture_id": str(fixture),
         "survivor_fixture_id": str(pair["survivor_fixture"]),
@@ -316,6 +373,7 @@ def _classify_pair(
         ],
         "same_side": pair["same_side"],
         "in_history": [pair["absorbed_in_history"], pair["survivor_in_history"]],
+        "forecasts": [forecasts[fixture], forecasts[pair["survivor_fixture"]]],
         "representative_fixture_id": str(representative),
         "member_fixture_id": None if member is None else str(member),
     }
@@ -405,8 +463,7 @@ def preview(
     if min_pairs_per_season < 1:
         raise ValueError("min_pairs_per_season must be at least 1")
     params = {"survivor": survivor, "absorbed": absorbed}
-    with connection.cursor(row_factory=dict_row) as cursor:
-        pairs = cursor.execute(_PAIR_FIXTURES, params).fetchall()
+    pairs = _pair_fixtures(connection, survivor, absorbed)
     seasons = _season_rows(connection, params)
     meetings = connection.execute(
         """SELECT count(*) FROM football.product_fixtures
@@ -687,7 +744,11 @@ def _season_rows(connection: Connection[Any], params: dict[str, Any]) -> list[di
 
 def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict[str, Any]:
     counts = {}
+    cache = _IMPACT_CACHE.get()
     for role, team in (("survivor", survivor), ("absorbed", absorbed)):
+        if cache is not None and team in cache:
+            counts[role] = cache[team]
+            continue
         fixtures, history, forecasts = connection.execute(
             """SELECT count(*),
                       count(*) FILTER (WHERE EXISTS (
@@ -701,6 +762,8 @@ def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict
             {"team": team},
         ).fetchone() or (0, 0, 0)
         counts[role] = {"fixtures": fixtures, "history_rows": history, "forecasts": forecasts}
+        if cache is not None:
+            cache[team] = counts[role]
     return {"teams": counts}
 
 
