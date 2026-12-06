@@ -267,3 +267,54 @@ def test_a_root_takes_further_copies_with_split_clubs_and_date_only_kickoffs() -
         pairs = set(competition_redirects.team_pairs(c))
         assert {(UUID(int=9730), clubs[0]), (UUID(int=9730), twin)} <= pairs
         assert (UUID(int=9720), twin) in pairs or (UUID(int=9720), clubs[0]) in pairs
+
+
+def test_a_renamed_copy_in_local_time_aligns_with_a_provisional_synced_root() -> None:
+    """#910 F12: a season-named copy whose name shares nothing with its league (and
+    whose country is often ``World``) is proposed by the schedule it shares with a
+    synced league; times its importer stored as local wall-clock time align through
+    the zone that explains them; the root's provisional fixtures are evidence."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    root, copy = UUID(int=9600), UUID(int=9601)
+    provider, snapshot = UUID(int=9640), UUID(int=9641)
+    with isolated_database() as url, psycopg.connect(url) as c:
+        _league(c, root, "Ligue 1", [UUID(int=9610 + n) for n in range(4)])
+        _league(c, copy, "Championnat National 2024/25", [UUID(int=9620 + n) for n in range(4)])
+        c.execute(
+            "UPDATE football.product_fixtures SET identity_status='PROVISIONAL' "
+            "WHERE competition_id=%s",
+            (root,),
+        )
+        # Algiers is UTC+1 all year: the importer wrote 14:30 local as 14:30 UTC.
+        c.execute(
+            "UPDATE football.product_fixtures SET kickoff_at=kickoff_at + interval '1 hour' "
+            "WHERE competition_id=%s",
+            (copy,),
+        )
+        c.execute(
+            """INSERT INTO football.providers (id,code,name,source_type)
+               VALUES (%s,'soccerway','Soccerway','http_api')""",
+            (provider,),
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots (id,provider_id,source_identity,
+                   source_revision,acquired_at,manifest_path,manifest_sha256,status)
+               VALUES (%s,%s,'redirect-test','v1',%s,'tests/redirect.json',%s,'validated')""",
+            (snapshot, provider, KICKOFF, "d" * 64),
+        )
+        c.execute(
+            """INSERT INTO football.competition_provider_mappings (competition_id,provider_id,
+                   provider_competition_id,valid_from,first_seen_at,last_seen_at,
+                   mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,'dz-ligue-1',%s,%s,%s,'deterministic',1,%s)""",
+            (root, provider, KICKOFF, KICKOFF, KICKOFF, snapshot),
+        )
+        c.commit()
+        (redirect,) = competition_redirects.plan(c)
+        assert (redirect.competition, redirect.root) == (copy, root)
+        zone = ZoneInfo(redirect.evidence["kickoff_slip_zone"])
+        for day in (datetime(2024, 9, 14, tzinfo=UTC), datetime(2024, 12, 1, tzinfo=UTC)):
+            assert day.astimezone(zone).utcoffset() == timedelta(hours=1)
+        assert redirect.evidence["alignment"]["aligned_fixtures"] >= 5

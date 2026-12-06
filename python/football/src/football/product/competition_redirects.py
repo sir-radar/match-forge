@@ -25,9 +25,10 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, time
+from datetime import UTC, datetime, time
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, available_timezones
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -175,7 +176,7 @@ SELECT f.fixture_id, f.competition_id, f.kickoff_at,
 FROM football.product_fixtures f
 JOIN football.product_teams h ON h.team_id = f.home_team_id
 JOIN football.product_teams a ON a.team_id = f.away_team_id
-WHERE f.competition_id = %(competition)s AND f.identity_status = 'VERIFIED'
+WHERE f.competition_id = %(competition)s AND f.identity_status = ANY(%(statuses)s)
   AND f.kickoff_at BETWEEN %(lo)s AND %(hi)s
 """
 
@@ -210,6 +211,51 @@ def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple
     return proposed
 
 
+# Synced competitions sharing the most same-day matches of one club with a copy.
+_OVERLAP = """
+SELECT o.competition_id, count(DISTINCT c.fixture_id) AS shared
+FROM football.product_fixtures c
+JOIN football.product_teams ch ON ch.team_id = c.home_team_id
+JOIN football.product_teams ca ON ca.team_id = c.away_team_id
+JOIN football.product_fixtures o
+  ON o.kickoff_at >= (c.kickoff_at AT TIME ZONE 'UTC')::date::timestamp AT TIME ZONE 'UTC'
+ AND o.kickoff_at < ((c.kickoff_at AT TIME ZONE 'UTC')::date + 1)::timestamp AT TIME ZONE 'UTC'
+ AND o.competition_id <> c.competition_id
+JOIN football.product_teams oh ON oh.team_id = o.home_team_id
+JOIN football.product_teams oa ON oa.team_id = o.away_team_id
+WHERE c.competition_id = %(copy)s AND c.identity_status = 'VERIFIED'
+  AND o.competition_id = ANY(%(roots)s)
+  AND (c.home_team_id = o.home_team_id OR lower(ch.name) = lower(oh.name)
+       OR c.away_team_id = o.away_team_id OR lower(ca.name) = lower(oa.name))
+GROUP BY o.competition_id
+HAVING count(DISTINCT c.fixture_id) >= %(minimum)s
+ORDER BY shared DESC, o.competition_id
+LIMIT 3
+"""
+
+
+def _overlap_proposals(
+    connection: Connection[Any], rows: list[tuple[Any, ...]]
+) -> list[tuple[tuple[Any, ...], tuple[Any, ...]]]:
+    """Schedules propose where names cannot (#910, F12): a copy no live provider syncs
+    (a season-named import, often with a ``World`` country or another language's
+    league name) against the synced competitions sharing most same-day matches of
+    one of its clubs. Only a proposal; the schedule alignment decides."""
+    synced = [row for row in rows if row[6]]
+    by_id = {row[0]: row for row in synced}
+    proposed = []
+    for copy in rows:
+        if copy[6]:
+            continue
+        for root, _shared in connection.execute(
+            _OVERLAP,
+            {"copy": copy[0], "roots": list(by_id), "minimum": MIN_ALIGNED_FIXTURES},
+        ).fetchall():
+            if competition_markers(copy[1]) == competition_markers(by_id[root][1]):
+                proposed.append((copy, by_id[root]))
+    return proposed
+
+
 def _root_and_copy(
     left: tuple[Any, ...], right: tuple[Any, ...]
 ) -> tuple[tuple[Any, ...], tuple[Any, ...]] | None:
@@ -222,38 +268,106 @@ def _root_and_copy(
 
 
 def _load(
-    connection: Connection[Any], competition: UUID, lo: Any, hi: Any
+    connection: Connection[Any],
+    competition: UUID,
+    lo: Any,
+    hi: Any,
+    statuses: Sequence[str] = ("VERIFIED",),
 ) -> list[tuple[Any, ...]]:
+    """A competition's fixtures in a window. The copy aligns with its verified fixtures
+    only; the root's provider fixtures still awaiting identity admission are evidence
+    of its schedule too (a quarantined fixture never is)."""
     return connection.execute(
-        _FIXTURES, {"competition": competition, "lo": lo, "hi": hi}
+        _FIXTURES,
+        {"competition": competition, "lo": lo, "hi": hi, "statuses": list(statuses)},
     ).fetchall()
 
 
-def _date_only_slot(row: tuple[Any, ...], canonical_rows: Sequence[tuple[Any, ...]]) -> Any:
-    """The kickoff to align a copy's fixture at.
+ROOT_STATUSES = ("VERIFIED", "PROVISIONAL")
+# A copy importer that stored local wall-clock times as UTC: the zone must explain
+# this share of the copy's same-day matches.
+SLIP_SHARE = 0.8
+_ZONES = frozenset(available_timezones()) - {"Factory", "localtime"}
 
-    A copy known only by dates (``23:59:59.999999`` UTC, ``kickoff_time.date_only``)
-    has no kickoff to compare, so it takes the kickoff of the one root fixture that
-    day naming either of its teams; with none or several it keeps its stamp and
-    aligns with nothing. ``align`` then applies the whole contract (aligned counts,
-    one-to-one teams, conflicts) as for an exact kickoff.
-    """
-    kickoff = row[2]
-    if kickoff.astimezone(UTC).timetz().replace(tzinfo=None) != time.max:
-        return kickoff
-    day = kickoff.astimezone(UTC).date()
+
+def _is_date_only(kickoff: datetime) -> bool:
+    return kickoff.astimezone(UTC).timetz().replace(tzinfo=None) == time.max
+
+
+def _same_day_root(row: tuple[Any, ...], canonical_rows: Sequence[tuple[Any, ...]]) -> set[Any]:
+    """Kickoffs of root fixtures on the copy fixture's UTC date sharing either team."""
+    day = row[2].astimezone(UTC).date()
     home, away = normalize_team_name(row[5]), normalize_team_name(row[6])
-    slots = {
+    return {
         other[2]
         for other in canonical_rows
         if other[2].astimezone(UTC).date() == day
-        and other[2].astimezone(UTC).timetz().replace(tzinfo=None) != time.max
+        and not _is_date_only(other[2])
         and (
-            home in {normalize_team_name(other[5]), *other[7]}
+            row[3] == other[3]
+            or row[4] == other[4]
+            or home in {normalize_team_name(other[5]), *other[7]}
             or away in {normalize_team_name(other[6]), *other[8]}
         )
     }
-    return slots.pop() if len(slots) == 1 else kickoff
+
+
+def _slip_zone(
+    observed_rows: Sequence[tuple[Any, ...]], candidates: Sequence[set[Any]]
+) -> str | None:
+    """The time zone whose local wall-clock times a copy importer stored as UTC.
+
+    Each copy match with exactly one same-day root kickoff votes for every zone in
+    which its stored time, read as local time there, is that kickoff. A zone must
+    explain at least ``SLIP_SHARE`` of those matches; a copy already right in UTC
+    has no slip.
+    """
+    pairs = [
+        (row[2].astimezone(UTC).replace(tzinfo=None), next(iter(found)))
+        for row, found in zip(observed_rows, candidates, strict=True)
+        if not _is_date_only(row[2]) and len(found) == 1
+    ]
+    if not pairs or sum(wall.replace(tzinfo=UTC) == kickoff for wall, kickoff in pairs) >= (
+        SLIP_SHARE * len(pairs)
+    ):
+        return None
+    votes: Counter[str] = Counter()
+    for name in sorted(_ZONES):
+        zone = ZoneInfo(name)
+        votes[name] = sum(wall.replace(tzinfo=zone) == kickoff for wall, kickoff in pairs)
+    if not votes:
+        return None
+    best = max(votes.values())
+    if best < SLIP_SHARE * len(pairs):
+        return None
+    # Zones that agree on every pair are the same answer; name the first.
+    return min(name for name, count in votes.items() if count == best)
+
+
+def _slots(
+    observed_rows: Sequence[tuple[Any, ...]], canonical_rows: Sequence[tuple[Any, ...]]
+) -> tuple[list[datetime], str | None]:
+    """The kickoff to align each copy fixture at, and the copy's time-zone slip.
+
+    A copy known only by dates (``23:59:59.999999`` UTC, ``kickoff_time.date_only``)
+    has no kickoff to compare: it takes the kickoff of the one root fixture that day
+    sharing a team. A copy whose importer stored local times as UTC (``_slip_zone``):
+    each match whose stored time, read in that zone, is the one same-day root
+    kickoff takes it. Everything else keeps its own kickoff. ``align`` then applies
+    the whole contract as for an exact kickoff.
+    """
+    candidates = [_same_day_root(row, canonical_rows) for row in observed_rows]
+    slip = _slip_zone(observed_rows, candidates)
+    zone = ZoneInfo(slip) if slip is not None else None
+    slots = []
+    for row, found in zip(observed_rows, candidates, strict=True):
+        kickoff = next(iter(found)) if len(found) == 1 else None
+        local = row[2].astimezone(UTC).replace(tzinfo=zone) if zone is not None else None
+        if kickoff is not None and (_is_date_only(row[2]) or local == kickoff):
+            slots.append(kickoff)
+        else:
+            slots.append(row[2])
+    return slots, slip
 
 
 def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
@@ -266,7 +380,11 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
     """
     rows = connection.execute(_COMPETITIONS, {"sync": list(_SYNC_PROVIDERS)}).fetchall()
     redirects: list[Redirect] = []
-    for left, right in _proposals(rows):
+    seen: set[frozenset[Any]] = set()
+    for left, right in [*_proposals(rows), *_overlap_proposals(connection, rows)]:
+        if frozenset((left[0], right[0])) in seen:
+            continue
+        seen.add(frozenset((left[0], right[0])))
         ordered = _root_and_copy(left, right)
         if ordered is None:
             continue
@@ -274,12 +392,11 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
         lo = max(root[4], copy[4]) - PAIR_WINDOW
         hi = min(root[5], copy[5]) + PAIR_WINDOW
         observed_rows = _load(connection, copy[0], lo, hi)
-        canonical_rows = _load(connection, root[0], lo, hi)
+        canonical_rows = _load(connection, root[0], lo, hi, ROOT_STATUSES)
+        slots, slip = _slots(observed_rows, canonical_rows)
         observed = [
-            Observed(
-                str(r[0]), str(r[3]), r[5], str(r[4]), r[6], _date_only_slot(r, canonical_rows)
-            )
-            for r in observed_rows
+            Observed(str(r[0]), str(r[3]), r[5], str(r[4]), r[6], slot)
+            for r, slot in zip(observed_rows, slots, strict=True)
         ]
         canonical = [
             Canonical(
@@ -335,6 +452,7 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
                     ],
                     "team_pairs": teams,
                     "team_groups": groups,
+                    "kickoff_slip_zone": slip,
                 },
             )
         )
