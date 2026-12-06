@@ -102,6 +102,7 @@ identity tests/integration/test_fixture_same_day.py
 identity tests/integration/test_fixture_dependents_contention.py
 identity tests/integration/test_fixture_reschedule.py
 identity tests/integration/test_fixture_same_event.py
+identity tests/integration/test_fixture_kickoff_reassessment.py
 recovery tests/integration/test_fixture_date_census.py
 identity tests/integration/test_fixture_requalification.py
 critical tests/integration/test_migration_202611200300.py
