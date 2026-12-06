@@ -55,14 +55,14 @@ def test_writers_follow_a_deleted_fixture_to_its_survivor() -> None:
     copy, survivor = UUID(int=1), UUID(int=2)
     assert deletion.deleted_fixture(_Executor([(survivor,)]), copy) == survivor
     assert deletion.deleted_fixture(_Executor([]), copy) is None
-    assert deletion.live_fixture_id(_Executor([(survivor,)]), copy) == survivor  # type: ignore[arg-type]
-    assert deletion.live_fixture_id(_Executor([(None,)]), copy) == copy  # type: ignore[arg-type]
+    assert deletion.live_fixture_id(_Executor([(survivor,)]), copy) == survivor
+    assert deletion.live_fixture_id(_Executor([(None,)]), copy) == copy
 
 
 def test_admin_lists_manifests_with_their_confirmation() -> None:
     prepared = datetime(2026, 12, 6, 18, tzinfo=UTC)
     row = ("a" * 64, "AWAITING_OWNER", {"fixtures": 2}, "b", {"rolled_back": True}, prepared,
            None, False)  # fmt: skip
-    [item] = deletion.pending_manifests(_Executor([row]))  # type: ignore[arg-type]
+    [item] = deletion.pending_manifests(_Executor([row]))
     assert item["manifest_sha256"] == "a" * 64 and item["prepared_at"] == prepared.isoformat()
     assert item["confirmed"] is False and item["summary"] == {"fixtures": 2}
