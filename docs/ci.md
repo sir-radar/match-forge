@@ -104,6 +104,33 @@ merge tree: a job it does not select is reused whole, and a Python or shard job
 it selects reruns only the earlier-verified tests the change can affect (recorded
 as `partial` in the evidence).
 
+#### PR-delta verification
+
+Run `make local-ci` with no arguments from the PR's worktree. It merges
+`origin/main` into the branch when the branch lacks it, renumbers the branch's
+own migrations after main's newest when another PR merged a later version first
+(`make migration-reorder`: files, their `test_migration_<version>.py` and every
+reference in changed files and `scripts/storage-integration-tests.txt`, in one
+commit; a merge conflict stops it for the author), then verifies `origin/main`
+against `HEAD`. `BASE` and `HEAD` still verify explicit commits.
+
+- **`main` moves:** a run is never cancelled or restarted because main's SHA
+  changed. The next run reuses every signed job whose inputs are unchanged and
+  reruns only the jobs and tests the new main commits can affect, plus
+  `release-safety` and the migration checks on the integrated tree.
+- **Interrupted runs:** after every job the runner rewrites a signed `running`
+  checkpoint. A rerun of the same base and merge tree adopts its successful and
+  reused jobs and runs only the rest.
+- **Earlier evidence:** candidates rank by same merge tree, same head, a head
+  this one descends from (an earlier push, or a merged child PR's head for its
+  mother PR), then same base. A mother PR therefore reuses its children's
+  verified jobs and tests only what their combination changes.
+- **Stale or missing evidence never passes:** `make agent-ready` and
+  `make agent-merge` accept only a finished run signed for the exact current
+  base merged with the head, in which every planned job succeeded, was reused
+  or failed as a pre-existing baseline failure. A `running`, `error`, unplanned
+  or targeted (`JOBS=`) record blocks, as does a missing job.
+
 The comprehensive regression runs overnight instead of on every pull request.
 While local CI is the CI (`ZERO_SPEND_CI_WINDOW`), the delivery service starts
 `pr_local_ci nightly` for the current `main` once per main commit, between 01:00

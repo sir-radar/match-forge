@@ -629,9 +629,13 @@ Historical issues, evidence and older comments that ask for them are records,
 not instructions.
 
 Verification is focused (owner directive of 6 December 2026). Before opening a
-PR run the unit and integration tests the change affects (`make local-ci` or
-`python3 scripts/ci_selection.py <base> pr --explain` lists them), not full
-integration shards. Signed local CI runs exactly that plan, including
+PR run the unit and integration tests the change affects (`make local-ci` with
+no arguments, which integrates `origin/main` and renumbers out-of-order
+migrations first; `python3 scripts/ci_selection.py <base> pr --explain` lists
+them), not full integration shards. When `main` moves, rerun `make local-ci`
+rather than restarting from scratch: it reuses unchanged signed results, resumes
+interrupted runs and verifies only the new delta
+([PR-delta verification](docs/ci.md#pr-delta-verification)). Signed local CI runs exactly that plan, including
 compilation, `release-safety` and migration checks, and its success satisfies
 the merge requirement for standalone, child and mother PRs alike. Go,
 migrations, storage, scripts, contracts and release paths select their affected
