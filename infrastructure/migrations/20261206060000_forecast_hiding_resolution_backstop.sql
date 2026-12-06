@@ -44,9 +44,10 @@ $$;
 
 SELECT football.refresh_fixture_successors(NULL);
 
--- An accepted external prediction names a kickoff: lineage may serve forecasts across a
--- reschedule, but a prediction moves only to a verified copy at the same kickoff
--- (the rule before 20261206043000).
+-- An accepted external prediction names a kickoff. It moves only to a verified copy at
+-- the same kickoff (the rule before 20261206043000), or across a reschedule the owner
+-- proved: every resolution on the chain is an evidence-checked Mark as Duplicate
+-- (OwnerFixtureDuplicateV1, #882). A stale-schedule resolution never redirects it.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION football.external_fixture_representative(member_fixture uuid)
 RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
@@ -55,7 +56,9 @@ RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
     JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
     JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
     WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
-      AND target.kickoff_at=member.kickoff_at
+      AND (target.kickoff_at=member.kickoff_at
+           OR NOT EXISTS (SELECT 1 FROM unnest(s.resolution_versions) v
+                          WHERE v NOT LIKE 'OwnerFixtureDuplicateV1:%'))
 $$;
 -- +goose StatementEnd
 
