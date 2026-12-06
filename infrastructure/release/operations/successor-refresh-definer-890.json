@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-successor-refresh-definer-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the successor refresh trigger runs as its owner, so worker duplicate resolutions can write fixture_identity_resolutions again.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261206120007"],
+      "depends_on": []
+    }
+  ]
+}
