@@ -1509,13 +1509,14 @@ def test_official_source_baseline_separates_current_regulation_score_disagreemen
             "exception=HTTPError; http_status=401; HTTP Error 401: Unauthorized",
             timedelta(hours=6),
         ),
-        ("provider fetch failed: exception=URLError; timed out", timedelta(minutes=1)),
+        ("provider fetch failed: exception=URLError; timed out", timedelta(0)),
     ],
 )
 def test_a_refused_date_waits_instead_of_retrying_at_once(
     recovery_connection: psycopg.Connection[Any], error: str | None, wait: timedelta
 ) -> None:
-    """A provider refusing every request stops for hours, not one minute (#910)."""
+    """A provider refusing access stops for hours, not one minute (#910); other failures
+    keep the per-fixture schedule and a targeted retry."""
     from football.product.result_recovery import _claim_date, _release_date
 
     claimed = _claim_date(recovery_connection, "fotmob", OLD.date())
@@ -1527,7 +1528,7 @@ def test_a_refused_date_waits_instead_of_retrying_at_once(
         (f"result-recovery-{OLD.date()}",),
     ).fetchone()
     assert wait - timedelta(seconds=5) <= delay <= wait + timedelta(seconds=1)
-    assert (_claim_date(recovery_connection, "fotmob", OLD.date()) is None) == bool(error)
+    assert (_claim_date(recovery_connection, "fotmob", OLD.date()) is None) == (wait > timedelta(0))
 
 
 def test_a_suspended_provider_sends_no_recovery_request(

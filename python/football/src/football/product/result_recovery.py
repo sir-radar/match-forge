@@ -59,7 +59,6 @@ Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse
 RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 LEASE = timedelta(minutes=15)
 ACCESS_DENIED_BACKOFF = timedelta(hours=6)
-FAILURE_BACKOFF_CEILING = timedelta(hours=1)
 # Finished results are rechecked for provider corrections at these offsets from
 # kickoff, then no longer: unchanged historical seasons are not downloaded again.
 CORRECTION_SCHEDULE = (timedelta(days=1), timedelta(days=7), timedelta(days=28))
@@ -679,13 +678,12 @@ def _release_date(
     connection.execute(
         """UPDATE football.product_provider_refresh_state
            -- A refused request stops the source rather than being retried at once
-           -- (docs/source-acquisition.md): access denials wait six hours, other
-           -- failures back off up to an hour (#910: FotMob 401s every minute).
+           -- (docs/source-acquisition.md): an access denial holds the date for six
+           -- hours (#910: FotMob 401s every minute). Other failures keep the
+           -- per-fixture backoff (next_check) and targeted retries.
            SET next_attempt_at=clock_timestamp()+CASE
-                   WHEN %(error)s::text IS NULL THEN interval '0'
                    WHEN %(error)s::text ~ 'http_status=(401|403)\\M' THEN %(denied)s
-                   ELSE least(%(ceiling)s,
-                              interval '1 minute'*power(2,least(failed_requests,6)))
+                   ELSE interval '0'
                END,
                last_success_at=CASE WHEN %(current)s AND %(error)s::text IS NULL
                                     THEN clock_timestamp() ELSE last_success_at END,
@@ -702,7 +700,6 @@ def _release_date(
             "claimed": claimed,
             "current": current_scope,
             "denied": ACCESS_DENIED_BACKOFF,
-            "ceiling": FAILURE_BACKOFF_CEILING,
         },
     )
     connection.commit()
