@@ -135,7 +135,7 @@ function page(view, url) {
 const overview = {
   generated_at: "2026-11-14T10:00:00Z", scope: "SYNTHETIC", sections: {}, errors: {},
   categories: [{ key: "needs_attention", label: "Needs attention", count: 25, description: "Open cases." }, { key: "recoverable", label: "Recoverable missing data", count: 2, description: "Missing results." }, { key: "in_progress", label: "Recovery running or queued", count: null, description: "Unavailable section." }],
-  priorities: [{ priority: 1, tab: "fixtures", filters: { status: "BLOCKED" }, count: 1, title: "Quarantined fixtures", action: "Inspect history qualification", why: "Quarantined fixtures are kept out of team history." }, { priority: 2, tab: "results", filters: { status: "NOT_YET_CHECKED" }, count: 1, title: "Missing results never checked", action: "Recover missing result", why: "A verified fixture was never checked." }],
+  priorities: [{ priority: 1, tab: "fixtures", filters: { status: "BLOCKED" }, count: 1, title: "Quarantined fixtures", action: "Inspect history qualification", why: "Quarantined fixtures are kept out of team history.", decision: "AUTOMATIC" }, { priority: 2, tab: "identity", filters: { status: "NEEDS_REVIEW" }, count: 1, title: "Proposed matches", action: "Review proposed match", why: "Retained admission evidence proposes these mappings.", decision: "OWNER" }, { priority: 2, tab: "results", filters: { status: "NOT_YET_CHECKED" }, count: 1, title: "Missing results never checked", action: "Recover missing result", why: "A verified fixture was never checked.", decision: "AUTOMATIC" }],
 };
 
 function send(response, status, body) {

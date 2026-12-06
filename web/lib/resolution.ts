@@ -20,7 +20,9 @@ export type GuidedAction = { action: string; label: string; effect: string; elig
 export type Guidance = { problem: string; owner: string; recommended: GuidedAction | null; actions: GuidedAction[]; missing_evidence: string[]; auto_recoverable: boolean; approval_required: boolean; expected_impact: string; downstream: string; blockers: string[] };
 export type CaseDetail = RecordValue & { case_key: string; status: string; evidence_version: string; guidance: Guidance };
 export type OverviewCategory = { key: string; label: string; count: number | null; description: string };
-export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string };
+// OWNER: waits for the owner's decision. AUTOMATIC: a scheduled reconciler or recovery resolves it.
+export type PriorityDecision = "OWNER" | "AUTOMATIC";
+export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string; decision: PriorityDecision };
 export type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
 
 export const resolutionViews = ["identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history"] as const;
@@ -135,7 +137,7 @@ export function parseOverview(value: unknown): Overview {
   const priorities = records(data.priorities).map((item) => {
     const tab = string(item.tab, "tab") as ResolutionView;
     if (!resolutionViews.includes(tab)) fail("unknown tab");
-    return { priority: integer(item.priority), tab, filters: Object.fromEntries(Object.entries(record(item.filters)).map(([key, entry]) => [key, string(entry, "filter")])), count: integer(item.count), title: string(item.title, "title"), action: string(item.action, "action"), why: string(item.why, "why") };
+    return { priority: integer(item.priority), tab, filters: Object.fromEntries(Object.entries(record(item.filters)).map(([key, entry]) => [key, string(entry, "filter")])), count: integer(item.count), title: string(item.title, "title"), action: string(item.action, "action"), why: string(item.why, "why"), decision: (item.decision === "AUTOMATIC" ? "AUTOMATIC" : "OWNER") as PriorityDecision };
   });
   const errors = Object.fromEntries(Object.entries(record(data.errors)).map(([key, entry]) => { const error = record(entry); return [key, { code: string(error.code, "code"), error: string(error.error, "error"), retryable: Boolean(error.retryable) }]; }));
   const generated_at = string(data.generated_at, "generated_at");

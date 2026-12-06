@@ -100,3 +100,5 @@ def test_overview_reports_unknown_sections_as_unknown_not_zero():
     ranked = priorities({"fixtures": {"BLOCKED": 2}, "identity": {"NEEDS_REVIEW": 1}})
     assert [item["priority"] for item in ranked] == [1, 2]
     assert ranked[0]["action"] == "Inspect history qualification"
+    # Quarantine is reassessed automatically; a proposed match needs the owner.
+    assert [item["decision"] for item in ranked] == ["AUTOMATIC", "OWNER"]
