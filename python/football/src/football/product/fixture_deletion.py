@@ -925,8 +925,11 @@ def deleted_fixture(executor: Any, fixture_id: UUID) -> UUID | None:
 
     Writers call it before inserting a fixture row: a deleted copy is never recreated
     (``matches_refuse_deleted_fixture`` refuses it as a backstop). ``executor`` is a
-    connection or cursor.
+    connection or cursor. Before the tombstone table exists nothing has been deleted.
     """
+    present = executor.execute("SELECT to_regclass('football.deleted_fixtures')").fetchone()
+    if present is None or present[0] is None:
+        return None
     row = executor.execute(
         "SELECT football.live_fixture_id(fixture_id) FROM football.deleted_fixtures "
         "WHERE fixture_id=%s",
