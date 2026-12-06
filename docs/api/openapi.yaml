@@ -1629,6 +1629,78 @@ paths:
         '403': { $ref: '#/components/responses/AdminDenied' }
         '409': { description: Stale, conflicting or unqualified approval; no decision applied. }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/admin/fixture-duplicates/search:
+    get:
+      operationId: searchDuplicateCandidates
+      description: >-
+        Owner Mark as Duplicate search. Fixtures by team name or stored alias (q,
+        every word must match a team), competition, date range (from/to, at most 31
+        days without q) or a fixture ID in q. Returns at most 50, with serving state,
+        active resolution and providers.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: competition, in: query, schema: { type: string, maxLength: 120 } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: 'items and truncated.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+  /v1/admin/fixture-duplicates/preview:
+    post:
+      operationId: previewFixtureDuplicates
+      description: >-
+        Read-only comparison of 2 to 6 fixtures from any dates or competitions:
+        kickoffs, scores, mappings, forecasts, external predictions, history and
+        serving state; recommended and chosen survivor; blockers no confirmation can
+        override; warnings the owner confirms; evidence_version for submission.
+        Body fixture_ids (array) and optional preferred_fixture_id.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      responses:
+        '200': { description: 'status QUALIFIED, BLOCKED or ALREADY_RESOLVED with the comparison.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: A selected fixture no longer exists. }
+  /v1/admin/fixture-duplicates/submit:
+    post:
+      operationId: submitFixtureDuplicates
+      description: >-
+        Owner only (Bearer credential or owner session). Body fixture_ids,
+        preferred_fixture_id, reason, evidence_version, request_id and
+        confirm_same_occurrence true. Re-assesses under identity locks; a changed
+        selection answers 409. A qualified selection is consolidated immediately with
+        governed DUPLICATE_RESOLVED rows and verified; a blocked one is recorded with
+        its blockers and changes nothing. request_id replays return the recorded outcome.
+      security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
+      responses:
+        '200': { description: 'status CONSOLIDATED, BLOCKED or ALREADY_RESOLVED with survivor, hidden fixtures, preserved counts, aliases and verification.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '409': { description: The fixtures changed since the preview; preview again. }
+  /v1/admin/fixture-duplicates/reverse:
+    post:
+      operationId: reverseFixtureDuplicates
+      description: >-
+        Owner only. Body submission_request_id, reason and request_id. Restores the
+        resolutions and aliases one consolidation replaced and records the reversal.
+      security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
+      responses:
+        '200': { description: 'status REVERSED.' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/AdminDenied' }
+        '404': { description: No consolidated submission has that request ID. }
+  /v1/admin/fixture-duplicates/submissions:
+    get:
+      operationId: listFixtureDuplicateSubmissions
+      description: Recent owner duplicate submissions (or one request_id, or those naming fixture_id) with each member's current serving state.
+      security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
+      parameters:
+        - { name: request_id, in: query, schema: { type: string, format: uuid } }
+        - { name: fixture_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: items. }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /v1/admin/resolution/{view}:
     get:
       operationId: getResolutionView
@@ -1759,6 +1831,7 @@ components:
   securitySchemes:
     AdminCLI: { type: http, scheme: bearer, description: Owner configured credential for origin-less automation; server binding, Host and peer must also be loopback. }
     AdminBrowserOrigin: { type: apiKey, in: header, name: Origin, description: Must exactly match the configured trusted browser Origin; server binding, Host and peer must also be loopback. }
+    OwnerSession: { type: apiKey, in: header, name: X-MatchForge-Owner-Session, description: Short-lived owner session from POST /v1/admin/owner-session; Admin forwards it from its HttpOnly cookie. }
   pathItems:
     ScoreRefresh:
       type: object

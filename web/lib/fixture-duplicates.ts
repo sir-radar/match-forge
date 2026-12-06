@@ -1,0 +1,118 @@
+// Client contract for owner Mark as Duplicate (V3 F10/F11). The browser calls
+// the same-origin Admin bridge; the API verifies the owner on every write and the
+// Resolution Center worker owns every identity rule.
+
+export type DuplicateListing = {
+  fixture_id: string; kickoff_at: string; status: string; score: [number, number] | null;
+  identity_status: string; round: string | null;
+  competition: { id: string; name: string; country: string | null };
+  home: { id: string; name: string }; away: { id: string; name: string };
+  served: boolean; resolution_status: string | null; representative_fixture_id: string | null;
+  providers: string[]; has_forecasts: boolean;
+};
+
+export type DuplicateMember = {
+  fixture_id: string; competition: string; kickoff_at: string; home: string; away: string;
+  home_team_id: string; away_team_id: string; status: string; score: [number, number] | null;
+  identity_status: string; providers: string[]; mappings: { provider: string; provider_match_id: string }[];
+  forecasts: number; external_prediction_ids: string[]; has_history: boolean; served: boolean;
+  resolution_status: string | null; representative_fixture_id: string | null; round: string | null;
+};
+
+export type DuplicateAssessment = {
+  case_key: string; fixture_ids: string[]; status: "QUALIFIED" | "BLOCKED" | "ALREADY_RESOLVED";
+  recommended_survivor_id: string; survivor_id: string; preferred_survivor_id: string | null;
+  blockers: string[]; warnings: string[]; members: DuplicateMember[]; evidence_version: string;
+};
+
+export type DuplicateOutcome = {
+  status: "CONSOLIDATED" | "BLOCKED" | "ALREADY_RESOLVED" | "REVERSED"; survivor_id?: string;
+  hidden_fixture_ids?: string[]; blockers?: string[]; replayed?: boolean;
+  preserved?: { forecasts: number; external_predictions: number; provider_mappings: number };
+  aliases?: { team_id: string; alias_of: string; name: string }[];
+  finals?: { served_fixture_id: string; applied: boolean; refusal: string | null }[];
+  verification?: { status: string; failures: string[] };
+};
+
+export type DuplicateSubmission = DuplicateOutcome & {
+  request_id: string; case_key: string; action: string; reason: string; recorded_at: string;
+  reverses_request_id: string | null; fixtures: Record<string, { served: boolean; resolution_status: string | null }>;
+};
+
+export class DuplicateRequestError extends Error {
+  constructor(message: string, readonly code?: string, readonly status?: number) { super(message); }
+}
+
+const BASE = "/admin/api/fixture-duplicates";
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/${path}`, { cache: "no-store", ...init, headers: { "Content-Type": "application/json", ...init?.headers } });
+  } catch {
+    throw new DuplicateRequestError("The local API could not be reached. Check that it is running.", "network");
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new DuplicateRequestError(typeof body.error === "string" ? body.error : "The request failed. Try again.", body.code, response.status);
+  return body as T;
+}
+
+export function searchDuplicateCandidates(query: { q?: string; competition?: string; from?: string; to?: string }, signal?: AbortSignal) {
+  const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value));
+  return call<{ items: DuplicateListing[]; truncated: boolean }>(`search?${params}`, { signal });
+}
+
+export function previewDuplicates(fixtureIds: string[], preferred: string | null) {
+  return call<DuplicateAssessment>("preview", { method: "POST", body: JSON.stringify({ fixture_ids: fixtureIds, ...(preferred ? { preferred_fixture_id: preferred } : {}) }) });
+}
+
+export function submitDuplicates(assessment: DuplicateAssessment, preferred: string | null, reason: string, requestId: string) {
+  return call<DuplicateOutcome>("submit", { method: "POST", body: JSON.stringify({
+    fixture_ids: assessment.fixture_ids, ...(preferred ? { preferred_fixture_id: preferred } : {}), reason,
+    evidence_version: assessment.evidence_version, request_id: requestId, confirm_same_occurrence: true,
+  }) });
+}
+
+export function reverseDuplicates(submissionRequestId: string, reason: string, requestId: string) {
+  return call<DuplicateOutcome>("reverse", { method: "POST", body: JSON.stringify({ submission_request_id: submissionRequestId, reason, request_id: requestId }) });
+}
+
+export function duplicateSubmissions(filter: { request_id?: string; fixture_id?: string } = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value));
+  return call<{ items: DuplicateSubmission[] }>(`submissions?${params}`, { signal });
+}
+
+// Plain-language explanations of the server's stable reason codes.
+const REASONS: Record<string, string> = {
+  SCORE_CONFLICT: "The fixtures have different final scores, so they are different matches.",
+  REVERSED_PAIRING_IS_ANOTHER_MEETING: "Home and away are swapped: that is the other meeting between these teams.",
+  KICKOFFS_MORE_THAN_60_DAYS_APART: "The kickoffs are more than 60 days apart, so these are separate meetings.",
+  ROUND_CONFLICT: "The fixtures belong to different rounds.",
+  SEASON_CONFLICT: "The fixtures belong to different seasons.",
+  ANCHOR_COMPETITION_UNRESOLVED: "A fixture's competition copy is not yet redirected to its main competition.",
+  TEAM_CATEGORY_MARKERS_DISAGREE: "Women's, youth or reserve markers differ between the teams.",
+  DIFFERING_TEAMS_HAVE_MET: "The two team records have played each other, so they are different clubs.",
+  DIFFERING_TEAMS_PLAY_APART: "The two team records play different schedules, so they are different clubs.",
+  ONE_PROVIDER_LISTS_BOTH_TEAMS: "One provider lists both team records as separate clubs. Team reconciliation must decide first.",
+  PROVIDER_LISTS_SEPARATE_MATCHES: "One provider lists these as separate matches.",
+  TEAM_PLAYS_ANOTHER_FIXTURE_AT_KICKOFF: "A team has another fixture at the same kickoff. Add that fixture to the selection if it is the same match.",
+  ALREADY_SERVED_BY_FIXTURE_OUTSIDE_SELECTION: "A fixture is already merged into another fixture. Add that fixture to the selection.",
+  SURVIVOR_CANNOT_BE_SERVED: "The chosen survivor has no provider mapping and cannot be shown.",
+  SURVIVOR_LACKS_FINAL_RESULT: "The chosen survivor has no final result while another fixture does. Keep the recommended survivor.",
+  SURVIVOR_LACKS_HISTORY: "The chosen survivor has no qualified history while another fixture does.",
+  SURVIVOR_NOT_VERIFIED: "The chosen survivor is provisional while another fixture is verified.",
+  DIFFERENT_KICKOFFS: "Kickoffs differ; the survivor's kickoff is kept.",
+  DIFFERENT_COMPETITIONS: "Competitions differ; the survivor's competition is kept.",
+  SPLIT_TEAM_IDENTITY: "A team appears under two records; the other names are stored as aliases.",
+  DATE_ONLY_KICKOFF: "A fixture has only a kickoff date, not a time.",
+  UNSETTLED_FIXTURE_STATUS: "A fixture is postponed, cancelled or abandoned.",
+  EXISTING_QUARANTINE: "A fixture is in an identity quarantine; this decision replaces it.",
+  PREVIOUSLY_REVERSED_DECISION: "An earlier automatic decision for a fixture was reversed.",
+  NO_VERIFIED_MEMBER: "No fixture has a verified identity.",
+};
+
+export function explainReason(code: string): string {
+  const [key, reference] = code.split(":", 2);
+  const text = REASONS[key] ?? key.replaceAll("_", " ").toLowerCase();
+  return reference ? `${text} (${reference})` : text;
+}
