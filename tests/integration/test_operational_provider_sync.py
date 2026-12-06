@@ -2843,7 +2843,15 @@ def test_reconcile_opens_quarantines_for_disputes_recorded_before_detection(
 
 @pytest.mark.parametrize(
     "case",
-    ["corroborated", "no_soccerway", "soccerway_disagrees", "mapped_newer", "repeated_meeting"],
+    [
+        "corroborated",
+        "no_soccerway",
+        "soccerway_disagrees",
+        "mapped_newer",
+        "repeated_meeting",
+        "corroborated_final",
+        "final_score_disagrees",
+    ],
 )
 def test_soccerway_corroborated_kickoff_revision(
     connection: Connection[Any], tmp_path: Path, case: str
@@ -2877,13 +2885,16 @@ def test_soccerway_corroborated_kickoff_revision(
         )
 
     def row(native: str, competition_id: str, teams: tuple[str, str], at: datetime,
-            observed: datetime, names: tuple[str, str] = ("Barcelona", "Celta Vigo")
-            ) -> PitchApiFixture:  # fmt: skip
+            observed: datetime, names: tuple[str, str] = ("Barcelona", "Celta Vigo"),
+            score: tuple[int, int] | None = None) -> PitchApiFixture:  # fmt: skip
         return PitchApiFixture(
             provider_match_id=native, provider_competition_id=competition_id,
             provider_home_team_id=teams[0], provider_away_team_id=teams[1],
             home_team_name=names[0], away_team_name=names[1], kickoff_at=at,
-            status="SCHEDULED", provider_status="scheduled", home_score=None, away_score=None,
+            status="SCHEDULED" if score is None else "FINISHED",
+            provider_status="scheduled" if score is None else "finished",
+            home_score=None if score is None else score[0],
+            away_score=None if score is None else score[1],
             minute=None, added_time=None, period=None, source_updated_at=None,
             observed_at=observed, provider_competition_name="La Liga",
         )  # fmt: skip
@@ -2909,7 +2920,10 @@ def test_soccerway_corroborated_kickoff_revision(
         connection, sw_snapshot, "QVmLl54o", competition, ("8pvUZFhf", away),
         provider_code="soccerway",
     )  # fmt: skip
+    final = case in {"corroborated_final", "final_score_disagrees"}
     reports = {
+        "corroborated_final": [revised],
+        "final_score_disagrees": [revised],
         "corroborated": [revised],
         "mapped_newer": [revised],
         "no_soccerway": [],
@@ -2917,7 +2931,10 @@ def test_soccerway_corroborated_kickoff_revision(
         "repeated_meeting": [revised, revised + timedelta(days=3)],
     }[case]
     for index, at in enumerate(reports):
-        report = row(f"YNxo{index}", "QVmLl54o", ("SKbpVP5K", "8pvUZFhf"), at, reported)
+        # The match was played before the rule saw it: Soccerway reports the final.
+        sw_score = (4, 0) if case == "final_score_disagrees" else (4, 1)
+        report = row(f"YNxo{index}", "QVmLl54o", ("SKbpVP5K", "8pvUZFhf"), at, reported,
+                     score=sw_score if final else None)  # fmt: skip
         soccerway._store_observation(report, sw_snapshot, None)
 
     pitchapi = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
@@ -2927,7 +2944,8 @@ def test_soccerway_corroborated_kickoff_revision(
         connection, pitch_snapshot, "l_0ErfuF", competition, ("t_barca", home),
         ("t_celta", away), provider_code="pitchapi",
     )  # fmt: skip
-    incoming = row("m_0ntmar", "l_0ErfuF", ("t_barca", "t_celta"), revised, observed)
+    incoming = row("m_0ntmar", "l_0ErfuF", ("t_barca", "t_celta"), revised, observed,
+                   score=(4, 1) if final else None)  # fmt: skip
     # The admission step every sync runs for an unmapped row, with the canonical label
     # the FotMob crosswalk gave the fixture.
     resolved = pitchapi._create_provider_scoped_fixture(
@@ -2942,11 +2960,20 @@ def test_soccerway_corroborated_kickoff_revision(
     (current,) = connection.execute(
         "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
     ).fetchone()
-    if case == "corroborated":
+    if case in {"corroborated", "corroborated_final"}:
         assert resolved == fixture
         assert reason == ("soccerway_corroborated_kickoff_revision_v1",)
         assert current == revised
         assert api._mapped_match_id("pitchapi", "m_0ntmar") == fixture
+        if final:
+            # The ingestion step after admission applies the corroborated result.
+            pitchapi._store_observation(incoming, pitch_snapshot, fixture)
+            pitchapi._update_canonical_fixture(incoming, fixture, pitch_snapshot)
+            assert connection.execute(
+                """SELECT status, home_score, away_score FROM football.product_fixtures
+                   WHERE fixture_id=%s""",
+                (fixture,),
+            ).fetchone() == ("FINISHED", 4, 1)
         # Replaying the same report changes nothing.
         assert api._mapped_match_id("pitchapi", "m_0ntmar") == fixture
         assert connection.execute(
