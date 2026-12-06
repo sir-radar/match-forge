@@ -47,24 +47,29 @@ func TestScoreRefreshStartsOneMatchdayRecovery(t *testing.T) {
 	if response.Code != http.StatusAccepted || len(runner.started) != 1 {
 		t.Fatalf("status %d, started %d: %s", response.Code, len(runner.started), response.Body)
 	}
-	request := runner.started[0]
-	if request.Type != SyncResultRecovery || request.ScoreRefreshMatchday != "2026-11-29" ||
-		request.ScoreRefreshTimezone != "Africa/Lagos" || request.Date != "" || request.FixtureID != "" {
-		t.Fatalf("unexpected request %+v", request)
-	}
 	if payload["reused"] != false || payload["run_id"] == "" {
 		t.Fatalf("unexpected payload %v", payload)
 	}
+	assertMatchdayRecovery(t, runner.started[0], "2026-11-29", "Africa/Lagos")
+}
+
+// assertMatchdayRecovery checks that a started run recovers exactly one matchday.
+func assertMatchdayRecovery(t *testing.T, request SyncRequest, day, timezone string) {
+	t.Helper()
+	if request.Type != SyncResultRecovery || request.ScoreRefreshMatchday != day ||
+		request.ScoreRefreshTimezone != timezone || request.Date != "" || request.FixtureID != "" {
+		t.Fatalf("unexpected request %+v", request)
+	}
 	args, err := syncCommandArgs(request)
-	if err != nil || !strings.Contains(strings.Join(args, " "), "recover-results --matchday 2026-11-29 --timezone Africa/Lagos") {
+	if err != nil || !strings.Contains(strings.Join(args, " "), "recover-results --matchday "+day+" --timezone "+timezone) {
 		t.Fatalf("command %v %v", args, err)
 	}
-	if parameters := syncParameters(request); parameters["score_refresh_matchday"] != "2026-11-29" || parameters["score_refresh_timezone"] != "Africa/Lagos" {
+	if parameters := syncParameters(request); parameters["score_refresh_matchday"] != day || parameters["score_refresh_timezone"] != timezone {
 		t.Fatalf("parameters %v", parameters)
 	}
 }
 
-func TestScoreRefreshReusesRecentAndActiveRunsOfTheSameMatchday(t *testing.T) {
+func TestScoreRefreshReusesARecentRunOfTheSameMatchday(t *testing.T) {
 	recent := refreshRun("SUCCEEDED", "2026-11-29", "Africa/Lagos")
 	runner := &scoreRefreshRunnerStub{recent: &recent}
 	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-29","timezone":"Africa/Lagos"}`)
@@ -74,10 +79,12 @@ func TestScoreRefreshReusesRecentAndActiveRunsOfTheSameMatchday(t *testing.T) {
 	if _, leaked := payload["summary"]; leaked || strings.Contains(response.Body.String(), "hidden") {
 		t.Fatalf("diagnostics leaked: %s", response.Body)
 	}
+}
 
+func TestScoreRefreshJoinsTheActiveRunOfTheSameMatchdayOnly(t *testing.T) {
 	active := refreshRun("RUNNING", "2026-11-30", "Africa/Lagos")
-	runner = &scoreRefreshRunnerStub{syncRunnerStub: syncRunnerStub{startErr: syncConflictError{ActiveRun: active}}}
-	response, payload = postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos"}`)
+	runner := &scoreRefreshRunnerStub{syncRunnerStub: syncRunnerStub{startErr: syncConflictError{ActiveRun: active}}}
+	response, payload := postScoreRefresh(t, newAdminTestApp(runner), `{"date":"2026-11-30","timezone":"Africa/Lagos"}`)
 	if response.Code != http.StatusAccepted || payload["reused"] != true || payload["status"] != "RUNNING" {
 		t.Fatalf("join: %d %v", response.Code, payload)
 	}

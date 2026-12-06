@@ -289,7 +289,9 @@ def test_a_page_restating_its_matches_as_json_ld_yields_each_match_once() -> Non
        "home_team": {"name": "Athletic Club"}, "away_team": {"name": "Getafe Club de Futbol SAD"}}
       ]}}}</script></html>"""
     result = _parse("STRUCTURED_MATCH_DATA", page)
-    assert sorted(f.provenance.provider_native_id for f in _of(result, FixtureObservationV2)) == [
+    assert sorted(
+        str(f.provenance.provider_native_id) for f in _of(result, FixtureObservationV2)
+    ) == [
         "1",
         "2",
     ]
