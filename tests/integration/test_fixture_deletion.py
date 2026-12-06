@@ -358,3 +358,19 @@ def test_a_copys_statistics_are_decided_on_its_survivor_before_the_copy_is_delet
         "SELECT fixture_id FROM football.fixture_statistic_observations WHERE observation_id=%s",
         (observation,),
     ).fetchone() == (copy,)
+
+
+def test_a_hidden_copy_with_only_a_match_row_is_deleted_not_fatal(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    """Production run cd8441d7: a resolved copy with no product fixture row aborted the cycle."""
+    c = connection
+    final, copy = _pair(c, 61, SPURS_A, IPSWICH_A)
+    c.commit()
+    assert _submit(c, [final, copy])["result"]["status"] == "CONSOLIDATED"
+    c.commit()
+    c.execute("DELETE FROM football.product_fixtures WHERE fixture_id=%s", (copy,))
+    c.commit()
+    report = deletion.run_cycle(c, tmp_path)
+    assert report["deleted"] == 1, report
+    assert _matches(c, copy) == 0 and deletion.live_fixture_id(c, copy) == final
