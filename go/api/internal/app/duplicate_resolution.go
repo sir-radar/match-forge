@@ -33,6 +33,9 @@ const (
 	duplicateResolutionScheduleTimezone  = "UTC"
 	duplicateResolutionScheduleRetry     = time.Minute
 	duplicateResolutionScheduleAttempts  = 120
+	// Governed duplicate deletion after the last day's run: a bounded nightly cycle
+	// that resumes where the previous one stopped (AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1).
+	duplicateResolutionDeletionMinutes = 45
 )
 
 var duplicateResolutionScheduleDays = []int{-1, 0, 1, 2}
@@ -61,12 +64,14 @@ func (application *App) runDuplicateResolutionSchedule(ctx context.Context) {
 // busy after the bounded retries waits for tomorrow's sweep or a click.
 func (application *App) sweepRecentDuplicates(ctx context.Context) {
 	now := time.Now().UTC()
-	for _, offset := range duplicateResolutionScheduleDays {
+	for index, offset := range duplicateResolutionScheduleDays {
 		day := now.AddDate(0, 0, offset).Format("2006-01-02")
+		last := index == len(duplicateResolutionScheduleDays)-1
 		for attempt := 0; attempt < duplicateResolutionScheduleAttempts && ctx.Err() == nil; attempt++ {
 			_, err := application.syncRunner.Start(ctx, SyncRequest{
 				Type: SyncResultRecovery, Initiator: duplicateResolutionScheduleInitiator,
 				DuplicateResolutionMatchday: day, DuplicateResolutionTimezone: duplicateResolutionScheduleTimezone,
+				DuplicateResolutionDeletion: last,
 			})
 			if err == nil {
 				break

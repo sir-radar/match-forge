@@ -70,6 +70,15 @@ candidate as evidence, including members of accepted fixture merges.
 
 ### Owner Mark as Duplicate
 
+The Resolution Center lists governed duplicate deletion manifests from
+`/v1/admin/resolution/deletions` (#883): rows per table, `manifest_sha256`, backup ID,
+rehearsal result and the retained duplicates with their reasons. A `READY` manifest runs
+automatically under the owner's standing authorization; a `FAILED` one shows its error
+as an alert. Without the standing authorization a manifest is `AWAITING_OWNER`, and
+**Confirm permanent deletion** posts `/v1/admin/owner-confirmations` with that
+`manifest_sha256` and what was shown; it needs the owner session, and a 403
+`owner_session_required` shows the owner unlock.
+
 The Fixtures page, each fixture's detail panel and the Resolution Center offer
 **Mark as duplicate**. The selection (2 to 12 fixtures) persists in the tab across
 dates, filters and pages. The client uses `/v1/admin/fixture-duplicates/search`,

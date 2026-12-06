@@ -47,9 +47,15 @@ EVALUATION_READABLE_DOMAINS = {"science"}
 # Outcome-free metadata the evaluation role must still read: the authoritative-database
 # marker that every database-isolation guard checks before it trusts a connection.
 EVALUATION_METADATA_TABLES = ("storage_protections",)
-# Routines only the API runtime may execute: the owner's confirmation is recorded only
-# by POST /v1/admin/owner-confirmations (provider-integrity-center.md, Owner confirmations).
-API_ONLY_ROUTINES = ("record_owner_confirmation(text, jsonb, jsonb, timestamp with time zone)",)
+# Routines the worker never executes: the owner's confirmation is recorded only by
+# POST /v1/admin/owner-confirmations (provider-integrity-center.md, Owner confirmations),
+# and only the owner grants or revokes the standing deletion authorization, never the
+# worker that deletes (AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1).
+API_ONLY_ROUTINES = (
+    "record_owner_confirmation(text, jsonb, jsonb, timestamp with time zone)",
+    "grant_standing_deletion_authorization(text, text)",
+    "revoke_standing_deletion_authorization(text)",
+)
 SCIENCE_ROUTINES = (
     "science_qualified_history(uuid, uuid, timestamp with time zone, timestamp with time zone)",
     "reserve_science_evaluation(text, text, text, jsonb, timestamp with time zone)",

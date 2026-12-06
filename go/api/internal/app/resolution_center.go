@@ -37,7 +37,7 @@ type resolutionRunner interface {
 func (application *App) resolutionRead(response http.ResponseWriter, request *http.Request) {
 	view := request.PathValue("view")
 	switch view {
-	case "identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history", "detail", "overview":
+	case "identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history", "detail", "overview", "deletions":
 	default:
 		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "unsupported resolution view", false, "")
 		return

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -120,6 +121,9 @@ type SyncRequest struct {
 	// Fixtures Resolve Duplicates: the duplicate rules limited to one local matchday.
 	DuplicateResolutionMatchday string `json:"-"`
 	DuplicateResolutionTimezone string `json:"-"`
+	// The nightly sweep's last run also runs governed duplicate deletion (#883) under
+	// the owner's standing authorization, within duplicateResolutionDeletionMinutes.
+	DuplicateResolutionDeletion bool `json:"-"`
 
 	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
@@ -556,6 +560,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"score_refresh_timezone":        request.ScoreRefreshTimezone,
 		"duplicate_resolution_matchday": request.DuplicateResolutionMatchday,
 		"duplicate_resolution_timezone": request.DuplicateResolutionTimezone,
+		"duplicate_resolution_deletion": map[bool]string{true: "true"}[request.DuplicateResolutionDeletion],
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -1669,8 +1674,12 @@ func duplicateResolutionArgs(request SyncRequest) ([]string, bool) {
 	if request.Type != SyncResultRecovery || request.DuplicateResolutionMatchday == "" {
 		return nil, false
 	}
-	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
-		"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}, true
+	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
+		"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}
+	if request.DuplicateResolutionDeletion {
+		args = append(args, "--governed-deletion-minutes", strconv.Itoa(duplicateResolutionDeletionMinutes))
+	}
+	return args, true
 }
 
 func appendSoccerwayBackfillArgs(args []string, request SyncRequest) []string {

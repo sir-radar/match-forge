@@ -355,39 +355,71 @@ def decide(
     }
 
 
-# Qualified fixtures with a FINAL observation that no decision cites yet. Fixtures
-# that are not eligible qualified history wait without taking the batch.
-PENDING_SQL = """
-SELECT DISTINCT o.fixture_id
-FROM football.fixture_statistic_observations o
+# The record an observation's statistics belong to: its fixture, or the survivor a
+# consolidated duplicate copy lives on (football.consolidated_fixture, #883), so a
+# copy's statistics are decided on its survivor and the copy can be deleted.
+_COPIES = """
+SELECT r.member_fixture_id AS id FROM football.fixture_identity_resolutions r
+WHERE r.active AND r.resolution_status = 'DUPLICATE_RESOLVED'
+  AND r.member_fixture_id <> r.representative_fixture_id
+UNION SELECT d.fixture_id FROM football.deleted_fixtures d
+"""
+
+# Qualified fixtures with a FINAL observation (their own or a consolidated copy's)
+# that no decision of theirs cites yet. Fixtures that are not eligible qualified
+# history wait without taking the batch.
+PENDING_SQL = f"""
+WITH copies AS MATERIALIZED ({_COPIES}),
+observed AS (
+    SELECT CASE WHEN c.id IS NULL THEN o.fixture_id
+                ELSE football.consolidated_fixture(o.fixture_id) END AS target,
+           o.observation_id, o.metric, o.period
+    FROM football.fixture_statistic_observations o
+    LEFT JOIN copies c ON c.id = o.fixture_id
+    WHERE o.capture_state = 'FINAL' AND o.period = 'FULL_MATCH' AND o.metric <> 'referee'
+      AND (NOT %(copies_only)s OR c.id IS NOT NULL))
+SELECT DISTINCT x.target
+FROM observed x
 JOIN LATERAL (
     SELECT h.eligible FROM football.product_match_history_decisions h
-    WHERE h.fixture_id = o.fixture_id ORDER BY h.decided_at DESC, h.decision_id DESC LIMIT 1
+    WHERE h.fixture_id = x.target ORDER BY h.decided_at DESC, h.decision_id DESC LIMIT 1
 ) q ON q.eligible
-WHERE o.capture_state = 'FINAL' AND o.period = 'FULL_MATCH' AND o.metric <> 'referee'
-  AND NOT EXISTS (
+WHERE NOT EXISTS (
       SELECT 1 FROM football.fixture_statistic_decisions d
-      WHERE d.fixture_id = o.fixture_id AND d.metric = o.metric AND d.period = o.period
-        AND o.observation_id = ANY(d.observation_ids))
-ORDER BY o.fixture_id
+      WHERE d.fixture_id = x.target AND d.metric = x.metric AND d.period = x.period
+        AND x.observation_id = ANY(d.observation_ids))
+ORDER BY x.target
 LIMIT %(limit)s
 """
 
-EVIDENCE_SQL = """
-SELECT o.fixture_id, o.metric, o.observation_id, o.provider_code, o.definition,
+EVIDENCE_SQL = f"""
+WITH sources AS (
+    SELECT t AS target, t AS source FROM unnest(%(fixtures)s::uuid[]) t
+    UNION
+    SELECT football.consolidated_fixture(c.id), c.id FROM ({_COPIES}) c
+    WHERE football.consolidated_fixture(c.id) = ANY(%(fixtures)s::uuid[]))
+SELECT s.target, o.metric, o.observation_id, o.provider_code, o.definition,
        o.home_value, o.away_value, o.known_at,
        coalesce((o.original->>'extra_time_periods')::boolean, false),
        pf.result_score_basis
-FROM football.fixture_statistic_observations o
-LEFT JOIN football.product_fixtures pf ON pf.fixture_id = o.fixture_id
-WHERE o.fixture_id = ANY(%(fixtures)s) AND o.capture_state = 'FINAL' AND o.metric <> 'referee'
-  AND o.period = 'FULL_MATCH'
+FROM sources s
+JOIN football.fixture_statistic_observations o ON o.fixture_id = s.source
+LEFT JOIN football.product_fixtures pf ON pf.fixture_id = s.target
+WHERE o.capture_state = 'FINAL' AND o.metric <> 'referee' AND o.period = 'FULL_MATCH'
 """
 
 
-def reconcile(connection: Connection[Any], *, limit: int = 5_000) -> dict[str, object]:
-    """Decide up to `limit` qualified fixtures with new FINAL evidence."""
-    fixtures = [row[0] for row in connection.execute(PENDING_SQL, {"limit": limit}).fetchall()]
+def reconcile(
+    connection: Connection[Any], *, limit: int = 5_000, copies_only: bool = False
+) -> dict[str, object]:
+    """Decide up to `limit` qualified fixtures with new FINAL evidence; with
+    ``copies_only``, only survivors of consolidated copies (governed deletion)."""
+    fixtures = [
+        row[0]
+        for row in connection.execute(
+            PENDING_SQL, {"limit": limit, "copies_only": copies_only}
+        ).fetchall()
+    ]
     grouped: dict[tuple[UUID, str], list[FinalObservation]] = defaultdict(list)
     basis: dict[UUID, str | None] = {}
     for (

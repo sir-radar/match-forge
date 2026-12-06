@@ -1,0 +1,20 @@
+{
+  "decision_id": "AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1",
+  "recorded_at": "2026-12-06T20:00:00Z",
+  "date": "2026-12-06",
+  "decided_by": "repository owner (Claude Code session instruction, V3 programme)",
+  "source": "Owner instruction in the Claude Code session, 6 December 2026: \"Revise #883/#902 to fully automate governed duplicate deletion under standing, revocable owner authorization. Automatically prepare, validate, back up, rehearse and execute deletion manifests without recurring owner approval.\"",
+  "issue": "https://github.com/sir-radar/match-forge/issues/883",
+  "depends_on": [
+    "AUTHORIZE_COMPREHENSIVE_PROVIDER_DATA_INTEGRITY_REMEDIATION_AND_PREVENTION_V1",
+    "AUTHORIZE_COMPREHENSIVE_DATA_RECONCILIATION_AND_CLEANUP_V1"
+  ],
+  "approved": {
+    "policy": "PROVIDER_INTEGRITY_DELETION_V1",
+    "scope": "Physical deletion of DUPLICATE_RESOLVED fixture copies (CONSOLIDATED_DUPLICATE_V1) whose served survivor holds the same match, under the governed deletion rules of docs/architecture/provider-integrity-center.md.",
+    "standing": "A standing authorization replaces the per-manifest owner confirmation. Each manifest is still built, backed up with a restore check, rehearsed and rolled back, and executed batch by batch only for fixtures whose fresh plan equals the rehearsed one.",
+    "revocation": "The owner revokes the standing authorization at any time with football.revoke_standing_deletion_authorization(); the disposition validator checks it at every deletion's commit, so no batch commits after a revocation. A per-manifest owner confirmation remains valid.",
+    "preserved": "Append-only evidence, published forecasts, results, predictions, accepted decisions and every reference this module does not move or remove keep the copy, with its retention reason. Mutable references move to the survivor first; a tombstone stops any writer recreating the copy.",
+    "escalation": "Only a failed backup, restore check, rehearsal or post-batch verification stops the cycle and is escalated to the owner; ordinary retention reasons are recorded and reassessed in the next cycle."
+  }
+}
