@@ -15,8 +15,8 @@ import psycopg
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261206190000"
-VERSION = "20261206190001"
+PREVIOUS = "20261206120004"
+VERSION = "20261206120005"
 COMPETITION, SEASON, OTHER_SEASON, HOME, AWAY, SPLIT_HOME = (
     UUID(int=n) for n in range(91100, 91106)
 )

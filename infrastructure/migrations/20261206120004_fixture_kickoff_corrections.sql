@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "SCHEMA_ADDITIVE", "previous_build_compatible": true, "reason": "Adds football.fixture_kickoff_corrections, the ledger of kickoffs corrected or left unresolved by a governed cross-kickoff duplicate decision, and a partial index on inactive resolutions by member (about 26k rows on production) so reversed duplicate decisions are found without scanning every resolution. No existing view, function or row changes; the previous build never reads or writes the ledger."}
+-- matchforge-release: {"effect": "ADDITIVE_MIGRATION", "previous_build_compatible": true, "reason": "Adds football.fixture_kickoff_corrections, the ledger of kickoffs corrected or left unresolved by a governed cross-kickoff duplicate decision, and a partial index on inactive resolutions by member (about 26k rows on production) so reversed duplicate decisions are found without scanning every resolution. No existing view, function or row changes; the previous build never reads or writes the ledger."}
 -- +goose Up
 
 -- One row per kickoff a governed duplicate decision corrected (APPLIED) or could not
