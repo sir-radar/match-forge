@@ -64,7 +64,7 @@ def _observe(connection: Connection[Any], snapshot: UUID, native: str, minutes: 
                source_snapshot_id, kickoff_at, canonical_status, observed_at, stale_after,
                last_fetched_at)
            VALUES (%s,%s,%s,'c1',%s,%s,'SCHEDULED',%s,%s,%s) RETURNING observation_id""",
-        (uuid4().hex, PROVIDER, native, snapshot, OBSERVED + timedelta(days=3), at, at, at),
+        (uuid4().hex * 2, PROVIDER, native, snapshot, OBSERVED + timedelta(days=3), at, at, at),
     ).fetchone()
     assert row is not None
     return cast(UUID, row[0])

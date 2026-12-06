@@ -272,15 +272,18 @@ def fixture_discovery_ready(connection: Connection[Any]) -> bool:
     return bool(row and row[0])
 
 
-# The latest observation of each native under review. With the read model it is one
-# join; without it, one pass over the observations (a probe per native took 16 s of a
-# 24 s page at 56,000 natives, and the pass 54 s at 1.1M). Ties on observed_at go to
-# the later observation (uuidv7), the order of product_provider_fixture_latest_idx.
+# The latest observation of each native under review. The read model is read whole:
+# settled is only consulted for natives under review, so a superset is exact, and its
+# statistics keep the plan on hash joins (filtering through latest estimated 63 rows
+# for 1.1M and probed each). Without it, one pass over the observations (a probe per
+# native took 16 s of a 24 s page at 56,000 natives, and the pass 54 s at 1.1M).
+# Ties on observed_at go to the later observation (uuidv7), the order of
+# product_provider_fixture_latest_idx.
 BOUND_FROM_READ_MODEL = """
     SELECT o.provider_code,o.provider_match_id,o.canonical_fixture_id
     FROM football.native_latest_fixture_observations o
-    JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
-    WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
+    WHERE o.canonical_fixture_id IS NOT NULL
+      AND (%(provider)s='' OR o.provider_code=%(provider)s)
 """
 BOUND_FROM_OBSERVATIONS = """
     SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
