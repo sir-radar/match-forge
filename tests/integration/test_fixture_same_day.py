@@ -113,8 +113,8 @@ def test_contradictions_are_refused_and_change_nothing(c: Connection[Any]) -> No
 def test_the_backstop_refusal_is_recorded_without_blocking_other_days(
     c: Connection[Any],
 ) -> None:
-    # Only the unverified copy holds the final, so a verified copy's forecast would
-    # move onto an unverified fixture: the resolver refuses it before writing.
+    # Only the unverified copy holds the final, so the final must stay on it and the
+    # verified copy's forecast would move onto an unverified fixture: refused unwritten.
     holder = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True)
     forecast(c, holder, SATURDAY - timedelta(days=1))
     _fixture(c, 2, SPURS_A, IPSWICH_A, DATE_ONLY, score=(2, 1), verified=False)
@@ -123,5 +123,5 @@ def test_the_backstop_refusal_is_recorded_without_blocking_other_days(
     _fixture(c, 4, IPSWICH_A, SPURS_A, sunday + timedelta(hours=1), score=None, verified=False)
     c.commit()
     records = {record["day"]: record for record in resolve_same_day(c)}
-    assert records[SATURDAY.date().isoformat()]["refusal"] == "FINAL_NOT_ON_REPRESENTATIVE"
+    assert records[SATURDAY.date().isoformat()]["refusal"] == "VERIFIED_DEPENDENTS_ON_UNVERIFIED_REPRESENTATIVE"
     assert records[sunday.date().isoformat()]["written"] == 1

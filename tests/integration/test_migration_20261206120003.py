@@ -25,8 +25,20 @@ def test_same_day_lineage_is_installed_and_reversible() -> None:
                 "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
                 (season, COMPETITION),
             )
+        c.execute(
+            """INSERT INTO football.product_competitions (competition_id,name,country,
+                   continent,competition_type,season_label,availability_status,source_roles,
+                   updated_at)
+               VALUES (%s,'Day League','Test','Other','LEAGUE','2026','NOT_ENOUGH_HISTORY',
+                       '{}'::jsonb,now())""",
+            (COMPETITION,),
+        )
         for team in (HOME, AWAY):
             c.execute("INSERT INTO football.teams (id) VALUES (%s)", (team,))
+            c.execute(
+                "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,now())",
+                (team, f"Day {team.int}"),
+            )
         # A parallel season row at another kickoff on the same day.
         late = KICKOFF.replace(hour=23, minute=59)
         copies = ((REAL, KICKOFF, SEASON), (COPY, late, OTHER_SEASON))
