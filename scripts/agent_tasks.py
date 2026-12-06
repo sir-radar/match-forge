@@ -389,6 +389,25 @@ def blank(task: str, mode: str, nonce: str = "", scope: str = UNKNOWN) -> dict[s
     return fields
 
 
+def unverified_jobs(evidence: dict[str, Any]) -> list[str]:
+    """Missing, interrupted or partial evidence never passes: the run finished and
+    every planned job has a verdict (scripts.pr_local_ci writes "running"
+    checkpoints while a run is live or after it was interrupted)."""
+    jobs = evidence.get("jobs", [])
+    unverified = [j["name"] for j in jobs if j["status"] not in VERDICTS]
+    plan = evidence.get("plan")
+    if evidence.get("status") not in ("success", "failure") or not isinstance(plan, list):
+        unverified.append(f"run {evidence.get('status', 'unknown')}")
+    elif evidence.get("only"):
+        unverified.append("targeted baseline")
+    else:
+        from scripts.pr_local_ci import result_name
+
+        ran = {j["name"] for j in jobs if j["status"] in VERDICTS}
+        unverified += sorted({result_name(job) for job in plan} - ran)
+    return unverified
+
+
 class Agent:
     def __init__(
         self,
@@ -958,20 +977,7 @@ class Agent:
                 f"{base_sha[:12]}; run make local-ci BASE={base_sha} HEAD={head}."
             )
         jobs = evidence.get("jobs", [])
-        unverified = [j["name"] for j in jobs if j["status"] not in VERDICTS]
-        # Missing, interrupted or partial evidence never passes: the run finished and
-        # every planned job has a verdict (scripts.pr_local_ci writes "running"
-        # checkpoints while a run is live or after it was interrupted).
-        plan = evidence.get("plan")
-        if evidence.get("status") not in ("success", "failure") or not isinstance(plan, list):
-            unverified.append(f"run {evidence.get('status', 'unknown')}")
-        elif evidence.get("only"):
-            unverified.append("targeted baseline")
-        else:
-            from scripts.pr_local_ci import result_name
-
-            ran = {j["name"] for j in jobs if j["status"] in VERDICTS}
-            unverified += sorted({result_name(job) for job in plan} - ran)
+        unverified = unverified_jobs(evidence)
         if evidence.get("status") == "error" or unverified or not jobs:
             raise Blocked(
                 f"Local CI for PR #{number} did not verify every applicable job "
