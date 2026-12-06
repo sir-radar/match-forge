@@ -126,7 +126,8 @@ def _marker(word: str, index: int, length: int) -> str:
         return "U" + word[1:]
     if word == "academy":
         return "ACADEMY"
-    if word in _RESERVE or (word == "b" and 0 < index == length - 1):
+    # A trailing "B" or "2" names a second team ("KV Mechelen 2" is "Mechelen II").
+    if word in _RESERVE or (word in {"b", "2"} and 0 < index == length - 1):
         return "RESERVE"
     return ""
 
