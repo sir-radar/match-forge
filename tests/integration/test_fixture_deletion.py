@@ -86,7 +86,8 @@ def test_a_confirmed_manifest_deletes_a_consolidated_copy_and_keeps_evidence(
     manifest = deletion.build_manifest(c)
     assert [entry["fixture_id"] for entry in manifest["fixtures"]] == [str(copy)]
     assert manifest["fixtures"][0]["survivor_id"] == str(final)
-    assert "PUBLISHED_FORECAST:product_forecasts.fixture_id" in manifest["retained"][str(kept_copy)]
+    # Its survivor publishes no forecast of its own, so the copy's forecast keeps it.
+    assert manifest["retained"][str(kept_copy)] == ["FORECAST_NOT_ON_SURVIVOR"]
     c.rollback()
 
     prepared = deletion.prepare(c, tmp_path)
@@ -271,3 +272,89 @@ def test_a_revocation_stops_a_manifest_between_batches_and_a_new_grant_resumes_i
     report = deletion.run_cycle(c, tmp_path)
     assert report["deleted"] == 1 and report["status"] == "NOTHING_TO_DELETE", report
     assert [_matches(c, copy) for _, copy in pairs] == [0, 0]
+
+
+def _observe_statistic(c: Connection[Any], fixture: UUID, value: int) -> UUID:
+    """A FINAL corners observation (seeded directly; projection has its own tests)."""
+    c.execute("SET session_replication_role = replica")
+    row = c.execute(
+        """INSERT INTO football.fixture_statistic_observations (semantic_sha256,fixture_id,
+               provider_code,provider_match_id,metric,period,capture_state,definition,
+               home_value,away_value,original,source_snapshot_id,source_resource_id,known_at,
+               parser_version)
+           VALUES (encode(sha256(convert_to(%s::text,'UTF8')),'hex'),%s,'fotmob','m',
+                   'corners','FULL_MATCH','FINAL','fotmob:statistics.corners',%s,1,'{}',
+                   gen_random_uuid(),gen_random_uuid(),clock_timestamp(),'test')
+           RETURNING observation_id""",
+        (str(fixture), fixture, value),
+    ).fetchone()
+    c.execute("SET session_replication_role = origin")
+    assert row is not None
+    return UUID(str(row[0]))
+
+
+def test_a_copys_statistics_are_decided_on_its_survivor_before_the_copy_is_deleted(
+    connection: Connection[Any], tmp_path: Path
+) -> None:
+    c = connection
+    final, copy = _pair(c, 81, SPURS_A, IPSWICH_A)
+    c.commit()
+    assert _submit(c, [final, copy])["result"]["status"] == "CONSOLIDATED"
+    c.commit()
+    observation = _observe_statistic(c, copy, 7)
+    # The copy's statistics were decided on the copy before it was consolidated.
+    c.execute("SET session_replication_role = replica")
+    c.execute(
+        """INSERT INTO football.fixture_statistic_decisions (semantic_sha256,fixture_id,metric,
+               period,rule_version,disposition,home_value,away_value,provider_families,
+               observation_ids,evidence,reason,known_at)
+           VALUES (repeat('e',64),%s,'corners','FULL_MATCH','test','SINGLE_SOURCE',7,1,
+                   '{fotmob}',ARRAY[%s]::uuid[],'[]','test',clock_timestamp())""",
+        (copy, observation),
+    )
+    c.execute("SET session_replication_role = origin")
+    c.commit()
+    # Statistics never keep a copy: they follow its tombstone to the survivor.
+    assert [e["fixture_id"] for e in deletion.assess(c, [copy])["eligible"]] == [str(copy)]
+    assert c.execute("SELECT football.consolidated_fixture(%s)", (copy,)).fetchone() == (final,)
+    # The decision path refuses to cite the copy's observation for an unrelated fixture.
+    with pytest.raises(psycopg.Error, match="invalid evidence"):
+        c.execute(
+            "SELECT football.decide_fixture_statistics(%s::jsonb)",
+            (
+                f'[{{"fixture_id":"{UUID(int=5)}","metric":"corners","period":"FULL_MATCH",'
+                f'"observation_ids":["{observation}"]}}]',
+            ),
+        )
+    c.rollback()
+    # The survivor is qualified history (as a verified final is after the history refresh).
+    c.execute(
+        """INSERT INTO football.product_match_history_decisions (fixture_id, competition_id,
+               home_team_id, away_team_id, kickoff_at, home_goals, away_goals,
+               source_provider_code, source_snapshot_id, source_kickoff_precision, eligible,
+               reason, source_known_at)
+           SELECT f.fixture_id, f.competition_id, f.home_team_id, f.away_team_id, f.kickoff_at,
+                  f.home_score, f.away_score, 'test', s.id, 'EXACT', true, 'test',
+                  s.acquired_at
+           FROM football.product_fixtures f CROSS JOIN LATERAL (
+               SELECT id, acquired_at FROM football.source_snapshots LIMIT 1) s
+           WHERE f.fixture_id=%s""",
+        (final,),
+    )
+    c.commit()
+    report = deletion.run_cycle(c, tmp_path)
+    # Consolidated onto the survivor, citing the copy's observation; then deleted.
+    decided = c.execute(
+        """SELECT home_value, observation_ids FROM football.fixture_statistic_decisions
+           WHERE fixture_id=%s AND metric='corners'""",
+        (final,),
+    ).fetchone()
+    assert decided == (7, [observation]), report
+    assert _matches(c, copy) == 0, report
+    assert report["statistics"][0]["decisions_written"] == 1, report
+    # The observation stays whole on the tombstoned copy, which maps to the survivor.
+    assert c.execute("SELECT football.consolidated_fixture(%s)", (copy,)).fetchone() == (final,)
+    assert c.execute(
+        "SELECT fixture_id FROM football.fixture_statistic_observations WHERE observation_id=%s",
+        (observation,),
+    ).fetchone() == (copy,)

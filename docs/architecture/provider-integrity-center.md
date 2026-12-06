@@ -904,18 +904,26 @@ A copy qualifies only when every reference to it is a provider mapping, fixture 
 resource observation (moved to the survivor), an operational queue or discovery state,
 its own lineage rows, a team-history row whose result the survivor already holds, or
 append-only evidence kept by archival identity retention (below). Its survivor is the
-final served fixture of its successor chain. A copy whose final, history or statistic
-decisions the survivor lacks is kept (`RESULT_NOT_ON_SURVIVOR`,
-`HISTORY_NOT_ON_SURVIVOR`, `STATISTICS_NOT_ON_SURVIVOR`), as is any other reference with
-its exact reason (for example `PUBLISHED_FORECAST:product_forecasts.fixture_id`).
+final served fixture of its successor chain. Each round first consolidates statistics:
+`football.consolidated_fixture()` (migration `20261206150003`) maps a copy to its
+survivor, and the statistics reconciliation decides the survivor from its own and its
+copies' FINAL observations, citing each by ID. A survivor that is not yet qualified
+history (a result quarantine, an identity trust hold) is decided as soon as it is,
+through the tombstone, so statistics never keep a copy. A copy whose final or history
+the survivor still lacks is kept (`RESULT_NOT_ON_SURVIVOR`, `HISTORY_NOT_ON_SURVIVOR`),
+as is a copy whose published
+forecast has no counterpart on the survivor (`FORECAST_NOT_ON_SURVIVOR`), whose external
+prediction is unsettled (`UNSETTLED_EXTERNAL_PREDICTION`) or with any other reference,
+each with its exact reason.
 Execution re-plans each fixture and skips any whose rows changed since the rehearsal;
 each round reassesses the retained copies, so a representative is deleted once its own
 members are.
 
-Archival identity retention (migration `20261206150002`): six append-only evidence
+Archival identity retention (migration `20261206150002`): ten evidence and publication
 references (provider mapping decisions' candidate fixture, statistic observations and
-decisions, official result decisions, result review cases, context snapshots) no longer
-use foreign keys. Guards keep the keys' rule for new rows, and refuse to delete a fixture
+decisions, official result decisions, result review cases, context snapshots, product
+forecasts, external predictions, their bindings and context matches) no longer use
+foreign keys. Guards keep the keys' rule for new rows, and refuse to delete a fixture
 row with such evidence unless its tombstone exists, so the evidence stays whole and
 resolves through `live_fixture_id()` to the survivor. `football.deleted_fixtures` records where each deleted identity lives;
 `live_fixture_id()` resolves it, sync writers follow it, and a trigger refuses to

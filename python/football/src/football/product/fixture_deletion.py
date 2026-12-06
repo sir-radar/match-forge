@@ -85,6 +85,12 @@ ARCHIVED = {
     ("official_result_decisions", "fixture_id"),
     ("product_result_review_cases", "fixture_id"),
     ("product_context_snapshots", "fixture_id"),
+    # Publications: kept whole, but only once the survivor carries its own forecast
+    # and every external prediction is settled (checked below).
+    ("product_forecasts", "fixture_id"),
+    ("external_predictions", "fixture_id"),
+    ("external_prediction_bindings", "fixture_id"),
+    ("external_prediction_context_matches", "fixture_id"),
 }
 MAX_CHAIN = 8
 
@@ -236,8 +242,8 @@ def _case_and_result_reasons(
     pairs: dict[UUID, UUID],
     reasons: dict[UUID, list[str]],
 ) -> None:
-    """History, finals and statistics the survivor lacks, and cases not closed as
-    consolidated. Each is complementary data a deletion must never lose."""
+    """History and finals the survivor lacks, publications without a counterpart, and
+    cases not closed as consolidated: complementary data a deletion must never lose."""
     params = {"members": list(pairs), "survivors": list(pairs.values())}
     # A history row goes only when the survivor holds the same result.
     for (fixture,) in connection.execute(
@@ -263,17 +269,29 @@ def _case_and_result_reasons(
         params,
     ):
         reasons[fixture].append("RESULT_NOT_ON_SURVIVOR")
-    # A metric decided only on the copy would no longer reach the match.
+    # Statistics are never a blocker: a copy's FINAL observations stay whole (archival
+    # identity retention) and football.consolidated_fixture() maps the tombstoned copy
+    # to its survivor, so the statistics reconciliation decides the survivor from them
+    # now if it is qualified history, else as soon as it becomes so.
+    # A published forecast is archived only when the match keeps one on its survivor.
     for (fixture,) in connection.execute(
-        """SELECT DISTINCT d.fixture_id FROM football.fixture_statistic_decisions d
+        """SELECT DISTINCT f.fixture_id FROM football.product_forecasts f
            JOIN unnest(%(members)s::uuid[], %(survivors)s::uuid[]) p(member, survivor)
-             ON p.member=d.fixture_id
-           WHERE NOT EXISTS (
-               SELECT 1 FROM football.fixture_statistic_decisions t
-               WHERE t.fixture_id=p.survivor AND t.metric=d.metric AND t.period=d.period)""",
+             ON p.member=f.fixture_id
+           WHERE NOT EXISTS (SELECT 1 FROM football.product_forecasts t
+                             WHERE t.fixture_id=p.survivor)""",
         params,
     ):
-        reasons[fixture].append("STATISTICS_NOT_ON_SURVIVOR")
+        reasons[fixture].append("FORECAST_NOT_ON_SURVIVOR")
+    # An external prediction must be settled before its fixture row can go.
+    for (fixture,) in connection.execute(
+        """SELECT DISTINCT e.fixture_id FROM football.external_predictions e
+           WHERE e.fixture_id=ANY(%(members)s::uuid[]) AND NOT EXISTS (
+               SELECT 1 FROM football.external_prediction_results r
+               WHERE r.prediction_id=e.prediction_id)""",
+        params,
+    ):
+        reasons[fixture].append("UNSETTLED_EXTERNAL_PREDICTION")
     for key, disposition, rule in connection.execute(
         """SELECT d.case_key,d.disposition,d.rule FROM football.resolution_case_dispositions d
            WHERE d.case_key=ANY(%s::text[]) AND NOT EXISTS (
@@ -788,6 +806,15 @@ def _fail(connection: Connection[Any], manifest_sha256: str, error: str) -> dict
     return {"status": "FAILED", "manifest_sha256": manifest_sha256, "error": error}
 
 
+def _consolidate_statistics(connection: Connection[Any]) -> dict[str, object]:
+    from football.product.fixture_statistic_reconciliation import reconcile
+
+    result = reconcile(connection, limit=STATISTICS_BATCH, copies_only=True)
+    connection.commit()
+    return {key: result[key] for key in ("fixtures_considered", "decisions_written")}
+
+
+STATISTICS_BATCH = 20_000
 CYCLE_LOCK = "SELECT pg_try_advisory_lock(hashtextextended('governed-fixture-deletion', 0))"
 CYCLE_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended('governed-fixture-deletion', 0))"
 
@@ -845,6 +872,9 @@ def _cycle(
         if budget is not None and time.monotonic() - started >= budget.total_seconds():
             report["status"] = "BUDGET_SPENT"
             return report
+        # Complementary data first: the copies' statistics are decided on survivors
+        # that are qualified history; the rest follow through the tombstones.
+        report.setdefault("statistics", []).append(_consolidate_statistics(connection))
         prepared = prepare(connection, root, limit)
         connection.commit()
         entry: dict[str, Any] = {
