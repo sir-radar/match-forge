@@ -175,6 +175,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     duplicates.add_argument("--matchday", type=date.fromisoformat, required=True)
     duplicates.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    duplicates.add_argument(
+        "--to-date",
+        type=date.fromisoformat,
+        help="historical sweep: every UTC day from --matchday to this day that holds a "
+        "candidate duplicate, one committed day at a time (rerun resumes)",
+    )
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
@@ -1218,6 +1224,10 @@ def _resolve_duplicates(
         ZoneInfo(args.timezone)
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    if getattr(args, "to_date", None) is not None:
+        from football.product.fixture_matchday_duplicates import resolve_range
+
+        return resolve_range(connection, args.matchday, args.to_date)
     return resolve_matchday(connection, args.matchday, args.timezone)
 
 
