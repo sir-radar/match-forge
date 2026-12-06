@@ -227,3 +227,37 @@ def test_the_sweep_finds_a_day_whose_copies_split_both_clubs(connection: Connect
     result = matchday.resolve_range(c, DAY, DAY)
     assert result["totals"].get("RESOLVED") == 1, result
     assert _served(c, final, copy) == {final}
+
+
+def test_a_sweep_consolidation_keeps_external_predictions_and_routes_them(
+    connection: Connection[Any],
+) -> None:
+    """An accepted external prediction on the copy keeps its row and follows the survivor."""
+    from football.product.external_predictions import ImportedPrediction, import_predictions
+
+    c = connection
+    _earlier_schedule(c, MIN_CORROBORATING_KICKOFFS)
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_B, IPSWICH_B, SATURDAY + timedelta(hours=2), score=None,
+                    verified=True, provider=PROVIDER_B)  # fmt: skip
+    pick = ImportedPrediction(
+        source_page="https://example.test/picks/2", prediction_date=DAY,
+        original_date_text=DAY.isoformat(), competition="Premier League",
+        home_team="Tottenham Hotspur FC", away_team="Ipswich Town", market="RESULT_1X2",
+        selection="HOME_WIN", provider_code="same_event_b", provider_fixture_id="2",
+        kickoff_at=SATURDAY + timedelta(hours=2),
+    )  # fmt: skip
+    import_predictions(c, [pick], collected_at=SATURDAY - timedelta(hours=1))
+    c.commit()
+    rows = "SELECT prediction_id,fixture_id,collected_at FROM football.external_predictions"
+    before = c.execute(rows).fetchall()
+    assert [row[1] for row in before] == [copy]
+
+    result = matchday.resolve_range(c, DAY, DAY)
+    assert result["totals"].get("RESOLVED") == 1, result
+    assert c.execute(rows).fetchall() == before
+    assert c.execute(
+        "SELECT DISTINCT effective_fixture_id FROM football.external_prediction_effective"
+    ).fetchall() == [(final,)]
+    assert _served(c, final, copy) == {final}

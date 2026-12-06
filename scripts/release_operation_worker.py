@@ -71,6 +71,7 @@ HOLD_BATCH_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
+DUPLICATE_DAY_ATTEMPTS = 3
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
@@ -1472,17 +1473,29 @@ class Worker:
                     )
                 except (psycopg.Error, ValueError, ResolutionError) as error:
                     db.rollback()
-                    failed = (failed + [{"date": day, "error": str(error)[:300]}])[-50:]
+                    queue.pop(0)
+                    attempts = dict(sweep.get("attempts") or {})
+                    attempts[day] = attempts.get(day, 0) + 1
+                    sweep["attempts"] = attempts
+                    # A lock wait, deadlock or cancel is retried after the other days.
+                    if (
+                        getattr(error, "sqlstate", None) in TRANSIENT_SQLSTATES
+                        and attempts[day] < DUPLICATE_DAY_ATTEMPTS
+                    ):
+                        queue.append(day)
+                    else:
+                        failed = (failed + [{"date": day, "error": str(error)[:300]}])[-50:]
                 else:
+                    queue.pop(0)
                     for name, count in result["dispositions"].items():
                         totals[name] = totals.get(name, 0) + int(count)
-                queue.pop(0)
                 sweep.update(
                     days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
                 )
                 progress["duplicate_days"] = queue
                 self.save(key, progress)
         if not queue:
+            sweep.pop("attempts", None)
             sweep["completed_at"] = iso(self.now())
             write_private(directory / "duplicate-reassessment.json", sweep)
         progress.update(

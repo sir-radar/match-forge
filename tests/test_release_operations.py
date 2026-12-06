@@ -674,16 +674,20 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
         resolved.append((day, prerequisites))
         if day.year == 2020:
             raise ValueError("cluster vanished")
+        if day == date(2026, 12, 7) and resolved.count((day, False)) == 1:
+            raise psycopg.errors.LockNotAvailable("lock timeout")
         return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1}}
 
     monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
     progress: dict[str, Any] = {}
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     # Team merges stay in the backup-gated batches: the sweep never merges teams.
-    assert resolved == [(day, False) for day in days]
+    # A lock timeout is retried after the other days; another error is recorded.
+    assert resolved == [(day, False) for day in [*days, date(2026, 12, 7)]]
     sweep = progress["duplicate_sweep"]
-    assert sweep["days_done"] == 3 and sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
-    assert sweep["failed"][0]["date"] == "2020-01-01" and sweep["completed_at"]
+    assert sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
+    assert [item["date"] for item in sweep["failed"]] == ["2020-01-01"]
+    assert sweep["completed_at"] and "attempts" not in sweep
     assert progress["duplicate_days"] == []
 
     # A planned batch is never interrupted by the sweep; its merges queue their days.
