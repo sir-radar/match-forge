@@ -23,6 +23,16 @@ func TestWorkersRunInTheBackgroundBandAndTheAPILeavesIt(t *testing.T) {
 	}
 }
 
+func TestMissingWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
+	missing := t.TempDir() + "/uv"
+	command := exec.Command(missing, "run")
+	runInBackgroundBand(command)
+	err := command.Run()
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("error %v, want one naming %s", err, missing)
+	}
+}
+
 func TestDurableRunsHoldOneIdleSleepAssertion(t *testing.T) {
 	first, second := stayAwake(), stayAwake()
 	awake.Lock()

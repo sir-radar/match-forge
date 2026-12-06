@@ -457,6 +457,7 @@ func TestServingDatabaseFixtureKeepsExhaustedProviderWindowReason(t *testing.T) 
 	provider := queryString(t, pool, `INSERT INTO football.providers(code,name,source_type)
 		VALUES ('api_football','API-Football','http_api')
 		ON CONFLICT(code) DO UPDATE SET name=EXCLUDED.name RETURNING id::text`)
+	admitTestProvider(t, pool, "api_football")
 	snapshot := queryString(t, pool, `INSERT INTO football.source_snapshots(
 		provider_id,source_identity,source_revision,acquired_at,manifest_path,manifest_sha256,status)
 		VALUES ($1,$2,'1',now(),'window-fixture.json',repeat('a',64),'validated') RETURNING id::text`, provider, fixtureID)

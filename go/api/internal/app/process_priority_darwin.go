@@ -31,6 +31,14 @@ func runInBackgroundBand(command *exec.Cmd) {
 	if _, err := os.Stat(workerPolicyTool); err != nil {
 		return
 	}
+	// A missing worker executable must fail under its own name, not as a
+	// taskpolicy spawn error that hides which program is absent.
+	if command.Err != nil {
+		return
+	}
+	if _, err := os.Stat(command.Path); err != nil {
+		return
+	}
 	command.Args = append([]string{workerPolicyTool, "-b"}, command.Args...)
 	command.Path = workerPolicyTool
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseContext, parseFixtureGroups, parseLiveMatch, parsePerformance, parsePerformanceList, parsePredictions, parsePredictionPage, parseSyncRun } from "@/lib/contracts";
 
@@ -117,6 +119,17 @@ describe("API contract boundary", () => {
     expect(run.status).toBe("RUNNING");
     expect(run.history_queue).toEqual({ total: 227, pending: 184, running: 3, succeeded: 40, failed: 0 });
     expect(parseSyncRun({ ...payload, sync_type: "CONTEXT_REPORTS" }).sync_type).toBe("CONTEXT_REPORTS");
+  });
+  it("accepts every sync type the API contract names", () => {
+    const spec = readFileSync(join(__dirname, "../../docs/api/openapi.yaml"), "utf8");
+    const enumText = /\n {4}SyncType: \{[^\n]*enum: \[([^\]]+)\]/.exec(spec)?.[1];
+    const types = (enumText ?? "").split(",").map((type) => type.trim());
+    expect(types).toContain("PROVIDER_INTEGRITY");
+    const payload = {
+      run_id: "any", status: "QUEUED", requested_at: "2026-12-05T10:00:00Z", started_at: null, finished_at: null,
+      requested_date: null, parameters: {}, summary: {}, error_message: null, log_path: null,
+    };
+    for (const sync_type of types) expect(parseSyncRun({ ...payload, sync_type }).sync_type).toBe(sync_type);
   });
   it("checks Soccerway enrichment counts without invalidating the whole run", () => {
     const payload = {

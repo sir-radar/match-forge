@@ -12,6 +12,7 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   PITCHAPI_SYNC: "PitchAPI fixtures and scores", MANUAL_BACKUP: "Manual backup", STORAGE_LIFECYCLE: "Storage lifecycle",
   RESULT_RECOVERY: "Result recovery", RIVALRY_MAINTENANCE: "Rivalry maintenance", OFFICIAL_SOURCES: "Official sources",
   SOCCERWAY_LIVE: "Soccerway live scores (primary)", SOCCERWAY_BACKFILL: "Soccerway historical backfill",
+  STATISTICS_RECOVERY: "Statistics recovery", PROVIDER_INTEGRITY: "Provider integrity assessment",
 };
 
 const OFFICIAL_OPERATIONS: Record<string, string> = {
