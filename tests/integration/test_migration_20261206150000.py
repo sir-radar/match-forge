@@ -56,7 +56,8 @@ def test_transitions_confirmation_tombstones_and_rollback() -> None:
         )
         evidence |= {"manifest_sha256": "a" * 64, "backup_id": "b",
                      "rehearsal_receipt_sha256": "c" * 64,
-                     "authorization": {"kind": "OWNER_CONFIRMATION", "id": str(UUID(int=1))}}  # fmt: skip
+                     "authorization": {"kind": "OWNER_CONFIRMATION",
+                                       "id": str(UUID(int=1))}}  # fmt: skip
         with pytest.raises(psycopg.Error, match="not a stored, rehearsed manifest"):
             _record(c, "fixture_record:new", "PROVIDER_INTEGRITY_DELETION_V1", evidence, case)
         c.execute(

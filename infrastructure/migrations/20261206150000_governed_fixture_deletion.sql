@@ -161,6 +161,10 @@ BEGIN
     IF NEW.supersedes IS NULL THEN
         IF NOT EXISTS (SELECT 1 FROM football.resolution_disposition_transitions
                        WHERE from_rule = '' AND to_rule = NEW.rule) THEN
+            IF NEW.disposition NOT IN ('TERMINAL_REJECTED', 'TERMINAL_IRRECOVERABLE') THEN
+                RAISE EXCEPTION 'a case''s first disposition must be terminal'
+                    USING ERRCODE = 'check_violation';
+            END IF;
             RAISE EXCEPTION 'a case''s first disposition cannot be %', NEW.rule
                 USING ERRCODE = 'check_violation';
         END IF;
