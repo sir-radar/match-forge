@@ -959,7 +959,20 @@ class Agent:
             )
         jobs = evidence.get("jobs", [])
         unverified = [j["name"] for j in jobs if j["status"] not in VERDICTS]
-        if evidence["status"] == "error" or unverified or not jobs:
+        # Missing, interrupted or partial evidence never passes: the run finished and
+        # every planned job has a verdict (scripts.pr_local_ci writes "running"
+        # checkpoints while a run is live or after it was interrupted).
+        plan = evidence.get("plan")
+        if evidence.get("status") not in ("success", "failure") or not isinstance(plan, list):
+            unverified.append(f"run {evidence.get('status', 'unknown')}")
+        elif evidence.get("only"):
+            unverified.append("targeted baseline")
+        else:
+            from scripts.pr_local_ci import result_name
+
+            ran = {j["name"] for j in jobs if j["status"] in VERDICTS}
+            unverified += sorted({result_name(job) for job in plan} - ran)
+        if evidence.get("status") == "error" or unverified or not jobs:
             raise Blocked(
                 f"Local CI for PR #{number} did not verify every applicable job "
                 f"({', '.join(unverified) or evidence.get('detail') or 'no jobs'}); rerun it."

@@ -79,6 +79,12 @@ PRODUCERS = {
 }
 # Cheap or merge-specific checks that always run.
 UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline"})
+# Records whose finished jobs count: completed runs, and runs a crash, reboot, error or
+# stop interrupted ("running" is the checkpoint a live run rewrites after every job).
+# Only a job's own success is adopted; the run's overall status never is.
+RESUMABLE = frozenset({"success", "failure", "running", "error"})
+# What a merge gate accepts as a finished run of every planned job.
+FINISHED = frozenset({"success", "failure"})
 FIXED_COMMIT = {
     "GIT_AUTHOR_NAME": "MatchForge local CI",
     "GIT_AUTHOR_EMAIL": "local-ci@matchforge.invalid",
@@ -304,6 +310,9 @@ class Runner:
         self.reused: dict[str, str] = {}
         # Jobs that rerun only the tests a later change affects: name -> (evidence, tests).
         self.partial: dict[str, tuple[str, str]] = {}
+        self.tree = ""  # this run's merge tree, set by run()
+        # The signed record rewritten after every job, so an interrupted run resumes.
+        self.checkpoint: dict[str, Any] | None = None
         self.lock = threading.Lock()
 
     # -- setup -----------------------------------------------------------
@@ -475,6 +484,10 @@ class Runner:
             result["failures"] = failures
         with self.lock:
             self.results.append(result)
+            if self.checkpoint is not None:
+                # Never a pass: merge gates accept only a finished success or failure.
+                checkpoint = {**self.checkpoint, "status": "running", "jobs": list(self.results)}
+                write_evidence(self.state, checkpoint)
         LOG.info("%s %s in %.1fs %s", name, status, seconds, detail)
 
     # -- plan ---------------------------------------------------------------
@@ -501,9 +514,24 @@ class Runner:
         """The trusted classifier's plan for the change from an earlier merge tree."""
         return self.plan(work, commit, earlier)
 
+    def descends_from(self, head: str) -> bool:
+        """Whether ``head`` is an earlier commit of this head's history: an earlier push of
+        this pull request, or a child pull request merged into this integration branch."""
+        if not head or head == self.head:
+            return False
+        result = subprocess.run(
+            [GIT, f"--git-dir={self.mirror}", "merge-base", "--is-ancestor", head, self.head],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        return result.returncode == 0
+
     def reuse_candidates(self, flags: set[str]) -> list[tuple[str, str, dict[str, Any]]]:
-        """Authentic finished runs from this host, runner and configuration, most relevant
-        first: the same head, then the same base, then the newest."""
+        """Authentic runs from this host, runner and configuration, finished or interrupted,
+        most relevant first: this exact merge (an interrupted run resumes), the same head,
+        an ancestor head (earlier pushes; a mother PR's merged children), the same base,
+        then the newest."""
         ranked = []
         for path in (self.state / "evidence").glob("*.json"):
             base, _, tree = path.stem.partition("-")
@@ -513,7 +541,7 @@ class Runner:
                 continue  # tampered, foreign or unreadable evidence never counts
             if (
                 not record
-                or record.get("status") not in {"success", "failure"}
+                or record.get("status") not in RESUMABLE
                 or record.get("runner") != runner_digest()
                 or record.get("host") != os.uname().nodename
                 or record.get("config") != config_digest(self.state)
@@ -522,7 +550,13 @@ class Runner:
                 or record.get("only")  # a targeted baseline is not a pull request's run
             ):
                 continue
-            rank = (record.get("head") == self.head, base == self.base, path.stat().st_mtime)
+            rank = (
+                (base, tree) == (self.base, self.tree),
+                record.get("head") == self.head,
+                self.descends_from(str(record.get("head", ""))),
+                base == self.base,
+                path.stat().st_mtime,
+            )
             ranked.append((rank, base, tree, record))
         ranked.sort(key=lambda item: item[0], reverse=True)
         return [(base, tree, record) for _rank, base, tree, record in ranked]
@@ -546,6 +580,9 @@ class Runner:
         for base, tree, record in candidates[:REUSE_COMPARISONS]:
             if needed <= set(self.reused) | set(self.partial):
                 break
+            if (base, tree) == (self.base, self.tree):
+                self.resume(key_for(base, tree), record, needed)
+                continue
             done = (
                 {
                     job["name"]
@@ -583,6 +620,21 @@ class Runner:
         for producer, consumers in PRODUCERS.items():
             if running & consumers:
                 self.reused.pop(producer, None)
+
+    def resume(self, key: str, record: dict[str, Any], needed: set[str]) -> None:
+        """Adopt what an interrupted run of this exact merge already settled.
+
+        The same base and merge tree give the same plan, so each job that finished
+        successfully, or that the interrupted run itself reused, stands unchanged.
+        """
+        for job in record.get("jobs", ()):
+            name = job["name"]
+            if name not in needed or name in self.reused or name in self.partial:
+                continue
+            if job["status"] == "success":
+                self.reused[name] = key
+            elif job["status"] == "reused" and job.get("detail"):
+                self.reused[name] = str(job["detail"])  # the evidence it came from
 
     def adopt(self, name: str, key: str, plan: dict[str, Any], delta: dict[str, Any]) -> None:
         """Reuse an earlier job result whole, or rerun only what the later change affects.
@@ -762,7 +814,7 @@ class Runner:
     def run(self) -> dict[str, Any]:
         started_at, started = utcnow(), time.monotonic()
         self.prepare_mirror()
-        tree = merge_tree(self.mirror, self.base, self.head)
+        tree = self.tree = merge_tree(self.mirror, self.base, self.head)
         record: dict[str, Any] = {
             "version": EVIDENCE_VERSION,
             "policy": "ZERO_SPEND_CI_WINDOW",
@@ -809,6 +861,10 @@ class Runner:
                         for name, (key, rerun) in self.partial.items()
                     }
                     LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
+            # Checkpoint only after reuse has read any interrupted run of this merge; a
+            # reproduction must not replace the base's signed baseline.
+            if not self.only:
+                self.checkpoint = record
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
                 python, native, serial = self.jobs(plan)
@@ -850,7 +906,7 @@ def merged_baseline(existing: dict[str, Any] | None, record: dict[str, Any]) -> 
     """Add a targeted reproduction's verdicts to the base's earlier baseline evidence."""
     if (
         not existing
-        or existing.get("status") == "error"
+        or existing.get("status") not in FINISHED
         or any(existing.get(key) != record.get(key) for key in ("runner", "config", "host"))
     ):
         return record  # verdicts from another runner or configuration are not combined
@@ -903,7 +959,7 @@ def verify(
         if only:
             done = {job["name"] for job in (existing or {}).get("jobs", ())}
             missing = frozenset(only - done) if not rerun else only
-            if existing and existing.get("status") != "error" and not missing:
+            if existing and existing.get("status") in FINISHED and not missing:
                 return existing
             runner.only = missing
             record = merged_baseline(existing, runner.run())
