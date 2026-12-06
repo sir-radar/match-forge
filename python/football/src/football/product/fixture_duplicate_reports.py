@@ -62,7 +62,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
-from football.product.domain import normalize_team_name, sha256_json
+from football.product.domain import normalize_team_name, sha256_json, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
@@ -138,21 +138,6 @@ REASON = "Owner reported the same real match"
 # automatic consolidation back (it is reported for team identity review, never written).
 IDENTITY_FREE_PROOFS = frozenset({"PROVIDER_MOVED_THE_MATCH", "RESCHEDULE_RULE",
                                   "SHARED_TEAM_SAME_DAY", "SAME_ROUND"})  # fmt: skip
-MIN_NAME_TOKEN = 4
-
-
-def similar_names(left: set[str], right: set[str]) -> bool:
-    """Equal normalized names or aliases, or one name's distinctive words inside the
-    other's. Only a reason to look closer: schedules and occurrence evidence decide."""
-    if left & right:
-        return True
-    for a in left:
-        for b in right:
-            words_a = {w for w in a.split() if len(w) >= MIN_NAME_TOKEN}
-            words_b = {w for w in b.split() if len(w) >= MIN_NAME_TOKEN}
-            if words_a and words_b and (words_a <= words_b or words_b <= words_a):
-                return True
-    return False
 
 
 def _not_found(message: str) -> ResolutionError:

@@ -39,7 +39,7 @@ from football.product import (
     team_merge,
     team_native_continuity,
 )
-from football.product.domain import normalize_team_name, stable_id
+from football.product.domain import normalize_team_name, similar_names, stable_id
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -47,6 +47,8 @@ SHARED_POLICY = "ProductTeamMergeAutomationPolicyV1.1"
 SHARED_DECISION = "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1"
 CONTINUITY_CONTRACT = "ProductTeamContinuityMergeV1"
 CONTINUITY_DECISION = "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1"
+INTERLEAVED_MODE = "INTERLEAVED_COVERAGE_V1"
+INTERLEAVED_DECISION = "EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1"
 OUTCOME_RULE = "team_identity_merge_resolved_v1"
 GROUP_CONTRACT = "ProductTeamGroupMergeV1"
 GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1"
@@ -898,8 +900,7 @@ def evaluate_continuity(
     last_earlier = copies[earlier][-1][2]
     first_later = copies[later][0][2]
     if last_earlier >= first_later:
-        result.reasons.append("CONTINUITY_HISTORIES_OVERLAP")
-        return result
+        return _evaluate_interleaved(connection, teams, names, copies, result)
     meets = connection.execute(
         """SELECT count(*) FROM football.product_fixtures
            WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
@@ -938,6 +939,75 @@ def evaluate_continuity(
         "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
     }
     result.survivor, result.absorbed = later, earlier
+    return result
+
+
+def _evaluate_interleaved(
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    names: dict[UUID, str],
+    copies: dict[UUID, list[tuple[Any, ...]]],
+    result: PairEvaluation,
+) -> PairEvaluation:
+    """INTERLEAVED_COVERAGE_V1: one club whose providers cover different matches.
+
+    EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1 (owner directive 6 December
+    2026). A provider that covers only a club's European or cup matches mints a second ID
+    whose history interleaves with the first and shares no stored match. The same
+    provider evidence as a continuity merge then decides: a native mapped to one ID
+    aligns with the other ID's matches, an independent provider family corroborates and
+    no native claims a third team. Two sides never play on one day, never meet, carry
+    the same category markers and similar names, so a reserve, youth or women's side or
+    another club of one city is never joined.
+    """
+    reasons = ["CONTINUITY_HISTORIES_OVERLAP"]
+    days = [{row[2].date() for row in copies[team]} for team in teams]
+    shared_days = len(days[0] & days[1])
+    if shared_days:
+        reasons.append(f"INTERLEAVED_SAME_DAY:{shared_days}")
+    meets = connection.execute(
+        """SELECT count(*) FROM football.product_fixtures
+           WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
+        {"a": teams[0], "b": teams[1]},
+    ).fetchone()
+    if meets and meets[0]:
+        reasons.append(f"TEAMS_MEET:{meets[0]}")
+    markers = {str(team): sorted(category(names.get(team, ""))) for team in teams}
+    if markers[str(teams[0])] != markers[str(teams[1])]:
+        reasons.append("CATEGORY_MARKERS_DIFFER")
+    labels = [{normalize_team_name(names.get(team) or "")} - {""} for team in teams]
+    if not similar_names(labels[0], labels[1]):
+        reasons.append("INTERLEAVED_NAMES_DIFFER")
+    for team in teams:
+        if _provider_scoped(team, connection):
+            reasons.append(f"PROVIDER_SCOPED_TEAM:{team}")
+    survivor, absorbed = sorted(teams, key=lambda team: (-len(copies[team]), str(team)))
+    continuity, continuity_reasons = _provider_continuity(connection, absorbed, survivor)
+    if not shared_days and not continuity_reasons and len(reasons) == 1:
+        reasons = []  # the provider evidence settles the overlap
+    reasons.extend(continuity_reasons)
+    result.reasons.extend(reasons)
+    result.evidence = {
+        "contract": CONTINUITY_CONTRACT,
+        "decision": CONTINUITY_DECISION,
+        "mode": INTERLEAVED_MODE,
+        "mode_decision": INTERLEAVED_DECISION,
+        "survivor_team_id": str(survivor),
+        "absorbed_team_id": str(absorbed),
+        "names": {"survivor": names.get(survivor), "absorbed": names.get(absorbed)},
+        "name_support": name_support(names.get(survivor), names.get(absorbed)),
+        "thresholds": {
+            "min_provider_aligned": MIN_PROVIDER_ALIGNED,
+            "min_corroboration_aligned": MIN_CORROBORATION_ALIGNED,
+            "kickoff_window_minutes": int(PAIR_WINDOW / timedelta(minutes=1)),
+        },
+        "history_copies": {str(team): len(copies[team]) for team in teams},
+        "shared_days": shared_days,
+        "category": markers,
+        "provider_continuity": continuity,
+        "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
+    }
+    result.survivor, result.absorbed = survivor, absorbed
     return result
 
 
@@ -1050,7 +1120,7 @@ def _evaluate_pair(
     if _shares_stored_matches(connection, pair):
         return evaluate_shared(connection, pair, names, survivor, club)
     result = evaluate_continuity(connection, pair, names)
-    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons:
+    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons and not result.evidence:
         result.reasons.append("INTERLEAVED_WITHOUT_SHARED_MATCHES")
     if survivor is not None and result.survivor not in (None, survivor):
         result.reasons.append("CONTINUITY_SURVIVOR_DIFFERS_FROM_GROUP")

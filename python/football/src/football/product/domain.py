@@ -82,6 +82,23 @@ def stable_id(kind: str, *parts: object) -> UUID:
     return uuid5(PRODUCT_NAMESPACE, f"{kind}|{normalized}")
 
 
+MIN_NAME_TOKEN = 4
+
+
+def similar_names(left: set[str], right: set[str]) -> bool:
+    """Equal normalized names or aliases, or one name's distinctive words inside the
+    other's. Only a reason to look closer: schedules and occurrence evidence decide."""
+    if left & right:
+        return True
+    for a in left:
+        for b in right:
+            words_a = {w for w in a.split() if len(w) >= MIN_NAME_TOKEN}
+            words_b = {w for w in b.split() if len(w) >= MIN_NAME_TOKEN}
+            if words_a and words_b and (words_a <= words_b or words_b <= words_a):
+                return True
+    return False
+
+
 def normalize_team_name(value: str) -> str:
     ascii_value = "".join(
         character
