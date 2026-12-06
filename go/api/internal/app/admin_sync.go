@@ -1573,6 +1573,9 @@ func scanSyncRun(row rowScanner) (SyncRun, error) {
 }
 
 func syncCommandArgs(request SyncRequest) ([]string, error) {
+	if args, ok := duplicateResolutionArgs(request); ok {
+		return args, nil
+	}
 	switch request.Type {
 	case SyncStorageLifecycle:
 		return nil, nil
@@ -1633,10 +1636,6 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
 	}
-	if request.Type == SyncResultRecovery && request.DuplicateResolutionMatchday != "" {
-		return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
-			"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}, nil
-	}
 	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", command}
 	args = appendSyncDateArgs(args, request)
 	args = appendSyncSelectorArgs(args, request)
@@ -1662,6 +1661,16 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		}
 	}
 	return args, nil
+}
+
+// duplicateResolutionArgs runs Resolve Duplicates for a result recovery run that
+// carries duplicate_resolution_matchday instead of recovering results.
+func duplicateResolutionArgs(request SyncRequest) ([]string, bool) {
+	if request.Type != SyncResultRecovery || request.DuplicateResolutionMatchday == "" {
+		return nil, false
+	}
+	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
+		"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}, true
 }
 
 func appendSoccerwayBackfillArgs(args []string, request SyncRequest) []string {

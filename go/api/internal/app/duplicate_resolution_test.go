@@ -32,17 +32,30 @@ func postDuplicateResolution(application *App, body string, owner bool) (int, ma
 	return response.Code, payload
 }
 
-// Resolve Duplicates needs the owner, accepts past and future days, runs
-// resolve-duplicates in its own lane and coalesces repeated clicks.
-func TestDuplicateResolutionStartsOneMatchdayRun(t *testing.T) {
+func newDuplicateResolutionApp() (*App, *duplicateResolutionRunnerStub) {
 	runner := &duplicateResolutionRunnerStub{}
 	application := newAdminTestApp(runner)
 	application.config.AdminCLIToken = "owner-secret"
-	body := `{"date":"2030-01-05","timezone":"Africa/Lagos"}`
-	if code, _ := postDuplicateResolution(application, body, false); code != http.StatusForbidden || len(runner.started) != 0 {
+	return application, runner
+}
+
+const futureMatchday = `{"date":"2030-01-05","timezone":"Africa/Lagos"}`
+
+// Resolve Duplicates needs the owner and validates the day.
+func TestDuplicateResolutionNeedsTheOwnerAndAValidDay(t *testing.T) {
+	application, runner := newDuplicateResolutionApp()
+	if code, _ := postDuplicateResolution(application, futureMatchday, false); code != http.StatusForbidden || len(runner.started) != 0 {
 		t.Fatalf("without owner: %d, started %d", code, len(runner.started))
 	}
-	code, payload := postDuplicateResolution(application, body, true)
+	if code, _ := postDuplicateResolution(application, `{"date":"05/01/2030"}`, true); code != http.StatusBadRequest {
+		t.Fatalf("bad date: %d", code)
+	}
+}
+
+// Any day, including a future one, runs resolve-duplicates for that matchday only.
+func TestDuplicateResolutionStartsOneMatchdayRun(t *testing.T) {
+	application, runner := newDuplicateResolutionApp()
+	code, payload := postDuplicateResolution(application, futureMatchday, true)
 	if code != http.StatusAccepted || len(runner.started) != 1 || payload["reused"] != false {
 		t.Fatalf("start: %d %v", code, payload)
 	}
@@ -54,17 +67,17 @@ func TestDuplicateResolutionStartsOneMatchdayRun(t *testing.T) {
 	if parameters := syncParameters(request); parameters["duplicate_resolution_matchday"] != "2030-01-05" || parameters["score_refresh_matchday"] != nil {
 		t.Fatalf("parameters %v", parameters)
 	}
-	if code, _ := postDuplicateResolution(application, `{"date":"05/01/2030"}`, true); code != http.StatusBadRequest {
-		t.Fatalf("bad date: %d", code)
-	}
+}
 
-	recent := SyncRun{ID: "20000000-0000-4000-8000-000000000002", Type: SyncResultRecovery, Status: "SUCCEEDED",
+// A repeated click shortly after a run finished returns that run, without diagnostics.
+func TestDuplicateResolutionReusesARecentRun(t *testing.T) {
+	application, runner := newDuplicateResolutionApp()
+	runner.recent = &SyncRun{ID: "20000000-0000-4000-8000-000000000002", Type: SyncResultRecovery, Status: "SUCCEEDED",
 		Parameters: map[string]interface{}{"duplicate_resolution_matchday": "2030-01-05", "duplicate_resolution_timezone": "Africa/Lagos"},
 		Summary:    map[string]interface{}{"policy_version": "FixtureMatchdayResolutionV1", "resolved": float64(4), "remaining": []interface{}{}, "log": "hidden"}}
-	runner.recent = &recent
-	code, payload = postDuplicateResolution(application, body, true)
+	code, payload := postDuplicateResolution(application, futureMatchday, true)
 	result, _ := payload["result"].(map[string]interface{})
-	if code != http.StatusOK || payload["reused"] != true || result["resolved"] != float64(4) || len(runner.started) != 1 {
+	if code != http.StatusOK || payload["reused"] != true || result["resolved"] != float64(4) || len(runner.started) != 0 {
 		t.Fatalf("reuse: %d %v", code, payload)
 	}
 	if _, leaked := result["log"]; leaked {
