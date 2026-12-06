@@ -104,6 +104,8 @@ def test_disagreeing_hidden_finals_are_held(c: Connection[Any]) -> None:
                    true,%s)""",
         (served, third, served, LEAGUE, SATURDAY - timedelta(days=2)),
     )
+    # The merge happened before kickoff; both finals arrive later.
+    c.commit()
     _final_on_hidden(c, hidden, (2, 1))
     c.execute(
         """UPDATE football.product_fixtures SET status='FINISHED',home_score=1,away_score=1,

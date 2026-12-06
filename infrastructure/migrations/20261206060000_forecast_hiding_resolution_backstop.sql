@@ -44,6 +44,21 @@ $$;
 
 SELECT football.refresh_fixture_successors(NULL);
 
+-- An accepted external prediction names a kickoff: lineage may serve forecasts across a
+-- reschedule, but a prediction moves only to a verified copy at the same kickoff
+-- (the rule before 20261206043000).
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION football.external_fixture_representative(member_fixture uuid)
+RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
+    SELECT s.successor_fixture_id
+    FROM football.product_fixture_successors s
+    JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
+    JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+    WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
+      AND target.kickoff_at=member.kickoff_at
+$$;
+-- +goose StatementEnd
+
 -- Why a duplicate-resolved fixture's dependents are not served, or NULL when they are
 -- (or it is served itself, or holds none). Forecasts and external predictions follow
 -- forecast lineage (product_fixture_successor_chain) to a served fixture; evaluation,
@@ -338,6 +353,15 @@ CREATE CONSTRAINT TRIGGER enforce_fixture_dependents
     EXECUTE FUNCTION football.enforce_fixture_dependents();
 
 -- +goose Down
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION football.external_fixture_representative(member_fixture uuid)
+RETURNS uuid LANGUAGE sql STABLE STRICT AS $$
+    SELECT s.successor_fixture_id
+    FROM football.product_fixture_successors s
+    JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+    WHERE s.member_fixture_id=member_fixture AND target.identity_status='VERIFIED'
+$$;
+-- +goose StatementEnd
 DROP TRIGGER enforce_fixture_dependents ON football.external_prediction_bindings;
 DROP TRIGGER enforce_fixture_dependents ON football.external_predictions;
 DROP TRIGGER enforce_fixture_dependents ON football.product_forecasts;
