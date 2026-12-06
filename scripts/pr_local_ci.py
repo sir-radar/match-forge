@@ -70,7 +70,8 @@ REUSE_COMPARISONS = 40
 # Plan jobs whose shard ci_selection can narrow to a focused integration test list.
 FOCUSED_SHARDS = ("storage", "storage-identity", "storage-recovery", "live")
 # Plan flags that add commands to a job: a reused result must have run them too.
-FLAGS = ("numerical", "integration", "go_checks")
+FLAGS = ("numerical", "integration", "go_checks", "go_database")
+FOCUS_LIST = re.compile(r"[A-Za-z0-9_./ -]+")
 # Jobs whose build outputs later jobs in the same checkout use.
 PRODUCERS = {
     "go": frozenset(f"integration-{shard}" for shard in SHARDS.values()),
@@ -160,6 +161,57 @@ def python_tests_cover(earlier: str, current: str) -> bool:
     if current == "all" or earlier == "none":
         return False
     return set(current.split()) <= set(earlier.split())
+
+
+def integration_focus(plan: dict[str, Any]) -> dict[str, str]:
+    """Each focused shard job's test list; plans before per-shard focus share one list."""
+    raw = plan.get("integration_focus")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    shared = plan.get("integration_tests", "all")
+    found = raw if isinstance(raw, dict) else {}
+    return {job: str(found.get(job, shared)) for job in FOCUSED_SHARDS}
+
+
+def narrowed(current: str, changed: str) -> str:
+    """The tests to rerun: the current selection that the later change can affect."""
+    if changed == "none":
+        return "none"
+    if changed == "all":
+        return current
+    if current == "all":
+        return changed
+    return " ".join(sorted(set(current.split()) & set(changed.split()))) or "none"
+
+
+def describe(plan: dict[str, Any]) -> str:
+    """The plan as people read it, logged before any job starts."""
+
+    def count(tests: str) -> str:
+        return tests if tests in {"all", "none"} else f"{len(tests.split())} file(s)"
+
+    lines = [
+        f"CI plan ({plan.get('reason')}): {', '.join(plan['plan']) or 'baseline only'}",
+        f"  Python unit tests: {count(plan.get('python_tests', 'all'))}",
+    ]
+    focus = integration_focus(plan)
+    for job in FOCUSED_SHARDS:
+        if job in plan["plan"]:
+            extra = (
+                " + Go database suites"
+                if job == "storage" and plan.get("go_database") == "true"
+                else ""
+            )
+            lines.append(f"  integration-{SHARDS[job]}: {count(focus[job])}{extra}")
+    wide = plan.get("wide_reasons") or []
+    lines.append(
+        "  Full-scope reasons:" if wide else "  Full-scope reasons: none (focused throughout)"
+    )
+    lines += [f"    {reason}" for reason in wide]
+    return "\n".join(lines)
 
 
 def key_for(base: str, tree: str) -> str:
@@ -262,6 +314,8 @@ class Runner:
         self.stop = threading.Event()
         self.results: list[dict[str, Any]] = []
         self.reused: dict[str, str] = {}
+        # Jobs that rerun only the tests a later change affects: name -> (evidence, tests).
+        self.partial: dict[str, tuple[str, str]] = {}
         self.lock = threading.Lock()
 
     # -- setup -----------------------------------------------------------
@@ -456,10 +510,9 @@ class Runner:
         )
         return dict(json.loads(process.stdout))
 
-    def delta_jobs(self, work: Path, commit: str, earlier: str) -> set[str]:
-        """Jobs the trusted classifier selects for the change from an earlier merge tree."""
-        plan = self.plan(work, commit, earlier)
-        return {result_name(job) for job in plan["plan"]}
+    def delta_plan(self, work: Path, commit: str, earlier: str) -> dict[str, Any]:
+        """The trusted classifier's plan for the change from an earlier merge tree."""
+        return self.plan(work, commit, earlier)
 
     def reuse_candidates(self, flags: set[str]) -> list[tuple[str, str, dict[str, Any]]]:
         """Authentic finished runs from this host, runner and configuration, most relevant
@@ -499,37 +552,70 @@ class Runner:
         so a pull request rebased onto a moved main keeps the results main did not touch.
         """
         tests = plan.get("python_tests", "all")
-        focus = plan.get("integration_tests", "all")
+        focus = integration_focus(plan)
         needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
-        candidates = self.reuse_candidates({key for key in FLAGS if plan[key] == "true"})
+        shard_jobs = {f"integration-{SHARDS[job]}": job for job in FOCUSED_SHARDS}
+        candidates = self.reuse_candidates({key for key in FLAGS if plan.get(key) == "true"})
         for base, tree, record in candidates[:REUSE_COMPARISONS]:
-            if needed <= set(self.reused):
+            if needed <= set(self.reused) | set(self.partial):
                 break
-            done = {
-                job["name"]
-                for job in record.get("jobs", ())
-                if job["status"] == "success" and job["name"] not in UNREUSABLE
-            } - set(self.reused)
+            done = (
+                {
+                    job["name"]
+                    for job in record.get("jobs", ())
+                    if job["status"] == "success" and job["name"] not in UNREUSABLE
+                }
+                - set(self.reused)
+                - set(self.partial)
+            )
             if "python" in done and not python_tests_cover(
                 record.get("python_tests", "all"), tests
             ):
                 done.discard("python")
             # A focused shard result stands only for the integration tests it ran.
-            if not python_tests_cover(record.get("integration_tests", "all"), focus):
-                done -= {f"integration-{SHARDS[job]}" for job in FOCUSED_SHARDS}
+            earlier = integration_focus(record)
+            done -= {
+                name
+                for name, job in shard_jobs.items()
+                if not python_tests_cover(earlier[job], focus[job])
+            }
             if not done & needed:
                 continue
             try:
-                changed = self.delta_jobs(work, commit, record["commit"])
+                delta = self.delta_plan(work, commit, record["commit"])
             except (OSError, ValueError, subprocess.SubprocessError):
                 continue
-            for name in (done & needed) - changed:
-                self.reused[name] = key_for(base, tree)
+            for name in done & needed:
+                self.adopt(name, key_for(base, tree), plan, delta)
+        plan["python_tests_run"] = self.partial.get("python", ("", tests))[1]
+        plan["integration_focus_run"] = {
+            job: self.partial.get(name, ("", focus[job]))[1] for name, job in shard_jobs.items()
+        }
         # A job that runs needs the build outputs its producer leaves in this checkout.
         running = {result_name(job) for job in plan["plan"]} - set(self.reused)
         for producer, consumers in PRODUCERS.items():
             if running & consumers:
                 self.reused.pop(producer, None)
+
+    def adopt(self, name: str, key: str, plan: dict[str, Any], delta: dict[str, Any]) -> None:
+        """Reuse an earlier job result whole, or rerun only what the later change affects.
+
+        `delta` is the plan for the change from the earlier merge tree to this one. A
+        job it omits would produce the same result. A Python or shard job it selects
+        reruns just the earlier-verified tests the change can affect.
+        """
+        if name not in {result_name(job) for job in delta["plan"]}:
+            self.reused[name] = key
+        elif name == "python":
+            tests = plan.get("python_tests", "all")
+            self.partial[name] = (key, narrowed(tests, delta.get("python_tests", "all")))
+        elif job := {f"integration-{SHARDS[j]}": j for j in FOCUSED_SHARDS}.get(name):
+            rerun = narrowed(integration_focus(plan)[job], integration_focus(delta)[job])
+            go_suites = job == "storage" and delta.get("go_database") == "true"
+            if rerun == "none" and not go_suites:
+                self.reused[name] = key  # no affected test and no Go suite to rerun
+            else:
+                self.partial[name] = (key, rerun)
 
     def reproduction_plan(self, jobs: list[str]) -> list[str]:
         """The full plan's jobs a targeted baseline reruns, with the builds they need."""
@@ -581,7 +667,7 @@ class Runner:
         if selected and "python" not in selected:
             baseline.append(f"{uv} python -m scripts.check_architecture_boundaries")
         unit = "make test-coverage"
-        tests = plan.get("python_tests", "all")
+        tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
         if tests == "none":
             unit_commands: list[str] = []
         elif tests != "all":
@@ -618,18 +704,26 @@ class Runner:
             return [(name, commands[name]) for name in names if name in selected]
 
         recovery = [f"MATCHFORGE_RELEASE_REAL_TESTS=1 {uv} pytest -q {RECOVERY_TESTS}"]
-        # Focused verification: shards run only the affected tests ci_selection lists.
-        focus = plan.get("integration_tests", "all")
-        if focus != "all" and not re.fullmatch(r"[A-Za-z0-9_./ -]+", focus):
-            raise ValueError("Invalid focused integration test list")
-        tests_env = "" if focus == "all" else f"INTEGRATION_TESTS='{focus}' "
+        # Focused verification: each shard runs only its affected tests (ci_selection);
+        # the core shard adds the Go database suites when the plan needs them.
+        focus = integration_focus(plan) | plan.get("integration_focus_run", {})
+
+        def env(job: str) -> str:
+            tests = focus.get(job, "all")
+            if not FOCUS_LIST.fullmatch(tests):
+                raise ValueError("Invalid focused integration test list")
+            found = "" if tests == "all" else f"INTEGRATION_TESTS='{tests}' "
+            if job == "storage" and plan.get("go_database") == "true":
+                found += "GO_DATABASE_TESTS=1 "
+            return found
+
         # Shards share one Compose stack: each uses its own disposable databases, and
         # the checkout's stack is removed once with the checkout.
         integration = {
             job: (
                 f"integration-{shard}",
                 (recovery if shard == "recovery" else [])
-                + [f"{tests_env}INTEGRATION_SHARD={shard} make integration-check"],
+                + [f"{env(job)}INTEGRATION_SHARD={shard} make integration-check"],
             )
             for job, shard in SHARDS.items()
             if job in selected
@@ -715,10 +809,22 @@ class Runner:
                 flags=sorted(key for key in FLAGS if plan[key] == "true"),
                 python_tests=plan.get("python_tests", "all"),
                 integration_tests=plan.get("integration_tests", "all"),
+                integration_focus=integration_focus(plan),
+                wide_reasons=plan.get("wide_reasons", []),
             )
+            # Selected tests, scope and every full-scope reason, before anything runs.
+            text = describe(plan)
+            LOG.info("%s", text)
+            (log.parent / f"{log.stem}.plan.txt").write_text(text + "\n")
             self.trusted_checks(work, commit)
             if not self.stop.is_set() and not self.only:  # a reproduction really reruns
                 self.reuse(work, commit, plan)
+                if self.partial:
+                    record["partial"] = {
+                        name: {"reused": key, "rerun": rerun}
+                        for name, (key, rerun) in self.partial.items()
+                    }
+                    LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
                 python, native, serial = self.jobs(plan)
