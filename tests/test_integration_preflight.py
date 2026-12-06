@@ -66,3 +66,16 @@ def test_browser_selection_needs_playwright(tmp_path: Path) -> None:
     tool.write_text("#!/bin/sh\n")
     tool.chmod(0o755)
     assert _run(tmp_path, "tests/test_page.py").returncode == 0
+
+
+def test_an_unregistered_integration_test_is_refused(tmp_path: Path) -> None:
+    _project(tmp_path)
+    (tmp_path / "tests" / "integration").mkdir()
+    (tmp_path / "tests" / "integration" / "test_new.py").write_text("x = 1\n")
+    (tmp_path / "scripts").mkdir()
+    manifest = tmp_path / "scripts" / "storage-integration-tests.txt"
+    manifest.write_text("")
+    refused = _run(tmp_path, "tests/test_plain.py")
+    assert refused.returncode == 8 and "tests/integration/test_new.py" in refused.stderr
+    manifest.write_text("feature tests/integration/test_new.py\n")
+    assert _run(tmp_path, "tests/test_plain.py").returncode == 0
