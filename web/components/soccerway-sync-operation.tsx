@@ -12,8 +12,8 @@ type Props = {
 
 export function SoccerwaySyncOperation({ sync, type }: Props) {
   const live = type === "SOCCERWAY_LIVE";
-  const title = live ? "Soccerway live scores" : "Soccerway historical backfill";
-  const button = live ? "Sync Soccerway Now" : "Run Soccerway Historical Backfill";
+  const title = live ? "Soccerway live scores" : "Soccerway fixtures and historical backfill";
+  const button = live ? "Sync Soccerway Now" : "Acquire Soccerway Fixtures and Backfill";
   const description = useId();
   const [first, setFirst] = useState("");
   const [last, setLast] = useState("");
@@ -35,7 +35,7 @@ export function SoccerwaySyncOperation({ sync, type }: Props) {
       <h3 className="font-semibold">{title}</h3>
       <p id={description}>{live
         ? "Optional UTC dates filter the current live window. Leave dates blank to poll all live targets. Use historical backfill for older dates."
-        : "Recover results and post-match details across competitions. Select UTC dates or use Full History. A through date alone covers one day."}</p>
+        : "Acquire every fixture Soccerway lists for the selected days (up to 7 days ahead), then recover results and post-match details. Select UTC dates or use Full History. A through date alone covers one day."}</p>
     </div>
     <form aria-label={title} aria-describedby={description} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault();
@@ -86,13 +86,17 @@ function scopeLabel(run: SyncRun): string {
 }
 
 function RunCounts({ run }: { run: SyncRun }) {
-  const { acquisition, corroboration, remaining_fixtures, targets, ended, covered_fixtures, mapped_competitions } = run.summary;
+  const { acquisition, corroboration, remaining_fixtures, targets, ended, covered_fixtures, mapped_competitions, fixture_acquisition } = run.summary;
+  const daily = typeof fixture_acquisition === "object" && fixture_acquisition !== null && "summary" in fixture_acquisition
+    && typeof fixture_acquisition.summary === "object" && fixture_acquisition.summary !== null
+    ? fixture_acquisition.summary as Record<string, unknown> : {};
   const fetched = typeof acquisition === "object" && acquisition !== null && "fetched" in acquisition ? acquisition.fetched : covered_fixtures;
   const mapped = typeof corroboration === "object" && corroboration !== null
     ? Object.values(corroboration).filter((row) => row && row.reason === "ALIGNED").length : mapped_competitions;
   const metrics = [
     ["Acquired fixtures", fetched], ["Mapped competitions", mapped],
      [run.sync_type === "SOCCERWAY_LIVE" ? "Live targets" : "Target competitions", targets], ["Results outstanding", remaining_fixtures],
+    ["Fixtures admitted", daily.admitted], ["Fixtures mapped", daily.mapped], ["Fixtures held", daily.held],
   ] as const;
   if (!metrics.some(([, value]) => typeof value === "number") && typeof ended !== "string") return null;
   return <dl>

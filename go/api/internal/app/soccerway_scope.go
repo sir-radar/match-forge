@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// soccerwayListingDays matches the daily listing's window (DAY_WINDOW in Python).
+const soccerwayListingDays = 7
+
 var errSoccerwayScope = errors.New("invalid Soccerway scope")
 
 func isSoccerwaySync(kind SyncType) bool {
@@ -24,8 +27,10 @@ func validateSoccerwayScope(request SyncRequest, now time.Time) error {
 	if request.Type == SyncSoccerwayLive {
 		return validateSoccerwayLiveDates(request.FromDate, request.Date, now)
 	}
-	if request.Date > now.UTC().Format(time.DateOnly) {
-		return errors.Join(errSoccerwayScope, errors.New("historical backfill ends no later than today (UTC)"))
+	// Days up to the daily listing's last upcoming day are acquired as fixtures;
+	// the historical part of the range still ends today.
+	if request.Date > now.UTC().AddDate(0, 0, soccerwayListingDays).Format(time.DateOnly) {
+		return errors.Join(errSoccerwayScope, errors.New("Soccerway fixture acquisition ends within 7 days after today (UTC)"))
 	}
 	return nil
 }

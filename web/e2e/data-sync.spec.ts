@@ -186,8 +186,8 @@ test("queues a scoped or Full History Soccerway request and keeps independent co
   await failure.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByText("RICH_FEED:player_statistics: Source feed request failed (1)")).toBeVisible();
-  const form = page.getByRole("form", { name: "Soccerway historical backfill" });
-  const submit = form.getByRole("button", { name: "Run Soccerway Historical Backfill" });
+  const form = page.getByRole("form", { name: "Soccerway fixtures and historical backfill" });
+  const submit = form.getByRole("button", { name: "Acquire Soccerway Fixtures and Backfill" });
   await expect(submit).toBeDisabled();
   await form.getByLabel("Soccerway from date (UTC)").fill("2022-07-01");
   await form.getByLabel("Soccerway through date (UTC)").fill("2025-06-30");

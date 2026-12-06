@@ -76,6 +76,8 @@ func TestSoccerwayDateScope(t *testing.T) {
 		{"full history", SyncRequest{Type: SyncSoccerwayBackfill, SoccerwayManual: true, FullHistory: true}, false},
 		{"conflicting full history", SyncRequest{Type: SyncSoccerwayBackfill, Date: "2020-01-01", FullHistory: true}, true},
 		{"scheduled backlog", SyncRequest{Type: SyncSoccerwayBackfill}, false},
+		{"upcoming fixtures", SyncRequest{Type: SyncSoccerwayBackfill, FromDate: "2026-11-23", Date: "2026-12-01"}, false},
+		{"beyond the listing", SyncRequest{Type: SyncSoccerwayBackfill, Date: "2026-12-02"}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
