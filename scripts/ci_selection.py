@@ -13,11 +13,13 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-VERSION = "3"
+VERSION = "4"
 STORAGE = frozenset({"storage", "storage-identity", "storage-recovery"})
 FULL = STORAGE | {"python", "go", "rust", "frontend", "browser", "live", "policy"}
 JOBS = FULL | {"go-serving", "rehearsal"}
 INTEGRATION = STORAGE | {"live", "go-serving"}
+# Jobs that run manifest integration tests and can narrow them to a focused list.
+SHARD_JOBS = STORAGE | {"live"}
 SHA = re.compile(r"[a-f0-9]{40}")
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_ROOTS = (
@@ -132,6 +134,8 @@ class Scope:
     numerical: bool = False
     # Python unit tests this change can affect; None means the whole suite.
     tests: frozenset[str] | None = None
+    # Integration test files this change can affect; None means every selected shard.
+    integration_tests: frozenset[str] | None = None
 
     @classmethod
     def full(cls, reason: str) -> Scope:
@@ -151,9 +155,21 @@ class Selection:
     mode: str
     changes: list[tuple[Change, Scope]] = field(default_factory=list)
     extra: Scope = Scope("component-selection")
+    # Manifest integration test file -> the plan job whose shard runs it.
+    shards: dict[str, str] = field(default_factory=dict)
 
     @property
     def jobs(self) -> set[str]:
+        jobs = self.component_jobs
+        focus = self.integration_tests
+        if focus not in {"all", "none"} or (focus == "none" and jobs & SHARD_JOBS):
+            # Focused verification: keep only the shards that run an affected test.
+            needed = {self.shards[test] for test in focus.split() if test in self.shards}
+            jobs -= SHARD_JOBS - needed
+        return jobs
+
+    @property
+    def component_jobs(self) -> set[str]:
         jobs = set(self.extra.jobs).union(*(scope.jobs for _, scope in self.changes))
         if jobs & INTEGRATION:
             jobs.add("go")
@@ -201,6 +217,32 @@ class Selection:
             return "all"
         return " ".join(tests) or "none"
 
+    @property
+    def integration_tests(self) -> str:
+        """`all`, `none`, or the space-separated integration test files the shards run.
+
+        Only a pull request narrows the shards; main and scheduled runs keep every
+        test. Any change selecting a shard without a known affected-test set (Go,
+        migrations, shared contracts, harness, storage, scripts, release paths) runs
+        every selected shard in full.
+        """
+        jobs = self.component_jobs
+        if not jobs & SHARD_JOBS:
+            return "none"
+        scopes = [self.extra, *(scope for _, scope in self.changes)]
+        selected = [scope for scope in scopes if scope.jobs & SHARD_JOBS]
+        if (
+            self.mode != "pr"
+            or not selected
+            or not self.shards
+            or any(s.integration_tests is None for s in selected)
+        ):
+            return "all"
+        tests = sorted(set().union(*(scope.integration_tests or () for scope in selected)))
+        if any(not re.fullmatch(r"tests/integration/test_[A-Za-z0-9_]+\.py", t) for t in tests):
+            return "all"
+        return " ".join(test for test in tests if test in self.shards) or "none"
+
     def outputs(self) -> dict[str, str]:
         scopes = [self.extra, *(scope for _, scope in self.changes)]
         return {
@@ -215,6 +257,7 @@ class Selection:
             "numerical": str(any(scope.numerical for scope in scopes)).lower(),
             "reason": self.reason,
             "python_tests": self.python_tests,
+            "integration_tests": self.integration_tests,
         }
 
 
@@ -396,6 +439,165 @@ def target_tests(changes: list[tuple[Change, Scope]], head: str) -> list[tuple[C
         )
         for change, scope in changes
     ]
+
+
+PYTHON_SOURCE = "python/football/src/"
+INTEGRATION_ROOT = "tests/integration/"
+DOTTED = re.compile(
+    r"\b(football(?:\.[A-Za-z_][A-Za-z0-9_]*)+|tests\.integration\.[A-Za-z_][A-Za-z0-9_]*)"
+)
+# The `football` console script (pyproject) runs football.cli.
+CONSOLE = re.compile(
+    r"""\b(?:uv run|-m)(?: --?\S+)* football\b(?!\.)|[\[(]\s*["']football["']\s*,"""
+)
+# Integration tests that start the Go API also run the Python modules it spawns.
+GO_API_USERS = re.compile(r"football-api|go/api|go run")
+# pytest loads these for every integration test: reaching them affects every test.
+SHARED_HARNESS = ("tests/integration/conftest.py", "tests/integration/isolation_site/")
+# Owners whose integration shards the import graph can narrow on a pull request.
+INTEGRATION_TARGETED = frozenset({"python-worker-consumers", "forecast-and-state-consumers"})
+
+
+def blobs(revision: str, paths: list[str]) -> dict[str, bytes]:
+    """Read many files of one revision with a single `git cat-file --batch`."""
+    request = "".join(f"{revision}:{path}\n" for path in paths).encode()
+    output = subprocess.run(
+        ["git", "cat-file", "--batch"], input=request, capture_output=True, check=True
+    ).stdout
+    found, offset = {}, 0
+    for path in paths:
+        end = output.index(b"\n", offset)
+        header = output[offset:end].split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise ValueError(f"Unreadable dependency input: {path}")
+        start = end + 1
+        found[path] = output[start : start + int(header[2])]
+        offset = start + int(header[2]) + 1
+    return found
+
+
+def module_name(path: str) -> str:
+    name = path.removeprefix(PYTHON_SOURCE).removesuffix(".py").replace("/", ".")
+    return name.removesuffix(".__init__")
+
+
+def imported_names(path: str, data: bytes) -> set[str]:
+    """Absolute module names a file imports, with relative imports resolved."""
+    own = module_name(path)
+    package = own if path.endswith("/__init__.py") else own.rpartition(".")[0]
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(data, filename=path)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parts = package.split(".")
+                anchor = ".".join(parts[: len(parts) - node.level + 1])
+                base = f"{anchor}.{base}" if base else anchor
+            names.add(base)
+            names.update(f"{base}.{alias.name}" for alias in node.names)
+    return names
+
+
+@dataclass
+class IntegrationGraph:
+    """Which integration test files can execute each Python source module.
+
+    Edges are imports (absolute and relative), dotted module names anywhere in the
+    text (`python -m football.x`, string imports), the `football` console script,
+    package ancestors, and the Go API: a module the Go API spawns reaches every
+    integration test that starts the Go API.
+    """
+
+    importers: dict[str, set[str]]
+    go_entries: set[str]
+    go_users: set[str]
+
+    @classmethod
+    def load(cls, revision: str) -> IntegrationGraph:
+        listed = (
+            git(
+                "ls-tree",
+                "-r",
+                "--name-only",
+                revision,
+                "--",
+                "python/football/src",
+                "tests/integration",
+                "go",
+            )
+            .decode()
+            .splitlines()
+        )
+        sources = [
+            path
+            for path in listed
+            if path.endswith(".py") and path.startswith((PYTHON_SOURCE, INTEGRATION_ROOT))
+        ]
+        go_files = [p for p in listed if p.endswith(".go") and not p.endswith("_test.go")]
+        by_name = {module_name(path): path for path in sources}
+        importers: dict[str, set[str]] = {}
+
+        def targets(name: str) -> set[str]:
+            parts = name.split(".")
+            return {
+                by_name[prefix]
+                for end in range(len(parts), 0, -1)
+                if (prefix := ".".join(parts[:end])) in by_name
+            }
+
+        texts = blobs(revision, sources)
+        go_users = set()
+        for path, data in texts.items():
+            text = data.decode("utf-8", "replace")
+            names = set(DOTTED.findall(text))
+            if CONSOLE.search(text):
+                names.add("football.cli")
+            if path.startswith(INTEGRATION_ROOT) and GO_API_USERS.search(text):
+                go_users.add(path)
+            names |= imported_names(path, data)
+            for name in names:
+                for target in targets(name) - {path}:
+                    importers.setdefault(target, set()).add(path)
+        go_text = b"\n".join(blobs(revision, go_files).values()).decode("utf-8", "replace")
+        go_entries = set().union(*(targets(name) for name in DOTTED.findall(go_text)))
+        return cls(importers, go_entries, go_users)
+
+    def affected(self, path: str) -> frozenset[str] | None:
+        """Integration test files that can run `path`; None when every test can."""
+        reached, pending = {path}, [path]
+        while pending:
+            current = pending.pop()
+            added = set(self.importers.get(current, ()))
+            if current in self.go_entries:
+                added |= self.go_users
+            added -= reached
+            reached |= added
+            pending.extend(added)
+        if any(p.startswith(SHARED_HARNESS) for p in reached):
+            return None
+        return frozenset(p for p in reached if fnmatchcase(p, "tests/integration/test_*.py"))
+
+
+def target_integration(
+    changes: list[tuple[Change, Scope]], head: str
+) -> list[tuple[Change, Scope]]:
+    """Narrow each targetable owner's integration shards to the tests that reach it."""
+    graph: IntegrationGraph | None = None
+    result = []
+    for change, scope in changes:
+        if (
+            change.status in {"A", "M"}
+            and change.path.endswith(".py")
+            and (
+                scope.reason in INTEGRATION_TARGETED or scope.reason.startswith("integration-test-")
+            )
+        ):
+            graph = graph or IntegrationGraph.load(head)
+            scope = replace(scope, integration_tests=graph.affected(change.path))
+        result.append((change, scope))
+    return result
 
 
 def documentation(path: str, revisions: tuple[str, str]) -> Scope | None:
@@ -628,7 +830,8 @@ def manifest_scope(revisions: tuple[str, str]) -> Scope:
     ):
         return Scope.full("integration-harness")
     jobs = {GROUP_JOBS[row[0]] for row in changed}
-    return Scope("integration-registration", frozenset({"policy", *jobs}))
+    added = frozenset(row[1] for row in new - old)
+    return Scope("integration-registration", frozenset({"policy", *jobs}), integration_tests=added)
 
 
 def migration_declaration(path: str, revisions: tuple[str, str]) -> Scope:
@@ -736,7 +939,12 @@ def select(base: str, mode: str, head: str) -> Selection:
         )
         result.changes = [(change, path_scope(change, revisions, runtime)) for change in changes]
         if mode == "pr":
-            result.changes = target_tests(result.changes, head)
+            result.changes = target_integration(target_tests(result.changes, head), head)
+            result.shards = {
+                row[1]: GROUP_JOBS[row[0]]
+                for row in manifest_rows(head) or []
+                if len(row) == 2 and row[0] in GROUP_JOBS
+            }
     except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError):
         result.extra = Scope.full("dependency-analysis-unavailable")
 
@@ -762,13 +970,14 @@ def summary(selection: Selection) -> str:
         path = json.dumps(change.path, ensure_ascii=True).replace("|", r"\|").replace("`", "&#96;")
         jobs = ", ".join(sorted(scope.jobs)) or "baseline"
         lines.append(f"| {change.status} `{path}` | {scope.reason} | {jobs} |")
-    estimate = "15–19 minutes" if selection.jobs >= FULL else "3–5 minutes for ordinary changes"
+    estimate = "15–19 minutes" if selection.jobs >= FULL else "1–5 minutes for ordinary changes"
     lines += [
         "",
         f"Selected jobs: {', '.join(sorted(selection.jobs)) or 'baseline only'}.",
         f"Omitted jobs: {', '.join(sorted(JOBS - selection.jobs)) or 'none'}.",
         "Omitted jobs have no affected owner. Core storage includes Go serving.",
         f"Python unit tests: {selection.python_tests}.",
+        f"Integration tests: {selection.integration_tests}.",
         f"Advisory budget: {estimate}. See CI timings for observed duration.",
     ]
     return "\n".join(lines) + "\n"

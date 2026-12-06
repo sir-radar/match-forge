@@ -48,6 +48,39 @@ boundary checks). Anything else in the Python scope, a non-PR run or an
 unparseable path selects `all`, which also enforces coverage. Formatting, lint,
 types and the build always cover the whole tree.
 
+### Focused integration verification
+
+On a pull request (standalone, child or mother) the `integration_tests` output
+narrows the integration shards to the registered tests that can execute the
+change. A changed `python/football/src` module selects the integration test files
+that reach it through imports (absolute, relative, package ancestors), dotted
+module names in text (`python -m football.x`), the `football` console script and
+the Go API: a module the Go API spawns reaches every test that starts the API. A
+changed or newly registered integration test selects itself and its importers.
+Only the shards holding a selected test run, each with just those files
+(`INTEGRATION_TESTS` in `scripts/storage-integration.sh`); fresh migrations still
+apply in every shard that runs, and a change no integration test reaches runs no
+shard.
+
+Every selected shard runs in full (`all`) when any change that selects it has no
+known test set: Go, migrations, storage, shared contracts, the integration
+harness (`conftest.py`, `isolation_site/`), runtime scripts, release and recovery
+paths, Makefile and CI changes, an unavailable comparison, or main and scheduled
+runs. Signed local CI evidence records the focused list; a focused shard result
+is reused only for a later run whose list it covers, and an unexecuted test is
+never reported as passed.
+
+The comprehensive regression runs overnight instead of on every pull request.
+While local CI is the CI (`ZERO_SPEND_CI_WINDOW`), the delivery service starts
+`pr_local_ci nightly` for the current `main` once per main commit, between 01:00
+and 05:59 host time and only while no pull request verification is running. It
+is main's signed full baseline (every job, every integration test), so it also
+serves the pre-existing-failure comparison. A failing or erroring run is written
+to `nightly-regression.json` in the local CI state, and `make agent-status` and
+every agent session start report it until a later main passes; the next agent
+remediates it first ([AGENTS.md](../AGENTS.md#pull-request-delivery)). With hosted
+CI on, the hosted `Scheduled verification` run plays the same role.
+
 The classification summary records each changed path, its owner and the
 selected jobs, plus the policy version and compared SHAs. To reproduce a plan,
 check out the run's tested Git object and run:
