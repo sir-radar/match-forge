@@ -1767,9 +1767,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 return bool(root == team_root)
             # The competition alignment proved this unmapped Soccerway team plays as
             # every canonical team in its split group (unmerged duplicates, #910).
-            return team_root in group or normalize_team_name(name) == normalize_team_name(
-                team_name
-            )
+            return team_root in group or normalize_team_name(name) == normalize_team_name(team_name)
 
         return [
             report[:12]
