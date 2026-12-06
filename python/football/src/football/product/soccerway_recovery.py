@@ -113,9 +113,20 @@ _HTTP_STATUS = re.compile(r"(?:HTTP |http_status=)(\d{3})")
 BACKFILL_NAME_OVERLAP = 3
 # Retained evidence is processed in bounded, least-recently-checked batches.
 MAPPING_REPAIR_LIMIT = 40
+# Independent acquisition reads yesterday, today and tomorrow before the rest.
+ACQUISITION_PRIORITY_OFFSETS = (-1, 0, 1)
 
 
 def listing_refresh(age_days: int) -> timedelta:
+    """How long a daily listing stays fresh; negative ages are upcoming days.
+
+    Tomorrow is read hourly and later days every three hours, so a new fixture or a
+    kickoff correction waits at most that long; today and yesterday every 15 minutes.
+    """
+    if age_days == -1:
+        return timedelta(hours=1)
+    if age_days < -1:
+        return timedelta(hours=3)
     if age_days <= 1:
         return timedelta(minutes=15)
     if age_days <= 3:
@@ -146,6 +157,9 @@ class _Run:
     corroborated: dict[str, dict[str, object]] = field(default_factory=dict)
     mapping_repair: _MappingRepair | None = None
     rich_details: RichDetailCounts = field(default_factory=RichDetailCounts)
+    # Independent acquisition: every listed match goes through governed admission,
+    # whether or not MatchForge already holds the fixture or its mapping.
+    admit: bool = False
 
 
 @dataclass(slots=True)
@@ -772,7 +786,8 @@ def _read_listing(run: _Run, listed: date, *, forced: bool) -> None:
     age = (now.date() - listed).days
     fresh_for = listing_refresh(age)
     if age < 0:
-        fresh_for = min(COMPETITION_REFRESH, datetime.combine(listed, day_time.min, UTC) - now)
+        # Never fresh past the start of the listed day, when it becomes today.
+        fresh_for = min(fresh_for, datetime.combine(listed, day_time.min, UTC) - now)
     _release(run.sync, resource, claimed, fresh_for, error)
 
 
@@ -1021,6 +1036,9 @@ def _retain(
                 run.counts.inserted += 1
         sync.connection.commit()
         return
+    if run.admit:
+        _admit(run, rows, snapshot)
+        return
     competitions, matches = _identities(sync, rows)
     resolvable = []
     for row in rows:
@@ -1036,6 +1054,140 @@ def _retain(
     if resolvable:
         sync._ingest_observations(resolvable, snapshot, run.counts, create_missing=False)
         sync.connection.commit()
+
+
+def _admit(run: _Run, rows: Sequence[PitchApiFixture], snapshot: UUID) -> None:
+    """Admit listed matches through the shared governed identity pathway.
+
+    Resolution, provider-scoped admission, kickoff revision and same-match
+    consolidation are the operational owners'; this only stops requiring an
+    existing fixture first. Identity conflicts are held with their reason.
+    Nothing is ever removed for being absent from a listing.
+    """
+    run.sync._ingest_observations(
+        rows, snapshot, run.counts, create_missing=True, defer_identity_conflicts=True
+    )
+    run.sync.connection.commit()
+
+
+def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> list[date]:
+    """Listing days to acquire, yesterday, today and tomorrow first.
+
+    Unscoped, the rolling window runs from yesterday through the listing's last
+    upcoming day; a requested range is clipped to the days the listing serves.
+    """
+    served = [today + timedelta(days=offset) for offset in range(-DAY_WINDOW, DAY_WINDOW + 1)]
+    if dates is None:
+        wanted = [day for day in served if day >= today - timedelta(days=1)]
+    else:
+        wanted = [day for day in served if dates[0] <= day <= dates[1]]
+    priority = [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
+    return [day for day in priority if day in wanted] + [d for d in wanted if d not in priority]
+
+
+def acquire_soccerway_fixtures(
+    sync: OperationalProviderSync,
+    client: SoccerwayClient,
+    *,
+    dates: tuple[date, date] | None = None,
+    forced: bool = False,
+) -> dict[str, object]:
+    """Populate MatchForge from Soccerway's daily listings on their own.
+
+    Each day's listing is read when due (or when an operator asks), retained,
+    and every listed match is admitted through the governed pathway. A day whose
+    listing is still fresh is admitted from its retained bytes, so a repeat run
+    makes no request and an outage still admits what was already acquired. An
+    empty or failed listing changes nothing already held.
+    """
+    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, admit=True)
+    days: dict[str, dict[str, object]] = {}
+    started = time.monotonic()
+    first_visible: float | None = None
+    for day in acquisition_days(datetime.now(UTC).date(), dates):
+        before = _admission_counts(run.counts)
+        try:
+            _read_listing(run, day, forced=forced)
+        except HistoryDeferred as deferral:
+            run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
+            break
+        source = "LISTING" if day in run.listings else _admit_retained_listing(run, day)
+        after = _admission_counts(run.counts)
+        days[day.isoformat()] = {"source": source} | {
+            key: after[key] - before[key] for key in after
+        }
+        if first_visible is None and after["admitted"] + after["mapped"] > 0:
+            first_visible = time.monotonic() - started
+    if run.counts.canonical_fixtures_created or run.counts.updated:
+        with sync.connection.transaction():
+            reconcile_product_fixtures(sync.connection)
+        settle_fixture_identity(sync.connection)
+    if run.rejected:
+        run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    return {
+        "mode": "FIXTURE_ACQUISITION",
+        "from_date": dates[0].isoformat() if dates else None,
+        "date": dates[1].isoformat() if dates else None,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "seconds_to_first_visible_fixture": (
+            None if first_visible is None else round(first_visible, 3)
+        ),
+        "summary": _admission_counts(run.counts),
+        "days": days,
+        "acquisition": run.counts.to_dict(),
+        "rejected_matches": dict(sorted(run.rejected.items())[:50]),
+        "errors": run.errors,
+    }
+
+
+def _admission_counts(counts: SyncCounts) -> dict[str, int]:
+    held = counts.unmatched + sum(counts.deferred_reasons.values())
+    return {
+        "fetched": counts.fetched,
+        "admitted": counts.canonical_fixtures_created,
+        "updated": counts.updated,
+        "mapped": counts.matched,
+        "held": held,
+        "failed": counts.failed,
+        "skipped": counts.skipped,
+        "requests": counts.attempted_requests,
+    }
+
+
+def _admit_retained_listing(run: _Run, day: date) -> str:
+    """Admit a fresh day's matches from its latest retained listing, without a request."""
+    sync = run.sync
+    resource = f"fixtures-{day.isoformat()}"
+    row = sync.connection.execute(
+        """SELECT s.id,s.manifest_path,r.sha256,r.size_bytes,s.acquired_at,r.media_type
+           FROM football.source_snapshots s
+           JOIN football.providers p ON p.id=s.provider_id AND p.code=%s
+           JOIN football.source_resources r ON r.source_snapshot_id=s.id
+             AND r.provider_path=s.source_identity AND r.sha256=s.manifest_sha256
+           WHERE s.source_identity=%s AND s.status='validated'
+           ORDER BY s.acquired_at DESC LIMIT 1""",
+        (PROVIDER, resource),
+    ).fetchone()
+    sync.connection.commit()
+    if row is None:
+        return "NONE"
+    snapshot, path, digest, size, acquired, media_type = row
+    try:
+        with ImmutableFileStore(sync.data_root).path_for(path).open("rb") as source:
+            raw = source.read(size + 1)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError("retained listing checksum differs")
+        response = SoccerwayResponse(
+            resource, acquired, digest, raw, media_type, (raw.decode("utf-8"),)
+        )
+        rows = normalize_soccerway_matches(response, run.rejected, requested_day=day)
+    except (OSError, ValueError):
+        reason = "SOCCERWAY_RETAINED_LISTING_UNREADABLE"
+        run.counts.failure_reasons[reason] = run.counts.failure_reasons.get(reason, 0) + 1
+        return "UNREADABLE"
+    run.counts.fetched += len(rows)
+    _admit(run, rows, snapshot)
+    return "RETAINED"
 
 
 def _identities(

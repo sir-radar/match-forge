@@ -599,6 +599,8 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/competition_rehoming.py": 1,
     "python/football/src/football/product/crosswalk_resolution.py": 4,
     "python/football/src/football/product/fixture_date_audit.py": 2,
+    # Identity maintenance: the stored kickoff precision decides a kickoff correction.
+    "python/football/src/football/product/fixture_kickoff_authority.py": 1,
     "python/football/src/football/product/fixture_reconciliation.py": 2,
     "python/football/src/football/product/fixture_same_event.py": 1,
     "python/football/src/football/product/historical_backfill.py": 4,

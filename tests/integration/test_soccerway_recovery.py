@@ -1738,3 +1738,110 @@ def test_soccerway_schedule_moves_only_a_stale_scheduled_fixture(
            WHERE m.provider_match_id='Upcoming01' AND m.valid_to IS NULL"""
     ).fetchall()
     assert bound == ([] if fresh_source else [(fixtures[-1],)])
+
+
+def test_independent_acquisition_populates_an_empty_matchday_and_survives_an_outage(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """Soccerway alone fills an empty matchday; an outage keeps everything it admitted."""
+    from football.product.soccerway_recovery import acquire_soccerway_fixtures, acquisition_days
+
+    now = datetime.now(UTC)
+    today = now.date()
+    assert acquisition_days(today)[:3] == [today - timedelta(1), today, today + timedelta(1)]
+    assert acquisition_days(today, (today + timedelta(9), today + timedelta(12))) == []
+    tomorrow = (now + timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
+    new = [
+        ("SwNew001", "Charlie United", "Echo Athletic", tomorrow, None, None),
+        ("SwNew002", "Bravo City", "Delta Rovers", tomorrow + timedelta(hours=2), None, None),
+    ]
+
+    class ListingClient(FakeClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            self.listing_requests.append(day)
+            listed = [row for row in self.rows if row[3].date() == day]
+            return _response(f"listing/{day}", _feed(listed))
+
+    # Empty database: a competition nobody knows has no season, so its matches are
+    # retained and reported as held, never guessed into fixtures.
+    with head_database("football_soccerway_empty_") as url, psycopg.connect(url) as empty:
+        held = acquire_soccerway_fixtures(
+            OperationalProviderSync(
+                empty, tmp_path / "empty", provider_code="soccerway", minimum_interval_seconds=0
+            ),
+            ListingClient(now, new),
+        )
+        totals = cast(dict[str, int], held["summary"])
+        assert totals["admitted"] == 0 and totals["held"] >= 2, held
+
+    # Test League is aligned from its finals (schedule corroboration) and its 2026
+    # season is dated, so its upcoming listed matches are admitted on Soccerway alone.
+    competition = connection.execute(
+        "SELECT competition_id FROM football.product_fixtures WHERE fixture_id=%s",
+        (_seed(connection, tmp_path, now)[0],),
+    ).fetchone()
+    finals = [
+        (f"Sw{index:05d}", home, away, kickoff, x, y)
+        for index, (home, away, kickoff, x, y) in enumerate(_schedule(now))
+    ]
+    sync = OperationalProviderSync(
+        connection,
+        tmp_path,
+        provider_code="soccerway",
+        minimum_interval_seconds=0,
+        season_calendar_inference=True,
+    )
+    recover_soccerway_results(sync, FakeClient(now, finals), limit=8)
+    connection.execute(
+        """UPDATE football.seasons SET start_date=%s,end_date=%s
+           WHERE competition_id=%s""",
+        (
+            today - timedelta(days=200),
+            today + timedelta(days=60),
+            competition[0] if competition else None,
+        ),
+    )
+    connection.execute("DELETE FROM football.product_provider_refresh_state")
+    connection.commit()
+    client = ListingClient(now, new)
+
+    def visible() -> set[str]:
+        found = connection.execute(
+            """SELECT m.provider_match_id FROM football.match_provider_mappings m
+               JOIN football.providers p ON p.id=m.provider_id AND p.code='soccerway'
+               JOIN football.product_fixtures f ON f.fixture_id=m.match_id
+               WHERE m.valid_to IS NULL AND m.provider_match_id LIKE 'SwNew%%'"""
+        ).fetchall()
+        connection.commit()
+        return {row[0] for row in found}
+
+    assert visible() == set()
+    first = acquire_soccerway_fixtures(sync, client)
+
+    assert client.listing_requests[:3] == [today - timedelta(1), today, today + timedelta(1)]
+    assert len(client.listing_requests) == 9
+    assert visible() == {"SwNew001", "SwNew002"}, json.dumps(
+        {k: first[k] for k in ("summary", "acquisition", "errors")}, default=str
+    )
+    assert cast(dict[str, int], first["summary"])["admitted"] >= 2
+    day = cast(dict[str, Any], first["days"])[(today + timedelta(1)).isoformat()]
+    assert day["source"] == "LISTING" and day["admitted"] == 2
+
+    class Down(FakeClient):
+        def matches_by_date(self, day: date) -> SoccerwayResponse:
+            self.listing_requests.append(day)
+            raise ProviderFetchError("HTTP 503 from Soccerway")
+
+    down = Down(now, [])
+    # Fresh listings make no request: retained bytes are replayed and admit nothing twice.
+    second = acquire_soccerway_fixtures(sync, down)
+    assert down.listing_requests == []
+    assert cast(dict[str, int], second["summary"])["admitted"] == 0
+    assert cast(dict[str, Any], second["days"])[(today + timedelta(1)).isoformat()]["source"] == (
+        "RETAINED"
+    )
+    # An operator's forced read during an outage fails, reports it and removes nothing.
+    third = acquire_soccerway_fixtures(sync, down, dates=(today, today + timedelta(1)), forced=True)
+    assert len(down.listing_requests) == 2
+    assert cast(dict[str, int], third["summary"])["failed"] >= 2
+    assert visible() == {"SwNew001", "SwNew002"}

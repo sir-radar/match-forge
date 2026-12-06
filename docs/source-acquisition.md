@@ -698,7 +698,7 @@ is bounded:
 
 | Step | Rule |
 | --- | --- |
-| Listings | The daily listing (`f_1_<offset>_0_en_1`) serves the current UTC date and the seven before it. Today's and yesterday's are read again after 15 minutes, two or three days old after 3 hours, older after 12 hours. |
+| Listings | The daily listing (`f_1_<offset>_0_en_1`) serves seven UTC dates on either side of today. Today's and yesterday's are read again after 15 minutes, two or three days old after 3 hours, older after 12 hours; tomorrow's after 1 hour and later upcoming days after 3 hours (never past the start of the listed day). |
 | Competitions | Up to six result pages a run: competitions already admitted that hold missing finals first, then competitions whose recently listed matches meet the kickoff (±15 minutes) and a team name or alias of any verified fixture in a competition with missing finals. The page states its result count; the paging feed (`tr_…`) is read until the distinct results reach it, or the read fails as `SOCCERWAY_COMPETITION_INCOMPLETE`. Archived seasons are read when missing finals predate the page's season; `--soccerway-route <country/league-YYYY-YYYY>` reads any season now. |
 | Retention | Every response is kept byte for byte (`operational/soccerway/…/*.txt`, its media type, URL, time and SHA-256). Every listed match becomes a retained observation; only a match that already resolves to one verified fixture reaches identity resolution, so unrelated listings never open review cases. |
 | States | The client's `eventStageTranslations` table: Full-time is `REGULATION_90` with the full-time result (`AT`/`AU`), After Extra Time is `EXTRA_TIME` with the after-extra-time result (`REA`/`REB`), After Penalties is `PENALTY_SHOOTOUT` with the played score and a decided shootout (`RPA`/`RPB`). Postponed, Cancelled, Interrupted, Abandoned, Awarded and Walkover carry no played score; Awaiting updates is not observed. A match with missing or contradictory scores is left out and reported (`SOCCERWAY_MATCH_REJECTED`). |
@@ -712,8 +712,27 @@ metrics, so a failure in one never stops the others:
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | See [Soccerway historical backfill](#soccerway-historical-backfill). |
+| Independent fixture acquisition, historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | First [independent fixture acquisition](#soccerway-independent-fixture-acquisition), then [Soccerway historical backfill](#soccerway-historical-backfill). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
+
+#### Soccerway independent fixture acquisition
+
+`acquire_soccerway_fixtures` makes Soccerway a fixture source on its own: it
+does not need another provider, an existing fixture or a mapping first. It reads
+the daily listing for yesterday, today and tomorrow, then the remaining upcoming
+days the listing serves (up to seven ahead), and admits every listed match
+through the shared governed pathway (`_ingest_observations` with provider-scoped
+admission, kickoff revision and same-match consolidation). A listing that is
+still fresh under the refresh rule above is not requested again: its retained
+bytes are replayed, so repeat runs cost no requests and an outage still admits
+what was already acquired. A failed, empty or partial listing removes nothing.
+Identity conflicts are held with their reason. Each run reports per day and in
+total: fetched, admitted, updated, mapped, held, failed, skipped and requests.
+
+It runs at the start of every `SOCCERWAY_BACKFILL` (scheduled: the rolling
+window; manual: the selected UTC days, up to seven days ahead, read even when
+fresh), and as the first step of Full Sync (`sync-all`) before API-Football,
+FotMob and PitchAPI, each of which fails on its own.
 
 #### Soccerway post-match details
 
