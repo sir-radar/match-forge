@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-fixture-kickoff-corrections-migration",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify the kickoff correction ledger exists before cross-kickoff duplicate consolidation corrects or tracks survivor kickoffs.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261206190000"],
+      "depends_on": []
+    }
+  ]
+}

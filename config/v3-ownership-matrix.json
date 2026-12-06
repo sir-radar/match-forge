@@ -419,6 +419,11 @@
       "routine_writes": true,
       "writer": "matchforge_worker"
     },
+    "fixture_kickoff_corrections": {
+      "domain": "results",
+      "kind": "accepted_fact",
+      "writer": "matchforge_worker"
+    },
     "fixture_processing_attempts": {
       "domain": "operations",
       "kind": "operational",
