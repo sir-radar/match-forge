@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
 from football.product import fixture_deletion as deletion
 from football.product.resolution_dispositions import record_disposition
-from psycopg import Connection
+from psycopg import Connection, sql
 
+from scripts import v3_roles
 from tests.integration.test_fixture_duplicate_reports import _cleanup, _round, _served, _submit
 from tests.integration.test_fixture_same_event import (
     BODO,
@@ -360,7 +362,29 @@ def test_a_copys_statistics_are_decided_on_its_survivor_before_the_copy_is_delet
     ).fetchone() == (copy,)
 
 
-def test_a_hidden_copy_with_only_a_match_row_is_deleted_not_fatal(
+@contextmanager
+def _as_worker(c: Connection[Any]) -> Iterator[None]:
+    """Run as the operating worker, provisioned exactly as production (v3 role matrix)."""
+    matrix = v3_roles.load_matrix()
+    prefix = f"mf_del{uuid4().hex[:6]}_"
+    c.commit()
+    c.autocommit = True
+    bootstrap = str(c.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
+    passwords = {name: uuid4().hex for name, spec in matrix["roles"].items() if spec["login"]}
+    v3_roles.run(c, v3_roles.provision_statements(matrix, prefix, bootstrap, passwords))
+    try:
+        c.autocommit = False
+        c.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(prefix + "matchforge_worker")))
+        yield
+    finally:
+        c.rollback()
+        c.autocommit = True
+        c.execute("RESET ROLE")
+        v3_roles.run(c, v3_roles.rollback_statements(matrix, prefix, bootstrap))
+        c.autocommit = False
+
+
+def test_a_hidden_copy_with_only_a_match_row_is_deleted_by_the_worker_role(
     connection: Connection[Any], tmp_path: Path
 ) -> None:
     """Production run cd8441d7: a resolved copy with no product fixture row aborted the cycle."""
@@ -371,6 +395,13 @@ def test_a_hidden_copy_with_only_a_match_row_is_deleted_not_fatal(
     c.commit()
     c.execute("DELETE FROM football.product_fixtures WHERE fixture_id=%s", (copy,))
     c.commit()
-    report = deletion.run_cycle(c, tmp_path)
+    # Production runs the cycle as the worker role, which may not write the derived
+    # successor lineage (run on 2026-12-06: permission denied on its direct delete).
+    with _as_worker(c):
+        report = deletion.run_cycle(c, tmp_path)
     assert report["deleted"] == 1, report
     assert _matches(c, copy) == 0 and deletion.live_fixture_id(c, copy) == final
+    assert c.execute(
+        "SELECT count(*) FROM football.product_fixture_successors WHERE member_fixture_id=%s",
+        (copy,),
+    ).fetchone() == (0,)

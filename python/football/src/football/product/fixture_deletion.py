@@ -75,6 +75,8 @@ DELETE = (
     ("matches", "id"),
 )
 HANDLED = set(REPOINT) | set(DELETE)
+# Removed by the resolution trigger (SECURITY DEFINER), not by a direct delete.
+SUCCESSORS = ("product_fixture_successors", "member_fixture_id")
 FORECASTS = {"product_forecasts", "baseline_forecasts", "product_model_forecasts"}
 # Append-only evidence kept whole and resolved through the copy's tombstone
 # (archival identity retention, migration 20261206150002): never a blocker.
@@ -520,6 +522,10 @@ def _apply_batch(
         )
         counts[f"repoint:{table}.{column}"] = result.rowcount
     for table, column in DELETE:
+        if (table, column) == SUCCESSORS:
+            # Derived lineage the worker may not write (v3 ownership matrix): deleting
+            # the copy's resolution below refreshes it as the table owner.
+            continue
         if table == "product_team_match_history":
             connection.execute(_INELIGIBLE_HISTORY, (list(reasons), list(reasons.values())))
         result = connection.execute(
@@ -529,6 +535,17 @@ def _apply_batch(
             (ids,),
         )
         counts[f"delete:{table}.{column}"] = result.rowcount
+        if table == "fixture_identity_resolutions":
+            lineage = connection.execute(
+                "SELECT count(*) FROM football.product_fixture_successors "
+                "WHERE member_fixture_id=ANY(%s::uuid[])",
+                (ids,),
+            ).fetchone()
+            if lineage and lineage[0]:
+                raise RuntimeError(f"successor refresh left {lineage[0]} lineage rows")
+            counts["delete:{}.{}".format(*SUCCESSORS)] = sum(
+                len(rows) for rows in receipts["product_fixture_successors"].values()
+            )
     # Fire the commit-time integrity checks now, inside this batch.
     connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     left = connection.execute(
