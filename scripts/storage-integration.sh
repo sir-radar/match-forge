@@ -89,8 +89,9 @@ else
 fi
 
 uv run python -m tests.integration.database_isolation verify
-# Focused lists come only from Python source or test changes; full runs keep the Go storage tests.
-if [ "$focused" -eq 0 ] && { [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; }; then
+# Full runs keep the Go storage tests; a focused run adds them when the plan sets
+# GO_DATABASE_TESTS=1 (Go, migration or storage changes).
+if { [ "$focused" -eq 0 ] || [ "${GO_DATABASE_TESTS:-0}" = 1 ]; } && { [ "$shard" = all ] || [ "$shard" = storage ] || [ "$shard" = core ]; }; then
 	(cd go/api && TEST_REDIS_ADDR="${REDIS_ADDR:-}" go test ./internal/storage ./internal/app -run "TestDatabase|TestStorageDatabase|TestStorageAdmin|TestReadCacheRedis")
 fi
 
