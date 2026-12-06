@@ -176,8 +176,9 @@ def test_cross_date_split_copy_consolidates_keeps_predictions_and_reverses(
     assert result["preserved"]["forecasts"] == 1
     assert result["alias_candidates"] == []
     assert [entry["status"] for entry in result["cleanup"]] == ["TERMINAL_REJECTED"]
-    # A published forecast refers to the copy, so cleanup keeps the record.
-    assert result["cleanup"][0]["retention"] == "RETAINED_EVIDENCE"
+    # A published forecast on the copy no longer pins it: since 20261206150002 it resolves
+    # through the deletion tombstone to the survivor (#883), so the copy may be deleted.
+    assert result["cleanup"][0]["retention"] == "DELETION_ELIGIBLE"
     c.commit()
     assert _cleanup(c, copy) == [("TERMINAL_REJECTED", "CONSOLIDATED_DUPLICATE_V1")]
 
