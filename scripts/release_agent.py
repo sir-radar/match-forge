@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts import nightly_regression
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
@@ -2221,6 +2222,8 @@ class Agent:
     config_path: Path | None = None
     launch_agents: Path = field(default_factory=lambda: Path.home() / "Library/LaunchAgents")
     launchctl: Callable[[list[str]], int] | None = None
+    # Starts the nightly regression process; None spawns it detached.
+    nightly_launch: Callable[[list[str]], object] | None = None
 
     @property
     def state_path(self) -> Path:
@@ -2348,7 +2351,31 @@ class Agent:
             )
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
+            if idle:
+                self.start_nightly_regression()
             return "OK"
+
+    def start_nightly_regression(self) -> None:
+        """Start the owner-authorized nightly full regression of main while idle.
+
+        Only between releases, so it never competes with a backup or migration;
+        scripts.nightly_regression decides authorization, hours and once-per-commit.
+        """
+        if self.config.ci_window is None:
+            return
+        try:
+            main = self.git.run("rev-parse", f"refs/heads/{self.config.branch}")
+            reason = nightly_regression.start(
+                self.config.ci_window, self.git.mirror, main, self.clock(), self.nightly_launch
+            )
+        except Exception as error:  # noqa: BLE001 - CI scheduling must never stop releases
+            reason = f"failed to start: {type(error).__name__}"
+        self.state["nightly_regression"] = {
+            "checked_at": iso(self.clock()),
+            "status": "STARTED" if reason is None else "WAITING",
+            "reason": reason,
+        }
+        self.save()
 
     def undeclared_merges(self, target: str) -> dict[str, int]:
         """Reviewed exemptions from the candidate being deployed (#441).

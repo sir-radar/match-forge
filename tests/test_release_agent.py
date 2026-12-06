@@ -7,6 +7,7 @@ no operating service, database or network is touched.
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -2227,3 +2228,11 @@ def test_old_points_are_captured_again(harness: Harness) -> None:
     harness.cycle()
     assert harness.backups.reused == []
     assert [sha for sha, _ in harness.backups.created] == [first, merged[0]]
+
+
+def test_idle_agent_records_why_the_nightly_regression_waits(harness: Harness) -> None:
+    window = harness.config.workspace / ".local/ci-window"
+    window.mkdir(mode=0o700)
+    harness.config = dataclasses.replace(harness.config, ci_window=window)
+    harness.cycle()
+    assert harness.state()["nightly_regression"]["reason"] == "not authorized"
