@@ -201,3 +201,69 @@ def test_a_season_named_copy_aligns_by_schedule_and_proposes_its_team_pairs() ->
         assert sorted(competition_redirects.team_pairs(c)) == sorted(
             zip(copies, clubs, strict=True)
         )
+
+
+def _split_and_date_only(c: psycopg.Connection[Any], root: UUID, copy: UUID, club: UUID) -> UUID:
+    """The root's club 0 is split over two IDs; the copy knows only match dates."""
+    twin = UUID(int=club.int + 1000)
+    c.execute("INSERT INTO football.teams (id) VALUES (%s)", (twin,))
+    c.execute(
+        "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,'Club 0',%s)",
+        (twin, KICKOFF),
+    )
+    c.execute(
+        """UPDATE football.product_fixtures SET home_team_id=%s
+           WHERE competition_id=%s AND home_team_id=%s
+             AND fixture_id IN (SELECT fixture_id FROM football.product_fixtures
+                  WHERE competition_id=%s AND home_team_id=%s ORDER BY kickoff_at OFFSET 1)""",
+        (twin, root, club, root, club),
+    )
+    c.execute(
+        """UPDATE football.product_fixtures
+           SET kickoff_at=((kickoff_at AT TIME ZONE 'UTC')::date + 1)::timestamp AT TIME ZONE 'UTC'
+                          - interval '1 microsecond'
+           WHERE competition_id=%s""",
+        (copy,),
+    )
+    return twin
+
+
+def test_a_root_takes_further_copies_with_split_clubs_and_date_only_kickoffs() -> None:
+    """#910: a league already the root of one redirect still receives its other
+    season-named copies; a date-only copy aligns at the root's kickoff that day; a club
+    the root still splits over several IDs reaches team identity as a group."""
+    root, first, second = UUID(int=9700), UUID(int=9701), UUID(int=9702)
+    clubs = [UUID(int=9710 + n) for n in range(4)]
+    with isolated_database() as url, psycopg.connect(url) as c:
+        _league(c, root, "Bundesliga", clubs)
+        _league(c, first, "Germany | Bundesliga 2025/26", [UUID(int=9720 + n) for n in range(4)])
+        _league(c, second, "Bundesliga 2025/26", [UUID(int=9730 + n) for n in range(4)])
+        twin = _split_and_date_only(c, root, second, clubs[0])
+        extra = UUID(int=root.int * 100 + 99)
+        c.execute(
+            "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+            (extra, root, _season(root)),
+        )
+        c.execute(
+            """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+                   away_team_id,kickoff_at,status,forecast_availability,updated_at)
+               VALUES (%s,%s,%s,%s,%s,'SCHEDULED','NOT_ENOUGH_HISTORY',%s)""",
+            (extra, root, clubs[1], clubs[2], KICKOFF + timedelta(days=200), KICKOFF),
+        )
+        c.commit()
+        planned = {r.competition: r for r in competition_redirects.plan(c)}
+        assert {(k, r.root) for k, r in planned.items()} == {(first, root), (second, root)}
+        # One copy at a time, as the standing worker records them across cycles.
+        competition_redirects.record(c, [planned[first]])
+        c.commit()
+        (again,) = competition_redirects.plan(c)
+        assert (again.competition, again.root) == (second, root)
+        assert again.evidence["team_groups"][str(UUID(int=9730))] == sorted(
+            [str(clubs[0]), str(twin)]
+        )
+        competition_redirects.record(c, [again])
+        c.commit()
+        assert competition_redirects.plan(c) == []
+        pairs = set(competition_redirects.team_pairs(c))
+        assert {(UUID(int=9730), clubs[0]), (UUID(int=9730), twin)} <= pairs
+        assert (UUID(int=9720), twin) in pairs or (UUID(int=9720), clubs[0]) in pairs
