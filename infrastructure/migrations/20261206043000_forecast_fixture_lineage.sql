@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds football.product_fixture_successors (trigger-maintained, backfilled here) and football.product_forecast_lineage so forecasts and external predictions follow every governed duplicate resolution to the served fixture; product_prematch_forecasts, product_performance_forecasts and external_fixture_representative read through it. Views and functions keep their columns (one column appended), so the previous build keeps working."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds football.product_fixture_successors (trigger-maintained, backfilled here) and football.product_forecast_lineage so forecasts and external predictions follow every governed duplicate resolution to the served fixture; product_prematch_forecasts, product_performance_forecasts and external_fixture_representative read through it. Views and functions keep their columns (one column appended), so the previous build keeps working."}
 -- +goose Up
 
 -- One row per fixture hidden by an active DUPLICATE_RESOLVED chain whose end is a
