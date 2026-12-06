@@ -23,7 +23,7 @@ export UV_CACHE_DIR := $(or $(MATCHFORGE_CACHE_ROOT),$(SHARED_LOCAL))/uv-cache
 # (scripts/host_resources.py). Use after $(TOOL_ENV) so uv is on PATH.
 HEAVY = uv run --no-project --quiet python -I $(CURDIR)/scripts/host_resources.py gate --label $@ --
 
-.PHONY: bootstrap doctor up down clean migrate migration-new migration-safety-check migration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit v3-census pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
+.PHONY: bootstrap doctor up down clean migrate migration-new migration-reorder migration-safety-checkmigration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit v3-census pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
 	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol codex-task effort-report architecture-check \
 	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
@@ -212,11 +212,23 @@ ci-window:
 	@test -n "$(COMMAND)" || { echo 'Set COMMAND (snapshot, setup, launchd, restore, canary)'; exit 2; }
 	@$(CI_MODE) $(if $(SHA),--sha "$(SHA)") $(ARGS) "$(COMMAND)"
 
-# Verify BASE..HEAD with the sandboxed local CI runner and print the signed result.
-# FULL=1 with BASE=HEAD=<main> records main's baseline for pre-existing failures.
+# Verify this branch's PR delta against origin/main (docs/git-delivery.md, PR-delta
+# verification): integrate main, renumber migrations after it, then verify only
+# what the change affects, reusing signed results whose inputs are unchanged.
+# BASE and HEAD verify explicit commits instead. FULL=1 with BASE=HEAD=<main>
+# records main's baseline for pre-existing failures.
 local-ci:
-	@test -n "$(BASE)" -a -n "$(HEAD)" || { echo 'Set BASE and HEAD commit SHAs'; exit 2; }
-	@$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$(BASE)" "$(HEAD)"
+	@set -e; base="$(BASE)"; head="$(HEAD)"; \
+	if [ -z "$$base$$head" ]; then \
+		$(TOOL_ENV); uv run --locked python -m scripts.migration_reorder; \
+		base=$$(git rev-parse origin/main); head=$$(git rev-parse HEAD); \
+	fi; \
+	test -n "$$base" -a -n "$$head" || { echo 'Set both BASE and HEAD, or neither'; exit 2; }; \
+	$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"
+
+# Merge origin/main into this branch and renumber its migrations after main's newest.
+migration-reorder:
+	@$(TOOL_ENV); uv run --locked python -m scripts.migration_reorder
 
 # Retired PR approval and review commands (Issue #463). They change nothing,
 # print the current policy and exit 0 so an old note never blocks anyone.
