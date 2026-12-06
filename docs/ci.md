@@ -165,6 +165,47 @@ completed push run for the exact merge SHA. The nightly full run also exercises
 PITR, retention and archive failure in networkless disposable PostgreSQL.
 Its result is named `Scheduled verification`.
 
+#### Combined coverage
+
+The owner authorized combined unit and integration coverage on 6 December 2026
+(#903). The floor stays at the `fail_under` value in main's `pyproject.toml`
+(62%) and now applies to statement and branch coverage measured across the unit
+suite and the real-PostgreSQL integration shards together. Unit tests keep
+covering pure logic and integration tests cover database code.
+
+`make local-ci` measures every Python test it already runs; it adds no runs.
+A host-written pytest plugin ([`scripts/ci_coverage.py`](../scripts/ci_coverage.py))
+records arcs per test file. After each `python` and `integration-*` job, the
+host stores a content-addressed artifact. The artifact names the Git blob of
+each measured source and test file, the coverage version, and the dependency
+lock. Integration artifacts also name the migration tree. The signed job record
+lists the artifact digests.
+
+A job is reused only when every artifact it names is present and unaltered.
+
+The `coverage` job combines artifacts and counts overlapping coverage once:
+
+- Each test file counts from the newest artifact that ran its current blob. A
+  rerun supersedes earlier results, and changed or deleted tests stop counting.
+- Execution counts only for source files whose blob is unchanged, so edited or
+  deleted code is never credited with stale results.
+- An artifact with another coverage version, another dependency lock or, for
+  integration, another migration tree is set aside.
+- coverage.py computes the total over every source file in the merge tree. A
+  file that no evidence measured counts as uncovered.
+
+| Run | Requirement |
+| --- | --- |
+| Full baseline or nightly regression of main | Evidence from every measured job; total at or above the floor |
+| Pull request | Its own and reused evidence, projected onto the newest full baseline of main (the base or an ancestor). The total must stay at or above the floor and must not fall below that baseline. Changed statements must meet the floor. |
+
+Missing evidence, a missing baseline or an unreadable artifact fails the job as
+`coverage incomplete` or `coverage unverifiable`. The merge gate never treats
+those failures as pre-existing. Reproducing `coverage` on a base reruns every
+measured job, so a full baseline is required only when it is materially needed.
+The unit run no longer enforces the floor alone, because database code is
+covered by integration tests.
+
 ## Autonomous PR delivery
 
 > Retired on 21 November 2026 (Issues #446, #448, #463). The coding agent merges

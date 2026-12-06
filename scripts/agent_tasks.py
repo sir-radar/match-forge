@@ -389,6 +389,10 @@ def blank(task: str, mode: str, nonce: str = "", scope: str = UNKNOWN) -> dict[s
     return fields
 
 
+# Coverage verdicts without the evidence to judge (scripts/pr_local_ci.py).
+UNMEASURED = ("coverage incomplete", "coverage unverifiable")
+
+
 def unverified_jobs(evidence: dict[str, Any]) -> list[str]:
     """Missing, interrupted or partial evidence never passes: the run finished and
     every planned job has a verdict (scripts.pr_local_ci writes "running"
@@ -1001,18 +1005,19 @@ class Agent:
                 f"PR #{number} at {head[:12]} has failures that name no test or finding: "
                 f"{', '.join(unnamed)}."
             )
-        # A failed migration or a test job that never reached its test summary
-        # (initialization, empty or skipped suite) verified nothing: the change is
-        # unverified even when the base fails the same way, so it is never pre-existing.
+        # A failed migration, a test job that never reached its test summary
+        # (initialization, empty or skipped suite) or coverage that could not be
+        # measured verified nothing: the change is unverified even when the base fails
+        # the same way, so it is never pre-existing.
         setup = [
             j["name"]
             for j in failed
-            if any(f.startswith(("migration ", "setup ")) for f in j["failures"])
+            if any(f.startswith(("migration ", "setup ", *UNMEASURED)) for f in j["failures"])
         ]
         if setup:
             raise Blocked(
-                f"PR #{number} at {head[:12]} did not run its tests in {', '.join(setup)}; "
-                "fix the test setup on the base first."
+                f"PR #{number} at {head[:12]} did not run its tests or measure their "
+                f"coverage in {', '.join(setup)}; fix that on the base first."
             )
         baseline = self.local_ci(base_sha, base_sha)
         ran = {j["name"] for j in (baseline or {}).get("jobs", ())}
