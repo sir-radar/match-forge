@@ -200,6 +200,13 @@ def test_resolution_center_real_browser_is_read_only(tmp_path: Path, monkeypatch
     with isolated_database("202610310300") as url:
         with psycopg.connect(url) as connection:
             seed(connection, tmp_path)
+            # API readiness requires the visibility read models of 20261206120001; this
+            # legacy schema predates them, and the resolution center never reads them.
+            for view in ("product_visible_fixtures", "fixture_visible_read_model"):
+                connection.execute(
+                    f"CREATE VIEW football.{view} AS "
+                    "SELECT * FROM football.product_serving_fixtures WHERE false"
+                )
         (tmp_path / "raw/api_football.json").unlink()
         monkeypatch.setenv("FOOTBALL_DATA_ROOT", str(tmp_path))
         with running_application(url, Path.cwd(), tmp_path / "api.log") as (_, env):
