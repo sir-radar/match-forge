@@ -14,7 +14,8 @@ export type BulkCandidate = { home_team: string; away_team: string; competition:
 // The one association a bulk approval may confirm for an external case, from the backend.
 export type BulkProposal = { category: BulkCategory | null; eligible: boolean; outcome: BulkOutcome; blocker: string | null; explanation: string | null; fixture_id: string | null; review_reason: string | null; candidate: BulkCandidate | null; candidate_count: number };
 export type BatchOutcome = { case_key: string; status: "SUCCEEDED" | "BLOCKED"; outcome: BulkOutcome; error?: string };
-export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
+// total_capped: History stops counting after 10,000 rows; total is then 10,001.
+export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; total_capped?: boolean; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
 export type ActionOption = { value: Record<string, string>; label: string; basis: string };
 export type GuidedAction = { action: string; label: string; effect: string; eligible: boolean; blocked_reason: string | null; approval_required: boolean; options?: ActionOption[]; fields?: string[] };
 export type Guidance = { problem: string; owner: string; recommended: GuidedAction | null; actions: GuidedAction[]; missing_evidence: string[]; auto_recoverable: boolean; approval_required: boolean; expected_impact: string; downstream: string; blockers: string[] };
@@ -99,7 +100,7 @@ export function parseResolutionPage(value: unknown): ResolutionPage {
   const groups = records(data.groups);
   if (groups.length > 100 || groups.some((group) => integer(group.count) < 1 || integer(group.count) > total)) fail("invalid groups");
   if (data.blockers !== undefined && (!Array.isArray(data.blockers) || data.blockers.some((item) => typeof item !== "string"))) fail("invalid blockers");
-  return { items, page, page_size: size, total, counts, groups, scope: data.scope as string | undefined, blockers: data.blockers as string[] | undefined };
+  return { items, page, page_size: size, total, total_capped: data.total_capped === true, counts, groups, scope: data.scope as string | undefined, blockers: data.blockers as string[] | undefined };
 }
 
 function parseAction(value: unknown): GuidedAction {

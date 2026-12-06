@@ -33,6 +33,8 @@ from football.product.result_review import detail as result_review_detail
 
 # Statuses that need an action now. Active tabs list only these unless a status filter
 # names another one; closed records stay in History and behind that explicit filter.
+HISTORY_COUNT_CAP = 10_000
+
 OPEN_STATUSES = {
     "identity": ("CONTRADICTORY", "NEEDS_REVIEW", "UNRESOLVED", "BLOCKED"),
     "fixtures": ("CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED"),
@@ -393,6 +395,13 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "fixtures": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'BLOCKED' THEN 1 "
         "WHEN 'REVIEW_REQUIRED' THEN 2 WHEN 'NEEDS_REVIEW' THEN 3 ELSE 4 END,provider,case_key",
     }.get(view, "provider,case_key")
+    # History is a 4.5M-row timeline: counting it all took 9-40 s a page, so its counts
+    # stop after HISTORY_COUNT_CAP rows and the page reports total_capped.
+    counted = (
+        f"(SELECT status FROM filtered LIMIT {HISTORY_COUNT_CAP + 1}) capped"
+        if view == "history"
+        else "filtered"
+    )
     # One statement evaluates the case query once for the page, counts and groups;
     # three separate statements repeated the expensive scan three times.
     row = connection.execute(
@@ -411,7 +420,9 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         + order
         + """),'[]') FROM page p),
                (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (
-                    SELECT status,count(*) AS n FROM filtered GROUP BY status) c),
+                    SELECT status,count(*) AS n FROM """
+        + counted
+        + """ GROUP BY status) c),
                (SELECT coalesce(jsonb_agg(g ORDER BY ord),'[]') FROM groups g)""",
         params,
     ).fetchone()
@@ -426,6 +437,7 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "page": page,
         "page_size": size,
         "total": sum(counts.values()),
+        "total_capped": view == "history" and sum(counts.values()) > HISTORY_COUNT_CAP,
         "counts": counts,
         "groups": [{k: v for k, v in g.items() if k != "ord"} for g in groups[:100]],
         "groups_has_more": len(groups) > 100,

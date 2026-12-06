@@ -2105,7 +2105,8 @@ components:
         items: { type: array, maxItems: 100, items: { type: object, required: [case_key, status], properties: { case_key: { type: string }, status: { type: string }, problem: { type: string, description: The reason in plain language. }, next_step: { type: string, description: The recommended next step label. } } } }
         page: { type: integer, minimum: 1 }
         page_size: { type: integer, enum: [20, 50, 100] }
-        total: { type: integer, minimum: 0, description: Full filtered count, including on an empty page past the end. }
+        total: { type: integer, minimum: 0, description: Full filtered count, including on an empty page past the end. History stops at 10001; see total_capped. }
+        total_capped: { type: boolean, description: "History only: more than 10,000 rows match, and total and counts cover the first 10,001." }
         counts: { type: object, additionalProperties: { type: integer, minimum: 0 }, description: Filtered mutually exclusive status counts whose sum equals total. }
         groups: { type: array, maxItems: 100, items: { type: object } }
         groups_has_more: { type: boolean }
