@@ -33,6 +33,16 @@ func TestMissingWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
 	}
 }
 
+func TestRelativeWorkerPathIsCheckedInItsOwnDirectory(t *testing.T) {
+	// The API's directory has the worker; the command's directory does not.
+	command := exec.Command("./process_priority_darwin.go", "run")
+	command.Dir = t.TempDir()
+	runInBackgroundBand(command)
+	if command.Path != "./process_priority_darwin.go" {
+		t.Fatalf("wrapped a worker missing from its directory: %v", command.Args)
+	}
+}
+
 func TestDurableRunsHoldOneIdleSleepAssertion(t *testing.T) {
 	first, second := stayAwake(), stayAwake()
 	awake.Lock()
