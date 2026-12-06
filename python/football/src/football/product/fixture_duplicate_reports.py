@@ -584,7 +584,9 @@ def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bo
     ``CROSS_KICKOFF_WINDOW`` across midnight) when the other side's
     two IDs carry a similar name, the same category markers and nothing that says they
     are two clubs: they never met, their schedules never contradict and no provider
-    keys them apart. Only the copies are tied; the team IDs stay for R08 to judge.
+    keys them apart. In the same slot (one exact kickoff) both sides may be such
+    aliases (Mechelen II v RFC Wetteren and KV Mechelen 2 v Wetteren, 5 December 2026).
+    Only the copies are tied; the team IDs stay for R08 to judge.
     """
     a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
     if (a["competition_root"], a["season_id"]) != (b["competition_root"], b["season_id"]):
@@ -602,9 +604,17 @@ def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bo
         return False
     same = [side for side in ("home", "away")
             if getattr(left, side + "_team_id") == getattr(right, side + "_team_id")]  # fmt: skip
-    if len(same) != 1:
+    # Both sides may differ only in the same slot: one exact kickoff, both sides aliases.
+    if len(same) != 1 and not (not same and left.kickoff_at == right.kickoff_at):
         return False
-    side = "away" if same[0] == "home" else "home"
+    return all(
+        _alias_side(evidence, left, right, side) for side in ("home", "away") if side not in same
+    )
+
+
+def _alias_side(evidence: Evidence, left: Member, right: Member, side: str) -> bool:
+    """The side's two IDs may be one club: never met, no contradicting schedule, not
+    keyed apart, the same category markers and a similar name."""
     teams = frozenset((getattr(left, side + "_team_id"), getattr(right, side + "_team_id")))
     schedule = evidence.facts.teams.get(teams)
     if teams in evidence.facts.met or (

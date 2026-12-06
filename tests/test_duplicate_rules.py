@@ -117,3 +117,14 @@ def test_split_pairs_seed_r08_with_each_sides_ids() -> None:
     assert matchday._dispositions(tally) == {
         "AWAITING_EVIDENCE": 1, "DISMISSED": 1, "OWNER_DECISION": 1, "RESOLVED": 3,
     }  # fmt: skip
+
+
+def test_both_sides_may_be_aliases_only_in_the_same_slot() -> None:
+    left = _member(1, AWAY, "RFC Wetteren", home="Mechelen II")
+    right = _member(2, AWAY_COPY, "Wetteren", home="KV Mechelen 2", home_team_id=STRANGER)
+    assert same_day(_evidence(left, right), left, right)
+    later = _member(3, AWAY_COPY, "Wetteren", KICKOFF + timedelta(hours=1),
+                    home="KV Mechelen 2", home_team_id=STRANGER)  # fmt: skip
+    assert not same_day(_evidence(left, later), left, later)
+    first_team = _member(4, AWAY_COPY, "Wetteren", home="KV Mechelen", home_team_id=STRANGER)
+    assert not same_day(_evidence(left, first_team), left, first_team)
