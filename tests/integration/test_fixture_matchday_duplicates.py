@@ -214,3 +214,16 @@ def test_an_awarded_result_and_a_mirrored_side_swap_are_not_two_clubs(
     c.commit()
     [evidence] = team_evidence(c, [(SPURS_A, SPURS_B)]).values()
     assert evidence.contradictions == 0, evidence
+
+
+def test_the_sweep_finds_a_day_whose_copies_split_both_clubs(connection: Connection[Any]) -> None:
+    """Sevilla v Malaga (6 and 7 December 2026): no team ID plays twice, yet the day is
+    a candidate because both sides share their names' first distinctive word."""
+    c = connection
+    _earlier_schedule(c, MIN_CORROBORATING_KICKOFFS)
+    final, copy = _pair(c)
+    c.commit()
+    assert matchday.candidate_days(c, DAY, DAY) == [DAY]
+    result = matchday.resolve_range(c, DAY, DAY)
+    assert result["totals"].get("RESOLVED") == 1, result
+    assert _served(c, final, copy) == {final}

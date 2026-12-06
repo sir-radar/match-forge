@@ -39,9 +39,9 @@ import json
 import os
 import time as clock
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from itertools import combinations
 from typing import Any
 from uuid import UUID
@@ -97,6 +97,16 @@ WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
 """.format(
     home=canonical_pairing("f")[0], away=canonical_pairing("f")[1], served=SERVED.format(f="f")
 )
+
+
+def _name_key(column: str) -> str:
+    """SQL for the first word of four or more letters of a team name, lower case and
+    without the common Latin accents: a cheap key for candidate discovery only."""
+    return (
+        f"substring(translate(lower({column}),'áàâäãåéèêëíìîïóòôöõøúùûüñçšžčćłśźżőű',"
+        f"'aaaaaaeeeeiiiioooooouuuuncszcclszzou') FROM '[a-z0-9]{{4,}}')"
+    )
+
 
 _IN_DAY = """
 SELECT f.fixture_id FROM football.product_fixtures f
@@ -341,11 +351,14 @@ def resolve_matchday(
     *,
     apply: bool = True,
     progress: Callable[[str, dict[str, Any]], None] | None = None,
+    prerequisites: bool = True,
 ) -> dict[str, Any]:
     """Resolve every safely identifiable duplicate of the local ``day``.
 
     Returns counts, each correction and alias, and every remaining conflict with its
     blockers. Safe to repeat: applied clusters are skipped as already resolved.
+    ``prerequisites=False`` leaves the team identity stage to the caller (the R08
+    worker, which merges teams only in its backup-gated batches).
     """
     started = clock.monotonic()
     start, end = matchday_window(day, timezone)
@@ -380,7 +393,11 @@ def resolve_matchday(
     report("candidates", dict(tally.outcomes))
 
     _idle(connection)  # 4. Team identity prerequisites, then one more assessment.
-    identity = _team_prerequisites(connection, tally, apply)
+    identity = (
+        _team_prerequisites(connection, tally, apply)
+        if prerequisites
+        else {"seeds": len(_split_pairs(tally.remaining)), "skipped": "R08_BATCHES"}
+    )
     report("identity", identity)
     moved = {
         str(c[k])[:10] for c in tally.corrections for k in ("prior_kickoff_at", "kickoff_at")
@@ -410,25 +427,41 @@ def resolve_matchday(
     }
 
 
-# UTC days where one served team ID plays twice within the window (any competition):
-# every cluster the matchday rules can act on has one side's ID in two copies, except
-# copies whose both sides are split, which the Fixtures button still finds.
+# UTC days where one served team ID plays twice within the window (any competition),
+# or where two served fixtures of one competition root within the window differ in
+# both team IDs but share each side's first distinctive name word (both clubs split,
+# as Sevilla v Malaga on 6 and 7 December 2026). Only a reason to look: the matchday
+# rules decide each candidate.
 _CANDIDATE_DAYS = """
 WITH served AS MATERIALIZED (
-    SELECT f.fixture_id,f.kickoff_at,f.home_team_id,f.away_team_id
+    SELECT f.fixture_id,f.kickoff_at,f.home_team_id,f.away_team_id,
+           football.product_competition_root(f.competition_id) AS root,
+           {home_key} AS home_key,{away_key} AS away_key
     FROM football.product_fixtures f
+    JOIN football.product_teams home ON home.team_id=f.home_team_id
+    JOIN football.product_teams away ON away.team_id=f.away_team_id
     WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
 ), sides AS MATERIALIZED (
     SELECT fixture_id,kickoff_at,home_team_id AS team FROM served
     UNION ALL SELECT fixture_id,kickoff_at,away_team_id FROM served
 )
-SELECT DISTINCT (a.kickoff_at AT TIME ZONE 'UTC')::date
+SELECT (a.kickoff_at AT TIME ZONE 'UTC')::date
 FROM sides a
 JOIN sides b
   ON b.team=a.team AND b.fixture_id<>a.fixture_id
  AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
+UNION
+SELECT (a.kickoff_at AT TIME ZONE 'UTC')::date
+FROM served a
+JOIN served b
+  ON b.root=a.root AND b.fixture_id<>a.fixture_id
+ AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
+ AND b.home_team_id<>a.home_team_id AND b.away_team_id<>a.away_team_id
+ AND b.home_key=a.home_key AND b.away_key=a.away_key
 ORDER BY 1
-""".format(served=SERVED.format(f="f"))
+""".format(
+    served=SERVED.format(f="f"), home_key=_name_key("home.name"), away_key=_name_key("away.name")
+)
 
 
 def candidate_days(connection: Connection[Any], first: date, last: date) -> list[date]:
@@ -438,6 +471,41 @@ def candidate_days(connection: Connection[Any], first: date, last: date) -> list
     days = [row[0] for row in rows]
     _idle(connection)
     return days
+
+
+_TEAM_DAYS = """
+SELECT DISTINCT (f.kickoff_at AT TIME ZONE 'UTC')::date FROM football.product_fixtures f
+WHERE f.home_team_id=ANY(%(teams)s::uuid[]) OR f.away_team_id=ANY(%(teams)s::uuid[])
+"""
+
+
+def days_for_teams(connection: Connection[Any], teams: Iterable[UUID]) -> list[date]:
+    """Candidate days on which one of ``teams`` plays: what a team merge can settle."""
+    played = {row[0] for row in connection.execute(_TEAM_DAYS, {"teams": sorted(set(teams))})}
+    _idle(connection)
+    if not played:
+        return []
+    return [day for day in candidate_days(connection, min(played), max(played)) if day in played]
+
+
+def history_candidate_days(connection: Connection[Any]) -> list[date]:
+    """Every candidate day from the first stored fixture to the last."""
+    bounds = connection.execute(
+        "SELECT min(kickoff_at)::date,max(kickoff_at)::date FROM football.product_fixtures"
+    ).fetchone()
+    _idle(connection)
+    if not bounds or bounds[0] is None:
+        return []
+    return candidate_days(connection, bounds[0], bounds[1])
+
+
+def sweep_order(days: Iterable[date], today: date) -> list[date]:
+    """Current and upcoming days first, then history from the most recent back."""
+    recent = today - timedelta(days=2)
+    unique = set(days)
+    return sorted(d for d in unique if d >= recent) + sorted(
+        (d for d in unique if d < recent), reverse=True
+    )
 
 
 def resolve_range(
