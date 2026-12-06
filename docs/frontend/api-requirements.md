@@ -68,6 +68,19 @@ External prediction candidate lists and Resolution Center counts use distinct
 effective fixture IDs. Resolution Center case details retain each recorded
 candidate as evidence, including members of accepted fixture merges.
 
+### Owner Mark as Duplicate
+
+The Fixtures page, each fixture's detail panel and the Resolution Center offer
+**Mark as duplicate**. The selection (2 to 12 fixtures) persists in the tab across
+dates, filters and pages. The client uses `/v1/admin/fixture-duplicates/search`,
+`preview`, `submit`, `reverse` and `submissions` through the same-origin Admin
+bridge. Submit and reverse are owner only; a 403 `owner_approval_required` shows
+the owner unlock. The page shows the server's verdict, blockers and warnings
+verbatim by code and never decides identity itself, including fixtures the server
+added to the cluster, kickoff proof, team names sent to review instead of stored as
+aliases, and the cleanup queue state. A merge changes the served fixture through
+existing identity events, so the fixture list updates live.
+
 ### Implemented rivalry extension
 
 Each fixture, and each external prediction with a canonical fixture, carries a nullable

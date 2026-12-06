@@ -14,6 +14,7 @@ from uuid import UUID
 import psycopg
 from psycopg import Connection
 
+from football.product import fixture_duplicate_reports as duplicates
 from football.product.resolution_actions import apply_one, preview
 from football.product.resolution_batches import apply_batch, preview_batch, validate_batch
 from football.product.resolution_cases import case_detail, case_page
@@ -169,6 +170,8 @@ def execute(
         return preview(connection, root, request["request"])
     if operation in {"batch_preview", "batch_apply"}:
         return execute_batch(connection, root, request)
+    if operation in DUPLICATE_OPERATIONS:
+        return execute_duplicate(connection, request)
     if operation != "apply":
         raise invalid_request("unsupported operation")
     actor = request.get("actor")
@@ -176,6 +179,32 @@ def execute(
         raise invalid_request("authenticated owner identity is required")
     validate_case(request["request"], applying=True)
     return apply_one(connection, root, request["request"], actor)
+
+
+# Owner Mark as Duplicate (fixture_duplicate_reports); writes need the owner identity.
+DUPLICATE_OPERATIONS = {
+    "duplicate_search",
+    "duplicate_preview",
+    "duplicate_submit",
+    "duplicate_reverse",
+    "duplicate_status",
+}
+
+
+def execute_duplicate(connection: Connection[Any], request: dict[str, Any]) -> dict[str, Any]:
+    if set(request) - {"operation", "view", "body", "actor"}:
+        raise invalid_request("unsupported duplicate request")
+    operation, body = request["operation"], request.get("body", {})
+    if operation == "duplicate_search":
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        return duplicates.search(connection, body)
+    if operation == "duplicate_preview":
+        return duplicates.preview(connection, body)
+    if operation == "duplicate_status":
+        return duplicates.submissions(connection, body)
+    if operation == "duplicate_submit":
+        return duplicates.submit(connection, body, str(request.get("actor", "")))
+    return duplicates.reverse(connection, body, str(request.get("actor", "")))
 
 
 def execute_batch(
