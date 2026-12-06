@@ -2,7 +2,7 @@
 
 Concurrent forecast publication, live-score ingestion, duplicate reconciliation and
 kickoff/identity corrections run against one database with and without the backstop
-(20261206060000). Publishers share the commit lock, live scores never take it, and only
+(20261206120001). Publishers share the commit lock, live scores never take it, and only
 graph changes serialize. Measurements are written to
 ``.local/logs/fixture-dependents-contention.json``; set ``CONTENTION_SECONDS`` for a
 longer run.
@@ -27,8 +27,8 @@ import psycopg
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261206043000"
-VERSION = "20261206060000"
+PREVIOUS = "20261206120000"
+VERSION = "20261206120001"
 SECONDS = float(os.environ.get("CONTENTION_SECONDS", "12"))
 ROUNDS = int(os.environ.get("CONTENTION_ROUNDS", "2"))
 PAIRS = 1500

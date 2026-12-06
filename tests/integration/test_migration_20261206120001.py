@@ -7,8 +7,8 @@ import psycopg
 from tests.integration.test_product_identity_upgrade import _migrate
 from tests.integration.test_team_identity_correction import isolated_database
 
-PREVIOUS = "20261206043000"
-VERSION = "20261206060000"
+PREVIOUS = "20261206120000"
+VERSION = "20261206120001"
 TRIGGERS = """SELECT count(*) FROM pg_trigger
                WHERE tgname = 'enforce_fixture_dependents' AND tgdeferrable
                  AND tginitdeferred"""
