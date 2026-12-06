@@ -206,10 +206,6 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
-	if relation != "football.product_visible_fixtures" && relation != "football.fixture_visible_read_model" {
-		// The V2 read model serves only consolidated fixtures.
-		query = strings.Replace(query, "pf.visibility_status", "'SERVED'::text", 1)
-	}
 	args := []any{filters.Start, filters.End}
 	if len(filters.dayWindows) > 1 {
 		// Keep the indexed outer bound and exclude any intervening prior-day times.
