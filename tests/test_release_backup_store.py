@@ -258,3 +258,56 @@ def test_verification_hashes_the_whole_stream_after_the_lister_stops(tmp_path: P
         digest, size = stream_digest(handle, lister.stdin, sink_may_stop=True)
     assert lister.wait(timeout=10) == 0
     assert (digest, size) == (hashlib.sha256(payload).hexdigest(), len(payload))
+
+
+def test_reused_point_keeps_its_rehearsal_only_for_identical_migrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A superseding release reuses a kept point; changed migrations rehearse again."""
+
+    class Observed:
+        def observe(self) -> dict[str, Any]:
+            return {"database_bytes": 1}
+
+    config = Config(
+        repository="o/r",
+        remote_url="unused",
+        workspace=tmp_path,
+        releases_root=tmp_path / "releases",
+        runtime_env=tmp_path / "runtime.env",
+        services={},
+        restore_reserve_bytes=0,
+    )
+    backups = ResticBackups(config, {}, Observed())  # type: ignore[arg-type]
+    target = type("Target", (), {"repository_id": "repo"})()
+    monkeypatch.setattr(backups, "available", lambda: (target, []))
+    rehearsed: list[list[str]] = []
+
+    def rehearse(*args: Any) -> dict[str, Any]:
+        rehearsed.append([p.name for p in args[4]])
+        return {"status": "PASS", "again": True}
+
+    monkeypatch.setattr(backups, "verify_and_rehearse", rehearse)
+    migration = tmp_path / "202612060001_x.sql"
+    migration.write_text("SELECT 1;\n")
+    from scripts.release_agent import migration_digests
+
+    source = {
+        "snapshot_id": "s1",
+        "repository_id": "repo",
+        "restore_rehearsal": {"status": "PASS"},
+        "rehearsed_migrations": migration_digests([migration]),
+        "timings": {"dump_and_upload_seconds": 900},
+    }
+    same = backups.reuse(source, "VERIFIED_RESTORE", [migration], lambda _: None)
+    assert same is not None and same["restore_rehearsal"] == {"status": "PASS"}
+    assert same["timings"] == {} and rehearsed == []
+    migration.write_text("SELECT 2;\n")
+    changed = backups.reuse(source, "VERIFIED_RESTORE", [migration], lambda _: None)
+    assert changed is not None and changed["restore_rehearsal"]["again"]
+    assert rehearsed == [[migration.name]]
+    backups.save_catalog({"points": [{"snapshot_id": "s1", "forgotten_at": "x"}], "checks": {}})
+    assert backups.reuse(source, "VERIFIED_CHECKSUM", [], lambda _: None) is None
+    assert (
+        backups.reuse(source | {"repository_id": "other"}, "VERIFIED_CHECKSUM", [], print) is None
+    )

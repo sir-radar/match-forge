@@ -449,6 +449,14 @@ New versions must sort after every applied version.
   `DATA_MUTATION` and `DESTRUCTIVE` migrations also need an isolated restore
   rehearsal in a network-less PostgreSQL container that matches tables and the
   migration ledger.
+- A newer merge that takes over a release after its point was verified reuses
+  that point instead of capturing the database again (`carried_from` on the
+  point). It applies only while no migration ran since the capture, the point is
+  at most `release_point_reuse_minutes` old (default 120; 0 turns reuse off), its
+  snapshot is still kept on an available destination, and every added migration
+  is compatible with the serving build and not `DESTRUCTIVE`. A restore
+  requirement keeps the rehearsal only for byte-identical migrations; otherwise
+  the stored snapshot is restored again and the new set is rehearsed on it.
 - Scheduled syncs run inside the API most of the time (91 % of one measured
   hour), so a migration never waits for a quiet moment. When work is running,
   the agent stops the API, which interrupts its runs as every deploy does (they
