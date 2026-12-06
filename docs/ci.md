@@ -109,6 +109,15 @@ evidence):
   last command failed with named pytest failures; setup, migration, Go, Rust and
   browser failures, or a capped failure list, rerun the whole job.
 
+On a pull request whose frontend inputs are all added or modified web sources
+(`app`, `components`, `hooks`, `lib`, `test-utils`), Vitest runs only the tests
+that import them (`vitest related`); configuration, lockfile, fixture files read
+from disk, deletions and non-web inputs run the whole suite. Lint, type checks
+and the build always cover the whole app. Playwright specs exercise the running
+app rather than importing it, so the browser job has no dependency graph and
+runs whole; so do the Go (about 24 s) and Rust (about 16 s) unit suites, where
+selection would cost about what it saves.
+
 A focused result never stands in for a whole-suite selection. Each job takes the
 cheapest of up to eight compared runs, not the first that had a result.
 

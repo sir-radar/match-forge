@@ -1301,3 +1301,34 @@ def test_release_yield_is_bounded_per_run(tmp_path: Path) -> None:
     )
     runner.yielded = pr_local_ci.RELEASE_YIELD_SECONDS  # this run already waited its share
     assert runner.yield_to_release() == {}
+
+
+def test_vitest_runs_only_tests_reaching_changed_web_sources() -> None:
+    def plan(*paths: tuple[str, str, list[str]], mode: str = "pr") -> dict[str, Any]:
+        return {
+            "mode": mode,
+            "paths": [{"status": s, "path": p, "jobs": j} for s, p, j in paths],
+        }
+
+    web = ["browser", "frontend"]
+    narrowed = plan(
+        ("M", "web/lib/sync-labels.ts", web),
+        ("A", "web/components/soccerway.tsx", web),
+        ("M", "web/e2e/data-sync.spec.ts", web),  # Playwright, never Vitest
+        ("M", "docs/ci.md", []),
+    )
+    assert pr_local_ci.vitest_command(narrowed) == (
+        "pnpm exec vitest related --run --passWithNoTests "
+        "'components/soccerway.tsx' 'lib/sync-labels.ts'"
+    )
+    whole = "pnpm test"
+    assert pr_local_ci.vitest_command(narrowed | {"mode": "main"}) == whole
+    for other in (
+        ("M", "web/package.json", web),
+        ("M", "web/vitest.setup.ts", web),
+        ("M", "web/test-fixtures/fixtures.json", web),
+        ("D", "web/lib/old.ts", web),
+        ("M", "go/api/internal/app/routes.go", ["frontend", "go"]),
+    ):
+        assert pr_local_ci.vitest_command(plan(("M", "web/lib/a.ts", web), other)) == whole
+    assert pr_local_ci.vitest_command(plan(("M", "web/e2e/x.spec.ts", web))) == whole

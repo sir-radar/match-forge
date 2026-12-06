@@ -81,6 +81,13 @@ FOCUSED_SHARDS = ("storage", "storage-identity", "storage-recovery", "live")
 # Plan flags that add commands to a job: a reused result must have run them too.
 FLAGS = ("numerical", "integration", "go_checks", "go_database")
 FOCUS_LIST = re.compile(r"[A-Za-z0-9_./ -]+")
+# Web sources Vitest can follow through its import graph (`vitest related`). Any
+# other changed path that selects the frontend (configuration, lockfile, fixtures
+# read from disk, deletions, non-web inputs) runs the whole Vitest suite.
+VITEST_SOURCE = re.compile(
+    r"web/(?:app|components|hooks|lib|test-utils)/[A-Za-z0-9_./()\[\]@-]+\.(?:tsx?|jsx?|css)"
+)
+PLAYWRIGHT_SPEC = re.compile(r"web/e2e/.+")
 # Jobs whose build outputs later jobs in the same checkout use.
 PRODUCERS = {
     "go": frozenset(f"integration-{shard}" for shard in SHARDS.values()),
@@ -233,6 +240,30 @@ def failed_test_files(job: dict[str, Any]) -> set[str] | None:
         return None
     files = {m.group(1) for f in failures if (m := TEST_FAILURE.match(str(f)))}
     return files or None
+
+
+def vitest_command(plan: dict[str, Any]) -> str:
+    """Vitest for this plan: only tests that import a changed web source, or all.
+
+    Narrows on a pull request when every changed path that selects the frontend is
+    an added or modified web source; Playwright specs never run under Vitest.
+    """
+    paths = plan.get("paths")
+    if plan.get("mode") != "pr" or not isinstance(paths, list):
+        return "pnpm test"
+    sources = []
+    for entry in paths:
+        path = str(entry.get("path", ""))
+        if "frontend" not in entry.get("jobs", ()) or PLAYWRIGHT_SPEC.fullmatch(path):
+            continue
+        if entry.get("status") not in ("A", "M") or not VITEST_SOURCE.fullmatch(path):
+            return "pnpm test"
+        sources.append(path.removeprefix("web/"))
+    if not sources:
+        return "pnpm test"
+    return "pnpm exec vitest related --run --passWithNoTests " + " ".join(
+        f"'{source}'" for source in sorted(sources)
+    )
 
 
 def describe(plan: dict[str, Any]) -> str:
@@ -903,7 +934,9 @@ class Runner:
             + (["make lint-migrations"] if flag["integration"] else [])
             + (["make format-check-go lint-go test-go"] if flag["go_checks"] else []),
             "rust": ["make format-check-rust lint-rust test-rust build-rust"],
-            "frontend": ["cd web && pnpm lint && pnpm typecheck && pnpm test && pnpm build"],
+            "frontend": [
+                f"cd web && pnpm lint && pnpm typecheck && {vitest_command(plan)} && pnpm build"
+            ],
             "browser": ["cd web && pnpm test:e2e"],
         }
         selected.add("baseline")
