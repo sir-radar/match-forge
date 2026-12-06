@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { Input } from "@/components/ui/input";
 import {
   DuplicateRequestError, duplicateSubmissions, explainReason, previewDuplicates, reverseDuplicates, searchDuplicateCandidates, submitDuplicates,
-  type DuplicateAssessment, type DuplicateListing, type DuplicateOutcome, type DuplicateSubmission,
+  type DuplicateAssessment, type DuplicateListing, type DuplicateOutcome, type DuplicateSubmission, type KickoffDecision,
 } from "@/lib/fixture-duplicates";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { useResource } from "@/hooks/use-resource";
@@ -201,7 +201,8 @@ function Comparison() {
       </tr>)}</tbody>
     </table></div>
     {assessment.added_fixtures && assessment.added_fixtures.length > 0 && <div data-testid="duplicate-added"><b className="text-sm">Added by MatchForge:</b><ul className="text-sm list-disc pl-5">{assessment.added_fixtures.map((item) => <li key={item.fixture_id}><code>{item.fixture_id}</code> · {explainReason(item.reason)}</li>)}</ul></div>}
-    {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && <p className="text-sm">Kickoff change confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>}
+    {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && <p className="text-sm">Same match confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>}
+    {assessment.kickoff && assessment.kickoff.differs && <KickoffView kickoff={assessment.kickoff} />}
     {assessment.alias_candidates && assessment.alias_candidates.length > 0 && <p className="text-sm">Team names sent to team review instead of stored as aliases: {assessment.alias_candidates.map((entry) => entry.name).join(", ")}</p>}
     {assessment.blockers.length > 0 && <div role="alert"><b className="text-sm">Blocked:</b><ul className="text-sm list-disc pl-5">{assessment.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
     {assessment.warnings.length > 0 && <div><b className="text-sm">Check before confirming:</b><ul className="text-sm list-disc pl-5">{assessment.warnings.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul></div>}
@@ -216,6 +217,19 @@ function Comparison() {
   </div>;
 }
 
+function KickoffView({ kickoff }: { kickoff: KickoffDecision }) {
+  return <div className="text-sm" data-testid="duplicate-kickoff">
+    <p><b>Kickoff:</b>{" "}
+      {kickoff.status === "INCONCLUSIVE"
+        ? <>unresolved ({explainReason(kickoff.authority)}); the surviving fixture keeps {formatWhen(kickoff.survivor_kickoff_at)} and the kickoff is tracked for review.</>
+        : kickoff.status === "CONFIRMED"
+          ? <>{formatWhen(kickoff.survivor_kickoff_at)} is confirmed by {explainReason(kickoff.authority)}.</>
+          : <>corrected from {formatWhen(kickoff.survivor_kickoff_at)} to {formatWhen(kickoff.recommended_kickoff_at ?? "")} by {explainReason(kickoff.authority)}{kickoff.supported_by.length > 0 && <>, corroborated by {kickoff.supported_by.join(", ")}</>}.</>}</p>
+    <ul className="list-disc pl-5">{kickoff.evidence.map((item) => <li key={`${item.provider}:${item.native}`}>
+      {item.provider} {item.native}: {formatWhen(item.kickoff_at)} · {explainReason(item.assessment)}</li>)}</ul>
+  </div>;
+}
+
 function OutcomeView({ outcome }: { outcome: DuplicateOutcome }) {
   return <div role="status" className="rounded border border-[var(--line)] p-2 text-sm" data-testid="duplicate-outcome">
     <p><b>{outcome.status === "CONSOLIDATED" ? "Merged" : outcome.status === "BLOCKED" ? "Not merged" : outcome.status === "REVERSED" ? "Reversed" : "Already merged"}</b>
@@ -226,6 +240,12 @@ function OutcomeView({ outcome }: { outcome: DuplicateOutcome }) {
     {outcome.alias_candidates && outcome.alias_candidates.length > 0 && <p>Sent to team review: {outcome.alias_candidates.map((entry) => entry.refusal ? `${entry.name} (${explainReason(entry.refusal)})` : entry.name).join(", ")}</p>}
     {outcome.cleanup && outcome.cleanup.length > 0 && <p>Closed in governed cleanup: {outcome.cleanup.filter((entry) => entry.status === "TERMINAL_REJECTED").length} of {outcome.cleanup.length} merged records{retainedCount(outcome) > 0 && <>; {retainedCount(outcome)} kept for now because published predictions or evidence still refer to them</>}.</p>}
     {outcome.reopened_cleanup && outcome.reopened_cleanup.length > 0 && <p>Removed from cleanup: {outcome.reopened_cleanup.length} records.</p>}
+    {outcome.kickoff_correction && <p data-testid="duplicate-kickoff-correction">{outcome.kickoff_correction.status === "APPLIED"
+      ? outcome.kickoff_correction.kickoff_at === outcome.kickoff_correction.prior_kickoff_at
+        ? <>Kickoff {formatWhen(outcome.kickoff_correction.prior_kickoff_at)} confirmed.</>
+        : <>Kickoff corrected from {formatWhen(outcome.kickoff_correction.prior_kickoff_at)} to {formatWhen(outcome.kickoff_correction.kickoff_at ?? "")}.</>
+      : <>Kickoff unresolved: {formatWhen(outcome.kickoff_correction.prior_kickoff_at)} kept and tracked for review.</>}</p>}
+    {outcome.restored_kickoff?.restored_kickoff_at && <p>Kickoff restored to {formatWhen(outcome.restored_kickoff.restored_kickoff_at)}.</p>}
     {outcome.verification && <p>Verification: {outcome.verification.status}</p>}
     {outcome.blockers && outcome.blockers.length > 0 && <ul className="list-disc pl-5">{outcome.blockers.map((code) => <li key={code}>{explainReason(code)}</li>)}</ul>}
     {outcome.status === "BLOCKED" && <p>The fixtures stay visible. The report is recorded in the Resolution Center history.</p>}

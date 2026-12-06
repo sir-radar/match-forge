@@ -27,7 +27,14 @@ const assessment = {
   survivor_id: fixture.id, preferred_survivor_id: null, blockers: [], warnings: ["DIFFERENT_KICKOFFS"], evidence_version: "a".repeat(64),
   members: [member(fixture.id, fixture.kickoff_at, true), member(copyId, "2026-12-06T20:00:00Z", true)],
   added_fixtures: [{ fixture_id: "33333333-3333-4333-8333-333333333333", reason: "SAME_TEAMS_AND_KICKOFF" }],
-  kickoff_proof: [], aliases: [], alias_candidates: [],
+  kickoff_proof: ["CROSS_KICKOFF_OCCURRENCE"], aliases: [], alias_candidates: [],
+  kickoff: {
+    status: "ACCEPTED", authority: "SOCCERWAY", survivor_kickoff_at: fixture.kickoff_at, recommended_kickoff_at: "2026-12-05T21:00:00Z",
+    supported_by: ["fotmob"], differs: true, evidence: [
+      { fixture_id: fixture.id, provider: "api_football", native: "7", kickoff_at: fixture.kickoff_at, status: "SCHEDULED", observed_at: null, source: "FIXTURE_ROW", assessment: "TIMEZONE_DISCREPANCY" },
+      { fixture_id: copyId, provider: "soccerway", native: "sw", kickoff_at: "2026-12-05T21:00:00Z", status: "SCHEDULED", observed_at: "2026-12-05T08:00:00Z", source: "OBSERVATION", assessment: "SUPPORTS" },
+    ],
+  },
 };
 
 describe("Mark as Duplicate on the Fixtures page", () => {
@@ -51,7 +58,7 @@ describe("Mark as Duplicate on the Fixtures page", () => {
       if (url.includes("owner-session")) { owner = true; return json({ expires_at: "2026-12-06T12:00:00Z" }, 201); }
       if (url.includes("fixture-duplicates/submit")) {
         expect(JSON.parse(String(init?.body))).toMatchObject({ confirm_same_occurrence: true, evidence_version: "a".repeat(64), reason: "Listed twice" });
-        return owner ? json({ status: "CONSOLIDATED", survivor_id: fixture.id, hidden_fixture_ids: [copyId], preserved: { forecasts: 2, external_predictions: 0, provider_mappings: 2 }, verification: { status: "VERIFIED", failures: [] }, cleanup: [{ fixture_id: copyId, status: "TERMINAL_REJECTED", rule: "CONSOLIDATED_DUPLICATE_V1", retention: "RETAINED_EVIDENCE" }] })
+        return owner ? json({ status: "CONSOLIDATED", survivor_id: fixture.id, hidden_fixture_ids: [copyId], preserved: { forecasts: 2, external_predictions: 0, provider_mappings: 2 }, verification: { status: "VERIFIED", failures: [] }, kickoff_correction: { status: "APPLIED", prior_kickoff_at: fixture.kickoff_at, kickoff_at: "2026-12-05T21:00:00Z", authority: "SOCCERWAY" }, cleanup: [{ fixture_id: copyId, status: "TERMINAL_REJECTED", rule: "CONSOLIDATED_DUPLICATE_V1", retention: "RETAINED_EVIDENCE" }] })
           : json({ error: "Only the owner can mark fixtures as duplicates.", code: "owner_approval_required" }, 403);
       }
       return json({});
@@ -74,6 +81,10 @@ describe("Mark as Duplicate on the Fixtures page", () => {
     expect(await within(workbench).findByTestId("duplicate-verdict")).toHaveTextContent("Ready to merge");
     expect(within(workbench).getByText(/Kickoffs differ/)).toBeInTheDocument();
     expect(within(workbench).getByTestId("duplicate-added")).toHaveTextContent("Same teams and kickoff");
+    // The recommended kickoff, its authority and every provider's evidence are shown.
+    const kickoff = within(workbench).getByTestId("duplicate-kickoff");
+    expect(kickoff).toHaveTextContent(/corrected from .* to .* by Soccerway, the primary schedule authority, corroborated by fotmob/);
+    expect(kickoff).toHaveTextContent("time-zone offset");
     fireEvent.change(within(workbench).getByLabelText("Reason"), { target: { value: "Listed twice" } });
     fireEvent.click(within(workbench).getByLabelText("These fixtures are the same real match"));
     await act(async () => { fireEvent.click(within(workbench).getByRole("button", { name: "Merge duplicates" })); });
@@ -82,5 +93,6 @@ describe("Mark as Duplicate on the Fixtures page", () => {
     await waitFor(() => expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("Merged"));
     expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("2 forecasts");
     expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("Closed in governed cleanup: 1 of 1 merged records; 1 kept");
+    expect(within(workbench).getByTestId("duplicate-kickoff-correction")).toHaveTextContent("Kickoff corrected from");
   });
 });

@@ -77,8 +77,9 @@ dates, filters and pages. The client uses `/v1/admin/fixture-duplicates/search`,
 bridge. Submit and reverse are owner only; a 403 `owner_approval_required` shows
 the owner unlock. The page shows the server's verdict, blockers and warnings
 verbatim by code and never decides identity itself, including fixtures the server
-added to the cluster, kickoff proof, team names sent to review instead of stored as
-aliases, and the cleanup queue state. A merge changes the served fixture through
+added to the cluster, kickoff proof, the recommended kickoff with its authority and
+each provider's classified evidence, the kickoff correction, team names sent to review
+instead of stored as aliases, and the cleanup queue state. A merge changes the served fixture through
 existing identity events, so the fixture list updates live.
 
 ### Implemented rivalry extension
