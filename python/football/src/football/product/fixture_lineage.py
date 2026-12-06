@@ -1,0 +1,107 @@
+"""Canonical routing for fixtures hidden by a governed duplicate resolution.
+
+A provider native stays bound to the copy it was first admitted to. When that copy is
+absorbed into a served fixture (``football.product_fixture_successors``), the native's
+later state belongs to the served fixture, so a result can never land only on a hidden
+copy. Routing requires the observation to sit at the served fixture's kickoff: a native
+reporting another kickoff is not proven to be the same occurrence and stays on its copy.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from psycopg import Connection
+
+from football.product.fixture_attribution import fixture_attribution
+from football.product.history_corrections import correct_stale_history
+
+_SERVED = """
+SELECT s.successor_fixture_id FROM football.product_fixture_successors s
+JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+WHERE s.member_fixture_id=%s AND target.kickoff_at=%s
+"""
+
+
+def served_fixture_for(connection: Connection[Any], fixture_id: UUID, kickoff: datetime) -> UUID:
+    """The served fixture a hidden copy's observation at ``kickoff`` updates."""
+    row = connection.execute(_SERVED, (fixture_id, kickoff)).fetchone()
+    return row[0] if row is not None else fixture_id
+
+
+# A hidden copy holding a final the served fixture at the same kickoff lacks: the
+# copy's newest final observation is the evidence. Open quarantines and recorded
+# result conflicts on either fixture keep the case for review.
+_HIDDEN_FINALS = """
+SELECT s.member_fixture_id, s.successor_fixture_id, member.status, member.home_score,
+       member.away_score, member.result_score_basis, evidence.source_snapshot_id,
+       evidence.provider_code
+FROM football.product_fixture_successors s
+JOIN football.product_fixtures member ON member.fixture_id=s.member_fixture_id
+JOIN football.product_fixtures target ON target.fixture_id=s.successor_fixture_id
+JOIN LATERAL (
+    SELECT o.source_snapshot_id, o.provider_code
+    FROM football.product_provider_fixture_observations o
+    WHERE o.canonical_fixture_id=member.fixture_id AND o.kickoff_at=member.kickoff_at
+      AND o.canonical_status=member.status
+      AND (o.home_score,o.away_score)=(member.home_score,member.away_score)
+    ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1
+) evidence ON true
+WHERE member.status IN ('FINISHED','AWARDED')
+  AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
+  AND target.status NOT IN ('FINISHED','AWARDED','CANCELLED','ABANDONED')
+  AND target.kickoff_at=member.kickoff_at
+  AND (%(fixtures)s::uuid[] IS NULL OR s.successor_fixture_id=ANY(%(fixtures)s::uuid[])
+       OR s.member_fixture_id=ANY(%(fixtures)s::uuid[]))
+  AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                  WHERE q.fixture_id IN (member.fixture_id,target.fixture_id)
+                    AND q.released_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
+                  WHERE c.canonical_match_id IN (member.fixture_id,target.fixture_id))
+ORDER BY s.successor_fixture_id,s.member_fixture_id
+"""
+
+
+def consolidate_hidden_finals(
+    connection: Connection[Any], *, fixture_ids: list[UUID] | None = None, apply: bool = True
+) -> list[dict[str, Any]]:
+    """Carry each hidden copy's final onto its unfinished served fixture.
+
+    Attributed to the snapshot that observed the final, so the effect journal and the
+    provider write guard treat it as that provider's result. A served fixture with
+    finals from two copies that disagree is left for review.
+    """
+    rows = connection.execute(_HIDDEN_FINALS, {"fixtures": fixture_ids}).fetchall()
+    by_target: dict[UUID, list[tuple[Any, ...]]] = {}
+    for row in rows:
+        by_target.setdefault(row[1], []).append(row)
+    decisions = []
+    for target, finals in by_target.items():
+        results = {(row[2], row[3], row[4], row[5]) for row in finals}
+        member, _, status, home, away, basis, snapshot, provider = finals[0]
+        decision = {
+            "served_fixture_id": str(target),
+            "hidden_fixture_ids": [str(row[0]) for row in finals],
+            "result": [status, home, away, basis],
+            "source_snapshot_id": str(snapshot),
+            "provider": provider,
+            "applied": False,
+            "refusal": "HIDDEN_FINALS_DISAGREE" if len(results) > 1 else None,
+        }
+        if apply and decision["refusal"] is None:
+            with fixture_attribution(connection, snapshot):
+                updated = connection.execute(
+                    """UPDATE football.product_fixtures
+                          SET status=%s,home_score=%s,away_score=%s,result_score_basis=%s,
+                              updated_at=clock_timestamp()
+                        WHERE fixture_id=%s
+                          AND status NOT IN ('FINISHED','AWARDED','CANCELLED','ABANDONED')""",
+                    (status, home, away, basis, target),
+                ).rowcount
+            decision["applied"] = bool(updated)
+            if updated:
+                correct_stale_history(connection, target)
+        decisions.append(decision)
+    return decisions

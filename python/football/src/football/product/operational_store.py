@@ -20,6 +20,7 @@ from football.product.domain import (
     stable_id,
 )
 from football.product.fixture_attribution import fixture_attribution
+from football.product.fixture_lineage import served_fixture_for
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import (
@@ -221,6 +222,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
     def _update_canonical_fixture(
         self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID
     ) -> int:
+        fixture_id = served_fixture_for(self.connection, fixture_id, row.kickoff_at)
         if row.status == "FINISHED":
             return self._apply_finished_result(row, fixture_id, snapshot_id)
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
