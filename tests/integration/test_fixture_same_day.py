@@ -8,7 +8,7 @@ that contradicts one match is refused and changes nothing.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import time, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +18,7 @@ from football.product.fixture_lineage import served_fixture_for
 from football.product.fixture_same_day import RESOLUTION_VERSION, resolve_same_day, reverse
 from psycopg import Connection
 
+from tests.integration.test_fixture_duplicate_reports import _soccerway
 from tests.integration.test_fixture_same_event import (
     IPSWICH_A,
     OPPONENTS_A,
@@ -123,5 +124,70 @@ def test_the_backstop_refusal_is_recorded_without_blocking_other_days(
     _fixture(c, 4, IPSWICH_A, SPURS_A, sunday + timedelta(hours=1), score=None, verified=False)
     c.commit()
     records = {record["day"]: record for record in resolve_same_day(c)}
-    assert records[SATURDAY.date().isoformat()]["refusal"] == "VERIFIED_DEPENDENTS_ON_UNVERIFIED_REPRESENTATIVE"
+    refused = records[SATURDAY.date().isoformat()]["refusal"]
+    assert refused == "VERIFIED_DEPENDENTS_ON_UNVERIFIED_REPRESENTATIVE"
     assert records[sunday.date().isoformat()]["written"] == 1
+
+
+def _kickoff(c: Connection[Any], fixture: UUID) -> datetime:
+    row = c.execute(
+        "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_the_merged_fixture_takes_the_soccerway_kickoff_until_reversed(
+    c: Connection[Any],
+) -> None:
+    # The copy holding the final is not assumed to hold the right kickoff.
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 1), verified=True)
+    later = SATURDAY + timedelta(hours=1)
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, later, score=None, verified=True)
+    _soccerway(c, copy, "sw-same-day", later)
+    c.commit()
+
+    [record] = resolve_same_day(c)
+    assert record["refusal"] is None and record["representative_id"] == str(final)
+    correction = record["kickoff_correction"]
+    assert (correction["status"], correction["authority"]) == ("APPLIED", "SOCCERWAY")
+    c.commit()
+    assert _kickoff(c, final) == later
+    assert c.execute(
+        """SELECT status,prior_kickoff_at,kickoff_at,resolution_version
+           FROM football.fixture_kickoff_corrections WHERE fixture_id=%s""",
+        (final,),
+    ).fetchone() == ("APPLIED", SATURDAY, later, RESOLUTION_VERSION)
+
+    assert reverse(c, [copy]) == 1
+    c.commit()
+    assert _kickoff(c, final) == SATURDAY
+    # A reversed merge is never redone automatically.
+    [again] = resolve_same_day(c)
+    assert again["refusal"] == "PREVIOUSLY_REVERSED_DECISION"
+    assert _hidden_by_rule(c) == set()
+
+
+def test_a_copy_listed_under_a_merged_away_team_is_the_same_match(c: Connection[Any]) -> None:
+    split = UUID(int=49699)
+    c.execute("INSERT INTO football.teams (id) VALUES (%s)", (split,))
+    c.execute(
+        "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,'Spurs',now())",
+        (split,),
+    )
+    c.execute(
+        """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+               absorbed_team_id,evidence,evidence_sha256,approval_reference)
+           VALUES ('MERGED',%s,%s,'{}',repeat('b',64),'test')""",
+        (SPURS_A, split),
+    )
+    real = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=True)
+    later = SATURDAY + timedelta(minutes=30)
+    copy = _fixture(c, 2, split, IPSWICH_A, later, score=(1, 0), verified=True)
+    c.commit()
+
+    [record] = resolve_same_day(c)
+    assert record["refusal"] is None and record["representative_id"] == str(real)
+    c.commit()
+    assert _hidden_by_rule(c) == {copy}
+    assert served_fixture_for(c, copy, later) == real

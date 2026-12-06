@@ -63,8 +63,10 @@ from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product.domain import normalize_team_name, sha256_json
+from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
+from football.product.fixture_same_day import REVERSED, SERVED
 from football.product.fixture_same_event import (
     _MEMBERS,
     CORROBORATED,
@@ -1695,6 +1697,9 @@ def submissions(connection: Connection[Any], query: dict[str, Any]) -> dict[str,
 
 # Served fixtures of one pairing (merged teams), competition root and season listed at
 # different kickoffs within the cross-kickoff window.
+# Copies of one pairing on one UTC day belong to the same-day rule
+# (fixture_same_day, ProductFixtureSameDayV1); the sweep takes the rest of the window,
+# such as a time-zone slip across midnight.
 _CROSS_KICKOFF_PAIRS = """
 WITH served AS MATERIALIZED (
     SELECT f.fixture_id,f.kickoff_at,m.season_id,
@@ -1711,17 +1716,43 @@ JOIN served b
   ON (b.home,b.away,b.root,b.season_id)=(a.home,a.away,a.root,a.season_id)
  AND b.fixture_id>a.fixture_id AND b.kickoff_at<>a.kickoff_at
  AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
+WHERE (a.kickoff_at AT TIME ZONE 'UTC')::date<>(b.kickoff_at AT TIME ZONE 'UTC')::date
 ORDER BY 1,2
 """
 
-# A member of an owner or automatic duplicate decision that was reversed.
-_REVERSED_DECISIONS = """
-SELECT 1 FROM football.fixture_identity_resolutions
-WHERE member_fixture_id=ANY(%s::uuid[]) AND NOT active
-  AND (resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
-       OR resolution_version LIKE 'FixtureCrossKickoffV1:%%')
+# A member of a duplicate decision that was reversed (same-day, owner or automatic).
+_REVERSED_DECISIONS = f"""
+SELECT 1 FROM unnest(%s::uuid[]) member(fixture_id)
+WHERE {REVERSED.format(f="member.fixture_id")}
 LIMIT 1
 """
+
+# Either team has another served fixture on a UTC day a copy is listed on: a data error
+# the same-day rule leaves for review too.
+_ELSEWHERE = """
+SELECT 1 FROM football.product_fixtures f
+CROSS JOIN LATERAL (SELECT {fh} AS home,{fa} AS away) canonical
+CROSS JOIN LATERAL (
+    SELECT canonical.home,canonical.away,
+           ARRAY[canonical.home,canonical.away]
+           || ARRAY(SELECT d.absorbed_team_id FROM football.product_team_merge_decisions d
+                    WHERE d.survivor_team_id IN (canonical.home,canonical.away)) AS aliases
+) team
+JOIN football.product_fixtures o
+  ON o.kickoff_at>=(((f.kickoff_at AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC')
+ AND o.kickoff_at<(((f.kickoff_at AT TIME ZONE 'UTC')::date+1)::timestamp AT TIME ZONE 'UTC')
+ AND (o.home_team_id=ANY(team.aliases) OR o.away_team_id=ANY(team.aliases))
+ AND ({oh} IN (team.home,team.away) OR {oa} IN (team.home,team.away))
+WHERE f.fixture_id=ANY(%(ids)s::uuid[]) AND o.fixture_id<>ALL(%(ids)s::uuid[])
+  AND {served}
+LIMIT 1
+""".format(
+    fh=canonical_pairing("f")[0],
+    fa=canonical_pairing("f")[1],
+    oh=canonical_pairing("o")[0],
+    oa=canonical_pairing("o")[1],
+    served=SERVED.format(f="o"),
+)
 
 
 def _automatic_refusal(connection: Connection[Any], assessment: dict[str, Any]) -> str | None:
@@ -1735,6 +1766,8 @@ def _automatic_refusal(connection: Connection[Any], assessment: dict[str, Any]) 
         return "NEEDS_OWNER:ALIAS_CANDIDATES"
     if connection.execute(_REVERSED_DECISIONS, (assessment["fixture_ids"],)).fetchone():
         return "PREVIOUSLY_REVERSED_DECISION"
+    if connection.execute(_ELSEWHERE, {"ids": assessment["fixture_ids"]}).fetchone():
+        return "TEAM_PLAYS_ANOTHER_FIXTURE_THAT_DAY"
     return None
 
 

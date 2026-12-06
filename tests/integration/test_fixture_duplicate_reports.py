@@ -19,8 +19,8 @@ import psycopg
 import pytest
 from football.product import fixture_duplicate_reports as duplicates
 from football.product.fixture_lineage import served_fixture_for
-from football.product.fixture_schedule import conflicts_with_official_kickoff
 from football.product.fixture_same_event import MIN_CORROBORATING_KICKOFFS, resolve_new_fixtures
+from football.product.fixture_schedule import conflicts_with_official_kickoff
 from football.product.resolution_center import execute
 from football.product.resolution_errors import ResolutionError
 from psycopg import Connection
@@ -28,8 +28,8 @@ from psycopg import Connection
 from tests.integration.test_fixture_same_event import (
     BODO,
     IPSWICH_A,
-    LUDOGORETS,
     IPSWICH_B,
+    LUDOGORETS,
     PROVIDER_A,
     PROVIDER_B,
     SATURDAY,
@@ -771,14 +771,18 @@ def test_the_sweep_consolidates_eligible_copies_and_respects_reversals(
     connection: Connection[Any],
 ) -> None:
     c = connection
-    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(3, 1), verified=True,
+    night = SATURDAY.replace(hour=23)
+    # A provider lists the match two hours late, across midnight UTC.
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, night, score=(3, 1), verified=True,
                      provider=PROVIDER_A)  # fmt: skip
-    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=2), score=(3, 1),
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, night + timedelta(hours=2), score=(3, 1),
                     verified=True, provider=PROVIDER_B)  # fmt: skip
-    _soccerway(c, final, "sw-9", SATURDAY)
-    # An unrelated fixture at the same kickoff is untouched.
-    other = _fixture(c, 5, BODO, LUDOGORETS, SATURDAY, score=None, verified=True,
+    _soccerway(c, final, "sw-9", night)
+    # Same-day copies of another pairing are left to the same-day rule.
+    other = _fixture(c, 5, BODO, LUDOGORETS, night, score=None, verified=True,
                      provider=PROVIDER_A)  # fmt: skip
+    _fixture(c, 6, BODO, LUDOGORETS, night - timedelta(hours=1), score=None, verified=True,
+             provider=PROVIDER_B)  # fmt: skip
     c.commit()
 
     dry = duplicates.resolve_cross_kickoff(c, apply=False)

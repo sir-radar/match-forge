@@ -6,21 +6,31 @@ copy (``Bundesliga`` beside ``Bundesliga 2025/26``) lists the match again. Same-
 reconciliation needs the exact kickoff, so these copies stayed served side by side.
 
 Served fixtures (no active hiding resolution, quarantine or open result quarantine) with
-the same home and the same away team ID on the same UTC day form one cluster. A cluster
-is resolved under ``ProductFixtureSameDayV1`` unless something contradicts it:
+the same home and the same away team on the same UTC day form one cluster. Teams compare
+by canonical identity (``fixture_lineage.CANONICAL_TEAM``): a team listed under the
+absorbed identity of a current team merge is its survivor, so a split team identity
+cannot hide a duplicate. A cluster is resolved under ``ProductFixtureSameDayV1`` unless
+something contradicts it:
 
 * more than ``MAX_MEMBERS`` copies, or either team has another served fixture that day
   (a reversed or third pairing is a data error left for review);
 * final scores disagree, or a recorded result conflict or open result quarantine exists;
 * the chosen fixture cannot serve every copy's dependents: a final must already be on it
   with the same score, and forecasts or matched predictions on a verified copy need a
-  verified fixture (the database backstop refuses the rest anyway).
+  verified fixture (the database backstop refuses the rest anyway);
+* a copy was hidden by a duplicate decision (this rule, the owner's Mark as Duplicate or
+  the cross-kickoff sweep) that was later reversed: a reversal is never undone
+  automatically.
 
 The representative is the copy most likely right: a final, then VERIFIED, then an exact
 kickoff time over a date-only one, then one holding forecasts, then the oldest ID. The
 decision writes ``DUPLICATE_RESOLVED`` rows for the other copies; source rows, mappings,
 forecasts, predictions and settlements stay where they are and follow the resolution
-through fixture lineage (20261206120003). ``reverse`` restores the superseded rows.
+through fixture lineage (20261206120003). The representative's kickoff is then settled
+by the kickoff authority (``fixture_kickoff_authority``, #887): never the copy holding
+the final or the latest kickoff by assumption. A kickoff the evidence places on another
+day, or cannot settle, is tracked in ``fixture_kickoff_corrections`` without a
+fabricated time. ``reverse`` restores the superseded rows and the prior kickoff.
 """
 
 from __future__ import annotations
@@ -33,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time
 from itertools import batched
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg import Connection
@@ -41,32 +51,50 @@ from psycopg.errors import CheckViolation
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product.domain import sha256_json
+from football.product.fixture_lineage import canonical_pairing as _canonical
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
 RESOLUTION_VERSION = "ProductFixtureSameDayV1"
 RESOLUTION_REASON = "Same home and away teams on the same day"
+ACTOR = "system:same-day-reconciliation"
 MAX_MEMBERS = 4
 BATCH = 100
 FINAL = frozenset({"FINISHED", "AWARDED"})
 DATE_ONLY = time(23, 59, 59, 999999)
 
-_SERVED = """NOT EXISTS (
+# OFFSET 0 keeps each check a per-row index probe: as an anti-join the planner hashes
+# every active resolution and quarantine (about 3 s on production) for a few hundred rows.
+SERVED = """NOT EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions r
         WHERE r.member_fixture_id={f}.fixture_id AND r.active
           AND r.resolution_status<>'UNIQUE'
           AND NOT (r.resolution_status='DUPLICATE_RESOLVED'
-                   AND r.representative_fixture_id={f}.fixture_id))
+                   AND r.representative_fixture_id={f}.fixture_id)
+        OFFSET 0)
     AND NOT EXISTS (
         SELECT 1 FROM football.product_result_quarantines q
-        WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL)"""
+        WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL
+        OFFSET 0)"""
+
+# The fixture was hidden by a governed duplicate decision that was later reversed.
+REVERSED = """EXISTS (
+        SELECT 1 FROM football.fixture_identity_resolutions reversed
+        WHERE reversed.member_fixture_id={f} AND NOT reversed.active
+          AND reversed.resolution_status='DUPLICATE_RESOLVED'
+          AND reversed.representative_fixture_id<>reversed.member_fixture_id
+          AND (reversed.resolution_version='ProductFixtureSameDayV1'
+               OR reversed.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
+               OR reversed.resolution_version LIKE 'FixtureCrossKickoffV1:%%'))"""
 
 # Served copies of one pairing on one UTC day with more than one kickoff. Grouping every
-# fixture first is cheap (~0.5 s for 320k fixtures); served checks run only inside the
+# fixture first is cheap (~1.5 s for 320k fixtures); served checks run only inside the
 # candidate groups. The scope optionally names a kickoff window or fixtures.
-_CLUSTERS = f"""
+_CLUSTERS = """
 WITH groups AS MATERIALIZED (
-    SELECT f.home_team_id,f.away_team_id,(f.kickoff_at AT TIME ZONE 'UTC')::date AS day
+    SELECT {fh} AS home,{fa} AS away,(f.kickoff_at AT TIME ZONE 'UTC')::date AS day,
+           array_agg(f.fixture_id) AS ids
     FROM football.product_fixtures f
     WHERE (%(start)s::timestamptz IS NULL OR f.kickoff_at>=%(start)s)
       AND (%(end)s::timestamptz IS NULL OR f.kickoff_at<%(end)s)
@@ -76,15 +104,13 @@ WITH groups AS MATERIALIZED (
 )
 SELECT array_agg(f.fixture_id ORDER BY f.fixture_id) AS members
 FROM groups g
-JOIN football.product_fixtures f
-  ON f.home_team_id=g.home_team_id AND f.away_team_id=g.away_team_id
- AND f.kickoff_at>=(g.day::timestamp AT TIME ZONE 'UTC')
- AND f.kickoff_at<((g.day+1)::timestamp AT TIME ZONE 'UTC')
-WHERE {_SERVED.format(f="f")}
-GROUP BY g.home_team_id,g.away_team_id,g.day
+CROSS JOIN LATERAL unnest(g.ids) AS member(fixture_id)
+JOIN football.product_fixtures f ON f.fixture_id=member.fixture_id
+WHERE {served}
+GROUP BY g.home,g.away,g.day
 HAVING count(DISTINCT f.kickoff_at)>1
-ORDER BY g.day,g.home_team_id
-"""
+ORDER BY g.day,g.home
+""".format(fh=_canonical("f")[0], fa=_canonical("f")[1], served=SERVED.format(f="f"))
 
 _MEMBERS = """
 SELECT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,f.status,
@@ -98,20 +124,38 @@ SELECT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,f.kickoff_at,
                WHERE b.fixture_id=f.fixture_id AND b.match_status='MATCHED') AS predictions,
        EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
                WHERE c.canonical_match_id=f.fixture_id) AS result_conflict,
+       {reversed} AS reversed,
        (SELECT count(*) FROM football.product_fixtures o
         WHERE o.fixture_id<>f.fixture_id
           AND o.kickoff_at>=(((f.kickoff_at AT TIME ZONE 'UTC')::date)::timestamp
                              AT TIME ZONE 'UTC')
           AND o.kickoff_at<(((f.kickoff_at AT TIME ZONE 'UTC')::date+1)::timestamp
                             AT TIME ZONE 'UTC')
-          AND (o.home_team_id IN (f.home_team_id,f.away_team_id)
-               OR o.away_team_id IN (f.home_team_id,f.away_team_id))
-          AND (o.home_team_id,o.away_team_id)<>(f.home_team_id,f.away_team_id)
+          AND (o.home_team_id=ANY(team.aliases) OR o.away_team_id=ANY(team.aliases))
+          AND ({oh} IN (team.home,team.away) OR {oa} IN (team.home,team.away))
+          AND ({oh},{oa})<>(team.home,team.away)
           AND {served}) AS elsewhere
 FROM football.product_fixtures f
+CROSS JOIN LATERAL (SELECT {fh} AS home,{fa} AS away) canonical
+-- Every identity listed for either canonical team (a superset; the canonical pairing
+-- decides), so the day's fixtures are found through the team indexes.
+CROSS JOIN LATERAL (
+    SELECT canonical.home,canonical.away,
+           ARRAY[canonical.home,canonical.away]
+           || ARRAY(SELECT d.absorbed_team_id FROM football.product_team_merge_decisions d
+                    WHERE d.survivor_team_id IN (canonical.home,canonical.away)) AS aliases
+) team
 WHERE f.fixture_id=ANY(%s::uuid[]) AND {served_f}
 ORDER BY f.fixture_id
-""".format(served=_SERVED.format(f="o"), served_f=_SERVED.format(f="f"))
+""".format(
+    served=SERVED.format(f="o"),
+    served_f=SERVED.format(f="f"),
+    reversed=REVERSED.format(f="f.fixture_id"),
+    oh=_canonical("o")[0],
+    oa=_canonical("o")[1],
+    fh=_canonical("f")[0],
+    fa=_canonical("f")[1],
+)
 
 
 @dataclass(frozen=True)
@@ -126,6 +170,7 @@ class Copy:
     predictions: bool
     result_conflict: bool
     elsewhere: int
+    reversed: bool = False
 
     @property
     def final(self) -> bool:
@@ -158,6 +203,8 @@ def _refusal(copies: Sequence[Copy], chosen: Copy) -> str | None:
         return "TEAM_PLAYS_ANOTHER_FIXTURE_THAT_DAY"
     if any(c.result_conflict for c in copies):
         return "RESULT_CONFLICT_RECORDED"
+    if any(c.reversed for c in copies):
+        return "PREVIOUSLY_REVERSED_DECISION"
     if len({c.score for c in copies if c.final}) > 1:
         return "FINAL_SCORES_DISAGREE"
     for copy in copies:
@@ -185,6 +232,7 @@ def _copies(connection: Connection[Any], members: Sequence[UUID]) -> list[Copy]:
             predictions=row["predictions"],
             result_conflict=row["result_conflict"],
             elsewhere=row["elsewhere"],
+            reversed=row["reversed"],
         )
         for row in rows
     ]
@@ -308,18 +356,42 @@ def resolve_same_day(
     return records
 
 
+def _settle_kickoff(connection: Connection[Any], decision: Decision) -> dict[str, Any] | None:
+    """Correct the representative's kickoff from the evidence, within the cluster's day."""
+    assert decision.representative is not None
+    members = kickoff_authority.members(connection, decision.members)
+    survivor = next(m for m in members if m.fixture_id == decision.representative)
+    ruling = kickoff_authority.decide(connection, members, survivor)
+    recommended = ruling["recommended_kickoff_at"]
+    if recommended is not None and (
+        datetime.fromisoformat(recommended).astimezone(UTC).date().isoformat()
+        != decision.evidence["day"]
+    ):
+        ruling = kickoff_authority.unresolved(ruling, "EVIDENCE_NAMES_ANOTHER_DAY")
+    return kickoff_authority.apply(
+        connection, ruling, decision.representative, str(uuid4()), RESOLUTION_VERSION, ACTOR
+    )
+
+
 def _apply(connection: Connection[Any], decision: Decision) -> dict[str, Any]:
+    kickoff = None
     try:
         with connection.transaction():
             connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
             written = _write(connection, decision)
+            if written:
+                kickoff = _settle_kickoff(connection, decision)
             connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
-    except CheckViolation as error:
+    except (CheckViolation, ValueError) as error:
         connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
         record = _record(decision, 0)
-        record["refusal"] = f"BACKSTOP_REFUSED:{error.diag.message_primary}"
+        record["refusal"] = (
+            f"BACKSTOP_REFUSED:{error.diag.message_primary}"
+            if isinstance(error, CheckViolation)
+            else f"KICKOFF_CHANGED:{error}"
+        )
         return record
-    return _record(decision, written)
+    return {**_record(decision, written), "kickoff_correction": kickoff}
 
 
 def _record(decision: Decision, written: int) -> dict[str, Any]:
@@ -338,20 +410,31 @@ def settle_same_day(connection: Connection[Any]) -> int:
 
 
 def reverse(connection: Connection[Any], fixture_ids: Sequence[UUID]) -> int:
-    """Deactivate this rule's rows for the named members and restore their UNIQUE rows."""
+    """Deactivate this rule's rows for the named members and restore their UNIQUE rows.
+
+    A representative left with no member of this rule gets its prior kickoff back.
+    """
     if not 1 <= len(fixture_ids) <= 500:
         raise ValueError("reversal names 1 to 500 member fixtures")
     with connection.transaction():
         acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-        members = [
-            row[0]
-            for row in connection.execute(
-                """UPDATE football.fixture_identity_resolutions SET active=false
-                   WHERE active AND resolution_version=%s AND member_fixture_id=ANY(%s::uuid[])
-                   RETURNING member_fixture_id""",
-                (RESOLUTION_VERSION, list(fixture_ids)),
-            )
-        ]
+        rows = connection.execute(
+            """UPDATE football.fixture_identity_resolutions SET active=false
+               WHERE active AND resolution_version=%s AND member_fixture_id=ANY(%s::uuid[])
+               RETURNING member_fixture_id,representative_fixture_id""",
+            (RESOLUTION_VERSION, list(fixture_ids)),
+        ).fetchall()
+        members = [row[0] for row in rows]
+        for (request,) in connection.execute(
+            """SELECT k.request_id FROM football.fixture_kickoff_corrections k
+               WHERE k.fixture_id=ANY(%s::uuid[]) AND k.resolution_version=%s
+                 AND k.reversed_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
+                                 WHERE r.representative_fixture_id=k.fixture_id AND r.active
+                                   AND r.resolution_version=%s)""",
+            ([row[1] for row in rows], RESOLUTION_VERSION, RESOLUTION_VERSION),
+        ).fetchall():
+            kickoff_authority.reverse(connection, str(request), str(uuid4()))
         connection.execute(
             """UPDATE football.fixture_identity_resolutions r SET active=true
                FROM (SELECT DISTINCT ON (member_fixture_id) member_fixture_id,

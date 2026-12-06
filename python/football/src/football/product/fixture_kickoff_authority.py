@@ -36,6 +36,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
+from psycopg.rows import namedtuple_row
 from psycopg.types.json import Jsonb
 
 PRIMARY_AUTHORITY = "soccerway"
@@ -190,6 +191,32 @@ def classify(vote: Vote, accepted: datetime | None, newest: datetime | None) -> 
     if gap <= TIMEZONE_MAX and gap % TIMEZONE_STEP == timedelta(0):
         return "TIMEZONE_DISCREPANCY"
     return "INCORRECT_PROVIDER_OBSERVATION"
+
+
+def members(connection: Connection[Any], fixture_ids: Sequence[UUID]) -> list[Any]:
+    """The fields ``decide`` reads, for callers without their own fixture rows."""
+    with connection.cursor(row_factory=namedtuple_row) as cursor:
+        return cursor.execute(
+            """SELECT f.fixture_id,f.kickoff_at,f.status,
+                      coalesce((SELECT h.source_kickoff_precision
+                                FROM football.product_team_match_history h
+                                WHERE h.fixture_id=f.fixture_id LIMIT 1),
+                               'EXACT') AS kickoff_precision
+               FROM football.product_fixtures f WHERE f.fixture_id=ANY(%s::uuid[])
+               ORDER BY f.fixture_id""",
+            (list(fixture_ids),),
+        ).fetchall()
+
+
+def unresolved(decision: dict[str, Any], authority: str) -> dict[str, Any]:
+    """The decision downgraded to tracking: the kickoff stays as it is."""
+    return {
+        **decision,
+        "status": INCONCLUSIVE,
+        "authority": authority,
+        "recommended_kickoff_at": None,
+        "rejected_kickoffs": [],
+    }
 
 
 def decide(connection: Connection[Any], members: Sequence[Any], survivor: Any) -> dict[str, Any]:
