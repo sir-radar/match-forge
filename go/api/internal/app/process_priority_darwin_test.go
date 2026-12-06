@@ -33,6 +33,15 @@ func TestMissingWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
 	}
 }
 
+func TestMissingRelativeWorkerExecutableFailsUnderItsOwnName(t *testing.T) {
+	command := exec.Command(".tools/bin/uv", "run")
+	command.Dir = t.TempDir()
+	runInBackgroundBand(command)
+	if command.Path != ".tools/bin/uv" {
+		t.Fatalf("path %q, want the missing worker left unwrapped", command.Path)
+	}
+}
+
 func TestDurableRunsHoldOneIdleSleepAssertion(t *testing.T) {
 	first, second := stayAwake(), stayAwake()
 	awake.Lock()
