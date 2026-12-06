@@ -181,6 +181,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="historical sweep: every UTC day from --matchday to this day that holds a "
         "candidate duplicate, one committed day at a time (rerun resumes)",
     )
+    deletion = commands.add_parser(
+        "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
+    )
+    deletion.add_argument("--prepare", action="store_true", help="build, back up and rehearse")
+    deletion.add_argument("--execute", metavar="MANIFEST_SHA256", help="run a confirmed manifest")
+    deletion.add_argument("--limit", type=int, help="at most this many fixtures in the manifest")
+    deletion.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
@@ -644,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
         "backfill-history",
         "recover-results",
         "resolve-duplicates",
+        "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
         "refresh-forecasts",
@@ -1231,6 +1243,25 @@ def _resolve_duplicates(
     return resolve_matchday(connection, args.matchday, args.timezone)
 
 
+def _fixture_deletion(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Prepare, or execute after the owner's confirmation, a deletion manifest."""
+    from football.product import fixture_deletion
+
+    if args.execute:
+        return fixture_deletion.execute(connection, args.execute)
+    if args.prepare:
+        result = fixture_deletion.prepare(connection, args.data_root, args.limit)
+        connection.commit()
+        return result
+    manifest = fixture_deletion.build_manifest(connection, args.limit)
+    return {
+        key: manifest[key]
+        for key in ("manifest_sha256", "tables", "hidden", "retained_records", "retained_reasons")
+    } | {"fixtures": len(manifest["fixtures"])}
+
+
 _DATA_OPERATIONS: dict[
     str, Callable[[psycopg.Connection[Any], argparse.Namespace], dict[str, object]]
 ] = {
@@ -1239,6 +1270,7 @@ _DATA_OPERATIONS: dict[
     "backfill-history": lambda connection, args: _history_backfill(connection, args),
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
+    "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
 }

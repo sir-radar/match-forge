@@ -16,6 +16,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_deletion import deleted_fixture
 from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
@@ -1310,8 +1311,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             if verified
             else stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
         )
-        if home_id == away_id:
-            return None
+        # A copy removed by governed deletion lives on its survivor (#883).
+        survivor = None if home_id == away_id else deleted_fixture(self.connection, fixture_id)
+        if home_id == away_id or survivor:
+            return survivor
         with self.connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
