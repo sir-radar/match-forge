@@ -390,7 +390,11 @@ def test_adoption_of_an_exempted_declaration_is_one_operation() -> None:
         return manifest(operation) if path == declared else manifest()
 
     operations.check_pr(git, "base", "head")
-    adopted[0] = operation | {"purpose": "A different operation under the same ID."}
+    # A mother merge's declaration has no issues; its adoption must add them.
+    operation.pop("issues")
+    adopted[0] = operation | {"issues": [812]}
+    operations.check_pr(git, "base", "head")
+    adopted[0] = operation | {"issues": [812], "purpose": "A different operation, same ID."}
     with pytest.raises(ValueError, match="Duplicate operation ID"):
         operations.check_pr(git, "base", "head")
 

@@ -154,7 +154,7 @@ integration: build
 integration integration-check:
 	./scripts/compose.sh up -d --wait
 	@$(TOOL_ENV); case "$${INTEGRATION_SHARD:-all}" in \
-	  all|storage|core) $(HEAVY) sh -c './scripts/storage-integration.sh && { [ "$${INTEGRATION_TESTS:-all}" != all ] || ./scripts/integration.sh; }' ;; \
+	  all|storage|core) $(HEAVY) sh -c './scripts/storage-integration.sh && { { [ "$${INTEGRATION_TESTS:-all}" != all ] && [ "$${GO_DATABASE_TESTS:-0}" != 1 ]; } || ./scripts/integration.sh; }' ;; \
 	  identity|recovery|live) $(HEAVY) ./scripts/storage-integration.sh ;; \
 	  serving) $(HEAVY) ./scripts/integration.sh serving ;; \
 	  *) printf 'Invalid integration shard\n' >&2; exit 8 ;; \
