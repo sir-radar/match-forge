@@ -48,6 +48,38 @@
         "depends_on": [],
         "issues": [575]
       }
+    },
+    {
+      "merge_sha": "3e30a65e6bed37cabd03bf9803116cb014bef17c",
+      "pull_request": 813,
+      "reason": "Mother PR #813 declared this operation alongside 20 other child declarations, which the serving agent refuses, so the merge is exempted. The operation is adopted unchanged.",
+      "operation": {
+        "id": "verify-same-event-rehomed-requeue",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify that rehomed product fixtures were queued for same-event reassessment under the anchor-aware season check.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261205180001"],
+        "depends_on": [],
+        "issues": [812]
+      }
+    },
+    {
+      "merge_sha": "3e30a65e6bed37cabd03bf9803116cb014bef17c",
+      "pull_request": 813,
+      "reason": "Mother PR #813 declared this operation alongside 20 other child declarations, which the serving agent refuses, so the merge is exempted. The operation is adopted unchanged.",
+      "operation": {
+        "id": "verify-fixture-resolution-cycles-broken",
+        "handler": "verify-migration-ledger@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Verify that duplicate-resolution cycles were broken so each affected match is served once, and that the cycle guard trigger is installed.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261205180002"],
+        "depends_on": [],
+        "issues": [812]
+      }
     }
   ]
 }

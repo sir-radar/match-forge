@@ -1450,6 +1450,8 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "13df4f970f8cbc0b6ebdc8c3eacebccac5b11e90": 731,
         # GitHub revert of the undeployed PR #736; it adds no declaration.
         "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
+        # Mother PR #813 added 21 declarations; its REQUIRED operations are adopted.
+        "3e30a65e6bed37cabd03bf9803116cb014bef17c": 813,
     }
 
 
