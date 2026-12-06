@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
+import { AdminDuplicateWorkbench } from "@/components/resolution/admin-duplicate-workbench";
 import { CasesSection } from "@/components/resolution/cases-section";
 import { SectionLoading } from "@/components/resolution/section-state";
 import { TABS, hrefFor, readQuery } from "@/lib/resolution-url";
@@ -16,6 +17,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     <nav aria-label="Resolution sections" className="resolution-nav">
       {TABS.map((tab) => <Link prefetch={false} key={tab.key} href={hrefFor({ tab: tab.key })} aria-current={tab.key === query.tab ? "page" : undefined}>{tab.label}</Link>)}
     </nav>
+    <AdminDuplicateWorkbench />
     <Suspense fallback={<SectionLoading label="Loading cases…" />}><CasesSection query={query} /></Suspense>
   </>;
 }

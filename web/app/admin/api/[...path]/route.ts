@@ -10,7 +10,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
-  /^official-sources\/competitions$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
+  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
@@ -26,7 +26,12 @@ const POSTS = new Map<string, string>([
   ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
   ["rivalries/bulk", "/v1/admin/rivalries/bulk"],
   ["official-sources/proposals", "/v1/admin/official-sources/proposals"],
+  ["fixture-duplicates/preview", "/v1/admin/fixture-duplicates/preview"],
+  ["fixture-duplicates/submit", "/v1/admin/fixture-duplicates/submit"],
+  ["fixture-duplicates/reverse", "/v1/admin/fixture-duplicates/reverse"],
 ]);
+// Mark as Duplicate writes carry the owner session; the API verifies it.
+const DUPLICATE_WRITES = new Set(["fixture-duplicates/submit", "fixture-duplicates/reverse"]);
 const APPROVALS = new Set(["resolution/apply", "resolution/batch-apply", "rivalry-bindings", "rivalries/bulk"]);
 const RIVALRY_ACTION = /^rivalries\/[a-z0-9][a-z0-9-]{0,159}\/actions$/;
 const SOURCE_ACTION = /^external-sources\/(?:(?:[a-z][a-z0-9_]{0,62}\/)?actions|retry-failed)$/;
@@ -81,7 +86,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const body = await request.text();
   if (body.length > (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY)) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
-  const ownerSession = sourceAction || path === "releases/operations/resume-review" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
+  const ownerSession = sourceAction || DUPLICATE_WRITES.has(path) || path === "releases/operations/resume-review" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {
     return await forward(await adminRequest(target, { method: "POST", body, authorization, ownerSession, signal: request.signal }));
   } catch (error) {

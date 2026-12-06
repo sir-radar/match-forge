@@ -17,6 +17,7 @@ type resolutionRequest struct {
 	Query     map[string]any       `json:"query,omitempty"`
 	Request   *resolutionDecision  `json:"request,omitempty"`
 	Requests  []resolutionDecision `json:"requests,omitempty"`
+	Body      json.RawMessage      `json:"body,omitempty"`
 	Actor     string               `json:"actor,omitempty"`
 }
 
