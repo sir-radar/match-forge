@@ -769,12 +769,23 @@ def makefile(base: str) -> Scope:
         jobs = set(subprocess.check_output(["python3", tool, base], text=True).split())
     except (OSError, subprocess.CalledProcessError):
         return Scope.full("uncertain-makefile")
-    if not jobs or not jobs <= JOBS | {"go_checks", "numerical"}:
+    # Developer-tooling targets name the scripts they run; those scripts are
+    # classified as changed (their tests), not the whole repository.
+    scripts = tuple(sorted(job.removeprefix("script:") for job in jobs if job.startswith("script:")))
+    jobs -= {f"script:{path}" for path in scripts}
+    if not (jobs or scripts) or not jobs <= JOBS | {"go_checks", "numerical"}:
         return Scope.full("makefile-shared")
     selected = frozenset(jobs & JOBS)
     if "storage" in selected:
         selected |= STORAGE
-    return Scope("makefile-targets", selected, "go_checks" in jobs, "numerical" in jobs)
+    return Scope(
+        "makefile-targets",
+        selected,
+        "go_checks" in jobs,
+        "numerical" in jobs,
+        tests=None if selected else frozenset(),
+        consumers=scripts,
+    )
 
 
 def delivery_ignore(base: str, head: str) -> bool:
