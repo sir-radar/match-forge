@@ -575,9 +575,11 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
             adopted = {
                 key: value for key, value in op.items() if key in V4_DECLARATION or key == "issues"
             }
-            # An exempted merge's declaration (one that named a handler it introduced
-            # itself) is adopted unchanged from a later release; it is one operation.
-            if adopted not in operations:
+            # An exempted merge's declaration is adopted unchanged from a later
+            # release; it is one operation. Adoptions must name issues, so a
+            # declaration without them matches when everything else is equal.
+            plain = {key: value for key, value in adopted.items() if key != "issues"}
+            if adopted not in operations and plain not in operations:
                 operations.append(adopted)
     validate_graph(operations)
 
