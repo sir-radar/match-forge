@@ -1513,6 +1513,10 @@ class Worker:
                     days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
                 )
                 progress["duplicate_days"] = queue
+                # The register is written with each checkpoint, so an interrupted step
+                # loses neither.
+                write_private(register, unresolved)
+                sweep["unresolved_days"] = len(unresolved)
                 self.save(key, progress)
         write_private(register, unresolved)
         sweep["unresolved_days"] = len(unresolved)
