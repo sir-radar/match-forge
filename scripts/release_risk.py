@@ -559,9 +559,12 @@ def check_migrations(
         status = metadata.removeprefix(":").split()[-1]
         if status == "D" and not MIGRATION.fullmatch(path):
             continue  # removing SQL that Goose never runs cannot change the database
-        if status != "D" and MIGRATION.fullmatch(path) and NO_TRANSACTION in git(
-            root, "show", f"{head}:{path}"
-        ).decode().split("-- +goose Down", 1)[0]:
+        if (
+            status != "D"
+            and MIGRATION.fullmatch(path)
+            and NO_TRANSACTION
+            in git(root, "show", f"{head}:{path}").decode().split("-- +goose Down", 1)[0]
+        ):
             problems.append({"path": path, "line": 1, "message": NO_TRANSACTION_PROBLEM})
             continue
         if declaration_correction(root, base, head, path, metadata) or unreleased_correction(
