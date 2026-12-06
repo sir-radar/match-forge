@@ -6,8 +6,11 @@ Pages are synthetic and layout-faithful; no publisher bytes are copied here.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
+import pytest
 from football.contracts.observations_v2 import FixtureObservationV2, ResultObservationV2
 from football.product import official_source_repair as repair
 from football.product.external_source_http import Page
@@ -506,7 +509,7 @@ def test_resource_identity_ignores_window_season_and_page_size() -> None:
     assert repair.resource_identity(league) != repair.resource_identity(cup)
 
 
-def _feed(pages: dict[str, object]):
+def _feed(pages: dict[str, object]) -> tuple[Callable[[str], Page], list[str]]:
     from urllib.parse import parse_qsl, urlsplit
 
     asked: list[str] = []
@@ -740,7 +743,7 @@ def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
         == "caribbean-cup"
     )
     assert repair.sibling_named(gold, "https://www.concacaf.com/competitions/gold-cup/x") is None
-    second = {
+    second: dict[str, Any] = {
         "name": "2. Bundesliga",
         "url": "https://www.bundesliga.com/en/2bundesliga",
         "siblings": [("bundesliga", "Bundesliga")],
@@ -761,9 +764,8 @@ def test_a_sibling_competition_resource_is_not_taken_for_a_scope() -> None:
 
 
 def test_a_season_too_large_to_read_whole_fails_instead_of_looking_complete(
-    monkeypatch,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import pytest
     from football.product import official_sources
     from football.product.external_source_http import SourceAccessError
 
