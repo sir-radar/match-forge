@@ -3,16 +3,22 @@ package app
 import (
 	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // V3 R13: Admin proposals and lifecycle actions write the worker-owned registry only
 // through owner routines; the stored rows and audit events are what Admin wrote before.
 func TestServingDatabaseOfficialProposalAndActionsUseOwnerRoutines(t *testing.T) {
 	pool := servingDatabasePool(t)
-	ctx := context.Background()
-	store := NewPostgresProductStore(pool)
 	publisher, domain := seedEditableSource(t, pool)
+	assertOfficialProposalsUseRoutines(t, pool, publisher, domain)
+	assertOfficialActionsUseRoutines(t, pool, publisher, domain)
+}
 
+func assertOfficialProposalsUseRoutines(t *testing.T, pool *pgxpool.Pool, publisher, domain string) {
+	t.Helper()
+	ctx := context.Background()
 	created := publisher + "_new"
 	transaction, err := pool.Begin(ctx)
 	if err != nil {
@@ -43,7 +49,12 @@ func TestServingDatabaseOfficialProposalAndActionsUseOwnerRoutines(t *testing.T)
 		WHERE publisher_code=$1 AND status='INSPECTION_REQUIRED' AND reason_code='ADMIN_PROPOSAL' AND origin='ADMIN'`, created); got != 2 {
 		t.Fatalf("proposed scopes: %d", got)
 	}
+}
 
+func assertOfficialActionsUseRoutines(t *testing.T, pool *pgxpool.Pool, publisher, domain string) {
+	t.Helper()
+	ctx := context.Background()
+	store := NewPostgresProductStore(pool)
 	act := func(action string, revision int, input officialActionInput) string {
 		t.Helper()
 		input.Action, input.Revision = action, revision

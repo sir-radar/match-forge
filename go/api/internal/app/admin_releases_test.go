@@ -318,19 +318,29 @@ func assertMigrationProjection(t *testing.T, record ReleaseRecord) {
 	}
 }
 
+func assertBuildPreparation(t *testing.T, preparation *ReleaseBuildPreparation) {
+	t.Helper()
+	if preparation == nil || !preparation.Reused || preparation.StagesSeconds["next_build"] != 42 ||
+		preparation.WebBuildCache == nil || *preparation.WebBuildCache != "WARM" {
+		t.Fatalf("build preparation not projected: %+v", preparation)
+	}
+}
+
 func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 	t.Helper()
 	if record.Timings["PREPARE"] != 312.4 || *record.DurationSeconds != 1500.2 {
 		t.Fatalf("step timings not projected: %+v", record.Timings)
 	}
-	if record.BuildPreparation == nil || !record.BuildPreparation.Reused || record.BuildPreparation.StagesSeconds["next_build"] != 42 ||
-		record.BuildPreparation.WebBuildCache == nil || *record.BuildPreparation.WebBuildCache != "WARM" {
-		t.Fatalf("build preparation not projected: %+v", record.BuildPreparation)
-	}
+	assertBuildPreparation(t, record.BuildPreparation)
 	if progress := record.BackupProgress; progress == nil || progress.Phase == nil || *progress.Phase != "RESTORE_REHEARSAL" ||
 		len(progress.Completed) != 1 || progress.Completed[0] != (ReleaseBackupPhase{Phase: "DUMP_AND_UPLOAD", Seconds: 300.1}) {
 		t.Fatalf("backup progress not projected: %+v", record.BackupProgress)
 	}
+	assertBackupTimings(t, record.BackupPoint)
+}
+
+func assertBackupTimings(t *testing.T, point *ReleaseBackupPoint) {
+	t.Helper()
 	want := &ReleaseBackupTimings{
 		DumpAndUploadSeconds:    new(300.1),
 		StageAndChecksumSeconds: new(250.2),
@@ -346,7 +356,6 @@ func assertTimingProjection(t *testing.T, record ReleaseRecord) {
 			RequiredBytes: 121000000000,
 		},
 	}
-	point := record.BackupPoint
 	if !reflect.DeepEqual(point.Timings, want) || point.RestoreRehearsal.Mode != "STAGED_PARALLEL" {
 		t.Fatalf("backup timings not projected: %+v", point)
 	}

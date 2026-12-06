@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,14 +98,19 @@ func TestOfficialPlanImpactReinspectsOnlyVerificationChanges(t *testing.T) {
 	if impact.Operation != "inspect" || impact.StatusAfter != "INSPECTION_REQUIRED" || !impact.AdapterReset || !strings.Contains(impact.Schedule, "every 12 hours") {
 		t.Fatalf("resource edit: %+v", impact)
 	}
+	assertFrozenAndTimezoneImpact(t, current, next)
+}
+
+func assertFrozenAndTimezoneImpact(t *testing.T, current officialCurrent, next officialSourceState) {
+	t.Helper()
 	current.Status = "RETIRED"
-	if impact = officialPlanImpact(current, officialDiff(current.State, next)); impact.Operation != "none" || impact.StatusAfter != "RETIRED" {
+	if impact := officialPlanImpact(current, officialDiff(current.State, next)); impact.Operation != "none" || impact.StatusAfter != "RETIRED" {
 		t.Fatalf("retired scopes are not inspected: %+v", impact)
 	}
 	current.Status = "ADAPTER_REQUIRED"
 	next = current.State
 	next.KickoffTimezone, next.TimezoneAuthority, next.TimezoneEvidenceURL = "Asia/Thimphu", "BFF", "https://bhutanfootball.org/"
-	if impact = officialPlanImpact(current, officialDiff(current.State, next)); impact.Operation != "reparse" {
+	if impact := officialPlanImpact(current, officialDiff(current.State, next)); impact.Operation != "reparse" {
 		t.Fatalf("timezone edit: %+v", impact)
 	}
 }
@@ -173,104 +179,151 @@ func stubResolve(t *testing.T, addresses map[string]string) {
 	t.Cleanup(func() { officialResolve = previous })
 }
 
+// officialEditFixture drives one editable source through a sequence of edits.
+type officialEditFixture struct {
+	t                 *testing.T
+	ctx               context.Context
+	pool              *pgxpool.Pool
+	store             *PostgresProductStore
+	publisher, domain string
+	oldURL, newURL    string
+}
+
+func (fixture officialEditFixture) edit(preview bool, revision int, state officialSourceState) (officialEditPlan, error) {
+	if err := state.normalize(); err != nil {
+		fixture.t.Fatal(err)
+	}
+	plan, _, err := fixture.store.applyOfficialEdit(fixture.ctx, fixture.publisher, "womens", officialEditInput{Preview: preview, Revision: revision, State: state, Note: "test"}, "OWNER")
+	return plan, err
+}
+
 func TestServingDatabaseOfficialSourceEditRevisionsAndRollback(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
-	store := NewPostgresProductStore(pool)
 	publisher, domain := seedEditableSource(t, pool)
 	stubResolve(t, map[string]string{"intranet-" + domain: "10.0.0.8"})
+	fixture := officialEditFixture{t: t, ctx: ctx, pool: pool, store: NewPostgresProductStore(pool), publisher: publisher, domain: domain,
+		oldURL: "https://" + domain + "/category/bpl/", newURL: "https://" + domain + "/bob-bhutan-womens-national-league/"}
 	current, err := readOfficialCurrent(ctx, pool, publisher, "womens", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldURL := "https://" + domain + "/category/bpl/"
-	newURL := "https://" + domain + "/bob-bhutan-womens-national-league/"
-	edit := func(preview bool, revision int, state officialSourceState) (officialEditPlan, error) {
-		if err := state.normalize(); err != nil {
-			t.Fatal(err)
-		}
-		plan, _, err := store.applyOfficialEdit(ctx, publisher, "womens", officialEditInput{Preview: preview, Revision: revision, State: state, Note: "test"}, "OWNER")
-		return plan, err
-	}
-	next := current.State
-	next.Resources = []officialResourceLink{{URL: newURL, Role: "STANDINGS", Primary: true}, {URL: oldURL, Role: "ANNOUNCEMENT"}}
+	reread := fixture.previewAndSave(current)
+	mens := fixture.blockingIssues(reread)
+	fixture.jobFence(mens)
+	fixture.publisherEditAndRollback(reread)
+}
 
-	// Preview never writes.
-	plan, err := edit(true, 1, next)
+// previewAndSave: preview never writes; saving bumps the revision, clears the
+// adapter for re-detection and keeps the old URL in history.
+func (fixture officialEditFixture) previewAndSave(current officialCurrent) officialCurrent {
+	t, pool, publisher := fixture.t, fixture.pool, fixture.publisher
+	next := current.State
+	next.Resources = []officialResourceLink{{URL: fixture.newURL, Role: "STANDINGS", Primary: true}, {URL: fixture.oldURL, Role: "ANNOUNCEMENT"}}
+	plan, err := fixture.edit(true, 1, next)
 	if err != nil || !plan.Accepted || plan.Impact.Operation != "inspect" || !plan.Impact.AdapterReset {
 		t.Fatalf("preview: %+v %v", plan, err)
 	}
-	if queryString(t, pool, `SELECT url FROM football.official_source_scopes WHERE publisher_code=$1 AND scope_code='womens'`, publisher) != oldURL {
+	if queryString(t, pool, `SELECT url FROM football.official_source_scopes WHERE publisher_code=$1 AND scope_code='womens'`, publisher) != fixture.oldURL {
 		t.Fatal("preview wrote the change")
 	}
-	// Save: revision 2, adapter cleared for re-detection, old URL kept in history.
-	if plan, err = edit(false, 1, next); err != nil || !plan.Accepted {
+	if plan, err = fixture.edit(false, 1, next); err != nil || !plan.Accepted {
 		t.Fatalf("save: %+v %v", plan, err)
 	}
+	return fixture.assertSaved(next)
+}
+
+// assertSaved: the saved row and its history, read back; a stale form is refused.
+func (fixture officialEditFixture) assertSaved(next officialSourceState) officialCurrent {
+	t, pool, publisher := fixture.t, fixture.pool, fixture.publisher
 	row := queryString(t, pool, `SELECT url||'|'||status||'|'||revision||'|'||coalesce(adapter,'-')||'|'||array_to_string(resources,',')
 		FROM football.official_source_scopes WHERE publisher_code=$1 AND scope_code='womens'`, publisher)
-	if row != newURL+"|INSPECTION_REQUIRED|2|-|ANNOUNCEMENT,STANDINGS" {
+	if row != fixture.newURL+"|INSPECTION_REQUIRED|2|-|ANNOUNCEMENT,STANDINGS" {
 		t.Fatalf("saved row: %s", row)
 	}
 	if got := queryString(t, pool, `SELECT details->'before'->'resources'->0->>'url' FROM football.official_source_events
-		WHERE publisher_code=$1 AND scope_code='womens' AND action='SOURCE_REVISED'`, publisher); got != oldURL {
+		WHERE publisher_code=$1 AND scope_code='womens' AND action='SOURCE_REVISED'`, publisher); got != fixture.oldURL {
 		t.Fatalf("history lost the old URL: %s", got)
 	}
-	reread, _ := readOfficialCurrent(ctx, pool, publisher, "womens", false)
+	reread, _ := readOfficialCurrent(fixture.ctx, pool, publisher, "womens", false)
 	if len(reread.State.Resources) != 2 || reread.State.Resources[1].Role != "ANNOUNCEMENT" {
 		t.Fatalf("roles not read back: %+v", reread.State.Resources)
 	}
-	// A stale form is refused.
-	if _, err = edit(false, 1, next); !errors.Is(err, errOfficialStale) {
+	if _, err := fixture.edit(false, 1, next); !errors.Is(err, errOfficialStale) {
 		t.Fatalf("stale revision: %v", err)
 	}
-	// Duplicate scope, private network target and an unchanged form are blocking.
+	return reread
+}
+
+// blockingIssues: a duplicate scope, a private network target and an unchanged
+// form block; a men's URL on a women's scope only warns.
+func (fixture officialEditFixture) blockingIssues(reread officialCurrent) officialSourceState {
+	t := fixture.t
 	duplicate := reread.State
 	duplicate.Name = "Edit Test Premier League"
-	duplicate.Resources = append(duplicate.Resources, officialResourceLink{URL: "https://intranet-" + domain + "/x", Role: "ARCHIVE"})
-	if plan, err = edit(true, 2, duplicate); err != nil || plan.Accepted || !hasIssue(plan, "DUPLICATE_SCOPE") || !hasIssue(plan, "NETWORK") {
+	duplicate.Resources = append(duplicate.Resources, officialResourceLink{URL: "https://intranet-" + fixture.domain + "/x", Role: "ARCHIVE"})
+	if plan, err := fixture.edit(true, 2, duplicate); err != nil || plan.Accepted || !hasIssue(plan, "DUPLICATE_SCOPE") || !hasIssue(plan, "NETWORK") {
 		t.Fatalf("duplicate/network: %+v %v", plan.Issues, err)
 	}
-	if plan, err = edit(true, 2, reread.State); err != nil || plan.Accepted || !hasIssue(plan, "NO_CHANGE") {
+	if plan, err := fixture.edit(true, 2, reread.State); err != nil || plan.Accepted || !hasIssue(plan, "NO_CHANGE") {
 		t.Fatalf("no change: %+v %v", plan.Issues, err)
 	}
-	// A men's URL on a women's scope is a relevance warning, not a block.
+	return fixture.relevanceWarning(reread)
+}
+
+func (fixture officialEditFixture) relevanceWarning(reread officialCurrent) officialSourceState {
+	t := fixture.t
 	mens := reread.State
-	mens.Resources = []officialResourceLink{{URL: "https://" + domain + "/premier-results/", Role: "MATCH_RESULTS", Primary: true}}
-	if plan, err = edit(true, 2, mens); err != nil || !plan.Accepted || !hasIssue(plan, "RELEVANCE") {
+	mens.Resources = []officialResourceLink{{URL: "https://" + fixture.domain + "/premier-results/", Role: "MATCH_RESULTS", Primary: true}}
+	if plan, err := fixture.edit(true, 2, mens); err != nil || !plan.Accepted || !hasIssue(plan, "RELEVANCE") {
 		t.Fatalf("relevance: %+v %v", plan.Issues, err)
 	}
-	// An in-flight job fences the scope.
+	return mens
+}
+
+// jobFence: an in-flight job refuses saves and shows in previews.
+func (fixture officialEditFixture) jobFence(mens officialSourceState) {
+	t, pool, publisher := fixture.t, fixture.pool, fixture.publisher
 	run := queryString(t, pool, `INSERT INTO football.product_sync_runs (sync_type, status, parameters, started_at, finished_at)
 		VALUES ('OFFICIAL_SOURCES','SUCCEEDED', jsonb_build_object('source',$1::text,'official_scope','womens','source_operation','inspect'),
 		        clock_timestamp(), clock_timestamp())
 		RETURNING run_id::text`, publisher)
 	mustExec(t, pool, `INSERT INTO football.product_sync_run_lane_claims (lane, run_id) VALUES ('OFFICIAL_SOURCE:'||$1||'/womens', $2::uuid)`, publisher, run)
-	if _, err = edit(false, 2, mens); !errors.Is(err, errOfficialJobActive) {
+	if _, err := fixture.edit(false, 2, mens); !errors.Is(err, errOfficialJobActive) {
 		t.Fatalf("in-flight job: %v", err)
 	}
-	if plan, err = edit(true, 2, mens); err != nil || !hasIssue(plan, "JOB_ACTIVE") {
+	if plan, err := fixture.edit(true, 2, mens); err != nil || !hasIssue(plan, "JOB_ACTIVE") {
 		t.Fatalf("in-flight preview: %+v %v", plan.Issues, err)
 	}
 	mustExec(t, pool, `DELETE FROM football.product_sync_run_lane_claims WHERE run_id=$1::uuid`, run)
-	// Publisher edits are recorded so catalog reconciliation leaves them alone.
+}
+
+// publisherEditAndRollback: publisher edits are recorded so catalog
+// reconciliation leaves them alone; rollback restores revision 1 as revision 4
+// without deleting history.
+func (fixture officialEditFixture) publisherEditAndRollback(reread officialCurrent) {
+	t, pool, publisher := fixture.t, fixture.pool, fixture.publisher
 	publisherEdit := reread.State
 	publisherEdit.PublisherName = "Edit Test Football Federation"
-	if _, err = edit(false, 2, publisherEdit); err != nil {
+	if _, err := fixture.edit(false, 2, publisherEdit); err != nil {
 		t.Fatal(err)
 	}
 	if queryInt(t, pool, `SELECT count(*) FROM football.official_source_events WHERE publisher_code=$1 AND scope_code IS NULL AND action='PUBLISHER_EDITED'`, publisher) != 1 {
 		t.Fatal("publisher edit not recorded")
 	}
-	// Rollback restores revision 1 as revision 4 without deleting history.
+	fixture.rollback()
+}
+
+func (fixture officialEditFixture) rollback() {
+	t, ctx, pool, store, publisher := fixture.t, fixture.ctx, fixture.pool, fixture.store, fixture.publisher
 	target := 1
-	plan, _, err = store.applyOfficialEdit(ctx, publisher, "womens", officialEditInput{Revision: 3, RollbackTo: &target, Note: "undo"}, "OWNER")
+	plan, _, err := store.applyOfficialEdit(ctx, publisher, "womens", officialEditInput{Revision: 3, RollbackTo: &target, Note: "undo"}, "OWNER")
 	if err != nil || !plan.Accepted {
 		t.Fatalf("rollback: %+v %v", plan, err)
 	}
-	row = queryString(t, pool, `SELECT url||'|'||revision||'|'||p.publisher_name FROM football.official_source_scopes s
+	row := queryString(t, pool, `SELECT url||'|'||revision||'|'||p.publisher_name FROM football.official_source_scopes s
 		JOIN football.official_source_publishers p USING (publisher_code) WHERE s.publisher_code=$1 AND scope_code='womens'`, publisher)
-	if row != oldURL+"|4|Edit Test FA" {
+	if row != fixture.oldURL+"|4|Edit Test FA" {
 		t.Fatalf("rolled back row: %s", row)
 	}
 	if queryInt(t, pool, `SELECT count(*) FROM football.official_source_events WHERE publisher_code=$1 AND action='SOURCE_REVISED'`, publisher) != 3 {
@@ -318,31 +371,28 @@ func TestServingDatabaseOfficialSourceEditNeedsTheOwner(t *testing.T) {
 		application.Handler().ServeHTTP(response, request)
 		return response
 	}
-	if response := call(map[string]any{"preview": false, "revision": 1, "state": state}, false); response.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated save: %d %s", response.Code, response.Body)
-	}
-	if response := call(map[string]any{"preview": true, "revision": 1, "state": state}, false); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"accepted":true`) {
-		t.Fatalf("preview: %d %s", response.Code, response.Body)
-	}
-	if response := call(map[string]any{"preview": true, "revision": 7, "state": state}, false); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "stale_revision") {
-		t.Fatalf("stale: %d %s", response.Code, response.Body)
-	}
+	expectResponse(t, "unauthenticated save", call(map[string]any{"preview": false, "revision": 1, "state": state}, false), http.StatusForbidden)
+	expectResponse(t, "preview", call(map[string]any{"preview": true, "revision": 1, "state": state}, false), http.StatusOK, `"accepted":true`)
+	expectResponse(t, "stale", call(map[string]any{"preview": true, "revision": 7, "state": state}, false), http.StatusConflict, "stale_revision")
 	broken := map[string]any{}
 	for key, value := range state {
 		broken[key] = value
 	}
 	broken["extraction"] = map[string]any{"version": 1, "columns": map[string]any{"date": "Date"}}
-	if response := call(map[string]any{"preview": true, "revision": 1, "state": broken}, false); response.Code != http.StatusBadRequest {
-		t.Fatalf("malformed mapping: %d %s", response.Code, response.Body)
-	}
-	if response := call(map[string]any{"preview": true, "revision": 1, "state": state, "unknown": true}, false); response.Code != http.StatusBadRequest {
-		t.Fatalf("unknown field: %d %s", response.Code, response.Body)
-	}
+	expectResponse(t, "malformed mapping", call(map[string]any{"preview": true, "revision": 1, "state": broken}, false), http.StatusBadRequest)
+	expectResponse(t, "unknown field", call(map[string]any{"preview": true, "revision": 1, "state": state, "unknown": true}, false), http.StatusBadRequest)
 	detail := localAdminTestRequest(http.MethodGet, "/v1/admin/official-sources/"+publisher+"/womens", nil)
 	detail.Header.Set("Origin", "http://127.0.0.1:3000")
 	response := httptest.NewRecorder()
 	application.Handler().ServeHTTP(response, detail)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"workspace"`) || !strings.Contains(response.Body.String(), `"next_action"`) {
-		t.Fatalf("detail: %d %s", response.Code, response.Body)
+	expectResponse(t, "detail", response, http.StatusOK, `"workspace"`, `"next_action"`)
+}
+
+// expectResponse fails unless the response has the status and contains every text.
+func expectResponse(t *testing.T, label string, response *httptest.ResponseRecorder, status int, contains ...string) {
+	t.Helper()
+	body := response.Body.String()
+	if response.Code != status || slices.ContainsFunc(contains, func(text string) bool { return !strings.Contains(body, text) }) {
+		t.Fatalf("%s: %d %s", label, response.Code, body)
 	}
 }
