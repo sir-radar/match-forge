@@ -1498,3 +1498,33 @@ def test_official_source_baseline_separates_current_regulation_score_disagreemen
     assert [(row["fixture_id"], row["differences"]) for row in identity_candidates] == [
         (str(fixtures[4]), ["REVERSED_TEAMS"])
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "wait"),
+    [
+        (None, timedelta(0)),
+        (
+            "provider fetch failed for https://example.test/matches?date=20261205: attempt 1/4; "
+            "exception=HTTPError; http_status=401; HTTP Error 401: Unauthorized",
+            timedelta(hours=6),
+        ),
+        ("provider fetch failed: exception=URLError; timed out", timedelta(minutes=1)),
+    ],
+)
+def test_a_refused_date_waits_instead_of_retrying_at_once(
+    recovery_connection: psycopg.Connection[Any], error: str | None, wait: timedelta
+) -> None:
+    """A provider refusing every request stops for hours, not one minute (#910)."""
+    from football.product.result_recovery import _claim_date, _release_date
+
+    claimed = _claim_date(recovery_connection, "fotmob", OLD.date())
+    assert claimed is not None
+    _release_date(recovery_connection, "fotmob", OLD.date(), claimed, error, current_scope=True)
+    (delay,) = recovery_connection.execute(
+        """SELECT next_attempt_at-clock_timestamp() FROM football.product_provider_refresh_state
+           WHERE provider_code='fotmob' AND resource_name=%s""",
+        (f"result-recovery-{OLD.date()}",),
+    ).fetchone()
+    assert wait - timedelta(seconds=5) <= delay <= wait + timedelta(seconds=1)
+    assert (_claim_date(recovery_connection, "fotmob", OLD.date()) is None) == bool(error)
