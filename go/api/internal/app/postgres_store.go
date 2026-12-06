@@ -154,6 +154,29 @@ func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters 
 	return groups, checkpoint, tx.Commit(ctx)
 }
 
+// fixtureDayArgs binds the day bounds, the date-only stamp and, across a
+// local-day boundary, the windows that exclude intervening prior-day times.
+func fixtureDayArgs(filters FixtureFilters) ([]any, string) {
+	var dateOnly any
+	if !filters.dateOnly.IsZero() {
+		dateOnly = filters.dateOnly
+	}
+	args := []any{filters.Start, filters.End, dateOnly}
+	if len(filters.dayWindows) <= 1 {
+		return args, ""
+	}
+	// Keep the indexed outer bound and exclude any intervening prior-day times.
+	windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
+	for _, window := range filters.dayWindows {
+		windows = append(windows, pgtype.Range[time.Time]{
+			Lower: window.start, Upper: window.end,
+			LowerType: pgtype.Inclusive, UpperType: pgtype.Exclusive, Valid: true,
+		})
+	}
+	args = append(args, windows)
+	return args, fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
+}
+
 func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier productQuerier, filters FixtureFilters) ([]FixtureGroup, error) {
 	relation, err := fixtureServingRelation(ctx, querier)
 	if err != nil {
@@ -242,24 +265,7 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
 	// A date-only stamp is not an instant: it belongs to its calendar date in every
 	// zone, never to the next local day (#910).
-	var dateOnly any
-	if !filters.dateOnly.IsZero() {
-		dateOnly = filters.dateOnly
-	}
-	args := []any{filters.Start, filters.End, dateOnly}
-	windowClause := ""
-	if len(filters.dayWindows) > 1 {
-		// Keep the indexed outer bound and exclude any intervening prior-day times.
-		windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
-		for _, window := range filters.dayWindows {
-			windows = append(windows, pgtype.Range[time.Time]{
-				Lower: window.start, Upper: window.end,
-				LowerType: pgtype.Inclusive, UpperType: pgtype.Exclusive, Valid: true,
-			})
-		}
-		args = append(args, windows)
-		windowClause = fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
-	}
+	args, windowClause := fixtureDayArgs(filters)
 	query = strings.Replace(query, "/*DAY_WINDOWS*/", windowClause, 1)
 	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
