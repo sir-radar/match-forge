@@ -23,6 +23,8 @@ var operationQueries = map[string]struct{ source, query string }{
 	"identity": {"CURRENT_IDENTITY_RECORDS", `SELECT to_jsonb(item) FROM (
         SELECT 'fixture' AS entity_type,identity_status AS status,count(*) AS entity_count
         FROM football.product_serving_fixtures GROUP BY identity_status
+        UNION ALL SELECT 'fixture_visibility',visibility_status,count(*)
+        FROM football.product_unresolved_hidden_fixtures GROUP BY visibility_status
         UNION ALL SELECT 'duplicate_member',resolution_status,count(*)
         FROM football.fixture_identity_resolutions WHERE active AND created_at<=transaction_timestamp()
         GROUP BY resolution_status

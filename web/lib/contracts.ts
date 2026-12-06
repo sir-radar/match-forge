@@ -66,6 +66,8 @@ export type Fixture = {
   version: number;
   /** Freshness deadline of the served live observation; null is unknown. */
   stale_after: string | null;
+  /** Why an unconsolidated record is listed; absent for ordinary served fixtures. */
+  visibility?: FixtureVisibility;
 };
 
 const rivalryKinds = ["DERBY", "RIVALRY"] as const;
@@ -1448,6 +1450,7 @@ function parseFixture(value: unknown): Fixture {
     rivalry: parseFixtureRivalry(item.rivalry),
     version: item.version === undefined ? 0 : integer(item.version, "version", 0),
     stale_after: item.stale_after === undefined ? null : nullableTimestamp(item.stale_after, "stale_after"),
+    ...(isFixtureVisibility(item.visibility) ? { visibility: item.visibility } : {}),
   };
 }
 
@@ -1890,6 +1893,13 @@ export function parseRivalryLinkQueue(value: unknown): { clubs: RivalryMissingCl
 
 const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
 export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
+
+export const FIXTURE_VISIBILITY = ["DUPLICATE_UNCONSOLIDATED", "PROVISIONAL_UNMAPPED"] as const;
+export type FixtureVisibility = (typeof FIXTURE_VISIBILITY)[number];
+
+function isFixtureVisibility(value: unknown): value is FixtureVisibility {
+  return typeof value === "string" && (FIXTURE_VISIBILITY as readonly string[]).includes(value);
+}
 
 // Unknown codes from a newer API are dropped, so the row falls back to the generic text.
 function isScoreAvailability(value: unknown): value is ScoreAvailability {
