@@ -46,6 +46,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, busy: Callable[[], bool]) -> list[An
 
     monkeypatch.setattr(reconciliation, "snapshot", lambda _connection: {})
     monkeypatch.setattr(reconciliation, "duplicate_dates", lambda _connection, _team: set())
+    monkeypatch.setattr(reconciliation, "hidden", lambda _connection, *_teams: {})
     monkeypatch.setattr(reconciliation, "_apply_unit", apply_unit)
     monkeypatch.setattr(reconciliation, "verify", lambda *_args: [])
     monkeypatch.setattr(

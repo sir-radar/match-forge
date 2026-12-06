@@ -627,6 +627,8 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/sync_history.py": 2,
     "python/football/src/football/product/sync_storage.py": 2,
     "python/football/src/football/product/team_merge.py": 1,
+    # Orphan discovery, meetings and same-day copies need every referenced team.
+    "python/football/src/football/product/team_native_continuity.py": 4,
     # Audits: the retained inventory and the resolution-completeness precondition.
     "scripts/qualify_full_coverage_v2_fresh_corpus.py": 1,
     "scripts/reviewed_fixture_kickoffs.py": 1,
