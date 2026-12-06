@@ -60,7 +60,7 @@ func TestDuplicateResolutionStartsOneMatchdayRun(t *testing.T) {
 
 	recent := SyncRun{ID: "20000000-0000-4000-8000-000000000002", Type: SyncResultRecovery, Status: "SUCCEEDED",
 		Parameters: map[string]interface{}{"duplicate_resolution_matchday": "2030-01-05", "duplicate_resolution_timezone": "Africa/Lagos"},
-		Summary: map[string]interface{}{"policy_version": "FixtureMatchdayResolutionV1", "resolved": float64(4), "remaining": []interface{}{}, "log": "hidden"}}
+		Summary:    map[string]interface{}{"policy_version": "FixtureMatchdayResolutionV1", "resolved": float64(4), "remaining": []interface{}{}, "log": "hidden"}}
 	runner.recent = &recent
 	code, payload = postDuplicateResolution(application, body, true)
 	result, _ := payload["result"].(map[string]interface{})

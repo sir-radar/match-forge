@@ -13,13 +13,16 @@ from tests.integration.test_team_identity_correction import isolated_database
 
 PREVIOUS = "20261206120003"
 VERSION = "20261206120004"
-COMPETITION, HOME, AWAY, FIXTURE = (UUID(int=n) for n in range(91200, 91204))
+COMPETITION, HOME, AWAY, FIXTURE, SEASON = (UUID(int=n) for n in range(91200, 91205))
 KICKOFF = datetime(2026, 11, 21, 15, tzinfo=UTC)
 
 
 def test_kickoff_correction_ledger_is_installed_and_reversible() -> None:
     with isolated_database(PREVIOUS) as url, psycopg.connect(url, autocommit=True) as c:
         c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (COMPETITION,))
+        c.execute(
+            "INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)", (SEASON, COMPETITION)
+        )
         c.execute(
             """INSERT INTO football.product_competitions (competition_id,name,country,
                    continent,competition_type,season_label,availability_status,source_roles,
@@ -34,8 +37,8 @@ def test_kickoff_correction_ledger_is_installed_and_reversible() -> None:
                 "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,now())",
                 (team, f"Ledger {team.int}"),
             )
-        c.execute("INSERT INTO football.matches (id,competition_id) VALUES (%s,%s)",
-                  (FIXTURE, COMPETITION))  # fmt: skip
+        c.execute("INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+                  (FIXTURE, COMPETITION, SEASON))  # fmt: skip
         c.execute(
             """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
                    away_team_id,kickoff_at,status,forecast_availability,updated_at)

@@ -72,12 +72,15 @@ def test_same_match_lineage_is_installed_and_reversible() -> None:
                 "INSERT INTO football.product_teams (team_id,name,updated_at) VALUES (%s,%s,now())",
                 (team, f"Night {team.int}"),
             )
+        # The merge's own gate is tested in test_team_merge; seed only its outcome here.
+        c.execute("SET session_replication_role = replica")
         c.execute(
             """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
                    absorbed_team_id,evidence,evidence_sha256,approval_reference)
                VALUES ('MERGED',%s,%s,'{}',repeat('b',64),'test')""",
             (HOME, SPLIT_HOME),
         )
+        c.execute("SET session_replication_role = DEFAULT")
         _fixture(c, REAL, HOME, KICKOFF, SEASON)
         # Listed an hour later, across midnight UTC, and kept by the automatic sweep.
         _fixture(c, COPY, HOME, KICKOFF + timedelta(hours=1), SEASON)

@@ -12,10 +12,8 @@ from uuid import UUID
 
 import psycopg
 from football.product.domain import sha256_json
-from football.product.fixture_schedule import (
-    OFFICIAL_SCHEDULE_CORRECTION,
-    record_fixture_mapping_decision,
-)
+from football.product.fixture_kickoff_authority import OFFICIAL_SCHEDULE_CORRECTION
+from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.kickoff_time import exact_provider_kickoff, resolve
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from psycopg import Connection
