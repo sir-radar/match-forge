@@ -205,5 +205,6 @@ critical tests/integration/test_migration_20261206120003.py
 critical tests/integration/test_migration_20261206120004.py
 critical tests/integration/test_migration_20261206120005.py
 critical tests/integration/test_migration_20261206120006.py
+critical tests/integration/test_migration_20261206120007.py
 identity tests/integration/test_fixture_matchday_duplicates.py
 critical tests/integration/test_team_native_continuity.py
