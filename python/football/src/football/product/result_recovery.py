@@ -43,6 +43,7 @@ from football.product.operational_support import (
     FixtureObservation,
     SyncCounts,
 )
+from football.product.provider_admission import ProviderSuspendedError, require_provider_permission
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
@@ -812,6 +813,9 @@ def _acquire_date(
                 counts.attempted_requests += 1
                 result.returned, result.snapshot = route.acquire(day, needed, counts)
                 result.fetched = True
+    except ProviderSuspendedError:
+        # A decision taken during the run stops it here, not as a date failure.
+        raise
     except ProviderDeferred as deferred:
         result.error, result.until = deferred.reason, deferred.until
     except ProviderScopeUnsupported as unsupported:
@@ -929,7 +933,14 @@ def _detail(result: ReturnedResult | None) -> str | None:
 
 
 def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, object]:
-    """Run one bounded recovery pass for a provider."""
+    """Run one bounded recovery pass for a provider.
+
+    A provider that may not fetch now (suspended, restricted or disabled) is refused
+    before any work: ProviderSuspendedError reaches the caller, which records the
+    step as not permitted, and its due fixtures keep their state for later.
+    """
+    require_provider_permission(route.connection, route.provider)
+    route.connection.commit()
     report = RecoveryReport()
     due = due_fixtures(route.connection, route.provider, request)
     if route.discovery_tolerance is not None:
@@ -1126,6 +1137,9 @@ def operational_route(
     def acquire(
         day: date, requested: frozenset[str], counts: SyncCounts
     ) -> tuple[dict[str, ReturnedResult], UUID]:
+        # Before each request, so a suspension taken during the run sends nothing more.
+        require_provider_permission(sync.connection, sync.provider_code)
+        sync.connection.commit()
         try:
             response = fetch(day)
         except HistoryDeferred as deferred:

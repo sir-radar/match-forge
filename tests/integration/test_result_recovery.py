@@ -1528,3 +1528,47 @@ def test_a_refused_date_waits_instead_of_retrying_at_once(
     ).fetchone()
     assert wait - timedelta(seconds=5) <= delay <= wait + timedelta(seconds=1)
     assert (_claim_date(recovery_connection, "fotmob", OLD.date()) is None) == bool(error)
+
+
+def test_a_suspended_provider_sends_no_recovery_request(
+    recovery_connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """AUTHORIZE_FOTMOB_TEMPORARY_SUSPENSION_V1: once a provider may not fetch, result
+    recovery refuses before any request and leaves its due fixtures for later."""
+    from football.product.provider_admission import (
+        ProviderDecision,
+        ProviderSuspendedError,
+        record_provider_decision,
+    )
+
+    connection = recovery_connection
+    sync, fixture, *_ = seed_reviewed_operational_fixture(connection, tmp_path)
+    seq = connection.execute(
+        "SELECT control_seq FROM football.providers WHERE code='pitchapi'"
+    ).fetchone()[0]
+    record_provider_decision(
+        connection,
+        ProviderDecision(
+            provider_code="pitchapi", kind="INTENT", state="DISABLED", cause="OPERATIONAL",
+            actor="agent:test", reason="suspended", evidence={"test": True},
+            expected_control_seq=seq,
+        ),
+    )  # fmt: skip
+    connection.commit()
+    before = connection.execute(
+        "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+        (fixture,),
+    ).fetchone()
+
+    def fetch(day: object) -> PitchApiResponse:
+        raise AssertionError("a suspended provider must not be requested")
+
+    with pytest.raises(ProviderSuspendedError):
+        recover_provider_results(sync, fetch, normalize_pitchapi_matches, limit=2)
+    assert (
+        connection.execute(
+            "SELECT count(*) FROM football.product_result_recovery_state WHERE fixture_id=%s",
+            (fixture,),
+        ).fetchone()
+        == before
+    )
