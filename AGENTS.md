@@ -633,10 +633,11 @@ PR run the unit and integration tests the change affects (`make local-ci` or
 `python3 scripts/ci_selection.py <base> pr --explain` lists them), not full
 integration shards. Signed local CI runs exactly that plan, including
 compilation, `release-safety` and migration checks, and its success satisfies
-the merge requirement for standalone, child and mother PRs alike. Full shards
-still run automatically where the impact cannot be determined (Go, migrations,
-storage, shared contracts, harness, scripts, release paths); never narrow them
-by hand, never report an unexecuted test as passed, and keep writing regression
+the merge requirement for standalone, child and mother PRs alike. Go,
+migrations, storage, scripts, contracts and release paths select their affected
+tests per shard; a shard runs in full only where the impact cannot be
+determined, and the plan names each such reason before jobs start. Never narrow
+them by hand, never report an unexecuted test as passed, and keep writing regression
 tests. The comprehensive regression of `main` runs overnight
 ([Focused integration verification](docs/ci.md#focused-integration-verification)).
 When `make agent-status` or the session start reports `NIGHTLY REGRESSION`,
