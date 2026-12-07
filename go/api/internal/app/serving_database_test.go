@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -286,10 +287,7 @@ func TestServingDatabaseSyncListKeepsActiveRunsBeyondHistoryLimit(t *testing.T) 
 		t.Fatal(err)
 	}
 	// Earlier tests in this shared database may leave their own active runs listed too.
-	found := false
-	for _, run := range runs {
-		found = found || (run.ID == bulkID && run.Status == "RUNNING")
-	}
+	found := slices.ContainsFunc(runs, func(run SyncRun) bool { return run.ID == bulkID && run.Status == "RUNNING" })
 	if len(runs) < syncRunListLimit+1 || !found {
 		t.Fatalf("active bulk run missing from listing of %d runs", len(runs))
 	}

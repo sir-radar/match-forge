@@ -16,9 +16,8 @@ from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
-    fold,
 )
-from football.product.domain import normalize_team_name
+from football.product.domain import fold, normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
 CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]
