@@ -201,8 +201,6 @@ def reconcile_product_fixtures(
             ).fetchone()
             if claimed is not None and claimed[0]:
                 same_event += resolve_same_event_fixtures(connection, fixture_ids=claimed[0])
-            # Derived standings whose history changed (merges, repairs, requalification).
-            refresh_pending_standings(connection)
         # A copy absorbed before its result arrived must not keep the only final.
         consolidated: int = sum(
             bool(item["applied"])
@@ -289,6 +287,13 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     # Kickoffs the evidence now decides: unresolved survivors and served fixtures their
     # in-play or final reports place elsewhere (#910).
     corrected = settle_doubtful_kickoffs(connection, datetime.now(UTC))
+    # Derived standings whose history changed (merges, repairs, requalification), in
+    # their own transaction: recalculated inside reconciliation they held the
+    # identity-admission fence for minutes of season reads (7 December 2026).
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        connection.commit()
+    with connection.transaction():
+        refresh_pending_standings(connection)
     return claimed, written, rescheduled + same_day + consolidated + corrected
 
 

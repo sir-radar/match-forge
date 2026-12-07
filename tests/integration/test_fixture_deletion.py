@@ -405,3 +405,10 @@ def test_a_hidden_copy_with_only_a_match_row_is_deleted_by_the_worker_role(
         "SELECT count(*) FROM football.product_fixture_successors WHERE member_fixture_id=%s",
         (copy,),
     ).fetchone() == (0,)
+    # Lock-duration evidence: each receipt times its batches and their steps.
+    for receipt in (
+        c.execute("SELECT rehearsal, execution FROM football.fixture_deletion_manifests").fetchone()
+        or ()
+    ):
+        assert receipt["batch_size"] == deletion.BATCH and receipt["longest_batch_ms"] >= 0
+        assert "delete:matches" in receipt["timings_ms"], receipt

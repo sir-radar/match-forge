@@ -390,6 +390,30 @@ def test_timeouts_retry_with_backoff_and_old_timeout_failures_recover(tmp_path: 
     assert integrity["status"] == "FAILED"
 
 
+def test_lock_contention_waits_without_spending_retries_and_stays_bounded(
+    tmp_path: Path,
+) -> None:
+    """7 December 2026: R08 spent its retries behind a governed deletion batch."""
+    from scripts.release_agent import Config
+    from scripts.release_operation_worker import LOCK_WAIT_LIMIT
+
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    for wait in range(1, LOCK_WAIT_LIMIT + 1):
+        worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+        assert progress["status"] == "WAITING_FOR_RESOURCES" and progress["lock_waits"] == wait
+        assert "retry_attempts" not in progress and progress["next_attempt_at"]
+    # A lock never released stops looking like waiting: retries count again.
+    worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+    assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+    # Progress clears the wait count.
+    progress["status"] = "RUNNING"
+    worker.clear_recovered("r08", progress)
+    assert "lock_waits" not in progress and "retry_attempts" not in progress
+
+
 def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
     operation = ledger_operation(classification="MANUAL")
     with pytest.raises(ValueError, match="cannot verify manual work"):

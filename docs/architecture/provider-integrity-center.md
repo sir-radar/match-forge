@@ -886,7 +886,8 @@ Implemented for consolidated duplicate fixtures (#883,
 `python -m football.product.cli fixture-deletion` reports the assessment,
 `--prepare` stores the backed-up and rehearsed manifest in
 `football.fixture_deletion_manifests`, and `--execute <manifest_sha256>` deletes in
-batches of 200. Under the owner's standing, revocable authorization
+batches of 50, each one short transaction holding the identity fence; rehearsal and
+execution receipts record the longest batch and per-step milliseconds. Under the owner's standing, revocable authorization
 (`AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1`,
 [owner decision](../evidence/owner-decision-automated-duplicate-deletion-2026-12-06.json))
 a manifest is `READY` and `--cycle` prepares and executes manifests until nothing more

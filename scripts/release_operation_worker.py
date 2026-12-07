@@ -80,6 +80,10 @@ DUPLICATE_DAY_ATTEMPTS = 3
 # The whole history is swept again after this long (nightly reassessment).
 DUPLICATE_RESWEEP_AFTER = timedelta(hours=24)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
+# lock_not_available: waited for as resources (backoff up to 30 min) before retries count.
+LOCK_NOT_AVAILABLE = "55P03"
+LOCK_WAIT_SECONDS = 120
+LOCK_WAIT_LIMIT = 24
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
 EXECUTOR_RECHECK_SECONDS = 300
@@ -512,6 +516,9 @@ class Worker:
         changed = False
         if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
             changed = progress.pop("failure", None) is not None
+        if "lock_waits" in progress and progress["status"] not in WAITING_AGAIN:
+            progress.pop("lock_waits")
+            changed = True
         if "retry_attempts" in progress and progress["status"] not in {
             "RETRY_SCHEDULED",
             "FAILED",
@@ -782,6 +789,24 @@ class Worker:
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
+        elif (
+            isinstance(error, psycopg.Error)
+            and error.sqlstate == LOCK_NOT_AVAILABLE
+            and progress.get("lock_waits", 0) < LOCK_WAIT_LIMIT
+        ):
+            # Another identity writer holds the fence (governed deletion, a sweep):
+            # expected contention, so wait and resume without spending a retry. A
+            # bounded count keeps a lock that is never released from hiding as waiting
+            # (7 December 2026: R08 spent its retries behind a 16-minute deletion batch).
+            waits = progress.get("lock_waits", 0) + 1
+            later = self.now() + timedelta(seconds=min(LOCK_WAIT_SECONDS * waits, 1800))
+            progress.update(
+                status="WAITING_FOR_RESOURCES",
+                reason=f"Waiting for a lock held by other identity work ({waits}/"
+                f"{LOCK_WAIT_LIMIT}); resumes from the saved checkpoint.",
+                lock_waits=waits,
+                next_attempt_at=iso(later),
+            )
         elif isinstance(error, (Retry, subprocess.TimeoutExpired)) or (
             isinstance(error, psycopg.Error) and retryable(error)
         ):
