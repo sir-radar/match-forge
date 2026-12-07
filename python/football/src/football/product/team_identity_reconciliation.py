@@ -30,7 +30,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg.errors import LockNotAvailable
+from psycopg.errors import CheckViolation, LockNotAvailable
 from psycopg.types.json import Jsonb
 
 from football.product import (
@@ -2183,6 +2183,32 @@ def _unit_failures(
     return failures
 
 
+def _commit_unit(
+    connection: Connection[Any], records: list[dict[str, Any]]
+) -> list[dict[str, Any]] | None:
+    """Commit one unit; the refused records when a commit-time check refuses it.
+
+    The commit-time dependents backstop (#869) can refuse a unit: COMMIT rolls back
+    every write of this unit only, so it stays held and the batch goes on
+    (7 December 2026: one RESULT_STRANDED refusal failed the whole operation).
+    """
+    try:
+        connection.commit()
+    except CheckViolation as error:
+        connection.rollback()
+        reason = str(error).splitlines()[0][:300]
+        return [
+            record
+            | {
+                "apply": record["apply"]
+                | {"status": "REFUSED_AT_COMMIT", "applied": False, "reason": reason},
+                "closed_contradictions": 0,
+            }
+            for record in records
+        ]
+    return None
+
+
 def run_batch(
     connection: Connection[Any],
     evaluations: list[PairEvaluation],
@@ -2204,13 +2230,11 @@ def run_batch(
     longest = 0.0
     for unit in _units(evaluations):
         unit_started = time.monotonic()
-        if count and count + len(unit) > limit:
-            break
-        # A time budget keeps one batch, and the time since its backup, bounded;
-        # the next batch takes a fresh backup and continues.
+        # The limit and a time budget keep one batch, and the time since its backup,
+        # bounded; the next batch takes a fresh backup and continues.
         # A waiting release cutover (``stop``) ends it at the same boundary.
         over = budget is not None and datetime.now(UTC) - started > budget
-        if count and (over or (stop is not None and stop())):
+        if count and (count + len(unit) > limit or over or (stop is not None and stop())):
             break
         prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
         if prepared is None:
@@ -2254,7 +2278,12 @@ def run_batch(
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
-        connection.commit()
+        refused = _commit_unit(connection, records)
+        if refused:
+            count -= len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
+            applied.extend(refused)
+            continue
         longest = max(longest, time.monotonic() - unit_started)
         applied.extend(records)
         done(count)
