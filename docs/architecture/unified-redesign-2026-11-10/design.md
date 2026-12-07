@@ -245,6 +245,19 @@ its first population.
   resweep first rewrites stored alias and rivalry names the earlier fold produced
   and reports new name collisions for R08. A blocked cluster names the gap
   (`TEAM_IDENTITY_UNPROVEN:<side>`) when only one side's team identity is missing.
+  One real season is one canonical season row (`CanonicalSeasonIdentityV1`, #941,
+  7 December 2026). Providers spell one season's label differently ("2025", "2025-26",
+  "2025-2026"). Each spelling becomes its own `stable_id` season row, and copies
+  across such rows were refused as different seasons. Each history resweep calls
+  `season_identity.reconcile_season_rows`, which keys a row by its label and checks the key
+  against the row's own fixture span. A calendar or split season is taken from the
+  dates and never assumed to run July to June. Apertura and Clausura stay apart.
+  A row whose fixtures contradict its label is never merged. Equivalent rows of
+  one competition root are recorded in `football.season_redirects`, preferring
+  the Soccerway-backed row. Every season check (Python duplicate rules and
+  `product_fixture_successor_chain`) compares `football.product_season_root`. No
+  source row is rewritten, and a later provider row with the same label rejoins its
+  canonical row on the next resweep.
 
 ### Provider control and integrity (R14–R16, G4)
 

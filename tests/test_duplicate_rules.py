@@ -6,10 +6,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import pytest
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_matchday_duplicates as matchday
 from football.product.domain import similar_names
 from football.product.fixture_same_event import Facts, Member, TeamEvidence, markers_disagree
+from football.product.season_identity import season_key
 
 same_day = reports._shared_team_same_day
 ROOT, SEASON, OTHER_SEASON = UUID(int=1), UUID(int=2), UUID(int=3)
@@ -36,7 +38,8 @@ def _evidence(*members: Member, season: UUID = SEASON, kind: str = "LEAGUE",
               facts: Facts | None = None, nearby: bool = False) -> reports.Evidence:  # fmt: skip
     support = {
         member.fixture_id: {"competition_root": ROOT, "season_id": season if i else SEASON,
-                            "competition_type": kind}
+                            "competition_type": kind, "canonical_home": member.home_team_id,
+                            "canonical_away": member.away_team_id}
         for i, member in enumerate(members)
     }  # fmt: skip
     return reports.Evidence(
@@ -195,3 +198,25 @@ def test_a_differently_named_opponent_names_the_team_identity_gap() -> None:
     assert "SHARED_TEAM_SAME_DAY" not in reports._pair_proofs(
         _evidence(left, reserve), left, reserve
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "first", "last", "key"),
+    [
+        ("2025-26", date(2025, 8, 8), date(2025, 11, 3), (2025, 2026, "")),
+        ("2025-2026", date(2025, 8, 8), date(2026, 5, 17), (2025, 2026, "")),
+        ("2025", date(2025, 8, 8), date(2026, 5, 17), (2025, 2026, "")),  # start-year label
+        ("2026", date(2025, 8, 8), date(2026, 5, 17), (2025, 2026, "")),  # end-year label
+        ("2025", date(2025, 3, 1), date(2025, 11, 30), (2025, 2025, "")),  # calendar season
+        ("2024/2025 - Apertura", date(2024, 7, 1), date(2024, 12, 1), (2024, 2025, " - Apertura")),
+        ("2025", date(2024, 3, 1), date(2026, 5, 1), None),  # fixtures of several seasons
+        ("2025-26", date(2024, 8, 1), date(2026, 5, 1), None),  # outside its own years
+        ("2025-27", date(2025, 8, 1), date(2026, 5, 1), None),
+    ],
+)
+def test_season_keys_come_from_the_label_and_the_rows_own_fixtures(
+    label: str, first: date, last: date, key: tuple[int, int, str] | None
+) -> None:
+    """CanonicalSeasonIdentityV1: never a July-to-June assumption; a row whose fixtures
+    contradict its label is never merged."""
+    assert season_key(label, first, last) == key

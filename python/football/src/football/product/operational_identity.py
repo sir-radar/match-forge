@@ -67,7 +67,8 @@ WHERE o.fixture_id=%(original)s
              OR (t.home_score,t.away_score) IS DISTINCT FROM (o.home_score,o.away_score)))
        OR EXISTS (SELECT 1 FROM football.product_forecasts f WHERE f.fixture_id=o.fixture_id)
   AND (t.fixture_id IS NULL
-       OR (tm.season_id IS DISTINCT FROM om.season_id
+       OR (football.product_season_root(tm.season_id)
+           IS DISTINCT FROM football.product_season_root(om.season_id)
            AND t.kickoff_at IS DISTINCT FROM o.kickoff_at)
        OR (o.identity_status='VERIFIED' AND t.identity_status<>'VERIFIED')))
 """
@@ -2111,7 +2112,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             """SELECT f.kickoff_at,f.home_team_id,f.away_team_id,m.season_id
                FROM football.product_fixtures f
                JOIN football.matches m ON m.id=f.fixture_id
-               JOIN football.matches t ON t.id=%(target)s AND t.season_id=m.season_id
+               JOIN football.matches t ON t.id=%(target)s
+                AND football.product_season_root(t.season_id)
+                    =football.product_season_root(m.season_id)
                JOIN football.match_provider_mappings b ON b.match_id=f.fixture_id
                 AND b.valid_to IS NULL AND b.provider_match_id=%(native)s
                JOIN football.providers p ON p.id=b.provider_id AND p.code=%(provider)s
@@ -2140,7 +2143,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures near
                      JOIN football.matches nm ON nm.id=near.fixture_id
                      WHERE near.fixture_id NOT IN (f.fixture_id,%(target)s)
-                       AND nm.season_id=m.season_id AND near.competition_id=f.competition_id
+                       AND football.product_season_root(nm.season_id)
+                           =football.product_season_root(m.season_id)
+                       AND near.competition_id=f.competition_id
                        AND near.home_team_id IN (%(home)s,f.home_team_id)
                        AND near.away_team_id IN (%(away)s,f.away_team_id)
                        AND (near.kickoff_at BETWEEN f.kickoff_at-%(window)s
