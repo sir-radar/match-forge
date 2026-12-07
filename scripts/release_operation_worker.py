@@ -1590,6 +1590,7 @@ class Worker:
                     row.get("closed_contradictions", 0) for row in applied
                 ),
                 "lock_waits": result.get("lock_waits", 0),
+                "longest_unit_seconds": result.get("longest_unit_seconds"),
             }
         )
         merged_teams = {

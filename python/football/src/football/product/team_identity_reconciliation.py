@@ -2136,7 +2136,10 @@ def run_batch(
     count = 0
     lock_waits = [0]
     started = datetime.now(UTC)
+    # The longest committed unit bounds how long a waiting release can be held.
+    longest = 0.0
     for unit in _units(evaluations):
+        unit_started = time.monotonic()
         if count and count + len(unit) > limit:
             break
         # A time budget keeps one batch, and the time since its backup, bounded;
@@ -2155,12 +2158,14 @@ def run_batch(
             for member, result in zip(unit, results, strict=False)
         ]
         if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
             continue
         if all(result.get("status") == "ALREADY_APPLIED" for result in results):
             # An earlier run (one stopped before it saved progress) applied and
             # verified this unit against this batch's backup and limit.
             count += len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
             done(count)
             continue
@@ -2175,15 +2180,26 @@ def run_batch(
                 reopen(connection, UUID(result["decision_id"]), reason)
             connection.commit()
             applied.extend(record | {"failures": failures, "reversed": True} for record in records)
-            return {"applied": applied, "stopped": reason, "lock_waits": lock_waits[0]}
+            return {
+                "applied": applied,
+                "stopped": reason,
+                "lock_waits": lock_waits[0],
+                "longest_unit_seconds": round(longest, 1),
+            }
         for record, result in zip(records, results, strict=True):
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
         connection.commit()
+        longest = max(longest, time.monotonic() - unit_started)
         applied.extend(records)
         done(count)
-    return {"applied": applied, "stopped": None, "lock_waits": lock_waits[0]}
+    return {
+        "applied": applied,
+        "stopped": None,
+        "lock_waits": lock_waits[0],
+        "longest_unit_seconds": round(longest, 1),
+    }
 
 
 def _prepare_and_apply(

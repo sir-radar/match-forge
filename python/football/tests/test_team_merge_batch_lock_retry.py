@@ -99,6 +99,7 @@ def test_a_waiting_cutover_ends_the_batch_after_a_committed_unit(
     assert applied == [pairs[0].absorbed, pairs[1].absorbed]
     assert result["stopped"] is None
     assert len(result["applied"]) == 2
+    assert result["longest_unit_seconds"] >= 0  # recorded for the release wait it bounds
 
 
 def test_a_cancelled_plan_resumes_from_its_evaluated_components(
