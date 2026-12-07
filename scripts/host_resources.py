@@ -218,6 +218,9 @@ def reduced_parallelism(env: dict[str, str], cpus: int) -> dict[str, str]:
     if "-p=" not in env.get("GOFLAGS", ""):
         env["GOFLAGS"] = f"{env.get('GOFLAGS', '')} -p={jobs}".strip()
     env.setdefault("UV_CONCURRENT_BUILDS", jobs)
+    if "PYTEST_XDIST_AUTO_NUM_WORKERS" in env:  # make test-coverage's -n auto
+        workers = int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"] or jobs)
+        env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(max(1, min(workers, int(jobs))))
     return env
 
 

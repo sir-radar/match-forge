@@ -165,6 +165,9 @@ def test_elevated_pressure_reduces_compiler_fan_out(gate_env: Path) -> None:
         priority=False,
     )
     assert envs[0]["CARGO_BUILD_JOBS"] and "-p=" in envs[0]["GOFLAGS"]
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS" not in envs[0]
+    workers = hr.reduced_parallelism({"PYTEST_XDIST_AUTO_NUM_WORKERS": "6"}, 8)
+    assert workers["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"  # pytest workers too
 
 
 def test_a_release_backup_reserves_a_slot(gate_env: Path, monkeypatch) -> None:
