@@ -826,6 +826,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
     for pair in pairs:
         pair.status, pair.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
+        pair.survivor, pair.absorbed = pair.teams
 
     admission_stages: list[str] = []
 
@@ -846,7 +847,10 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         db: object, eligible: list[Any], limit: int, budget: Any, *_: Any, **__: Any
     ) -> dict[str, Any]:
         limits.append(limit)
-        applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
+        applied = [
+            item.record() | {"apply": {"applied": True}, "closed_contradictions": 2}
+            for item in eligible[:limit]
+        ]
         return {"applied": applied, "stopped": None}
 
     monkeypatch.setattr(team_identity, "plan", planned)
@@ -872,24 +876,28 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     )
     progress: dict[str, Any] = {}
 
-    def cycle() -> None:
-        # Four saved phases, one per worker run: prepare, plan, backup, batch.
+    def run() -> None:
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["team_prepared_at"] and "team_cycle" not in progress
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["team_cycle"]["eligible"] == len(pairs) and not backups[len(limits) :]
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["backup_evidence"]
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert "team_cycle" not in progress and "backup_evidence" not in progress
 
-    cycle()
-    cycle()
-    assert admission_stages == ["reopen", "assess", "plan"] * 2
+    # Four saved phases, one per worker run: prepare, plan, backup, batch.
+    run()
+    assert progress["team_prepared_at"] and "team_cycle" not in progress
+    run()
+    assert progress["team_cycle"]["eligible"] == len(pairs) and not backups
+    run()
+    assert progress["backup_evidence"]
+    run()
+    # The plan is kept for the units the batch did not reach; only the backup is redone.
+    assert progress["team_cycle"]["attempted"] == sorted(str(p.absorbed) for p in pairs[:3])
+    assert "backup_evidence" not in progress and progress["remaining"] == 9
+    run()  # backup
+    run()  # batch over the 9 unattempted units exhausts the plan
+    assert "team_cycle" not in progress and "backup_evidence" not in progress
+    assert admission_stages == ["reopen", "assess", "plan"]
     assert progress["legacy_placeholders"] == {"reopened": 1, "refused": 0}
-    assert admitted == [1, 1] and progress["admission"]["deferred"] == 1
-    assert limits == [3, 12] and len(backups) == 2
-    assert progress["merged"] == 4 and progress["status"] == "RUNNING"
+    assert admitted == [1] and progress["admission"]["deferred"] == 1
+    assert limits == [3, 9] and len(backups) == 2
+    assert progress["merged"] == 12 and progress["status"] == "RUNNING"
     assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
 
     monkeypatch.setattr(

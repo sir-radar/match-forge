@@ -1547,20 +1547,22 @@ class Worker:
                 "The pending team identity batch already has counts for its backup. "
                 "Reconcile its committed decisions before retrying."
             )
-        # Between batches (never between a plan and its batch) the days the merges can
-        # settle are reassessed first.
-        if not cycle.get("eligible") and self.reassess_duplicates(key, directory, progress):
-            return False
-        # A plan survives later releases (each merge still rebuilds and compares its
-        # evidence under the identity fence); it is redone only once it is old, so
-        # frequent releases no longer restart the 25-minute plan before every batch.
+        # A plan survives later releases and batches (each merge still rebuilds and
+        # compares its evidence under the identity fence); it is redone only once it is
+        # old or exhausted, so the 25-minute plan no longer precedes every batch.
         stale = (
             not cycle.get("planned_at")
             or self.now() - parse_time(cycle["planned_at"]) > TEAM_PLAN_MAX_AGE
         )
         # A replan that cutovers kept cancelling yields to the saved plan once.
         starved = int(progress.get("plan_yields", 0)) >= PLAN_YIELD_LIMIT
-        if (stale and not starved) or not cycle.get("eligible"):
+        # Before a replan (never between a plan and its batches) the days the merges can
+        # settle are reassessed first; while a plan still has units its batches go first
+        # (7 December 2026: an 850-day resweep held 2,216 eligible merges for 1h40m).
+        replanning = (stale and not starved) or not cycle.get("eligible")
+        if replanning and self.reassess_duplicates(key, directory, progress):
+            return False
+        if replanning:
             return self.plan_team_identities(key, directory, progress, running)
         progress.pop("plan_yields", None)
         if not progress.get("backup_evidence"):
@@ -1569,11 +1571,14 @@ class Worker:
             return False
         self.require_reviewed_target(running, operation)
         records = json.loads((directory / "team-identity-plan.json").read_text())["evaluations"]
-        eligible = [
-            team_identity.PairEvaluation.from_record(record)
-            for record in records
-            if record["status"] == "ELIGIBLE"
-        ]
+        eligible = team_identity.unattempted(
+            [
+                team_identity.PairEvaluation.from_record(record)
+                for record in records
+                if record["status"] == "ELIGIBLE"
+            ],
+            set(cycle.get("attempted") or []),
+        )
         # The first batch proves the path on 3 merges; later batches take every
         # eligible unit within the time left to this worker (RESOLVE_REMAINING_TEAM_
         # IDENTITY_HOLDS_V1: no artificial batch cap). A failed check still reverses.
@@ -1646,9 +1651,20 @@ class Worker:
                 day.isoformat()
                 for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
             ]
-        # The next batch needs a fresh plan and a backup captured after these decisions.
+        # The next batch needs a backup captured after these decisions. The plan is kept
+        # until it is exhausted or stale (each merge rebuilds and compares its evidence
+        # under the identity fence); units this batch applied or refused are not retried.
+        # Replanning after every batch cost a 25-minute plan per 30-minute batch.
         progress.pop("backup_evidence", None)
-        progress.pop("team_cycle", None)
+        attempted = set(cycle.get("attempted") or []) | {
+            row["absorbed_team_id"] for row in result["applied"] if row.get("absorbed_team_id")
+        }
+        left_over = len(team_identity.unattempted(eligible, attempted))
+        if result["stopped"] or not left_over:
+            progress.pop("team_cycle", None)
+        else:
+            cycle["attempted"] = sorted(attempted)
+            progress["team_cycle"] = cycle
         if result["stopped"]:
             raise Block(
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
@@ -1659,7 +1675,7 @@ class Worker:
             status="RUNNING",
             reason=f"Merged {progress['merged']} team pairs so far.",
             processed=progress["merged"],
-            remaining=max(len(eligible) - len(applied) - replayed, 0),
+            remaining=left_over,
         )
         self.save(key, progress)
         return False
