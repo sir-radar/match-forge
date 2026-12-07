@@ -18,10 +18,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import time
+import time as clock
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol, cast
 from urllib.parse import urlencode
 
@@ -282,10 +282,10 @@ class FotmobClient:
         if params:
             url += "?" + urlencode(sorted(params.items()))
         if self._web_last_request is not None:
-            wait = self._web_min_interval - (time.monotonic() - self._web_last_request)
+            wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
             if wait > 0:
-                time.sleep(wait)
-        self._web_last_request = time.monotonic()
+                clock.sleep(wait)
+        self._web_last_request = clock.monotonic()
         self.acquisition.web_requests += 1
         try:
             raw, cache_control = self._web_fetch(url)
@@ -549,6 +549,7 @@ def _normalize_match(
         raise FotmobPayloadError("invalid match kickoff timestamp") from error
     if kickoff.tzinfo is None or kickoff.utcoffset() is None:
         raise FotmobPayloadError("match kickoff timezone is required")
+    kickoff = _known_kickoff(kickoff.astimezone(UTC), status)
     live_time = status.get("liveTime")
     provider_clock, minute, added_time = _live_clock(live_time)
     reason = status.get("reason")
@@ -709,6 +710,21 @@ def _period(status: Mapping[str, Any], provider_status: str | None) -> str | Non
     if provider_status in {"HT", "FT"}:
         return provider_status
     return None
+
+
+def _known_kickoff(kickoff: datetime, status: Mapping[str, Any]) -> datetime:
+    """FotMob stamps an unset kickoff time as 00:00 UTC on the scheduled date.
+
+    Match pages flag it (``matchDateTbd``); league rows do not, so an unplayed row at
+    exactly midnight UTC is kept date-only (the repository's 23:59:59.999999 stamp)
+    rather than taken as a kickoff. A real midnight kickoff regains its time once
+    the match starts or Soccerway reports it.
+    """
+    unplayed = not status.get("started") and not status.get("finished")
+    midnight = (kickoff.hour, kickoff.minute, kickoff.second, kickoff.microsecond) == (0, 0, 0, 0)
+    if status.get("matchDateTbd") is True or (unplayed and midnight):
+        return datetime.combine(kickoff.date(), time.max, UTC)
+    return kickoff
 
 
 def _page_props(raw: bytes, path: str) -> Mapping[str, Any]:

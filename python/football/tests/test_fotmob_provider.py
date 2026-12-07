@@ -465,3 +465,28 @@ def test_web_daily_fails_when_every_league_page_fails_or_scope_is_missing() -> N
     unscoped, _, _ = web_client({}, acquisition="web")
     with pytest.raises(ProviderFetchError, match="league scope"):
         unscoped.matches_by_date(date(2026, 8, 1))
+
+
+@pytest.mark.parametrize(
+    ("utc_time", "flags", "expected"),
+    [
+        ("2027-02-06T00:00:00Z", {}, datetime(2027, 2, 6, 23, 59, 59, 999999, tzinfo=UTC)),
+        (
+            "2027-02-06T14:00:00Z",
+            {"matchDateTbd": True},
+            datetime(2027, 2, 6, 23, 59, 59, 999999, tzinfo=UTC),
+        ),
+        ("2027-02-06T00:15:00Z", {}, datetime(2027, 2, 6, 0, 15, tzinfo=UTC)),
+        (
+            "2026-10-09T00:00:00Z",
+            {"started": True, "finished": True, "reason": {"short": "FT"}},
+            datetime(2026, 10, 9, tzinfo=UTC),
+        ),
+    ],
+)
+def test_unset_kickoff_time_stays_date_only(
+    utc_time: str, flags: dict[str, Any], expected: datetime
+) -> None:
+    status = {"utcTime": utc_time, "started": False, "finished": False, "cancelled": False}
+    row = match(status={**status, **flags}, home_score=None, away_score=None)
+    assert normalize_daily_matches(response([row]))[0].kickoff_at == expected
