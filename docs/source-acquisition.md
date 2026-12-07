@@ -1189,7 +1189,42 @@ verified availability is kept apart from untested assumptions.
 
 FotMob's Python adapter uses ordinary `www.fotmob.com/api/data/` JSON endpoints.
 The MIT-licensed [FotMob-API](https://github.com/writeshh/FotMob-API) informed its
-endpoint and cache mapping. PitchAPI sends its server-side token and requests
+endpoint and cache mapping.
+
+Since 30 November 2026 FotMob refuses every unsigned `/api/data` request with
+HTTP 401 and `x-mas-rejected: missing`. Its `robots.txt` disallows `/api/*` for
+generic agents. MatchForge does not compute or forge the `x-mas` signature,
+because that would bypass an access control. The public pages, which `robots.txt`
+allows, server-render the same JSON in `__NEXT_DATA__`:
+
+- `/leagues/{id}` and `?season=` give the whole season's fixtures, results, table
+  and rounds.
+- `/match/{id}` gives match details: events, lineups, statistics and shot map.
+
+These pages use the API's native IDs, so both methods feed one FotMob provider
+identity and cannot create duplicate fixtures.
+
+`MATCHFORGE_FOTMOB_ACQUISITION` selects `auto` (default), `api` or `web`. In
+`auto` the client tries the API once per run. After a 401 or 403 refusal it reads
+public pages for the rest of that run; an outage is not treated as a refusal, so
+it does not cause the switch. The next run tests the API again, so recovery is
+detected without retry storms.
+
+FotMob has no server-rendered daily listing, so the daily sync assembles each day
+from the league pages of competitions with retained FotMob fixtures within a day
+of it, capped by `MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES` (default 200). The copied
+rows keep the source page URLs and hashes. A league page that fails is skipped
+and is not requested again in the same run. Pages use the same request budget and
+429 handling as the API, at least 1 s apart.
+
+The pages are CDN-cached for up to one hour, so they are suitable for fixtures,
+results, kickoffs and statuses but are not a live-score source. The sync summary
+reports the method used, the API refusal and page failures under `acquisition`.
+Team, player, search and transfer resources remain API-only. Provider trust and
+fetch permission are unchanged: the owner's FotMob suspension still stops every
+request until it is lifted.
+
+PitchAPI sends its server-side token and requests
 `status=all` for fixture listings. Live lanes have priority over bulk history.
 API-Football reads daily and minute quota from distinct response headers,
 defers on `Retry-After` and keeps missing header values unknown.
