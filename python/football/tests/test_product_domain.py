@@ -18,6 +18,7 @@ from football.product.domain import (
     league_rating,
     map_external_market,
     normalize_team_name,
+    similar_names,
 )
 from jsonschema import Draft202012Validator
 
@@ -25,6 +26,40 @@ from jsonschema import Draft202012Validator
 def test_identity_name_normalization_preserves_letters_with_diacritics() -> None:
     assert normalize_team_name("Série C") == normalize_team_name("Serie C")
     assert normalize_team_name("Ferroviária FC") == "ferroviaria"
+
+
+@pytest.mark.parametrize(
+    ("international", "latin"),
+    [
+        ("Sønderjyske", "Sonderjyske"),
+        ("Bodø / Glimt", "Bodo Glimt"),
+        ("ŁKS Łódź", "LKS Lodz"),
+        ("Hajduk Đakovo", "Hajduk Dakovo"),
+        ("Preußen Münster", "Preussen Munster"),
+        ("FH Hafnarfjörður", "FH Hafnarfjordur"),
+        ("Kasımpaşa", "Kasimpasa"),
+        ("Næstved", "Naestved"),
+        ("Þór Akureyri", "Thor Akureyri"),
+    ],
+)
+def test_letters_nfkd_cannot_decompose_are_transliterated(international: str, latin: str) -> None:
+    """UNIVERSAL_NAME_FOLD_V1: "Sønderjyske" no longer folds to "s nderjyske"."""
+    assert normalize_team_name(international) == normalize_team_name(latin)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "similar"),
+    [
+        ("Sønderjyske", "Soenderjyske", True),
+        ("1. FC Köln", "1. FC Koeln", True),
+        ("Lillestrøm", "Lillestrom", True),
+        ("Brøndby", "Viborg", False),
+        ("Rosenborg", "Molde", False),
+        ("Odense", "Odense Kammeraterne", True),
+    ],
+)
+def test_similar_names_compare_spelling_variants(left: str, right: str, similar: bool) -> None:
+    assert similar_names({normalize_team_name(left)}, {normalize_team_name(right)}) is similar
 
 
 @pytest.mark.parametrize(

@@ -85,9 +85,34 @@ def stable_id(kind: str, *parts: object) -> UUID:
 MIN_NAME_TOKEN = 4
 
 
+# Letters NFKD does not decompose into a base letter plus accents (UNIVERSAL_NAME_FOLD_V1).
+# Without them "Sønderjyske" folds to "s nderjyske" and never meets "Sonderjyske".
+TRANSLITERATION = str.maketrans(
+    {"æ": "ae", "ø": "o", "œ": "oe", "ß": "ss", "ł": "l", "đ": "d", "ð": "d", "þ": "th",
+     "ı": "i", "ħ": "h", "ŧ": "t", "ŋ": "n", "ĸ": "k", "ſ": "s"}
+)  # fmt: skip
+# Letters a provider may spell out with a trailing "e" (Soenderjyske, Muenchen, Koeln).
+_SPELLED_OUT = re.compile(r"(?<=[a-z])([aou])e")
+
+
+def fold(text: str) -> str:
+    """Casefolded text with accents removed and Latin letters transliterated; letters
+    of other scripts are kept. The one name fold every name comparison shares."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold().translate(TRANSLITERATION))
+    return "".join(character for character in decomposed if not unicodedata.combining(character))
+
+
+def _spelling_variants(name: str) -> set[str]:
+    """The name, and the name with spelled-out umlauts ("oe", "ae", "ue") contracted."""
+    return {name, _SPELLED_OUT.sub(r"\1", name)}
+
+
 def similar_names(left: set[str], right: set[str]) -> bool:
     """Equal normalized names or aliases, or one name's distinctive words inside the
-    other's. Only a reason to look closer: schedules and occurrence evidence decide."""
+    other's, also when one provider spells an umlaut out ("oe") and another drops it.
+    Only a reason to look closer: schedules and occurrence evidence decide."""
+    left = {variant for name in left for variant in _spelling_variants(name)}
+    right = {variant for name in right for variant in _spelling_variants(name)}
     if left & right:
         return True
     for a in left:
@@ -100,11 +125,7 @@ def similar_names(left: set[str], right: set[str]) -> bool:
 
 
 def normalize_team_name(value: str) -> str:
-    ascii_value = "".join(
-        character
-        for character in unicodedata.normalize("NFKD", value.casefold())
-        if not unicodedata.combining(character)
-    )
+    ascii_value = fold(value)
     normalized = re.sub(r"\b(fc|cf|afc|sc|club)\b", " ", ascii_value)
     normalized = normalized.replace("utd", "united")
     normalized = " ".join(re.sub(r"[^a-z0-9]+", " ", normalized).split())

@@ -100,11 +100,17 @@ WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
 
 
 def _name_key(column: str) -> str:
-    """SQL for the first word of four or more letters of a team name, lower case and
-    without the common Latin accents: a cheap key for candidate discovery only."""
+    """SQL for the first word of four or more letters of a team name, lower case,
+    without the common Latin accents, transliterated as ``domain.fold`` does and with
+    spelled-out umlauts contracted ("koeln" = "koln"): a cheap key for candidate
+    discovery only."""
+    folded = (
+        "regexp_replace(normalize(translate(replace(replace(replace(replace(lower("
+        f"{column}),'æ','ae'),'œ','oe'),'ß','ss'),'þ','th'),'øłđðıħŧŋĸſ','olddihtnks'),NFKD),"
+        "'[\\u0300-\\u036f]','','g')"
+    )
     return (
-        f"substring(translate(lower({column}),'áàâäãåéèêëíìîïóòôöõøúùûüñçšžčćłśźżőű',"
-        f"'aaaaaaeeeeiiiioooooouuuuncszcclszzou') FROM '[a-z0-9]{{4,}}')"
+        f"substring(regexp_replace({folded},'([a-z])([aou])e','\\1\\2','g') FROM '[a-z0-9]{{4,}}')"
     )
 
 

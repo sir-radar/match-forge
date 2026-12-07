@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -27,7 +26,7 @@ import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import stable_id
+from football.product.domain import fold, stable_id
 from football.product.team_merge import (
     apply_merge,
     census,
@@ -115,8 +114,7 @@ def census_groups(candidates: Iterable[dict[str, Any]]) -> list[tuple[UUID, ...]
 
 def names_share_a_word(left: str | None, right: str | None) -> bool:
     def words(name: str | None) -> set[str]:
-        folded = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
-        return set(re.findall(r"[a-z0-9]+", folded.casefold())) - GENERIC_NAME_WORDS
+        return set(re.findall(r"[a-z0-9]+", fold(name or ""))) - GENERIC_NAME_WORDS
 
     return bool(words(left) & words(right))
 
