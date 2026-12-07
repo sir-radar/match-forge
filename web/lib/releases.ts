@@ -58,6 +58,8 @@ export type ReleaseOperation = {
   stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
   measurements?: Record<string, { before: number | null; after: number | null }>;
   issue_reports?: Record<string, { report: string; url?: string }>;
+  /** Times the step gave its lock to a waiting release, and how long that took (#929). */
+  cutover_yields?: { count: number; last_at?: string; last_seconds?: number; max_seconds?: number; breaches?: number };
 };
 export type OperationResumeReview = {
   state: "STALE_RESUME_RECORD" | "REVIEW_REQUIRED" | "READY_TO_RESUME";
@@ -100,6 +102,11 @@ export function operationProgress(operation: ReleaseOperation, date: (value: str
   }
   if (operation.retry_attempts !== undefined && operation.retry_attempts > 0) {
     parts.push(`attempt ${operation.retry_attempts}${operation.max_attempts ? ` of ${operation.max_attempts}` : ""} failed`);
+  }
+  const yields = operation.cutover_yields;
+  if (yields && yields.count > 0) {
+    parts.push(`gave way to releases ${count(yields.count)}× (longest ${Math.round(yields.max_seconds ?? 0)} s)` +
+      (yields.breaches ? ` · ${count(yields.breaches)} late` : ""));
   }
   return parts.length ? parts.join(" · ") : null;
 }

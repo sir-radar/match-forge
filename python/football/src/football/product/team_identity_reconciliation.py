@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -1220,32 +1221,86 @@ def evaluate_group(
     return members
 
 
+@dataclass
+class PlanCheckpoint:
+    """Components evaluated so far, keyed by their exact member pairs and natives.
+
+    Evaluations are read-only and judged again at apply (the evidence is rebuilt under
+    the identity fence), so a resumed plan may reuse them; the worker discards a
+    checkpoint older than the plan's own maximum age.
+    """
+
+    done: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    save: Callable[[dict[str, list[dict[str, Any]]]], None] = lambda _done: None
+    every_seconds: float = 10.0
+    # Checked between components: a cancel can land between queries, where no
+    # statement is running for the server to cancel.
+    stop: Callable[[], bool] = lambda: False
+
+
+class PlanCancelled(Exception):
+    """The plan stopped between components; its checkpoint is saved."""
+
+
+def _component_key(members: list[tuple[UUID, UUID]], pairs: dict[tuple[UUID, UUID], int]) -> str:
+    return _sha256(sorted([str(a), str(b), pairs[(a, b)]] for a, b in members))
+
+
+def _saved(item: PairEvaluation) -> dict[str, Any]:
+    # The gate in the evidence decides dependent holds after evaluation.
+    return item.record() | {"evidence": json.loads(json.dumps(item.evidence, default=str))}
+
+
+def _restored(record: dict[str, Any]) -> PairEvaluation:
+    item = PairEvaluation.from_record(record)
+    item.evidence = dict(record.get("evidence") or {})
+    return item
+
+
 def evaluate(
     connection: Connection[Any],
     pairs: dict[tuple[UUID, UUID], int],
     census: dict[str, Any],
+    checkpoint: PlanCheckpoint | None = None,
 ) -> list[PairEvaluation]:
     """Classify every candidate pair or group under the contract its evidence fits."""
     names = _names(connection, {team for pair in pairs for team in pair})
     with team_history_pass(connection):
-        return _evaluate_components(connection, pairs, names)
+        return _evaluate_components(connection, pairs, names, checkpoint)
 
 
 def _evaluate_components(
-    connection: Connection[Any], pairs: dict[tuple[UUID, UUID], int], names: dict[UUID, str]
+    connection: Connection[Any],
+    pairs: dict[tuple[UUID, UUID], int],
+    names: dict[UUID, str],
+    checkpoint: PlanCheckpoint | None = None,
 ) -> list[PairEvaluation]:
     results: list[PairEvaluation] = []
+    saved_at = time.monotonic()
     for teams, members in _components(pairs):
+        if checkpoint is not None and checkpoint.stop():
+            checkpoint.save(checkpoint.done)
+            raise PlanCancelled
+        key = _component_key(members, pairs) if checkpoint is not None else ""
+        if checkpoint is not None and key in checkpoint.done:
+            results.extend(_restored(record) for record in checkpoint.done[key])
+            continue
         if len(teams) == 2:
             (pair,) = members
             result = _evaluate_pair(connection, pair, names)
             _finish(connection, result, None)
             result.natives = pairs[pair]
-            results.append(result)
+            found = [result]
         else:
-            results.extend(
-                evaluate_group(connection, teams, {pair: pairs[pair] for pair in members}, names)
+            found = evaluate_group(
+                connection, teams, {pair: pairs[pair] for pair in members}, names
             )
+        results.extend(found)
+        if checkpoint is not None:
+            checkpoint.done[key] = [_saved(item) for item in found]
+            if time.monotonic() - saved_at >= checkpoint.every_seconds:
+                checkpoint.save(checkpoint.done)
+                saved_at = time.monotonic()
     return results
 
 
@@ -1457,11 +1512,15 @@ def native_continuity_precedence(
 
 
 def plan(
-    connection: Connection[Any], report: Callable[[str], None] | None = None
+    connection: Connection[Any],
+    report: Callable[[str], None] | None = None,
+    checkpoint: PlanCheckpoint | None = None,
 ) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome.
 
     ``report`` receives each step as it starts, so a long plan shows where it is.
+    ``checkpoint`` keeps evaluated components, so a plan cancelled for a release
+    resumes where it stopped instead of evaluating every pair again.
     """
     step = report or (lambda _: None)
     step("counting shared matches")
@@ -1475,7 +1534,7 @@ def plan(
     pairs = discover(connection, census, proposed)
     step(f"evaluating {len(pairs)} candidate pairs")
     evaluations, joint = resolve_dependent_holds(
-        connection, pairs, evaluate(connection, pairs, census)
+        connection, pairs, evaluate(connection, pairs, census, checkpoint)
     )
     # Teams a re-pointed provider mapping left disconnected.
     step("checking native-ID continuity")
@@ -2077,7 +2136,10 @@ def run_batch(
     count = 0
     lock_waits = [0]
     started = datetime.now(UTC)
+    # The longest committed unit bounds how long a waiting release can be held.
+    longest = 0.0
     for unit in _units(evaluations):
+        unit_started = time.monotonic()
         if count and count + len(unit) > limit:
             break
         # A time budget keeps one batch, and the time since its backup, bounded;
@@ -2096,12 +2158,14 @@ def run_batch(
             for member, result in zip(unit, results, strict=False)
         ]
         if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
             continue
         if all(result.get("status") == "ALREADY_APPLIED" for result in results):
             # An earlier run (one stopped before it saved progress) applied and
             # verified this unit against this batch's backup and limit.
             count += len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
             done(count)
             continue
@@ -2116,15 +2180,26 @@ def run_batch(
                 reopen(connection, UUID(result["decision_id"]), reason)
             connection.commit()
             applied.extend(record | {"failures": failures, "reversed": True} for record in records)
-            return {"applied": applied, "stopped": reason, "lock_waits": lock_waits[0]}
+            return {
+                "applied": applied,
+                "stopped": reason,
+                "lock_waits": lock_waits[0],
+                "longest_unit_seconds": round(longest, 1),
+            }
         for record, result in zip(records, results, strict=True):
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
         connection.commit()
+        longest = max(longest, time.monotonic() - unit_started)
         applied.extend(records)
         done(count)
-    return {"applied": applied, "stopped": None, "lock_waits": lock_waits[0]}
+    return {
+        "applied": applied,
+        "stopped": None,
+        "lock_waits": lock_waits[0],
+        "longest_unit_seconds": round(longest, 1),
+    }
 
 
 def _prepare_and_apply(

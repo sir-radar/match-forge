@@ -737,8 +737,20 @@ def assess(
     actor: str,
     basis: UUID | None = None,
     provider: str = PROVIDER,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Run a FULL or VERIFICATION assessment of OpenFootball and persist it."""
+    """Run a FULL or VERIFICATION assessment of OpenFootball and persist it.
+
+    The checks judge the whole population at once (duplicates, kickoff patterns per
+    file), so a run cannot be split. ``stop`` (a release waiting to cut over) ends it
+    between loading and checking or before it completes; the run is recorded as
+    failed with AssessmentCancelled and the next run starts again.
+    """
+
+    def cancel_if_asked() -> None:
+        if stop is not None and stop():
+            raise AssessmentCancelled("cancelled for a release cutover")
+
     if kind not in {FULL, VERIFICATION}:
         raise ValueError("OpenFootball database assessments are FULL or VERIFICATION")
     flagged: dict[str, dict[str, int]] | None = None
@@ -758,7 +770,9 @@ def assess(
     }
 
     def body() -> dict[str, Any]:
+        cancel_if_asked()
         population = load_population(connection, policy, data_root, provider)
+        cancel_if_asked()
         context = Context(policy, kind, population.watermark, openfootball.PARSER_VERSION)
         records = population.records
         assessed = (
@@ -767,6 +781,7 @@ def assess(
             else set(flagged) & {r.subject_id for r in records}
         )
         findings = run_checks(records, context)
+        cancel_if_asked()
         summary: dict[str, Any] = {
             "kickoff_patterns": kickoff_patterns(records, findings),
             "revisions": population.revisions,
@@ -793,6 +808,10 @@ def assess(
         population_definition=definition,
         basis=basis,
     )
+
+
+class AssessmentCancelled(Exception):
+    """A release waited; nothing but the failed run record was written."""
 
 
 def _persisted(

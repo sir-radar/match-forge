@@ -10,8 +10,9 @@ import os
 import secrets
 import signal
 import subprocess
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -78,7 +79,10 @@ TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 TEAM_STAGES = ("prepare", "plan", "backup", "batch")
 TEAM_PROGRESS_SECONDS = 15
 # How often a running step rereads release state to see a cutover waiting on it.
-CUTOVER_CHECK_SECONDS = 30
+CUTOVER_CHECK_SECONDS = 10
+# A replan a cutover cancelled this many times in a row gives way to the saved plan
+# (each merge rebuilds and checks its own evidence), so releases cannot starve R08.
+PLAN_YIELD_LIMIT = 3
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
@@ -221,6 +225,9 @@ class Worker:
         self._noted = 0.0
         self._cutover_checked = float("-inf")
         self._cutover_waiting = False
+        # When the waiting release began to wait (the agent's fence_waiting_since), so a
+        # yield is timed from the release's view, detection delay included.
+        self._waiting_since: datetime | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -452,8 +459,83 @@ class Worker:
         if now - self._cutover_checked >= CUTOVER_CHECK_SECONDS:
             self._cutover_checked = now
             with contextlib.suppress(OSError, ValueError):
-                self._cutover_waiting = self.defer_to_cutover(self.agent.load())
+                state = self.agent.load()
+                self._cutover_waiting = self.defer_to_cutover(state)
+                waiting = [
+                    parse_time(record["fence_waiting_since"])
+                    for record in state["releases"]
+                    if record.get("fence_waiting_since")
+                    and record["state"] not in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}
+                ]
+                if self._cutover_waiting and self._waiting_since is None:
+                    self._waiting_since = min(waiting, default=self.now())
         return self._cutover_waiting
+
+    @contextlib.contextmanager
+    def cancel_on_cutover(
+        self, db: psycopg.Connection[Any], enabled: bool = True
+    ) -> Iterator[threading.Event]:
+        """Cancel a read-only query once a release waits for the operation lock.
+
+        Only for read-only connections: a mutation is never interrupted, it stops at
+        its next committed unit instead. The event says the cancel was this one."""
+        done, cancelled = threading.Event(), threading.Event()
+        if not enabled:
+            yield cancelled
+            return
+
+        def watch() -> None:
+            while not done.wait(CUTOVER_CHECK_SECONDS):
+                if self.cutover_waiting():
+                    cancelled.set()
+                    db.cancel_safe()
+                    return
+
+        watcher = threading.Thread(target=watch, name="cutover-watch", daemon=True)
+        watcher.start()
+        try:
+            yield cancelled
+        finally:
+            done.set()
+            watcher.join()
+
+    def partial_plan(self, path: Path) -> tuple[dict[str, Any], str]:
+        """Evaluated components of a cancelled plan and when it began; none once the
+        partial plan is older than a plan may be (its age never restarts)."""
+        try:
+            saved = json.loads(path.read_text())
+            if self.now() - parse_time(saved["started_at"]) <= TEAM_PLAN_MAX_AGE:
+                return dict(saved["done"]), str(saved["started_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        path.unlink(missing_ok=True)
+        return {}, iso(self.now())
+
+    def record_yield(self, key: str, progress: dict[str, Any]) -> None:
+        """Evidence that a step gave the lock to a waiting release (Admin shows it): how
+        long the release had waited when the step returned, and any contract breach."""
+        yields = dict(progress.get("cutover_yields") or {})
+        since = self._waiting_since or self.now()
+        latency = round((self.now() - since).total_seconds(), 1)
+        yields.update(
+            count=int(yields.get("count", 0)) + 1,
+            last_at=iso(self.now()),
+            last_seconds=latency,
+            max_seconds=max(latency, float(yields.get("max_seconds", 0))),
+        )
+        if latency > operations.YIELD_LIMIT_SECONDS:
+            yields["breaches"] = int(yields.get("breaches", 0)) + 1
+            # Recurring breaches (every third) surface as Admin's "Last problem".
+            if yields["breaches"] % 3 == 0:
+                progress["failure"] = {
+                    "at": iso(self.now()),
+                    "summary": f"Gave way to a release {latency:.0f} s after seeing it"
+                    f" (limit {operations.YIELD_LIMIT_SECONDS} s);"
+                    f" {yields['breaches']} late yields so far.",
+                    "stage": "cutover",
+                }
+        progress["cutover_yields"] = yields
+        self.save(key, progress)
 
     @staticmethod
     def defer_to_cutover(state: dict[str, Any]) -> bool:
@@ -502,7 +584,16 @@ class Worker:
             self.require_dependencies(operation)
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
+            step_started = time.monotonic()
             done = self.execute(operation, activation, progress, running)
+            # Measured, not assumed from the declared batch size (Admin, #929).
+            spent = round(time.monotonic() - step_started, 1)
+            longest = max(spent, float((progress.get("step_seconds") or {}).get("max", 0)))
+            progress["step_seconds"] = {"last": spent, "max": longest}
+            if self._cutover_waiting:
+                self.record_yield(key, progress)
+            else:
+                self.save(key, progress)
             self.clear_recovered(key, progress)
             return done
         except (
@@ -1467,8 +1558,11 @@ class Worker:
             not cycle.get("planned_at")
             or self.now() - parse_time(cycle["planned_at"]) > TEAM_PLAN_MAX_AGE
         )
-        if stale or not cycle.get("eligible"):
+        # A replan that cutovers kept cancelling yields to the saved plan once.
+        starved = int(progress.get("plan_yields", 0)) >= PLAN_YIELD_LIMIT
+        if (stale and not starved) or not cycle.get("eligible"):
             return self.plan_team_identities(key, directory, progress, running)
+        progress.pop("plan_yields", None)
         if not progress.get("backup_evidence"):
             self.team_stage(key, progress, "backup", "Capturing the backup the batch needs.")
             self.backup(key, cycle["identity"], progress)
@@ -1534,6 +1628,7 @@ class Worker:
                     row.get("closed_contradictions", 0) for row in applied
                 ),
                 "lock_waits": result.get("lock_waits", 0),
+                "longest_unit_seconds": result.get("longest_unit_seconds"),
             }
         )
         merged_teams = {
@@ -1706,7 +1801,9 @@ class Worker:
             left = self.timeout - (time.monotonic() - self.started) - 2400
             try:
                 progress["competition_rehoming"] = competition_rehoming.run(
-                    db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
+                    db,
+                    min(REHOMING_BUDGET, timedelta(seconds=max(left, 60))),
+                    stop=self.cutover_waiting,
                 ) | {"at": iso(self.now())}
             except (psycopg.Error, ValueError) as error:
                 db.rollback()
@@ -1724,7 +1821,10 @@ class Worker:
             db.commit()
             left = self.timeout - (time.monotonic() - self.started) - 2400
             assessed = team_admission.assess_due(
-                db, self.now(), min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60)))
+                db,
+                self.now(),
+                min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60))),
+                stop=self.cutover_waiting,
             )
             progress["admission"] = team_admission.record(db, assessed) | {
                 "assessed": len(assessed),
@@ -1738,18 +1838,54 @@ class Worker:
     def plan_prepared_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
-        """Phase 1b: the read-only plan over the prepared identities."""
-        progress.pop("team_prepared_at", None)
+        """Phase 1b: the read-only plan over the prepared identities. A release that
+        waits for the operation lock cancels it; preparation and every evaluated
+        component stay saved (team-identity-plan-partial.json), so the next run
+        resumes instead of starting again."""
+        # Past PLAN_YIELD_LIMIT cancellations that saved no evaluation (the shared
+        # census and discovery, about 1.5 minutes), this plan runs to completion: one
+        # bounded wait for releases, never recomputed without end.
+        cancellable = int(progress.get("plan_yields", 0)) < PLAN_YIELD_LIMIT
         self.team_stage(key, progress, "plan", "Planning team identities.")
+        partial = directory / "team-identity-plan-partial.json"
+        done, started = self.partial_plan(partial)
+        checkpoint = team_identity.PlanCheckpoint(done=done)
+        resumed = len(done)
 
         def step(detail: str) -> None:
             self._noted = 0.0
             self.team_note(key, progress, f"Planning team identities: {detail}.")
 
-        with self.connect() as db:
+        def save(done: dict[str, Any]) -> None:
+            write_private(partial, {"started_at": started, "done": done})
+
+        checkpoint.save = save
+        with self.connect() as db, self.cancel_on_cutover(db, cancellable) as cancelled:
+            checkpoint.stop = cancelled.is_set
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
-            planned = team_identity.plan(db, step)
+            try:
+                planned = team_identity.plan(db, step, checkpoint)
+            except (psycopg.errors.QueryCanceled, team_identity.PlanCancelled) as error:
+                if not cancelled.is_set():
+                    raise
+                if isinstance(error, psycopg.Error):
+                    db.rollback()
+                    save(checkpoint.done)
+                # Only a run that saved no evaluation counts towards the limit.
+                gained = len(checkpoint.done) - resumed
+                yields = 0 if gained else int(progress.get("plan_yields", 0)) + 1
+                progress.update(
+                    plan_yields=yields,
+                    status="RUNNING",
+                    reason=f"Gave the read-only team plan's lock to a release cutover"
+                    f" after {len(checkpoint.done)} evaluated components; it resumes after.",
+                )
+                self.save(key, progress)
+                return False
+        partial.unlink(missing_ok=True)
+        progress.pop("plan_yields", None)
+        progress.pop("team_prepared_at", None)
         evaluations = planned.pop("evaluations")
         write_private(
             directory / "team-identity-plan.json",
@@ -1840,6 +1976,7 @@ class Worker:
                     manifest,
                     "agent:release-operation",
                     deadline=time.monotonic() + budget.total_seconds(),
+                    stop=self.cutover_waiting,
                 )
             progress.setdefault("hold_runs", []).append({"at": iso(self.now()), **run.record()})
             if not run.complete:
@@ -1895,17 +2032,28 @@ class Worker:
             for kind in ("FULL", "VERIFICATION"):
                 if self.completed_assessment(db, runs.get(kind)):
                     continue
+                if runs.get("FULL") and self.cutover_waiting():
+                    return False  # FULL is saved; VERIFICATION follows the release
                 if operating_identity(db) != identity:
                     raise Block("The operating database changed during the integrity assessment.")
                 db.commit()
-                result = integrity_assessment.assess(
-                    db,
-                    kind=kind,
-                    policy=policy,
-                    data_root=data_root,
-                    actor="agent:release-operation",
-                    basis=UUID(runs["FULL"]) if kind == "VERIFICATION" else None,
-                )
+                # A run cannot be split; after PLAN_YIELD_LIMIT cancellations it completes.
+                yields = int(progress.get("assessment_yields", 0))
+                try:
+                    result = integrity_assessment.assess(
+                        db,
+                        kind=kind,
+                        policy=policy,
+                        data_root=data_root,
+                        actor="agent:release-operation",
+                        basis=UUID(runs["FULL"]) if kind == "VERIFICATION" else None,
+                        stop=self.cutover_waiting if yields < PLAN_YIELD_LIMIT else None,
+                    )
+                except integrity_assessment.AssessmentCancelled:
+                    progress["assessment_yields"] = yields + 1
+                    self.save(key, progress)
+                    return False
+                progress.pop("assessment_yields", None)
                 runs[kind] = result["assessment_id"]
                 self.save(key, progress)
         directory = self.directory / "operation-evidence" / key

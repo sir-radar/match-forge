@@ -161,3 +161,18 @@ def test_a_lock_held_past_the_budget_leaves_the_copy_for_the_next_cycle() -> Non
     assert totals["lock_waits"] == 3
     assert totals["remaining_copies"] == 1
     assert totals["retired"] == 0
+
+
+def test_a_waiting_cutover_stops_after_a_committed_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(competition_rehoming, "reconcile_product_fixtures", lambda *_a, **_k: 0)
+    connection = _Connection([str(uuid4())])
+    totals = competition_rehoming.run(
+        connection,  # type: ignore[arg-type]
+        timedelta(minutes=1),
+        stop=lambda: True,
+    )
+    # The first batch commits; the copy stays for the run after the release.
+    assert totals["fixtures"] == 1
+    assert totals["retired"] == 0
+    assert totals["remaining_copies"] == 1
+    assert len(connection.batches) == 1

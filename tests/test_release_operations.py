@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -345,14 +346,129 @@ def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
     clock = [1000.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     assert not worker.cutover_waiting()
-    blocked = {"state": "BLOCKED", "step": "MIGRATE", "operation_conflict": True}
+    blocked = {
+        "state": "BLOCKED",
+        "step": "MIGRATE",
+        "operation_conflict": True,
+        "fence_waiting_since": module.iso(NOW - timedelta(seconds=6)),
+    }
     worker.agent.state["releases"].append(blocked)
     assert not worker.cutover_waiting()  # state is reread at most every 30 s
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert worker.cutover_waiting()
+    # A yield is timed from when the release began to wait, detection delay included.
+    worker.now = lambda: NOW  # type: ignore[method-assign]
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["last_seconds"] == 6
+    assert "breaches" not in progress["cutover_yields"]
+    late = NOW + timedelta(seconds=operations.YIELD_LIMIT_SECONDS)
+    worker.now = lambda: late  # type: ignore[method-assign]
+    for _ in range(3):
+        worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["breaches"] == 3
+    assert progress["cutover_yields"]["max_seconds"] > operations.YIELD_LIMIT_SECONDS
+    assert "late" not in progress.get("reason", "")
+    assert progress["failure"]["stage"] == "cutover"  # every third breach is a problem
     blocked["state"] = "SUCCEEDED"
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert not worker.cutover_waiting()
+
+
+def test_only_handlers_with_unsettled_work_hold_a_release_back() -> None:
+    soccerway = ["python/football/src/football/product/soccerway_recovery.py"]
+    r08 = ["python/football/src/football/product/team_identity_reconciliation.py"]
+    # #922: the settled contextual backfill's python/football/ prefix no longer blocks.
+    assert operations.conflicts(soccerway, [])
+    assert not operations.conflicts(soccerway, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert operations.conflicts(r08, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert not operations.conflicts(r08, [], set())
+    assert operations.conflicts([], [20261207000000], set())  # migrations always fence
+
+
+def test_every_handler_declares_how_it_yields_to_releases() -> None:
+    from dataclasses import replace
+
+    operations.check_handler_contract(operations.HANDLERS)
+    ledger = operations.HANDLERS[operations.LEDGER_HANDLER]
+    with pytest.raises(ValueError, match="must declare execution"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="")})
+    with pytest.raises(ValueError, match="DETACHED"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="DETACHED")})
+    oversized = replace(ledger, batch_limit=operations.MAX_BOUNDED_BATCH + 1)
+    with pytest.raises(ValueError, match="BOUNDED_STEP"):
+        operations.check_handler_contract({"new@1": oversized})
+
+
+def test_a_partial_plan_expires_with_its_original_age(tmp_path: Path) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    path = tmp_path / "team-identity-plan-partial.json"
+    started = NOW - module.TEAM_PLAN_MAX_AGE + timedelta(minutes=5)
+    path.write_text(json.dumps({"started_at": started.isoformat(), "done": {"k": []}}))
+    assert worker.partial_plan(path) == ({"k": []}, started.isoformat())  # resumes, age kept
+    worker.now = lambda: NOW + timedelta(minutes=10)  # type: ignore[method-assign]
+    done, fresh = worker.partial_plan(path)
+    assert done == {} and fresh == module.iso(NOW + timedelta(minutes=10))
+    assert not path.exists()  # expired: discarded, never resumed
+    path.write_text("{not json")
+    assert worker.partial_plan(path)[0] == {}  # unreadable: discarded
+
+
+def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    monkeypatch.setattr(module, "CUTOVER_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: True)
+    released = threading.Event()
+
+    class PlanConnection(FakeConnection):
+        def execute(self, *_: object) -> None:
+            return None
+
+        def cancel_safe(self) -> None:
+            released.set()
+
+        def rollback(self) -> None:
+            return None
+
+    def plan(db: object, step: Any, checkpoint: Any = None) -> dict[str, Any]:
+        assert released.wait(5)
+        raise psycopg.errors.QueryCanceled("canceling statement due to user request")
+
+    monkeypatch.setattr(worker, "connect", lambda **_: PlanConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module.team_identity, "plan", plan)
+    progress: dict[str, Any] = {"status": "RUNNING", "team_prepared_at": NOW.isoformat()}
+    for attempt in range(1, module.PLAN_YIELD_LIMIT + 1):
+        released.clear()
+        assert not worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+        assert progress["team_prepared_at"] == NOW.isoformat()  # preparation is not redone
+        assert progress["plan_yields"] == attempt
+
+    # Past the limit with no saved plan, the next plan is not cancelled: it completes.
+    def uncancelled(*_: object) -> dict[str, Any]:
+        assert not released.wait(0.1)
+        raise RuntimeError("ran to completion")
+
+    released.clear()
+    monkeypatch.setattr(module.team_identity, "plan", uncancelled)
+    with pytest.raises(RuntimeError, match="completion"):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+    progress["plan_yields"] = 0
+    # A read-only plan cancelled for any other reason still fails the step.
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: False)
+    monkeypatch.setattr(
+        module.team_identity,
+        "plan",
+        lambda *_: (_ for _ in ()).throw(psycopg.errors.QueryCanceled()),
+    )
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
 
 
 class FakeConnection:
@@ -585,7 +701,7 @@ def test_provider_holds_read_the_manifest_their_handler_names(
             writes.append("commit")
 
     def apply(
-        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float
+        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float, **_: Any
     ) -> provider_holds.HoldRun:
         assert isinstance(db, HoldConnection)
         assert writes == ["commit"]
@@ -741,7 +857,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         admission_stages.append("reopen")
         return {"reopened": 1, "refused": 0}
 
-    def assess_due(db: object, now: datetime, budget: timedelta) -> list[object]:
+    def assess_due(db: object, now: datetime, budget: timedelta, **_: Any) -> list[object]:
         assert now == NOW and timedelta(0) < budget <= module.ADMISSION_BUDGET
         admission_stages.append("assess")
         return [object()]
@@ -749,7 +865,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(team_admission, "reopen_legacy_placeholders", reopen_placeholders)
     monkeypatch.setattr(team_admission, "assess_due", assess_due)
     monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
-    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget: {"fixtures": 0})
+    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget, **_: {"fixtures": 0})
     monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
     monkeypatch.setattr(
         team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}

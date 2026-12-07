@@ -420,12 +420,13 @@ it("leads a failed operation with a plain problem, its stage, progress and the n
   const failed = {
     ...pausable, status: "FAILED", retry_token: "a".repeat(32), retry_attempts: 3, max_attempts: 3,
     processed: 750, remaining: 250, reason: "QueryCanceled (57014)", updated_at: "2026-11-17T10:06:00Z",
+    cutover_yields: { count: 4, max_seconds: 131.4, breaches: 1 },
     failure: { at: "2026-11-17T10:06:00Z", summary: "A database statement ran past its time limit, usually because the host was busy.",
       error: "QueryCanceled (57014)", stage: "SETTLE" },
   };
   const { source } = fakeSource();
   render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [failed] })} createSource={() => source} />);
-  expect(screen.getByText("750 processed · 250 remaining (75%) · attempt 3 of 3 failed")).toBeVisible();
+  expect(screen.getByText("750 processed · 250 remaining (75%) · attempt 3 of 3 failed · gave way to releases 4× (longest 131 s) · 1 late")).toBeVisible();
   expect(screen.getByText(/A database statement ran past its time limit/)).toBeVisible();
   expect(screen.getByText(/· stage SETTLE/)).toBeVisible();
   expect(screen.getByText(/Review the problem, then select Retry/)).toBeVisible();

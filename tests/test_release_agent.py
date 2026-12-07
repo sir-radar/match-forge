@@ -1926,8 +1926,63 @@ def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harnes
     assert not worker.is_alive()
     harness.cycle()
     assert harness.state()["running"]["sha"] == migration
+    assert "fence_waiting_since" not in harness.record(migration)
+    assert "OPERATION_FENCE_ACQUIRED" in (harness.config.state_dir / "ledger.jsonl").read_text()
     assert harness.record(first)["rollout_state"] == "ROLLOUT_COMPLETE"
     assert harness.state()["operations"][operation["id"]]["merge_sha"] == first
+
+
+def test_the_conflict_is_judged_again_when_operations_change(harness: Harness) -> None:
+    agent = harness.agent()
+    soccerway = "python/football/src/football/product/soccerway_recovery.py"
+    record: dict[str, Any] = {"operation_paths": [soccerway], "operation_conflict": True}
+    backfill = {"id": "contextual", "handler": "external-contextual-backfill@1"}
+    agent.state = {"operations": {"contextual": backfill}, "operation_progress": {}}
+    agent.refresh_conflict(record)
+    assert record["operation_conflict"]  # the backfill is open and claims python/football/
+    agent.state["operation_progress"] = {"contextual": {"status": "COMPLETED"}}
+    agent.refresh_conflict(record)
+    assert not record["operation_conflict"]  # settled after assessment: no longer waits
+    record["added_migrations"] = [20261207000000]
+    agent.refresh_conflict(record)
+    assert record["operation_conflict"]  # migrations always fence
+
+
+def test_a_fenced_release_is_saved_as_waiting_before_it_polls(harness: Harness) -> None:
+    """The worker reads the waiting release from the state file while the agent polls."""
+    import contextlib
+
+    from scripts import release_agent
+    from scripts.release_agent import resource_lock
+    from scripts.release_operation_worker import Worker
+
+    agent = harness.agent()
+    agent.state = {"schema_version": 3, "running": None, "releases": []}
+    record = {
+        "sha": "c" * 40,
+        "state": "MIGRATING",
+        "step": "MIGRATE",
+        "kind": "MERGE",
+        "operation_conflict": True,
+    }
+    agent.state["releases"].append(record)
+    seen: list[bool] = []
+
+    def poll(_: float) -> None:
+        saved = agent.load()["releases"][0]
+        seen.append(Worker.defer_to_cutover(agent.load()) and saved["state"] == "BLOCKED")
+
+    agent.sleep = poll
+    agent.retry_action = lambda _record: {}  # type: ignore[method-assign]
+    with resource_lock(harness.config.state_dir, "operating-operation") as held:
+        assert held
+        with contextlib.ExitStack() as resources:
+            assert not agent.wait_for_fence(record, resources)
+    assert seen and all(seen)
+    assert len(seen) == release_agent.FENCE_WAIT_SECONDS
+    assert "fence_waiting_since" in record
+    with contextlib.ExitStack() as resources:
+        assert agent.wait_for_fence(record, resources)
 
 
 def test_backup_gate_records_each_measured_phase(harness: Harness) -> None:
