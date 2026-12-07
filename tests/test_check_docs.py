@@ -14,6 +14,8 @@ def test_placement_rejects_root_scratch_report_and_stray_json() -> None:
             "docs/evidence/anything-draft.json",
             "docs/temporal-model.md",
             "web/test-fixtures/backup-status.json",
+            # Merged operation declarations are immutable, whatever their name.
+            "infrastructure/release/operations/r08-progress-924.json",
         ]
     )
     flagged = sorted({finding.split(":")[0] for finding in findings})
