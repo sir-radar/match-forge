@@ -414,8 +414,9 @@ def test_api_refusal_falls_back_to_public_league_pages_with_same_native_ids() ->
     assert len(api.calls) == 1
     assert web.calls == ["https://www.fotmob.com/leagues/47", "https://www.fotmob.com/leagues/87"]
     assert first.acquisition_method == "WEB_LEAGUE_PAGES"
-    assert first.data["sources"][0]["url"] == "https://www.fotmob.com/leagues/47"
-    assert "layout changed" in first.data["skipped"][0]["reason"]
+    listing = json.loads(first.raw)
+    assert listing["sources"][0]["url"] == "https://www.fotmob.com/leagues/47"
+    assert "layout changed" in listing["skipped"][0]["reason"]
     assert client.acquisition.to_dict()["api"] == "REFUSED"
 
 
