@@ -2366,7 +2366,7 @@ def _legacy_name(name: str) -> str:
 
 
 def refold_aliases(connection: Connection[Any], *, apply: bool = True) -> dict[str, Any]:
-    """Rewrite stored alias and rivalry names that the earlier fold produced from a name
+    """Rewrite stored alias names that the earlier fold produced from a name
     with letters NFKD cannot decompose ("s nderjyske" for "Sønderjyske"), from the
     provider's current observed name or the team's own name. Only a value the old fold
     produced from one of those names is rewritten, so a reviewed or hand-written alias
@@ -2400,23 +2400,5 @@ def refold_aliases(connection: Connection[Any], *, apply: bool = True) -> dict[s
                WHERE provider_code=%s AND provider_team_id=%s AND normalized_name=%s""",
             updates,
         )
-    rivalries = _refold_rivalry_aliases(connection, apply=apply)
-    return {"aliases": len(updates), "rivalry_clubs": rivalries,
+    return {"aliases": len(updates),
             "collisions": len(collisions), "collision_sample": collisions[:20]}  # fmt: skip
-
-
-def _refold_rivalry_aliases(connection: Connection[Any], *, apply: bool) -> int:
-    from football.rivalries.registry import normalized_aliases
-
-    changed = []
-    for key, name, aliases, stored in connection.execute(
-        "SELECT club_key,name,aliases,normalized_aliases FROM football.rivalry_clubs"
-    ):
-        merged = sorted(set(stored) | set(normalized_aliases({"name": name, "aliases": aliases})))
-        if merged != sorted(stored):
-            changed.append((merged, key))
-    if apply and changed:
-        connection.cursor().executemany(
-            "UPDATE football.rivalry_clubs SET normalized_aliases=%s WHERE club_key=%s", changed
-        )
-    return len(changed)

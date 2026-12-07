@@ -824,6 +824,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(worker, "backup", backup)
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: [])
     monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
     monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
     monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", lambda db, teams: [])
     pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
@@ -940,6 +941,7 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
     monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
     monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
     resolved: list[tuple[date, bool]] = []
 
