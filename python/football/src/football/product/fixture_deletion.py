@@ -50,7 +50,10 @@ POLICY = "PROVIDER_INTEGRITY_DELETION_V1"
 CLEANUP_RULE = "CONSOLIDATED_DUPLICATE_V1"
 DECISION = "AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1"
 INCIDENT = "github:sir-radar/match-forge#883"
-BATCH = 200
+# Fixtures per transaction. Each batch holds the identity fence (and per-fixture
+# locks) until it commits, so it stays small: 200 held it for 11-16 minutes on
+# 7 December 2026, with R08 and score refreshes queued behind it.
+BATCH = 50
 ACTOR = "system:governed-fixture-deletion"
 
 # References moved to the survivor: the provider's match is the survivor's match.
@@ -502,15 +505,31 @@ JOIN football.source_snapshots s ON s.id=h.source_snapshot_id
 
 
 def _apply_batch(
-    connection: Connection[Any], batch: Sequence[dict[str, Any]], deletion: dict[str, Any] | None
+    connection: Connection[Any],
+    batch: Sequence[dict[str, Any]],
+    deletion: dict[str, Any] | None,
+    timings: Counter[str] | None = None,
 ) -> dict[str, int]:
-    """Delete one batch; ``deletion`` carries the confirmed evidence, or None to rehearse."""
+    """Delete one batch; ``deletion`` carries the confirmed evidence, or None to rehearse.
+
+    ``timings`` collects milliseconds per step, the receipt's lock-duration evidence.
+    """
+    clock = [time.monotonic()]
+
+    def lap(step: str) -> None:
+        now = time.monotonic()
+        if timings is not None:
+            timings[step] += round((now - clock[0]) * 1000)
+        clock[0] = now
+
     ids = [UUID(entry["fixture_id"]) for entry in batch]
     survivors = [UUID(entry["survivor_id"]) for entry in batch]
     receipts = {
         table: _rows(connection, table, column, ids) for table, column in (*REPOINT, *DELETE)
     }
+    lap("receipts")
     reasons = _record_cases(connection, batch, receipts, deletion)
+    lap("cases")
     counts: Counter[str] = Counter()
     for table, column in REPOINT:
         result = connection.execute(
@@ -521,6 +540,7 @@ def _apply_batch(
             (ids, survivors),
         )
         counts[f"repoint:{table}.{column}"] = result.rowcount
+        lap(f"repoint:{table}")
     for table, column in DELETE:
         if (table, column) == SUCCESSORS:
             # Derived lineage the worker may not write (v3 ownership matrix): deleting
@@ -535,6 +555,7 @@ def _apply_batch(
             (ids,),
         )
         counts[f"delete:{table}.{column}"] = result.rowcount
+        lap(f"delete:{table}")
         if table == "fixture_identity_resolutions":
             lineage = connection.execute(
                 "SELECT count(*) FROM football.product_fixture_successors "
@@ -548,6 +569,7 @@ def _apply_batch(
             )
     # Fire the commit-time integrity checks now, inside this batch.
     connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    lap("deferred_checks")
     left = connection.execute(
         "SELECT count(*) FROM football.matches WHERE id=ANY(%s::uuid[])", (ids,)
     ).fetchone()
@@ -587,16 +609,20 @@ def rehearse(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str,
     """Execute every batch, verify it and roll it back; counts must equal the manifest."""
     started = time.monotonic()
     counts: Counter[str] = Counter()
+    timings: Counter[str] = Counter()
+    longest = 0
     for batch in _batches(manifest["fixtures"]):
+        batch_started = time.monotonic()
         # Each batch is its own top-level transaction, so its rollback also undoes
         # SET CONSTRAINTS and nothing of it can reach a commit.
         connection.rollback()
         try:
             with connection.transaction():
-                counts.update(_apply_batch(connection, batch, None))
+                counts.update(_apply_batch(connection, batch, None, timings))
                 raise _Rehearsed
         except _Rehearsed:
             pass
+        longest = max(longest, round((time.monotonic() - batch_started) * 1000))
     matched = {name: counts.get(name, 0) for name in manifest["tables"]} == manifest["tables"]
     receipt = {
         "manifest_sha256": manifest["manifest_sha256"],
@@ -605,6 +631,9 @@ def rehearse(connection: Connection[Any], manifest: dict[str, Any]) -> dict[str,
         "counts_match_manifest": matched,
         "rolled_back": True,
         "duration_ms": round((time.monotonic() - started) * 1000),
+        "batch_size": BATCH,
+        "longest_batch_ms": longest,
+        "timings_ms": dict(sorted(timings.items())),
     }
     if not matched:
         raise RuntimeError(f"rehearsal counts differ from the manifest: {receipt['counts']}")
@@ -739,8 +768,9 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
     started = time.monotonic()
     counts: Counter[str] = Counter()
     # ``done``: deleted by this run; ``earlier``: by an interrupted run it resumes.
-    done = kept = earlier = 0
+    done = kept = earlier = longest = 0
     changed: list[str] = []
+    timings: Counter[str] = Counter()
     for batch in _batches(manifest["fixtures"]):
         pending = connection.execute(
             "SELECT fixture_id FROM football.deleted_fixtures WHERE fixture_id=ANY(%s::uuid[])",
@@ -751,7 +781,9 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
         earlier += len(gone)
         if not batch:
             continue
-        outcome = _guarded_batch(connection, manifest_sha256, batch, deletion)
+        batch_started = time.monotonic()
+        outcome = _guarded_batch(connection, manifest_sha256, batch, deletion, timings)
+        longest = max(longest, round((time.monotonic() - batch_started) * 1000))
         if isinstance(outcome, dict):
             return {**outcome, "deleted": done + outcome.get("deleted", 0)}
         same, differ, applied = outcome
@@ -767,6 +799,9 @@ def execute(connection: Connection[Any], manifest_sha256: str) -> dict[str, Any]
         "changed": changed[:200],
         "counts": dict(sorted(counts.items())),
         "duration_ms": round((time.monotonic() - started) * 1000),
+        "batch_size": BATCH,
+        "longest_batch_ms": longest,
+        "timings_ms": dict(sorted(timings.items())),
         "authorization": authorization,
     }
     connection.execute(
@@ -784,6 +819,7 @@ def _guarded_batch(
     manifest_sha256: str,
     batch: Sequence[dict[str, Any]],
     deletion: dict[str, Any],
+    timings: Counter[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, int]] | dict[str, Any]:
     """One batch in one transaction: what it deleted, or why the manifest stops."""
     try:
@@ -791,7 +827,7 @@ def _guarded_batch(
             # Contention fails the batch fast instead of queueing behind other writers.
             connection.execute("SET LOCAL lock_timeout = '10s'")
             same, differ = _equal_plan(connection, batch)
-            applied = _apply_batch(connection, same, deletion) if same else {}
+            applied = _apply_batch(connection, same, deletion, timings) if same else {}
     except _TRANSIENT as error:
         # Contention or a timeout: the batch rolled back whole; the manifest stays
         # EXECUTING and the next cycle resumes after the batches already deleted.
