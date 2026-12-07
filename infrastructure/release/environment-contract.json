@@ -387,6 +387,24 @@
         "workers"
       ]
     },
+    "MATCHFORGE_FOTMOB_ACQUISITION": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "description": "FotMob acquisition method: auto (default; API, then public pages after a refusal), api or web."
+    },
+    "MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "description": "Most FotMob league pages one daily page listing reads (default 200)."
+    },
     "MATCHFORGE_FOTMOB_HISTORY_SCOPE_LIMIT": {
       "scope": "runtime",
       "requirement": "optional",

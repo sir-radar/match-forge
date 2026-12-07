@@ -1220,6 +1220,11 @@
       "writer": "matchforge_worker",
       "writer_detected": false
     },
+    "season_redirects": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "seasons": {
       "domain": "core",
       "kind": "canonical",
