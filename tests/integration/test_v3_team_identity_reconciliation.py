@@ -410,6 +410,31 @@ def test_scoped_snapshot_takes_only_what_the_merge_can_reach(database: str) -> N
         assert result["applied"][0]["apply"]["status"] == "APPLIED"
 
 
+def test_a_unit_refused_at_commit_stays_held_and_the_batch_goes_on(database: str) -> None:
+    """A deferred backstop refusing the COMMIT rolls back that unit only (#900)."""
+    with _seeded(database) as c:
+        c.execute(
+            """CREATE FUNCTION pg_temp.refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'would be hidden with its dependents (RESULT_STRANDED)'
+                     USING ERRCODE = 'check_violation'; END $$;
+               CREATE CONSTRAINT TRIGGER refuse_merge AFTER INSERT
+                   ON football.product_team_merge_decisions
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                   EXECUTE FUNCTION pg_temp.refuse()"""
+        )
+        c.commit()
+        result = reconciliation.run_batch(c, [_evaluation(c)], 3)
+        assert result["stopped"] is None
+        (refused,) = result["applied"]
+        assert refused["apply"]["status"] == "REFUSED_AT_COMMIT"
+        assert not refused["apply"]["applied"]
+        assert "RESULT_STRANDED" in refused["apply"]["reason"]
+        assert c.execute(
+            "SELECT count(*) FROM football.product_team_merge_decisions"
+        ).fetchone() == (0,)
+        assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
+
+
 def test_merged_pairs_are_restated_between_merge_roots(database: str) -> None:
     with _seeded(database) as c:
         reconciliation.run_batch(c, [_evaluation(c)], 3)
