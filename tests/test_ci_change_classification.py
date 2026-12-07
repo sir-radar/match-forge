@@ -1036,3 +1036,22 @@ def test_developer_tooling_target_selects_only_the_scripts_it_runs(repository: P
     plan = set(json.loads(result["plan"]))
     assert result["reason"] != "makefile-shared"
     assert plan != FULL and not plan & {"rust", "browser", "frontend"}, plan
+
+
+def test_env_example_runs_only_what_reads_it(repository: Path) -> None:
+    reader = 'EXAMPLE = ".env.example"\n'
+    base = commit(
+        repository,
+        {
+            "README.md": "# Test\n",
+            "scripts/storage-integration-tests.txt": "critical tests/integration/test_core.py\n",
+            "tests/integration/test_core.py": "VALUE = 1\n",
+            ".env.example": "MATCHFORGE_A=1\n",
+            "scripts/release_environment.py": reader,
+            "tests/test_release_environment.py": "from scripts import release_environment\n",
+        },
+    )
+    commit(repository, {".env.example": "MATCHFORGE_A=1\nMATCHFORGE_B=2\n"})
+    result = classify(repository, base)
+    assert result["reason"] == "component-selection"
+    assert "python" in set(json.loads(result["plan"])) < FULL
