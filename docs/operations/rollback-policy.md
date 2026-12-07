@@ -952,10 +952,16 @@ behaviour:
 
 - A `BOUNDED_STEP` batch is at most `MAX_BOUNDED_BATCH` (25).
 - `DETACHED` handlers are exactly the command handlers.
-- Every yield records how long the step took to give way after it first saw
-  the waiting release (`cutover_yields.last_seconds` and `max_seconds`).
+- Every yield records how long the release had been waiting when the step gave
+  way (`cutover_yields.last_seconds` and `max_seconds`). The time counts from the
+  release's `fence_waiting_since`, so the worker's detection delay is included.
 - A yield later than `YIELD_LIMIT_SECONDS` (120 s) counts as a breach
-  (`cutover_yields.breaches`).
+  (`cutover_yields.breaches`). Admin's progress line shows yields and late yields,
+  and `make services-status` lists breaches. Every third breach also becomes the
+  operation's "Last problem".
+- Every step records how long it actually ran (`step_seconds.last` and `max`),
+  so a batch is measured rather than assumed from its declared size. R08 batches
+  also record their longest committed unit (`longest_unit_seconds`).
 
 - `BOUNDED_STEP`: one small batch per worker step. Used by the ledger,
   kickoffs, result reviews, external fixtures and the contextual backfill.
