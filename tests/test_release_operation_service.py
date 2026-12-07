@@ -580,14 +580,16 @@ def test_transient_failures_between_successful_steps_never_add_up_to_failed(
     jobs: Jobs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """1 December 2026: three lock timeouts hours apart, each followed by progress,
-    made V3 R08_ID FAILED and needed the owner. Attempts count consecutive failures."""
+    made V3 R08_ID FAILED and needed the owner. Attempts count consecutive failures.
+    Lock timeouts now wait without spending a retry (72a98470), so a deadlock stands
+    in for the transient failure."""
     import psycopg
 
     outcomes: list[bool] = []
 
     def execute(operation: Any, activation: Any, progress: dict[str, Any], running: Any) -> bool:
         if outcomes.pop(0):
-            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+            raise psycopg.errors.DeadlockDetected("deadlock detected")
         progress.update(status="RUNNING", reason="step done")
         jobs.worker.save(operation["id"], progress)
         return False
