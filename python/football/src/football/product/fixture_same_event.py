@@ -61,9 +61,9 @@ from psycopg.errors import DeadlockDetected
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from football.product.competition_identity import competition_markers, fold
+from football.product.competition_identity import competition_markers
 from football.product.competition_structure import RoundStructure, normalize_round
-from football.product.domain import sha256_json
+from football.product.domain import fold, sha256_json
 from football.product.external_match_context import match_name, name_form
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
