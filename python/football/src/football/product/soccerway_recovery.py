@@ -461,6 +461,13 @@ def _backfill_pass(
     def spent() -> bool:
         return _backfill_budget_spent(run, budget, deadline, clock(), yield_to_manual, attempted)
 
+    def manual_waiting() -> bool:
+        # A queued manual run takes the lane before each slow step (mapping repair,
+        # target selection), not only after this pass's next request.
+        return yield_to_manual and _manual_backfill_waiting(run.sync)
+
+    if manual_waiting():
+        return {}, False, 0
     if first and run.bounds is None and not spent():
         # Start one old fixture before expensive mapping replay. One request
         # leaves the rest of the run budget for results and resumed details.
@@ -476,12 +483,16 @@ def _backfill_pass(
         return {}, False, 0
 
     repair = run.bounds is None and _repair_backfill_pass(run)
+    if manual_waiting():
+        return {}, repair, 0
     pending = (
         _backfill_targets(run.sync, bounds=run.bounds)
         if run.bounds
         else _backfill_targets(run.sync)
     )
     count = len(pending)
+    if manual_waiting():
+        return {}, repair, count
     # Keep advancing retained batches when one network traversal could use
     # the rest of the run. The full target order is recomputed next pass.
     if run.mapping_repair and run.mapping_repair["due_after_batch"]:
