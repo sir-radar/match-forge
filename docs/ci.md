@@ -800,6 +800,31 @@ test results. Advisory artifacts are retained for seven days.
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
 
+## December 2026 local CI baseline
+
+Measured for #949 from the 122 signed local CI evidence records of 21 November to 7 December 2026, their run logs, and two runs of the unit suite on `main` d5b53545 (8-core, 16 GB Mac).
+
+| Job | Runs | Median | p90 |
+| --- | ---: | ---: | ---: |
+| `python` (unit suite under coverage) | 26 | 1,012 s | 1,588 s |
+| `integration-identity` | 19 | 837 s | 1,195 s |
+| `integration-core` | 24 | 758 s | 1,152 s |
+| `integration-recovery` | 19 | 474 s | 774 s |
+| `policy` | 63 | 200 s | 269 s |
+| `integration-live` | 9 | 197 s | 282 s |
+| `browser` | 10 | 154 s | 224 s |
+| `frontend` | 54 | 70 s | 102 s |
+
+Only 3 of the 122 records finished `success`; 83 ended `failure` and 35 were left `running` by an interrupted runner. The failures were mostly not regressions:
+
+1. **Shared temporary directory.** The Python and native lanes ran pytest at the same time with one `TMPDIR`. pytest keeps only the three newest `pytest-of-<user>/pytest-<n>` trees, so a later shard deleted a running job's files: 496 `FileNotFoundError` lines. Each job now gets its own `TMPDIR`.
+2. **A standing `lint-go` failure.** A `cyclop` finding in `serving_database_test.go` failed 50 of 101 Go jobs, and each failure forced a baseline reproduction. Fixed.
+3. **Duplicate policy suites.** The eight policy suites ran in the `policy` job and again in the unit job. The unit job now leaves them to the `policy` job; they test `scripts/`, outside the coverage source.
+
+The unit suite (4,280 tests) took 1,116 s serially but used only 633 s of CPU and 393 MB of memory: it waits on Git and other subprocesses. 1,477 tests in `tests/` (scripts and operations) took 951 s; the 2,803 package tests took 86 s. `test_release_agent.py` alone took 312 s, 63 s of it one history check that grew with every merge (now 24 s). With six pytest-xdist workers the suite took 382 s with the same memory per process, so `make test-coverage` runs six workers (`PYTEST_WORKERS`) and combines their coverage.
+
+Integration shards still run one after another in the native lane under the two heavy-job slots. Changing that needs their peak memory measured under load first; #949 tracks it.
+
 ## November 2026 baseline
 
 GitHub Actions job and step timestamps were reviewed for the newest 52 CI runs
