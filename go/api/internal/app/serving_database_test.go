@@ -276,10 +276,12 @@ func TestServingDatabaseSyncListKeepsActiveRunsBeyondHistoryLimit(t *testing.T) 
 			t.Errorf("test run cleanup: %v", err)
 		}
 	})
-	if _, err := pool.Exec(ctx, `INSERT INTO football.product_sync_runs(run_id,sync_type,status,worker_id,requested_at,finished_at)
-		SELECT id,'FOTMOB_SYNC','SUCCEEDED',id::text,clock_timestamp(),clock_timestamp()
-		FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,$1::integer)) AS history`, syncRunListLimit+10); err != nil {
-		t.Fatal(err)
+	for index := 0; index < syncRunListLimit+10; index++ {
+		id, _ := newUUID()
+		if _, err := pool.Exec(ctx, `INSERT INTO football.product_sync_runs(run_id,sync_type,status,worker_id,requested_at,finished_at)
+			VALUES($1::uuid,'FOTMOB_SYNC','SUCCEEDED',$1::text,clock_timestamp(),clock_timestamp())`, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	runner := NewCommandSyncRunner(ctx, pool, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runs, err := runner.List(ctx)
