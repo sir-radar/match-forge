@@ -63,5 +63,6 @@ it("keeps the documented view names aligned with the client", () => {
   const specification = readFileSync(new URL("../../docs/api/openapi.yaml", import.meta.url), "utf8");
   const route = specification.split("  /v1/admin/resolution/{view}:")[1].split("\n  /v1/")[0];
   const views = route.match(/name: view.*enum: \[([^\]]+)\]/)![1].split(", ");
-  expect(views.sort()).toEqual([...resolutionViews, "detail", "overview"].sort());
+  // detail, overview and deletions are endpoints of their own, not Resolution Center tabs.
+  expect(views.sort()).toEqual([...resolutionViews, "detail", "overview", "deletions"].sort());
 });
