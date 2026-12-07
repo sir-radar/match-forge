@@ -10,11 +10,16 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.fixture_lineage import consolidate_hidden_finals, served_fixture_for
+from football.product import fixture_lineage
+from football.product.fixture_lineage import (
+    consolidate_hidden_finals,
+    reveal_unconsolidated_finals,
+    served_fixture_for,
+)
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.prediction_integrity import prediction_integrity_census
 from psycopg import Connection
@@ -150,6 +155,12 @@ def test_a_late_final_consolidation_cannot_carry_is_shown_again(c: Connection[An
     _final_on_hidden(c, hidden, (2, 1))
     c.commit()
     assert prediction_integrity_census(c)["unconsolidated_hidden_finals"] == 1
+    # The scoped lookup (consolidation under the identity locks) finds the same copy
+    # from either fixture and nothing from an unrelated one.
+    for scope, expected in (([served], [hidden]), ([hidden], [hidden]), ([uuid4()], [])):
+        rows = c.execute(fixture_lineage._SCOPED_FINALS, {"fixtures": scope}).fetchall()
+        assert [row[0] for row in rows] == expected
+    assert reveal_unconsolidated_finals(c, fixture_ids=[]) == []
     [decision] = consolidate_hidden_finals(c)
     assert decision["action"] == "REVEAL_UNCONSOLIDATED_FINAL" and decision["applied"]
     c.commit()

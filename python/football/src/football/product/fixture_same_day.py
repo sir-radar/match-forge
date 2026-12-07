@@ -41,7 +41,6 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
-from itertools import batched
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -60,7 +59,6 @@ RESOLUTION_VERSION = "ProductFixtureSameDayV1"
 RESOLUTION_REASON = "Same home and away teams on the same day"
 ACTOR = "system:same-day-reconciliation"
 MAX_MEMBERS = 4
-BATCH = 100
 FINAL = frozenset({"FINISHED", "AWARDED"})
 DATE_ONLY = time(23, 59, 59, 999999)
 
@@ -331,9 +329,10 @@ def resolve_same_day(
 ) -> list[dict[str, Any]]:
     """Resolve eligible same-day clusters; returns one record per cluster.
 
-    The scan runs without locks; each eligible cluster is re-assessed and written in a
-    savepoint under the identity locks with the dependents backstop checked at once, so
-    a refusal is recorded for that cluster and the others still resolve.
+    The scan runs without locks; each eligible cluster is re-assessed and written in its
+    own transaction (a savepoint of a caller's) under the identity locks, with the
+    dependents backstop checked at once, so a refusal is recorded for that cluster and
+    the others still resolve.
     """
     with connection.transaction():
         decisions = assess(connection, fixture_ids=fixture_ids, start=start, end=end)
@@ -344,15 +343,16 @@ def resolve_same_day(
             records.append(_record(decision, 0))
     if not apply:
         return records + [_record(d, 0) for d in eligible]
-    for batch in batched(eligible, BATCH, strict=False):
+    # One cluster per locked transaction: a batch of 100 held the identity locks for
+    # about 50 seconds and stalled ingestion and convergence behind it (#931).
+    for item in eligible:
         with connection.transaction():
             acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-            for item in batch:
-                current = assess_cluster(connection, item.members)
-                if current is None or current.representative is None:
-                    records.append(_record(current or item, 0))
-                    continue
-                records.append(_apply(connection, current))
+            current = assess_cluster(connection, item.members)
+            if current is None or current.representative is None:
+                records.append(_record(current or item, 0))
+                continue
+            records.append(_apply(connection, current))
     return records
 
 
