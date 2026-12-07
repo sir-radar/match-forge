@@ -717,6 +717,26 @@ class Runner:
         self.record("release-safety", "success", time.monotonic() - started)
 
     @staticmethod
+    def unit_commands(plan: dict[str, Any], selected: set[str], numerical: bool) -> list[str]:
+        uv = "uv run --locked --no-sync"
+        unit = "make test-coverage"
+        tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
+        # The policy job runs the policy suites; they test scripts/, outside the
+        # coverage source, so the unit job need not run them a second time.
+        policy = POLICY_TESTS.split() if "policy" in selected else []
+        if tests not in ("all", "none"):
+            tests = " ".join(test for test in tests.split() if test not in policy) or "none"
+        ignore = "".join(f" --ignore={test}" for test in policy)
+        if tests == "none":
+            return []
+        if tests != "all":
+            marker = "" if numerical else "-m 'not numerical' "
+            return [f"{uv} pytest -q {marker}{tests}"]
+        if numerical:
+            return [f'PYTEST_ADDOPTS="{ignore.strip()}" {unit}' if ignore else unit]
+        return [f"PYTEST_ADDOPTS=\"-m 'not numerical'{ignore}\" {unit}"]
+
+    @staticmethod
     def jobs(plan: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], ...]:
         """Mirror .github/workflows/ci.yml: two parallel lanes, then a serial tail."""
         selected = set(plan["plan"])
@@ -727,17 +747,7 @@ class Runner:
             baseline.append("make lint-shell")
         if selected and "python" not in selected:
             baseline.append(f"{uv} python -m scripts.check_architecture_boundaries")
-        unit = "make test-coverage"
-        tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
-        if tests == "none":
-            unit_commands: list[str] = []
-        elif tests != "all":
-            marker = "" if flag["numerical"] else "-m 'not numerical' "
-            unit_commands = [f"{uv} pytest -q {marker}{tests}"]
-        elif flag["numerical"]:
-            unit_commands = [unit]
-        else:
-            unit_commands = [f"PYTEST_ADDOPTS=\"-m 'not numerical'\" {unit}"]
+        unit_commands = Runner.unit_commands(plan, selected, flag["numerical"])
         commands = {
             "baseline": baseline,
             "policy": [

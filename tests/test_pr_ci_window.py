@@ -177,6 +177,12 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     )
     with pytest.raises(ValueError):
         runner.jobs(plan | {"integration_tests": "x;rm"})
+    # The policy job's suites are not run a second time by the unit job.
+    both = plan | {"plan": [*plan["plan"], "policy"], "python_tests": "all"}
+    assert "--ignore=tests/test_pr_delivery.py" in dict(runner.jobs(both)[0])["python"][-1]
+    listed = both | {"python_tests": "tests/test_pr_delivery.py tests/test_x.py"}
+    assert dict(runner.jobs(listed)[0])["python"][-1].endswith("'not numerical' tests/test_x.py")
+    assert "--ignore" not in dict(runner.jobs(plan | {"python_tests": "all"})[0])["python"][-1]
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
     assert str(state.resolve()) in profile and "Keychains" in profile
