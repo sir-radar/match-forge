@@ -37,6 +37,29 @@ class OperationalProviderSync(
         live_details_limit: int = 10,
         competition_id: str | None = None,
     ) -> dict[str, object]:
+        # Local import: provider_history_scopes imports this module.
+        from football.product.provider_history_scopes import RetainedLeaguePages
+
+        client.attach_page_cache(RetainedLeaguePages(self))
+        try:
+            result = self._fotmob_dates(
+                client, from_date, through_date, details_limit, live_details_limit, competition_id
+            )
+        finally:
+            client.attach_page_cache(None)
+        # Which method served this run, and why the API was skipped, for Admin/PIC.
+        result["acquisition"] = client.acquisition.to_dict()
+        return result
+
+    def _fotmob_dates(
+        self,
+        client: FotmobClient,
+        from_date: date,
+        through_date: date,
+        details_limit: int,
+        live_details_limit: int,
+        competition_id: str | None,
+    ) -> dict[str, object]:
         return self._sync_dates(
             from_date,
             through_date,

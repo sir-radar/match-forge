@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -65,20 +66,25 @@ class UrllibHttpTransport:
         accept: str = "*/*",
         request_guard: Callable[[], None] | None = None,
         http_error_observer: Callable[[HTTPError], None] | None = None,
+        compressed: bool = False,
     ) -> None:
         self._user_agent = user_agent
         self._accept = accept
+        self._compressed = compressed
         self._request_guard = request_guard
         self._http_error_observer = http_error_observer
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": self._accept, "User-Agent": self._user_agent}
+        if self._compressed:
+            headers["Accept-Encoding"] = "gzip"
+        return headers
 
     def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
         return self.get_response(url, timeout_seconds=timeout_seconds, max_bytes=max_bytes).payload
 
     def get_response(self, url: str, *, timeout_seconds: float, max_bytes: int) -> HttpResponseV1:
-        request = Request(
-            url,
-            headers={"Accept": self._accept, "User-Agent": self._user_agent},
-        )
+        request = Request(url, headers=self._headers())
         for attempt in range(1, _MAX_TRANSPORT_ATTEMPTS + 1):
             if self._request_guard is not None:
                 self._request_guard()
@@ -113,6 +119,7 @@ class UrllibHttpTransport:
                 if len(payload) > max_bytes:
                     raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
                 headers = response.headers
+                payload = _decoded_body(payload, headers.get("Content-Encoding"), max_bytes, url)
                 return HttpResponseV1(
                     payload=payload,
                     status=getattr(response, "status", 200),
@@ -146,6 +153,22 @@ class FootballDataProvider(Protocol):
     def events(self, *, match_id: int) -> SourceResource: ...
 
     def fetch(self, resource: SourceResource) -> bytes: ...
+
+
+def _decoded_body(payload: bytes, encoding: str | None, max_bytes: int, url: str) -> bytes:
+    """Decompress a gzip body without letting it expand past ``max_bytes``."""
+    if (encoding or "").strip().lower() != "gzip":
+        return payload
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        body = decoder.decompress(payload, max_bytes + 1)
+    except zlib.error as error:
+        raise ProviderFetchError(f"provider gzip body was invalid: {url}") from error
+    if len(body) > max_bytes or decoder.unconsumed_tail:
+        raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
+    if not decoder.eof:
+        raise ProviderIncompleteBodyError(f"provider gzip body ended early: {url}")
+    return body
 
 
 def read_bounded(response: IO[bytes], *, max_bytes: int, timeout_seconds: float) -> bytes:
