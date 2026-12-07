@@ -471,7 +471,13 @@ def test_web_daily_fails_when_every_league_page_fails_or_scope_is_missing() -> N
 @pytest.mark.parametrize(
     ("utc_time", "flags", "expected"),
     [
-        ("2027-02-06T00:00:00Z", {}, datetime(2027, 2, 6, 23, 59, 59, 999999, tzinfo=UTC)),
+        # An API row at midnight is a real kickoff unless flagged.
+        ("2027-02-06T00:00:00Z", {}, datetime(2027, 2, 6, tzinfo=UTC)),
+        (
+            "2027-02-06T00:00:00Z",
+            {"kickoffTimeUnconfirmed": True},
+            datetime(2027, 2, 6, 23, 59, 59, 999999, tzinfo=UTC),
+        ),
         (
             "2027-02-06T14:00:00Z",
             {"matchDateTbd": True},

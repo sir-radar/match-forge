@@ -385,6 +385,10 @@ class FotmobClient:
         if not isinstance(fixtures.get("allMatches"), list):
             raise FotmobPayloadError("FotMob page layout changed: league fixtures missing")
         data = {k: v for k, v in props.items() if k not in {"appFallback", "seo"}}
+        data["fixtures"] = {
+            **fixtures,
+            "allMatches": _mark_unconfirmed_kickoffs(fixtures["allMatches"]),
+        }
         response = self._web_response(url, data, cache)
         self._league_pages[key] = response
         return response
@@ -451,10 +455,9 @@ class FotmobClient:
         League rows omit ``matchDateTbd``; without the page the kickoff stays
         date-only. Bounded per run; pages are retained and reused across runs.
         """
-        unplayed = not status.get("started") and not status.get("finished")
-        if not unplayed or (kickoff.hour, kickoff.minute, kickoff.second) != (0, 0, 0):
+        if status.get("kickoffTimeUnconfirmed") is not True or "matchDateTbd" in status:
             return row
-        if "matchDateTbd" in status or self._tbd_checks >= self._web_max_tbd_checks:
+        if self._tbd_checks >= self._web_max_tbd_checks:
             return row
         self._tbd_checks += 1
         try:
@@ -824,19 +827,41 @@ def _period(status: Mapping[str, Any], provider_status: str | None) -> str | Non
 
 
 def _known_kickoff(kickoff: datetime, status: Mapping[str, Any]) -> datetime:
-    """FotMob stamps an unset kickoff time as 00:00 UTC on the scheduled date.
+    """Keep a kickoff whose time FotMob has not set date-only.
 
-    Match pages flag it (``matchDateTbd``); league rows do not, so an unplayed row at
-    exactly midnight UTC is kept date-only (the repository's 23:59:59.999999 stamp)
-    rather than taken as a kickoff, unless its match page stated the flag false.
+    FotMob stamps an unset time as 00:00 UTC. Match pages flag it (``matchDateTbd``);
+    league pages do not, so the page reader marks such rows ``kickoffTimeUnconfirmed``
+    until a match page decides. Those rows use the repository's 23:59:59.999999
+    date-only stamp; an explicit ``matchDateTbd: false`` keeps the time.
     """
-    unplayed = not status.get("started") and not status.get("finished")
-    midnight = (kickoff.hour, kickoff.minute, kickoff.second, kickoff.microsecond) == (0, 0, 0, 0)
-    if status.get("matchDateTbd") is False:
+    flag = status.get("matchDateTbd")
+    if flag is False:
         return kickoff
-    if status.get("matchDateTbd") is True or (unplayed and midnight):
+    if flag is True or status.get("kickoffTimeUnconfirmed") is True:
         return datetime.combine(kickoff.date(), time.max, UTC)
     return kickoff
+
+
+def _unconfirmed_midnight(status: Mapping[str, Any]) -> bool:
+    kickoff = _optional_datetime(status.get("utcTime"))
+    return (
+        kickoff is not None
+        and (kickoff.hour, kickoff.minute, kickoff.second, kickoff.microsecond) == (0, 0, 0, 0)
+        and not status.get("started")
+        and not status.get("finished")
+        and "matchDateTbd" not in status
+    )
+
+
+def _mark_unconfirmed_kickoffs(rows: list[Any]) -> list[Any]:
+    """League pages omit ``matchDateTbd``; an unplayed midnight row may be a placeholder."""
+    marked = []
+    for row in rows:
+        status = row.get("status") if isinstance(row, Mapping) else None
+        if isinstance(status, Mapping) and _unconfirmed_midnight(status):
+            row = {**row, "status": {**status, "kickoffTimeUnconfirmed": True}}
+        marked.append(row)
+    return marked
 
 
 def _page_props(raw: bytes, path: str) -> Mapping[str, Any]:
