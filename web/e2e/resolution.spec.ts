@@ -101,7 +101,8 @@ for (const [term, title, detail] of [
 ] as const) {
   test(`classifies a ${term.slice(2)} failure without hiding it as empty`, async ({ page }) => {
     await page.goto(`/admin/resolution?q=${term}`);
-    const alert = page.getByRole("main").getByRole("alert");
+    // The deletion-manifest panel may raise its own alert; check the cases alert.
+    const alert = page.getByRole("main").getByRole("alert").filter({ hasText: title });
     await expect(alert).toContainText(title);
     await expect(alert).toContainText(detail);
     await expect(page.getByText("There are currently no issues requiring attention.")).toHaveCount(0);
