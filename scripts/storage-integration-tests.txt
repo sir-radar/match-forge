@@ -218,3 +218,4 @@ critical tests/integration/test_team_native_continuity.py
 critical tests/integration/test_migration_20261207010000.py
 critical tests/integration/test_migration_20261207035230.py
 critical tests/integration/test_migration_20261207043244.py
+critical tests/integration/test_migration_20261207183414.py
