@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -29,6 +29,7 @@ from tests.integration.test_fixture_same_event import (
     BODO,
     IPSWICH_A,
     IPSWICH_B,
+    LEAGUE,
     LUDOGORETS,
     PROVIDER_A,
     PROVIDER_B,
@@ -855,3 +856,68 @@ def test_an_international_spelling_split_consolidates_into_the_forecast_copy(
     assert c.execute(
         "SELECT count(*) FROM football.product_forecasts WHERE fixture_id=%s", (kept,)
     ).fetchone() == (1,)
+
+
+def test_parallel_season_rows_become_one_season_and_settle_the_copy(
+    connection: Connection[Any],
+) -> None:
+    """Kayserispor v Kasımpaşa, 2 November 2025 (CanonicalSeasonIdentityV1): providers
+    stored one season under "2026" and "2026-2027", so a copy an hour apart was never
+    proven one occurrence. The reconciler redirects the rows to one canonical season; the
+    copies then settle, and an Apertura row is never merged."""
+    from football.product.domain import stable_id
+    from football.product.season_identity import reconcile_season_rows
+
+    c = connection
+    seasons = {label: stable_id("season", LEAGUE, label)
+               for label in ("2026", "2026-2027", "2026 - Apertura", "2027")}  # fmt: skip
+    for season in seasons.values():
+        c.execute("INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
+                  (season, LEAGUE))  # fmt: skip
+
+    def placed(number: int, home: UUID, away: UUID, kickoff: datetime, label: str) -> UUID:
+        fixture = _fixture(c, number, home, away, kickoff, score=None, verified=True,
+                           provider=PROVIDER_A if number % 2 else PROVIDER_B)  # fmt: skip
+        c.execute("UPDATE football.matches SET season_id=%s WHERE id=%s",
+                  (seasons[label], fixture))  # fmt: skip
+        return fixture
+
+    early = placed(71, SPURS_A, IPSWICH_A, SATURDAY, "2026")
+    late = placed(72, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=1), "2026-2027")
+    placed(73, BODO, LUDOGORETS, datetime(2027, 3, 6, 15, tzinfo=UTC), "2026")
+    placed(81, LUDOGORETS, SPURS_A, datetime(2027, 2, 6, 15, tzinfo=UTC), "2026")
+    placed(75, BODO, LUDOGORETS, datetime(2026, 8, 1, 15, tzinfo=UTC), "2026 - Apertura")
+    # "2027" spans 2026-27 here: an end-year label of the same season, also merged.
+    placed(77, LUDOGORETS, BODO, datetime(2027, 4, 3, 15, tzinfo=UTC), "2027")
+    placed(79, BODO, SPURS_A, datetime(2026, 9, 5, 15, tzinfo=UTC), "2027")
+    forecast(c, early, SATURDAY - timedelta(days=1))
+    c.commit()
+    body = {"fixture_ids": [str(early), str(late)]}
+    # Same day and teams already count as one season (as fixture lineage does), but the
+    # cross-kickoff proof needs one season row: the copies stay unproven.
+    before = _bridge(c, "duplicate_preview", body)
+    assert before["status"] == "BLOCKED" and "OCCURRENCE_UNPROVEN" in before["blockers"]
+
+    first = reconcile_season_rows(c)
+    c.commit()
+    assert first["redirects"] == 2 and first["changed"] == 2, first
+    redirects = dict(c.execute(
+        "SELECT source_season_id,target_season_id FROM football.season_redirects"))  # fmt: skip
+    target = redirects[seasons["2026-2027"]]
+    assert redirects[seasons["2027"]] == target and target == seasons["2026"]
+    assert seasons["2026 - Apertura"] not in redirects
+    assert reconcile_season_rows(c)["changed"] == 0  # idempotent
+    c.commit()
+
+    preview = _bridge(c, "duplicate_preview", body)
+    assert preview["status"] == "QUALIFIED", preview["blockers"]
+    assert "CROSS_KICKOFF_OCCURRENCE" in preview["kickoff_proof"]
+    result = _submit(c, [early, late])["result"]
+    assert result["status"] == "CONSOLIDATED", result
+    c.commit()
+    survivor = UUID(preview["survivor_id"])
+    member = late if survivor == early else early
+    assert c.execute(
+        "SELECT successor_fixture_id FROM football.product_fixture_successor_chain(%s)",
+        (member,),
+    ).fetchone() == (survivor,)

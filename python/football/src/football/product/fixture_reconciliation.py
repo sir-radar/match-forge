@@ -94,7 +94,9 @@ def reconcile_product_fixtures(
                     OR away.source_team <> away.target_team
                     OR source.fixture_id::text < target.fixture_id::text)
               JOIN football.matches sm ON sm.id = source.fixture_id
-              JOIN football.matches tm ON tm.id = target.fixture_id AND tm.season_id = sm.season_id
+              JOIN football.matches tm ON tm.id = target.fixture_id
+               AND football.product_season_root(tm.season_id)
+                   = football.product_season_root(sm.season_id)
              WHERE (%s::uuid[] IS NULL OR source.fixture_id=ANY(%s::uuid[])
                     OR target.fixture_id=ANY(%s::uuid[]))
                AND NOT EXISTS (

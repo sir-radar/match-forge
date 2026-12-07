@@ -37,7 +37,9 @@ def _fixture_rows(connection: Connection[Any], page_size: int) -> Iterator[dict[
                  JOIN football.team_provider_mappings tm ON tm.id=a.mapping_id
                  WHERE a.entity_type='team' AND a.canonical_id<>tm.team_id
                )
-               SELECT f.fixture_id,m.season_id,f.competition_id,f.kickoff_at,f.round_name,
+               SELECT f.fixture_id,football.product_season_root(m.season_id) AS season_id,
+                      f.competition_id,
+                      f.kickoff_at,f.round_name,
                       CASE WHEN home.team_id IS NOT NULL THEN football.product_fixture_team_at(
                            f.fixture_id,f.home_team_id,statement_timestamp())
                            ELSE f.home_team_id END AS home_team_id,
@@ -289,7 +291,8 @@ def _cluster_page(
     fixtures = [fixture for cluster in clusters for fixture in cluster]
     with connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
-            """SELECT f.*,m.season_id,raw.competition_id AS stored_competition_id,
+            """SELECT f.*,football.product_season_root(m.season_id) AS season_id,
+                      raw.competition_id AS stored_competition_id,
                       raw.home_team_id AS stored_home_team_id,
                       raw.away_team_id AS stored_away_team_id,
                       ht.name AS home,at.name AS away

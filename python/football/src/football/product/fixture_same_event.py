@@ -156,7 +156,8 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
-       e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       e.round_name,football.product_season_root(m.season_id) AS season_id,
+       m.competition_id AS anchor_competition_id,
        EXISTS (SELECT 1 FROM football.product_forecasts pf
                WHERE pf.fixture_id=e.fixture_id) AS has_forecasts,
        season.start_date AS season_start,season.end_date AS season_end,
@@ -219,7 +220,8 @@ WHERE e.fixture_id=ANY(%s::uuid[])
 # The newest exact observation for each active native binding. An unbound final
 # must carry the same native identity tuple already observed on this member.
 _OCCURRENCE_FINALS = """
-SELECT m.match_id AS fixture_id,m.id AS mapping_id,p.code AS provider,match.season_id,
+SELECT m.match_id AS fixture_id,m.id AS mapping_id,p.code AS provider,
+       football.product_season_root(match.season_id) AS season_id,
        o.provider_match_id,o.observation_id,o.source_snapshot_id,o.semantic_sha256,
        o.canonical_status,o.result_score_basis,o.home_score,o.away_score,
        o.provider_home_team_name,o.provider_away_team_name,
