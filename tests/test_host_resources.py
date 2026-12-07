@@ -87,6 +87,8 @@ class Clock:
 def gate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MATCHFORGE_STATE_ROOT", str(tmp_path))
     monkeypatch.delenv(hr.HELD_ENV, raising=False)
+    # make test-coverage sets it for its own workers; gate tests choose it themselves.
+    monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "1")
     return tmp_path / "heavy-jobs"
 
