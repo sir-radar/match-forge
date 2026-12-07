@@ -378,6 +378,15 @@ def test_inconsistent_list_is_retried_never_demoted(world: dict[str, Any]) -> No
     assert side_effects(world)[1:] == (0, "")
 
 
+def test_a_different_task_never_adopts_the_checkouts_registration(world: dict[str, Any]) -> None:
+    worker = agent(world, 0)
+    first = worker.start("api")
+    assert worker.start(" api ").number == first.number  # a resumed session
+    with pytest.raises(at.Blocked, match=f"already holds task #{first.number}"):
+        agent(world, 0).start("odds")  # another session in the same checkout
+    assert side_effects(world)[0] == 1
+
+
 def test_simultaneous_startup_with_flaky_reads_elects_one_primary(world: dict[str, Any]) -> None:
     barrier = threading.Barrier(6)
     views = [Flaky(world["github"]) for _ in range(6)]

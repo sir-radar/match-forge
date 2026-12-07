@@ -579,7 +579,15 @@ class Agent:
         """Register (or resume) this task and select its delivery mode. INTEGRATION
         needs a confirmed other primary owner; anything uncertain stays PENDING."""
         state = self.state()
-        task = state.get("task") or task
+        held = state.get("task")
+        if held and task and " ".join(held.split()) != " ".join(task.split()):
+            # The cache belongs to the checkout, not the session: adopting it would make
+            # two sessions deliver as one task (#949).
+            raise Blocked(
+                f"This checkout already holds task #{state.get('issue')} ({held}). Start a new "
+                "task from its own worktree, or resume that one with its exact TASK."
+            )
+        task = held or task
         integration = integration or bool(state.get("integration"))
         scope = state.get("scope") or scope
         registration = None
