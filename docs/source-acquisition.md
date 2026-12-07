@@ -1205,10 +1205,12 @@ These pages use the API's native IDs, so both methods feed one FotMob provider
 identity and cannot create duplicate fixtures.
 
 `MATCHFORGE_FOTMOB_ACQUISITION` selects `auto` (default), `api` or `web`. In
-`auto` the client tries the API once per run. After a 401 or 403 refusal it reads
-public pages for the rest of that run; an outage is not treated as a refusal, so
-it does not cause the switch. The next run tests the API again, so recovery is
-detected without retry storms.
+`auto`, a 401 or 403 refusal switches to public pages; an outage is not treated
+as a refusal. The refusal is recorded as `api-access` in
+`product_provider_history_discovery`. Runs skip the API for 1 hour, then the
+backoff doubles per consecutive refusal up to 24 hours. A successful probe clears
+it. Pages are requested with gzip: a league page is 137 kB instead of 1.19 MB, and
+the transport bounds the decompressed body.
 
 FotMob has no server-rendered daily listing, so the daily sync assembles each day
 from the league pages of competitions with retained FotMob fixtures within a day
@@ -1232,11 +1234,18 @@ minutes across runs. The daily scope combines two sources:
   fall in the same window.
 
 The second source finds leagues whose retained FotMob schedule is stale. Stage
-IDs (9xxxxx, 1000xxxxxx) have no league page. They cool down for 7 days in
-`product_provider_history_discovery`, and failed pages for 1 hour. Their matches
-are listed on the parent league's page. An unplayed row stamped exactly 00:00 UTC,
-or flagged `matchDateTbd`, means "time not set" (140 Ligue 1 rows on 7 December).
-It is stored date-only, never as a midnight kickoff.
+IDs (9xxxxx, 1000xxxxxx) return 404 for a league page and cool down for 7 days;
+failed pages cool down for 1 hour. The match page of a retained match in the stage
+names its `parentLeagueId` (943230→42, 942853→161, 938794→9138). The client reads
+the parent page instead and records `league-parent-{stage}` for 30 days, and the
+daily scope then requests the parent directly. Parent-page rows use the parent ID,
+like the API's `primaryId`.
+
+FotMob stamps an unset kickoff time as 00:00 UTC (140 Ligue 1 rows on
+7 December); league rows don't flag it. For an unplayed midnight row, the client
+reads `matchDateTbd` from the match page (at most 40 per run, retained 6 hours).
+The time is kept only if the flag is explicitly false; otherwise the kickoff is
+stored date-only.
 
 FotMob public-page coverage, checked on 7 December 2026:
 
@@ -1249,7 +1258,7 @@ FotMob public-page coverage, checked on 7 December 2026:
 | Match details: events, lineups, formations, substitutions, statistics, xG, shot map, momentum, H2H, unavailable players | `/match/{id}` | Per match | Implemented (`match_details`); same consumers as the API |
 | Teams, squads, coach history | `/teams/{id}` `fallback.team-{id}` | Current | Available; API-only in the client |
 | Players | `/players/{id}` `data` | Current | Available; API-only in the client |
-| Competition discovery | `sitemap/en/leagues.xml` (390 leagues) | Partial: 160 of 470 mapped IDs | Not used; mappings drive discovery |
+| Competition discovery | `sitemap/en/leagues.xml` (390 leagues); match `parentLeagueId` for stages | Sitemap is partial (160 of 470 mapped IDs); pages work by ID without it | Mappings and stage parents drive discovery; sitemap not used |
 | Live scores | League and match pages | CDN-cached up to 1 h | Not a live source; Soccerway and PitchAPI stay live |
 | Search, transfers, `allLeagues` | No page equivalent | n/a | API-only |
 
