@@ -1032,7 +1032,71 @@ def _live_fotmob_client(
             request_guard=budget.before_request,
             http_error_observer=budget.record_http_error,
         ),
+        **_fotmob_web_options(connection, budget),
     )
+
+
+def _fotmob_web_options(
+    connection: psycopg.Connection[Any], budget: HistoryRequestBudget
+) -> dict[str, Any]:
+    """Public-page acquisition shares the API's request budget and 429 handling.
+
+    The daily web listing reads only leagues with fixtures within a day of the
+    requested date, so routine syncs never walk every league.
+    """
+
+    def league_ids(day: date) -> list[str]:
+        # Canonical fixtures from any provider find leagues whose retained FotMob
+        # schedule is stale or missing; cooling IDs (stage IDs, failed pages) wait.
+        rows = connection.execute(
+            """WITH scope AS (
+                   SELECT provider_competition_id AS id
+                   FROM football.product_provider_fixture_observations
+                   WHERE provider_code = 'fotmob'
+                     AND kickoff_at >= %(day)s::date - 1 AND kickoff_at < %(day)s::date + 2
+                   UNION ALL
+                   SELECT mapping.provider_competition_id
+                   FROM football.product_fixtures fixture
+                   JOIN football.competition_provider_mappings mapping
+                     ON mapping.competition_id = fixture.competition_id
+                    AND mapping.valid_to IS NULL
+                   JOIN football.providers provider
+                     ON provider.id = mapping.provider_id AND provider.code = 'fotmob'
+                   WHERE fixture.kickoff_at >= %(day)s::date - 1
+                     AND fixture.kickoff_at < %(day)s::date + 2
+               )
+               , resolved AS (
+                   -- A stage ID is read through the parent league its match page named.
+                   SELECT coalesce(parent.provider_competition_id, scope.id) AS id
+                   FROM scope LEFT JOIN football.product_provider_history_discovery parent
+                     ON parent.provider_code = 'fotmob'
+                    AND parent.resource_name = 'league-parent-' || scope.id
+                    AND parent.last_error IS NULL
+               )
+               SELECT resolved.id FROM resolved
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM football.product_provider_history_discovery cooling
+                   WHERE cooling.provider_code = 'fotmob'
+                     AND cooling.resource_name = 'league-page-' || resolved.id
+                     AND cooling.last_error IS NOT NULL
+                     AND cooling.next_attempt_at > clock_timestamp())
+               GROUP BY resolved.id ORDER BY count(*) DESC, resolved.id""",
+            {"day": day},
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    return {
+        "acquisition": os.environ.get("MATCHFORGE_FOTMOB_ACQUISITION", "auto").strip() or "auto",
+        "web_transport": UrllibHttpTransport(
+            user_agent="MatchForge/0.1 approved-provider-adapter",
+            accept="text/html",
+            compressed=True,
+            request_guard=budget.before_request,
+            http_error_observer=budget.record_http_error,
+        ),
+        "web_league_ids": league_ids,
+        "web_max_leagues": int(os.environ.get("MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES", "200")),
+    }
 
 
 def _pitchapi_live_settings() -> dict[str, Any]:
@@ -1792,6 +1856,7 @@ def _operational_history(
                 request_guard=budget.before_request,
                 http_error_observer=budget.record_http_error,
             ),
+            **_fotmob_web_options(connection, budget),
         )
     )
     if discovery:
