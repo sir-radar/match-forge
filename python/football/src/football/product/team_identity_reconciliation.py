@@ -2066,10 +2066,12 @@ def run_batch(
     limit: int,
     budget: timedelta | None = None,
     report: Callable[[int], None] | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Apply up to ``limit`` merges; a group is never split. A failed check reverses
     every merge of that unit and stops. ``report`` receives the merges committed so
-    far after each unit."""
+    far after each unit; ``stop`` ends the batch between committed units (a release
+    waiting to cut over)."""
     done = report or (lambda _: None)
     applied: list[dict[str, Any]] = []
     count = 0
@@ -2080,7 +2082,9 @@ def run_batch(
             break
         # A time budget keeps one batch, and the time since its backup, bounded;
         # the next batch takes a fresh backup and continues.
-        if count and budget is not None and datetime.now(UTC) - started > budget:
+        # A waiting release cutover (``stop``) ends it at the same boundary.
+        over = budget is not None and datetime.now(UTC) - started > budget
+        if count and (over or (stop is not None and stop())):
             break
         prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
         if prepared is None:

@@ -336,6 +336,25 @@ def test_conflicting_cutover_reports_waiting_instead_of_a_silent_pending(
     assert operations.read_status(worker.directory, "started")["status"] == "RETRY_SCHEDULED"
 
 
+def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    assert not worker.cutover_waiting()
+    blocked = {"state": "BLOCKED", "step": "MIGRATE", "operation_conflict": True}
+    worker.agent.state["releases"].append(blocked)
+    assert not worker.cutover_waiting()  # state is reread at most every 30 s
+    clock[0] += module.CUTOVER_CHECK_SECONDS
+    assert worker.cutover_waiting()
+    blocked["state"] = "SUCCEEDED"
+    clock[0] += module.CUTOVER_CHECK_SECONDS
+    assert not worker.cutover_waiting()
+
+
 class FakeConnection:
     def __enter__(self) -> FakeConnection:
         return self
@@ -708,7 +727,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     limits: list[int] = []
 
     def run_batch(
-        db: object, eligible: list[Any], limit: int, budget: Any, *_: Any
+        db: object, eligible: list[Any], limit: int, budget: Any, *_: Any, **__: Any
     ) -> dict[str, Any]:
         limits.append(limit)
         applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
@@ -760,7 +779,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(
         team_identity,
         "run_batch",
-        lambda db, eligible, limit, budget, *_: {
+        lambda db, eligible, limit, budget, *_, **__: {
             "applied": [],
             "stopped": "after-merge check failed",
         },
@@ -833,7 +852,7 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     )
     monkeypatch.setattr(
         team_identity, "run_batch",
-        lambda db, eligible, limit, budget, *_: {
+        lambda db, eligible, limit, budget, *_, **__: {
             "applied": [r.record() | {"apply": {"applied": True}} for r in eligible],
             "stopped": None},
     )  # fmt: skip
@@ -882,7 +901,7 @@ def test_team_identity_receipt_failure_keeps_replay_count_unsaved(
         "applied": [{"apply": {"status": "ALREADY_APPLIED", "applied": False}}] * 2,
         "stopped": None,
     }
-    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args: result)
+    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args, **_: result)
 
     def unwritable_receipt(path: Path, payload: object) -> None:
         raise OSError("cannot write batch receipt")
