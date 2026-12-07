@@ -810,7 +810,7 @@
       "domain": "analytics",
       "kind": "derived",
       "routine_writes": true,
-      "writer": "routine"
+      "writer": "matchforge_worker"
     },
     "product_model_artifacts": {
       "domain": "science",

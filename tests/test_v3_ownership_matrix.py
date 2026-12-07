@@ -25,7 +25,9 @@ def test_tables_without_direct_runtime_writes_are_declared_explicitly() -> None:
     """direct_writes false is only for definer-routine tables; owner-written tables are the
     separately authorized science access boundary and audit tables only migrations write
     (kickoff_zone_repairs, filled once by 20261130041139; provider_model_input_fence, by
-    20261205091210)."""
+    20261205091210; resolution_disposition_transitions, seeded by 20261206150000), and
+    standing_deletion_authorizations, written only through the owner's grant and revoke
+    routines."""
     tables = MATRIX["tables"]
     for name, entry in tables.items():
         if "direct_writes" in entry:
@@ -35,6 +37,8 @@ def test_tables_without_direct_runtime_writes_are_declared_explicitly() -> None:
         "science_access_boundaries",
         "kickoff_zone_repairs",
         "provider_model_input_fence",
+        "resolution_disposition_transitions",
+        "standing_deletion_authorizations",
     }
 
 
