@@ -273,6 +273,7 @@ def test_one_provider_alone_never_merges(database: str) -> None:
             "applied": [],
             "stopped": None,
             "lock_waits": 0,
+            "longest_unit_seconds": 0.0,
         }
         assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
 
