@@ -1680,6 +1680,18 @@ class Worker:
         self.save(key, progress)
         return False
 
+    def refold_names(self) -> dict[str, Any]:
+        """UNIVERSAL_NAME_FOLD_V1: rewrite stored names folded before transliteration, so
+        the sweep and R08 compare "Sønderjyske" and "Sonderjyske" as one name. A lock
+        wait leaves the rewrite to the next resweep; the sweep goes on."""
+        try:
+            with self.connect(read_only=False) as db:
+                result = team_identity.refold_aliases(db)
+                db.commit()
+                return result
+        except psycopg.Error as error:
+            return {"error": str(error)[:300]}
+
     def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
         """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
 
@@ -1696,6 +1708,7 @@ class Worker:
         sweep = progress.setdefault("duplicate_sweep", {})
         started = sweep.get("history_started_at")
         if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
+            sweep["name_refold"] = self.refold_names()
             with self.connect() as db:
                 found = matchday_duplicates.history_candidate_days(db)
             queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}

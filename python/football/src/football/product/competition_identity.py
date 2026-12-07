@@ -8,8 +8,9 @@ only proposes canonical competitions for evidence to confirm or reject.
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
+
+from football.product.domain import fold
 
 WOMEN_WORDS = frozenset(
     {
@@ -32,9 +33,6 @@ WOMEN_WORDS = frozenset(
     }
 )
 # Letters NFKD does not decompose into a base letter and a combining mark.
-_TRANSLITERATION = str.maketrans(
-    {"æ": "ae", "ø": "o", "œ": "oe", "ß": "ss", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"}
-)
 # Spellings of the same structural word across providers and languages.
 _SYNONYMS = {
     "grp": "group",
@@ -56,11 +54,6 @@ _SYNONYMS = {
 }
 # Words that never distinguish one competition from another.
 _FILLER = frozenset({"the", "of", "de", "del", "clubs", "s", "fc"})
-
-
-def fold(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.casefold().translate(_TRANSLITERATION))
-    return "".join(character for character in decomposed if not unicodedata.combining(character))
 
 
 def competition_scope(name: str | None) -> str:
