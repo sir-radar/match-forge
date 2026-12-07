@@ -116,11 +116,7 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	soccerwayLive, soccerwayBackfill, err := soccerwayScheduleFromEnv()
-	if err != nil {
-		return Config{}, err
-	}
-	soccerwayFixtures, err := soccerwayFixturesIntervalFromEnv()
+	soccerwayLive, soccerwayBackfill, soccerwayFixtures, err := soccerwaySchedulesFromEnv()
 	if err != nil {
 		return Config{}, err
 	}
@@ -259,6 +255,16 @@ func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
 	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_LIVE_ENABLED")) != "false"
 	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", soccerwayBackfillInterval)
 	return live, backfill, err
+}
+
+// soccerwaySchedulesFromEnv reads the live, backfill and fixture-sync schedules.
+func soccerwaySchedulesFromEnv() (bool, time.Duration, time.Duration, error) {
+	live, backfill, err := soccerwayScheduleFromEnv()
+	if err != nil {
+		return false, 0, 0, err
+	}
+	fixtures, err := soccerwayFixturesIntervalFromEnv()
+	return live, backfill, fixtures, err
 }
 
 // soccerwayFixturesInterval is the default SOCCERWAY_FIXTURES schedule (#910).
