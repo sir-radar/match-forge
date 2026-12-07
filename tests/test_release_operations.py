@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -355,6 +356,61 @@ def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
     assert not worker.cutover_waiting()
 
 
+def test_only_handlers_with_unsettled_work_hold_a_release_back() -> None:
+    soccerway = ["python/football/src/football/product/soccerway_recovery.py"]
+    r08 = ["python/football/src/football/product/team_identity_reconciliation.py"]
+    # #922: the settled contextual backfill's python/football/ prefix no longer blocks.
+    assert operations.conflicts(soccerway, [])
+    assert not operations.conflicts(soccerway, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert operations.conflicts(r08, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert not operations.conflicts(r08, [], set())
+    assert operations.conflicts([], [20261207000000], set())  # migrations always fence
+
+
+def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    monkeypatch.setattr(module, "CUTOVER_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: True)
+    released = threading.Event()
+
+    class PlanConnection(FakeConnection):
+        def execute(self, *_: object) -> None:
+            return None
+
+        def cancel_safe(self) -> None:
+            released.set()
+
+        def rollback(self) -> None:
+            return None
+
+    def plan(db: object, step: Any) -> dict[str, Any]:
+        assert released.wait(5)
+        raise psycopg.errors.QueryCanceled("canceling statement due to user request")
+
+    monkeypatch.setattr(worker, "connect", lambda **_: PlanConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module.team_identity, "plan", plan)
+    progress: dict[str, Any] = {"status": "RUNNING", "team_prepared_at": NOW.isoformat()}
+    for attempt in range(1, module.PLAN_YIELD_LIMIT + 1):
+        released.clear()
+        assert not worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+        assert progress["team_prepared_at"] == NOW.isoformat()  # preparation is not redone
+        assert progress["plan_yields"] == attempt
+    # A read-only plan cancelled for any other reason still fails the step.
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: False)
+    monkeypatch.setattr(
+        module.team_identity,
+        "plan",
+        lambda *_: (_ for _ in ()).throw(psycopg.errors.QueryCanceled()),
+    )
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+
+
 class FakeConnection:
     def __enter__(self) -> FakeConnection:
         return self
@@ -585,7 +641,7 @@ def test_provider_holds_read_the_manifest_their_handler_names(
             writes.append("commit")
 
     def apply(
-        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float
+        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float, **_: Any
     ) -> provider_holds.HoldRun:
         assert isinstance(db, HoldConnection)
         assert writes == ["commit"]
@@ -741,7 +797,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         admission_stages.append("reopen")
         return {"reopened": 1, "refused": 0}
 
-    def assess_due(db: object, now: datetime, budget: timedelta) -> list[object]:
+    def assess_due(db: object, now: datetime, budget: timedelta, **_: Any) -> list[object]:
         assert now == NOW and timedelta(0) < budget <= module.ADMISSION_BUDGET
         admission_stages.append("assess")
         return [object()]
@@ -749,7 +805,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(team_admission, "reopen_legacy_placeholders", reopen_placeholders)
     monkeypatch.setattr(team_admission, "assess_due", assess_due)
     monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
-    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget: {"fixtures": 0})
+    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget, **_: {"fixtures": 0})
     monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
     monkeypatch.setattr(
         team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}

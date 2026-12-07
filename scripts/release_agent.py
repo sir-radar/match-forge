@@ -61,6 +61,8 @@ from scripts.release_environment import (
 )
 from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
+# Seconds a release waits in one cycle for a running operation step to yield.
+FENCE_WAIT_SECONDS = 45
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 3
 DEPLOYMENT_PAUSE = "deployment-paused.json"
@@ -2359,6 +2361,15 @@ class Agent:
                 origin["operation_ids"] = [entry["id"] for entry in by_sha[origin["sha"]]]
         target["operation_ids"] = [entry["id"] for entry in entries]
 
+    def open_handlers(self) -> set[str]:
+        """Handlers with registered work that is not settled (failed work may be retried)."""
+        progress = self.state.get("operation_progress", {})
+        return {
+            operation["handler"]
+            for key, operation in self.state.get("operations", {}).items()
+            if progress.get(key, {}).get("status") not in operations.SETTLED
+        }
+
     def check_open_handlers(self, sha: str) -> None:
         """A release may not silently strand an earlier release's unfinished work."""
         progress = self.state.get("operation_progress", {})
@@ -3124,6 +3135,33 @@ class Agent:
         )
         self.save()
 
+    def wait_for_fence(self, resources: contextlib.ExitStack) -> bool:
+        """Wait up to FENCE_WAIT_SECONDS inside this cycle for the operation lock: a
+        running step checks every 30 s and yields at its next commit, so the release
+        need not wait for the agent's next 60 s cycle."""
+        for attempt in range(FENCE_WAIT_SECONDS + 1):
+            if attempt:
+                self.sleep(1)
+            lock = resource_lock(self.config.state_dir, "operating-operation")
+            if lock.__enter__():
+                resources.push(lock.__exit__)
+                return True
+            lock.__exit__(None, None, None)
+        return False
+
+    def fence_acquired(self, record: dict[str, Any]) -> None:
+        """Measure how long a conflicting release waited for the operation worker."""
+        since = record.pop("fence_waiting_since", None)
+        if since is None:
+            return
+        waited = round((self.clock() - parse_time(since)).total_seconds())
+        record["fence_waited_seconds"] = waited
+        self.event(
+            record,
+            "OPERATION_FENCE_ACQUIRED",
+            f"Took the operation lock after waiting {waited} s for an operation checkpoint.",
+        )
+
     def supersede_older(self, target: dict[str, Any], older: list[str]) -> None:
         ahead = set(older)
         for record in self.state["releases"]:
@@ -3165,15 +3203,15 @@ class Agent:
                 and record.get("operation_conflict")
                 and step in {"MIGRATE", "DEPLOY", "VERIFY"}
             ):
-                fenced = resources.enter_context(
-                    resource_lock(self.config.state_dir, "operating-operation")
-                )
+                fenced = self.wait_for_fence(resources)
                 if not fenced:
                     record.update(
                         state="BLOCKED", blocked_reason="Waiting for an operation checkpoint."
                     )
+                    record.setdefault("fence_waiting_since", iso(self.clock()))
                     return
                 resources.callback(self.save)
+                self.fence_acquired(record)
             if "deployment_started_at" not in record and step == "MIGRATE":
                 interrupted = record["state"] == "MIGRATING"
                 record["deployment_started_at"] = record["updated_at"] if interrupted else None
@@ -3481,7 +3519,7 @@ class Agent:
         self.check_ledger(sha)
         self.check_open_handlers(sha)
         record["added_migrations"] = added
-        record["operation_conflict"] = operations.conflicts(paths, added)
+        record["operation_conflict"] = operations.conflicts(paths, added, self.open_handlers())
         record["migration_analysis"] = {
             m[1]: change.get("analysis")
             for change in classification["changes"]

@@ -6,7 +6,7 @@ import argparse
 import json
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -548,10 +548,20 @@ def merge_definitions(known: dict[str, Any], entries: list[dict[str, Any]]) -> d
     return merged
 
 
-def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
+def conflicts(
+    paths: list[str], added_migrations: list[int], open_handlers: Collection[str] | None = None
+) -> bool:
+    """Whether a release must fence the operation worker during cutover. Only handlers
+    with unsettled work count: a settled operation never runs again, so its paths
+    (``python/football/`` for the contextual backfill) no longer hold releases back."""
+    handlers = [
+        handler
+        for name, handler in HANDLERS.items()
+        if open_handlers is None or name in open_handlers
+    ]
     return bool(added_migrations) or any(
         path.startswith((RESUME_REVIEW_PATH, *handler.conflict_paths))
-        for handler in HANDLERS.values()
+        for handler in handlers
         for path in paths
     )
 

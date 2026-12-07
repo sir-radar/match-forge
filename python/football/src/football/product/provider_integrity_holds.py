@@ -104,6 +104,7 @@ def apply(
     actor: str,
     *,
     deadline: float | None = None,
+    stop: Callable[[], bool] | None = None,
     batch: int = BATCH,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
@@ -112,14 +113,16 @@ def apply(
 
     Call it on an idle connection so each batch is its own transaction (inside an open
     transaction the batches are savepoints and nothing commits until the caller does).
-    No batch starts after ``deadline`` (on ``clock``); the next call continues.
+    No batch starts after ``deadline`` (on ``clock``), or once ``stop`` (a release
+    waiting to cut over) is true after a committed batch; the next call continues.
     """
     opened = batches = lock_retries = waits = 0
     smallest = size = batch
     holds = manifest["holds"]
     start = 0
     while start < len(holds):
-        if deadline is not None and clock() >= deadline:
+        expired = deadline is not None and clock() >= deadline
+        if expired or (batches and stop is not None and stop()):
             return HoldRun(opened, batches, False, lock_retries, smallest)
         chunk = holds[start : start + size]
         try:

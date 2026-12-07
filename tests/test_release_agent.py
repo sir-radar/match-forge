@@ -1926,6 +1926,8 @@ def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harnes
     assert not worker.is_alive()
     harness.cycle()
     assert harness.state()["running"]["sha"] == migration
+    assert "fence_waiting_since" not in harness.record(migration)
+    assert "OPERATION_FENCE_ACQUIRED" in (harness.config.state_dir / "ledger.jsonl").read_text()
     assert harness.record(first)["rollout_state"] == "ROLLOUT_COMPLETE"
     assert harness.state()["operations"][operation["id"]]["merge_sha"] == first
 

@@ -52,11 +52,13 @@ def run(
     *,
     batch_size: int = BATCH_SIZE,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Move batches until every redirected copy is retired or the budget is spent.
 
     Each batch commits on its own, so a stopped run keeps everything it moved and
-    the next run continues from what is left.
+    the next run continues from what is left. ``stop`` (a release waiting to cut
+    over) ends the run between committed batches once one has moved.
     """
     deadline = clock() + budget
     totals = {
@@ -84,6 +86,10 @@ def run(
     connection.commit()
     for position, (redirect, _copy) in enumerate(pending):
         while True:
+            started = position or totals["fixtures"] or totals["history"]
+            if started and stop is not None and stop():
+                totals["remaining_copies"] = len(pending) - position
+                return totals
             moved = locked(partial(_move, connection, redirect, batch_size))
             if moved is None:
                 totals["remaining_copies"] = len(pending) - position

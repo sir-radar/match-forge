@@ -25,7 +25,7 @@ import hashlib
 import json
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -375,14 +375,20 @@ def name_twins(connection: Connection[Any], team: UUID) -> list[UUID]:
 
 
 def assess_due(
-    connection: Connection[Any], now: datetime, budget: timedelta | None = None
+    connection: Connection[Any],
+    now: datetime,
+    budget: timedelta | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> list[Assessment]:
-    """Assess due teams oldest first; with ``budget`` stop when it is spent. Teams not
+    """Assess due teams oldest first; with ``budget`` stop when it is spent, and once
+    ``stop`` (a release waiting to cut over) is true after one assessment. Teams not
     reached stay due, so the next cycle resumes with them."""
     started = time.monotonic()
-    found = []
+    found: list[Assessment] = []
     for team, admitted in due(connection, now):
         if budget is not None and time.monotonic() - started >= budget.total_seconds():
+            break
+        if found and stop is not None and stop():
             break
         found.append(assess(connection, team, admitted, now))
     return found
