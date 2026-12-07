@@ -44,7 +44,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, busy: Callable[[], bool]) -> list[An
         applied.append(unit[0].absorbed)
         return [{"status": "APPLIED", "applied": True, "decision_id": str(uuid4())}]
 
-    monkeypatch.setattr(reconciliation, "snapshot", lambda _connection: {})
+    monkeypatch.setattr(reconciliation, "snapshot", lambda _connection, *_teams: {})
     monkeypatch.setattr(reconciliation, "duplicate_dates", lambda _connection, _team: set())
     monkeypatch.setattr(reconciliation, "hidden", lambda _connection, *_teams: {})
     monkeypatch.setattr(reconciliation, "_apply_unit", apply_unit)
