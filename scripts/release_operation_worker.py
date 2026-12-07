@@ -74,6 +74,9 @@ REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
+# The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
+TEAM_STAGES = ("prepare", "plan", "backup", "batch")
+TEAM_PROGRESS_SECONDS = 15
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
@@ -213,6 +216,7 @@ class Worker:
         self.now = agent.clock
         # run_operation_worker.sh stops a worker after MATCHFORGE_WORKER_TIMEOUT.
         self.started = time.monotonic()
+        self._noted = 0.0
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -817,9 +821,60 @@ class Worker:
             # shows Retry only for a token); without one the operation stayed FAILED
             # for good (V3 R08_ID, 30 November 2026).
             progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
+        self.settle_team_stages(progress)
         if not isinstance(error, Prerequisite):
             progress["failure"] = self.failure_record(error, reason, progress)
         self.save(key, progress)
+
+    def team_stage(self, key: str, progress: dict[str, Any], name: str, reason: str) -> None:
+        """Show the R08 stage now running, earlier ones completed and later ones pending."""
+        now = iso(self.now())
+        position = TEAM_STAGES.index(name)
+        previous = progress.get("stages") or {}
+        stages: dict[str, dict[str, Any]] = {}
+        for index, stage in enumerate(TEAM_STAGES):
+            record = dict(previous.get(stage) or {})
+            if index > position:
+                stages[stage] = {"status": "PENDING"}
+            elif index < position:
+                if record.get("status") != "COMPLETED":
+                    record.update(status="COMPLETED", finished_at=now)
+                stages[stage] = record
+            elif record.get("status") in {"RUNNING", "WAITING"} and record.get("started_at"):
+                # A stage resumed after a lock wait or a worker restart keeps its start.
+                stages[stage] = {"status": "RUNNING", "started_at": record["started_at"]}
+            else:
+                stages[stage] = {"status": "RUNNING", "started_at": now}
+        progress.update(stages=stages, status="RUNNING", reason=reason)
+        self.save(key, progress)
+
+    def team_note(self, key: str, progress: dict[str, Any], reason: str, **counts: int) -> None:
+        """Save a long R08 step's current detail, at most every few seconds."""
+        if time.monotonic() - self._noted < TEAM_PROGRESS_SECONDS:
+            return
+        self._noted = time.monotonic()
+        progress.update(reason=reason, **counts)
+        self.save(key, progress)
+
+    def finish_team_stages(self, progress: dict[str, Any]) -> None:
+        now = iso(self.now())
+        for stage in (progress.get("stages") or {}).values():
+            if stage.get("status") == "RUNNING":
+                stage.update(status="COMPLETED", finished_at=now)
+
+    def settle_team_stages(self, progress: dict[str, Any]) -> None:
+        """A stopped R08 step shows as waiting (lock wait) or failed, not as running.
+
+        A backup job still running keeps its stage running (it reports as a prerequisite).
+        """
+        stages = progress.get("stages") or {}
+        if set(stages) != set(TEAM_STAGES) or progress.get("status") == "WAITING_FOR_PREREQUISITES":
+            return
+        waiting = progress.get("status") == "WAITING_FOR_RESOURCES"
+        for stage in stages.values():
+            if stage.get("status") == "RUNNING":
+                stage["status"] = "WAITING" if waiting else "FAILED"
+                stage["finished_at"] = iso(self.now())
 
     def failure_record(
         self, error: Exception, reason: str, progress: dict[str, Any]
@@ -1400,6 +1455,7 @@ class Worker:
         if stale or not cycle.get("eligible"):
             return self.plan_team_identities(key, directory, progress, running)
         if not progress.get("backup_evidence"):
+            self.team_stage(key, progress, "backup", "Capturing the backup the batch needs.")
             self.backup(key, cycle["identity"], progress)
             return False
         self.require_reviewed_target(running, operation)
@@ -1415,12 +1471,29 @@ class Worker:
         limit = 3 if not progress.get("merged") else len(eligible)
         left = self.timeout - (time.monotonic() - self.started) - 600
         budget = min(TEAM_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
+        merged_before = progress.get("merged", 0)
+        self.team_stage(
+            key,
+            progress,
+            "batch",
+            f"Merging up to {min(limit, len(eligible))} of {len(eligible)} eligible team pairs.",
+        )
+
+        def merged(count: int) -> None:
+            self.team_note(
+                key,
+                progress,
+                f"Merged {count} of up to {min(limit, len(eligible))} team pairs in this batch.",
+                processed=merged_before + count,
+                remaining=len(eligible) - count,
+            )
+
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             db.execute("SET lock_timeout = '30s'")
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit, budget)
+            result = team_identity.run_batch(db, eligible, limit, budget, merged)
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         replayed = sum(row["apply"].get("status") == "ALREADY_APPLIED" for row in result["applied"])
@@ -1469,7 +1542,13 @@ class Worker:
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
                 "until the recorded failure is reviewed."
             )
-        progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
+        self.finish_team_stages(progress)
+        progress.update(
+            status="RUNNING",
+            reason=f"Merged {progress['merged']} team pairs so far.",
+            processed=progress["merged"],
+            remaining=max(len(eligible) - len(applied) - replayed, 0),
+        )
         self.save(key, progress)
         return False
 
@@ -1582,6 +1661,7 @@ class Worker:
 
     def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
         """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
+        self.team_stage(key, progress, "prepare", "Preparing: recording competition redirects.")
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             # Duplicate competition IDs first (COMP-01): the team gates compare
@@ -1599,6 +1679,8 @@ class Worker:
             # worker's time, so the plan below already sees one competition.
             # A failed move is recorded and retried next cycle; it never stalls the
             # team plan (each committed batch stays moved).
+            progress["reason"] = "Preparing: moving redirected competitions' fixtures."
+            self.save(key, progress)
             left = self.timeout - (time.monotonic() - self.started) - 2400
             try:
                 progress["competition_rehoming"] = competition_rehoming.run(
@@ -1614,6 +1696,8 @@ class Worker:
             # which the plan evaluates as ordinary candidate pairs.
             # Provider-minted placeholders recorded CONFIRMED before the ledger are
             # returned to admission first (REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1).
+            progress["reason"] = "Preparing: admitting new clubs and proposing crosswalks."
+            self.save(key, progress)
             progress["legacy_placeholders"] = team_admission.reopen_legacy_placeholders(db)
             db.commit()
             left = self.timeout - (time.monotonic() - self.started) - 2400
@@ -1634,16 +1718,24 @@ class Worker:
     ) -> bool:
         """Phase 1b: the read-only plan over the prepared identities."""
         progress.pop("team_prepared_at", None)
+        self.team_stage(key, progress, "plan", "Planning team identities.")
+
+        def step(detail: str) -> None:
+            self._noted = 0.0
+            self.team_note(key, progress, f"Planning team identities: {detail}.")
+
         with self.connect() as db:
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
-            planned = team_identity.plan(db)
+            planned = team_identity.plan(db, step)
         evaluations = planned.pop("evaluations")
         write_private(
             directory / "team-identity-plan.json",
             planned | {"evaluations": [item.record() for item in evaluations]},
         )
         progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        self.finish_team_stages(progress)
+        progress.update(processed=progress.get("merged", 0), remaining=planned["eligible"])
         if not planned["eligible"]:
             progress.pop("team_cycle", None)
             progress.update(

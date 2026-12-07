@@ -414,6 +414,42 @@ def test_lock_contention_waits_without_spending_retries_and_stays_bounded(
     assert "lock_waits" not in progress and "retry_attempts" not in progress
 
 
+def test_r08_stages_show_the_running_step_and_survive_lock_waits(tmp_path: Path) -> None:
+    """Admin showed R08 as PENDING for hours while it prepared and planned (#900)."""
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    progress: dict[str, Any] = {"status": "PENDING"}
+
+    def statuses() -> list[str]:
+        return [
+            progress["stages"][name]["status"] for name in ("prepare", "plan", "backup", "batch")
+        ]
+
+    worker.team_stage("r08", progress, "prepare", "Preparing.")
+    assert statuses() == ["RUNNING", "PENDING", "PENDING", "PENDING"]
+    assert progress["status"] == "RUNNING"
+    worker.team_stage("r08", progress, "plan", "Planning.")
+    started = progress["stages"]["plan"]["started_at"]
+    assert statuses() == ["COMPLETED", "RUNNING", "PENDING", "PENDING"]
+    # A lock wait shows the stage waiting; resuming keeps its original start.
+    worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+    assert statuses()[1] == "WAITING"
+    worker.team_stage("r08", progress, "plan", "Planning.")
+    assert progress["stages"]["plan"] == {"status": "RUNNING", "started_at": started}
+    # A detached backup still running reports as a prerequisite and stays running.
+    worker.team_stage("r08", progress, "backup", "Backup.")
+    worker.record_failure("r08", progress, Prerequisite("Backup job running."))
+    assert statuses() == ["COMPLETED", "COMPLETED", "RUNNING", "PENDING"]
+    worker.team_stage("r08", progress, "batch", "Merging.")
+    worker.team_note("r08", progress, "Merged 5.", processed=371, remaining=1694)
+    saved = json.loads((worker.directory / "operation-status" / "r08.json").read_text())
+    assert (saved["reason"], saved["processed"], saved["remaining"]) == ("Merged 5.", 371, 1694)
+    worker.record_failure("r08", progress, Block("Stopped."))
+    assert statuses()[3] == "FAILED" and progress["failure"]["stage"] == "batch"
+    # A new cycle starts from prepare with later stages pending again.
+    worker.team_stage("r08", progress, "prepare", "Preparing.")
+    assert statuses() == ["RUNNING", "PENDING", "PENDING", "PENDING"]
+
+
 def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
     operation = ledger_operation(classification="MANUAL")
     with pytest.raises(ValueError, match="cannot verify manual work"):
@@ -658,7 +694,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     admission_stages: list[str] = []
 
-    def planned(db: object) -> dict[str, Any]:
+    def planned(db: object, *_: Any) -> dict[str, Any]:
         admission_stages.append("plan")
         return {
             "planned_at": NOW.isoformat(),
@@ -671,7 +707,9 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     limits: list[int] = []
 
-    def run_batch(db: object, eligible: list[Any], limit: int, budget: Any) -> dict[str, Any]:
+    def run_batch(
+        db: object, eligible: list[Any], limit: int, budget: Any, *_: Any
+    ) -> dict[str, Any]:
         limits.append(limit)
         applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
         return {"applied": applied, "stopped": None}
@@ -722,7 +760,10 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(
         team_identity,
         "run_batch",
-        lambda db, eligible, limit, budget: {"applied": [], "stopped": "after-merge check failed"},
+        lambda db, eligible, limit, budget, *_: {
+            "applied": [],
+            "stopped": "after-merge check failed",
+        },
     )
     for _ in range(3):  # prepare, plan, backup
         worker.reconcile_team_identities(operation, progress, state["running"])
@@ -792,7 +833,7 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     )
     monkeypatch.setattr(
         team_identity, "run_batch",
-        lambda db, eligible, limit, budget: {
+        lambda db, eligible, limit, budget, *_: {
             "applied": [r.record() | {"apply": {"applied": True}} for r in eligible],
             "stopped": None},
     )  # fmt: skip

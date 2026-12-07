@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1456,19 +1456,29 @@ def native_continuity_precedence(
     return result
 
 
-def plan(connection: Connection[Any]) -> dict[str, Any]:
-    """Read-only plan: every candidate pair, its contract and its outcome."""
+def plan(
+    connection: Connection[Any], report: Callable[[str], None] | None = None
+) -> dict[str, Any]:
+    """Read-only plan: every candidate pair, its contract and its outcome.
+
+    ``report`` receives each step as it starts, so a long plan shows where it is.
+    """
+    step = report or (lambda _: None)
+    step("counting shared matches")
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
+    step("discovering candidate pairs")
     proposed = [
         *team_admission.proposals(connection),
         *competition_redirects.team_pairs(connection),
         *schedule_corroboration.split_team_pairs(connection),
     ]
     pairs = discover(connection, census, proposed)
+    step(f"evaluating {len(pairs)} candidate pairs")
     evaluations, joint = resolve_dependent_holds(
         connection, pairs, evaluate(connection, pairs, census)
     )
     # Teams a re-pointed provider mapping left disconnected.
+    step("checking native-ID continuity")
     evaluations = native_continuity_precedence(
         connection, evaluations, team_native_continuity.discover(connection)
     )
@@ -2055,9 +2065,12 @@ def run_batch(
     evaluations: list[PairEvaluation],
     limit: int,
     budget: timedelta | None = None,
+    report: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Apply up to ``limit`` merges; a group is never split. A failed check reverses
-    every merge of that unit and stops."""
+    every merge of that unit and stops. ``report`` receives the merges committed so
+    far after each unit."""
+    done = report or (lambda _: None)
     applied: list[dict[str, Any]] = []
     count = 0
     lock_waits = [0]
@@ -2086,6 +2099,7 @@ def run_batch(
             # verified this unit against this batch's backup and limit.
             count += len(unit)
             applied.extend(records)
+            done(count)
             continue
         count += len(unit)
         failures = _unit_failures(connection, unit, before, existing)
@@ -2105,6 +2119,7 @@ def run_batch(
             )
         connection.commit()
         applied.extend(records)
+        done(count)
     return {"applied": applied, "stopped": None, "lock_waits": lock_waits[0]}
 
 
