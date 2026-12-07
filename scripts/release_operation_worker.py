@@ -41,6 +41,7 @@ from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 from football.product.resolution_errors import ResolutionError
+from football.rivalries.registry import refold_club_aliases
 
 from scripts import release_operation_reports as reports
 from scripts import release_operation_resume as resumes
@@ -1743,6 +1744,7 @@ class Worker:
         try:
             with self.connect(read_only=False) as db:
                 result = team_identity.refold_aliases(db)
+                result["rivalry_clubs"] = refold_club_aliases(db)
                 db.commit()
                 return result
         except psycopg.Error as error:

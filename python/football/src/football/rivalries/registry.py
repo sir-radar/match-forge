@@ -363,3 +363,21 @@ def _retire_dropped(connection: Connection[Any], registry: Registry, actor: str)
             (rivalry_id, actor, Jsonb({"registry_version": registry.version})),
         )
     return sorted(rivalry_id for (rivalry_id,) in rows)
+
+
+def refold_club_aliases(connection: Connection[Any], *, apply: bool = True) -> int:
+    """Add the current fold of each club's names to its stored aliases, so a name with
+    letters NFKD cannot decompose ("Sønderjyske") still matches. Idempotent; the caller
+    commits. Kept here so forecasting code never reads the registry."""
+    changed = []
+    for key, name, aliases, stored in connection.execute(
+        "SELECT club_key,name,aliases,normalized_aliases FROM football.rivalry_clubs"
+    ):
+        merged = sorted(set(stored) | set(normalized_aliases({"name": name, "aliases": aliases})))
+        if merged != sorted(stored):
+            changed.append((merged, key))
+    if apply and changed:
+        connection.cursor().executemany(
+            "UPDATE football.rivalry_clubs SET normalized_aliases=%s WHERE club_key=%s", changed
+        )
+    return len(changed)
