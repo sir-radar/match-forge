@@ -547,3 +547,43 @@ func TestServingDatabaseFixtureKeepsExhaustedProviderWindowReason(t *testing.T) 
 		t.Errorf("got %q/%q, want RECOVERY_BLOCKED/PROVIDER_RESTRICTED", fixture.LifecycleState, fixture.RecoveryBlocker)
 	}
 }
+
+// TestServingDatabasePlacesDateOnlyFixturesOnTheirDate: a fixture known only by its
+// date is stored at the end of that UTC day. It is not an instant: in a zone ahead
+// of UTC it must not move to the next local day (#910).
+func TestServingDatabasePlacesDateOnlyFixturesOnTheirDate(t *testing.T) {
+	pool := servingDatabasePool(t)
+	ctx := context.Background()
+	competition, home, away, season := seedServingFixtureIdentities(t, pool, "Date-only kickoffs")
+	var fixture string
+	if err := pool.QueryRow(ctx, `INSERT INTO football.matches(competition_id,season_id) VALUES($1,$2) RETURNING id::text`, competition, season).Scan(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `INSERT INTO football.product_fixtures(
+		fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,status,forecast_availability,updated_at)
+		VALUES($1,$2,$3,$4,'2025-08-16 23:59:59.999999+00','SCHEDULED','SOURCE_DATA_INCOMPLETE',now())`,
+		fixture, competition, home, away)
+	store := NewPostgresProductStore(pool)
+	for _, zone := range []string{"UTC", "Africa/Lagos", "Asia/Tokyo", "Pacific/Kiritimati", "America/New_York"} {
+		location, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for date, want := range map[string]int{"2025-08-15": 0, "2025-08-16": 1, "2025-08-17": 0} {
+			day, _ := time.Parse(time.DateOnly, date)
+			filters := FixtureFilters{CompetitionID: competition}
+			filters.setMatchday(day, location)
+			groups, err := store.Fixtures(ctx, filters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := 0
+			for _, group := range groups {
+				got += len(group.Fixtures)
+			}
+			if got != want {
+				t.Errorf("%s %s: %d fixtures, want %d", zone, date, got, want)
+			}
+		}
+	}
+}

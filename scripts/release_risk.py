@@ -528,6 +528,55 @@ def migration_problem(path: str, reason: str, analysis: Analysis | None) -> dict
     return {"path": path, "line": line, "message": reason}
 
 
+def _check_migration_path(
+    root: Path,
+    base: str,
+    head: str,
+    path: str,
+    metadata: str,
+    review: Any,
+    problems: list[dict[str, Any]],
+    accepted: list[dict[str, Any]],
+) -> None:
+    """One changed path's problems or accepted migration, for ``check_migrations``."""
+    if not (path.startswith("infrastructure/migrations/") or path.endswith(".sql")):
+        return
+    status = metadata.removeprefix(":").split()[-1]
+    if status == "D" and not MIGRATION.fullmatch(path):
+        return  # removing SQL that Goose never runs cannot change the database
+    if (
+        status != "D"
+        and MIGRATION.fullmatch(path)
+        and NO_TRANSACTION
+        in git(root, "show", f"{head}:{path}").decode().split("-- +goose Down", 1)[0]
+    ):
+        problems.append({"path": path, "line": 1, "message": NO_TRANSACTION_PROBLEM})
+        return
+    if declaration_correction(root, base, head, path, metadata) or unreleased_correction(
+        root, base, head, path, metadata
+    ):
+        risk, reason, declared, analysis = migration_risk(root, head, path, "A", review)
+    else:
+        risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
+    if risk == "UNKNOWN":
+        problems.append(migration_problem(path, reason, analysis))
+    elif declared is not None:
+        if problem := behavior_test_problem(root, head, path, declared["effect"], analysis):
+            problems.append({"path": path, "line": 1, "message": problem})
+            return
+        accepted.append(
+            {
+                "path": path,
+                "effect": declared["effect"],
+                "detected_effect": analysis.effect if analysis else None,
+                "previous_build_compatible": declared["previous_build_compatible"],
+                "backup": "VERIFIED_RESTORE"
+                if declared["effect"] in {"DATA_MUTATION", "DESTRUCTIVE"}
+                else "VERIFIED_CHECKSUM",
+            }
+        )
+
+
 def check_migrations(
     root: Path, base: str, head: str, now: dt.datetime | None = None
 ) -> dict[str, Any]:
@@ -554,39 +603,7 @@ def check_migrations(
     problems.extend(added_version_problems(before, added, paths, now))
     review = merge_review(base, head, list(paths), "the pull request")["changes"]
     for path, metadata in sorted(paths.items()):
-        if not (path.startswith("infrastructure/migrations/") or path.endswith(".sql")):
-            continue
-        status = metadata.removeprefix(":").split()[-1]
-        if status == "D" and not MIGRATION.fullmatch(path):
-            continue  # removing SQL that Goose never runs cannot change the database
-        if status != "D" and MIGRATION.fullmatch(path) and NO_TRANSACTION in git(
-            root, "show", f"{head}:{path}"
-        ).decode().split("-- +goose Down", 1)[0]:
-            problems.append({"path": path, "line": 1, "message": NO_TRANSACTION_PROBLEM})
-            continue
-        if declaration_correction(root, base, head, path, metadata) or unreleased_correction(
-            root, base, head, path, metadata
-        ):
-            risk, reason, declared, analysis = migration_risk(root, head, path, "A", review)
-        else:
-            risk, reason, declared, analysis = path_risk(root, head, path, metadata, review)
-        if risk == "UNKNOWN":
-            problems.append(migration_problem(path, reason, analysis))
-        elif declared is not None:
-            if problem := behavior_test_problem(root, head, path, declared["effect"], analysis):
-                problems.append({"path": path, "line": 1, "message": problem})
-                continue
-            accepted.append(
-                {
-                    "path": path,
-                    "effect": declared["effect"],
-                    "detected_effect": analysis.effect if analysis else None,
-                    "previous_build_compatible": declared["previous_build_compatible"],
-                    "backup": "VERIFIED_RESTORE"
-                    if declared["effect"] in {"DATA_MUTATION", "DESTRUCTIVE"}
-                    else "VERIFIED_CHECKSUM",
-                }
-            )
+        _check_migration_path(root, base, head, path, metadata, review, problems, accepted)
     return {"problems": problems, "accepted": accepted, "added_migrations": added}
 
 

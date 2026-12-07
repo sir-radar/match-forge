@@ -719,8 +719,9 @@ def test_pinned_unreleased_sql_correction_passes_only_for_its_exact_blobs(
     head = commit(tmp_path)
     corrected = git(tmp_path, "rev-parse", f"{head}:{CORRECTED}")
     monkeypatch.setattr(release_risk, "UNRELEASED_SQL_CORRECTIONS", {})
-    assert "never edit an applied migration" in (
-        check_migrations(tmp_path, base, head)["problems"][0]["message"]
+    assert (
+        "never edit an applied migration"
+        in (check_migrations(tmp_path, base, head)["problems"][0]["message"])
     )
     monkeypatch.setattr(
         release_risk, "UNRELEASED_SQL_CORRECTIONS", {202611170001: (original, "0" * 40)}

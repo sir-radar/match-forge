@@ -270,6 +270,7 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     Returns (claimed, same-event written, reschedules and same-match copies written).
     """
     from football.product.fixture_duplicate_reports import resolve_cross_kickoff
+    from football.product.fixture_kickoff_authority import settle_doubtful_kickoffs
     from football.product.fixture_reschedule import resolve_reschedules
     from football.product.fixture_same_day import settle_same_day
 
@@ -285,7 +286,10 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
         report.get("status") == "CONSOLIDATED"
         for report in resolve_cross_kickoff(connection, start=start, end=end)
     )
-    return claimed, written, rescheduled + same_day + consolidated
+    # Kickoffs the evidence now decides: unresolved survivors and served fixtures their
+    # in-play or final reports place elsewhere (#910).
+    corrected = settle_doubtful_kickoffs(connection, datetime.now(UTC))
+    return claimed, written, rescheduled + same_day + consolidated + corrected
 
 
 def fixture_neighborhood(

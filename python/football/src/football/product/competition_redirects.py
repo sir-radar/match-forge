@@ -22,17 +22,31 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, time
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, available_timezones
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.competition_identity import competition_markers, competition_name_key
 from football.product.domain import normalize_team_name
-from football.product.schedule_corroboration import PAIR_WINDOW, Canonical, Observed, align
+from football.product.schedule_corroboration import (
+    MIN_COMPETITION_FIXTURES,
+    MIN_TEAM_FIXTURES,
+    PAIR_WINDOW,
+    Alignment,
+    Canonical,
+    Observed,
+    _seeds,
+    _unique_fixture_pairs,
+    align,
+    category,
+)
 
 DECISION = "RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1"
 CROSSWALK_RULE = "crosswalk_successor_v1"
@@ -143,9 +157,10 @@ SELECT c.competition_id, c.name, coalesce(c.country, ''), count(f.fixture_id),
 FROM football.product_competitions c
 JOIN football.product_fixtures f ON f.competition_id = c.competition_id
 WHERE c.metadata_status = 'VERIFIED'
+  -- A copy already redirected is settled. A root may receive further copies (#910):
+  -- excluding roots left every season-named copy of a redirected league unresolved.
   AND NOT EXISTS (SELECT 1 FROM football.competition_identity_redirects r
-                  WHERE r.reversed_at IS NULL
-                    AND c.competition_id IN (r.competition_id, r.root_competition_id))
+                  WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id)
 GROUP BY c.competition_id
 """
 
@@ -161,7 +176,7 @@ SELECT f.fixture_id, f.competition_id, f.kickoff_at,
 FROM football.product_fixtures f
 JOIN football.product_teams h ON h.team_id = f.home_team_id
 JOIN football.product_teams a ON a.team_id = f.away_team_id
-WHERE f.competition_id = %(competition)s AND f.identity_status = 'VERIFIED'
+WHERE f.competition_id = %(competition)s AND f.identity_status = ANY(%(statuses)s)
   AND f.kickoff_at BETWEEN %(lo)s AND %(hi)s
 """
 
@@ -196,6 +211,51 @@ def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple
     return proposed
 
 
+# Synced competitions sharing the most same-day matches of one club with a copy.
+_OVERLAP = """
+SELECT o.competition_id, count(DISTINCT c.fixture_id) AS shared
+FROM football.product_fixtures c
+JOIN football.product_teams ch ON ch.team_id = c.home_team_id
+JOIN football.product_teams ca ON ca.team_id = c.away_team_id
+JOIN football.product_fixtures o
+  ON o.kickoff_at >= (c.kickoff_at AT TIME ZONE 'UTC')::date::timestamp AT TIME ZONE 'UTC'
+ AND o.kickoff_at < ((c.kickoff_at AT TIME ZONE 'UTC')::date + 1)::timestamp AT TIME ZONE 'UTC'
+ AND o.competition_id <> c.competition_id
+JOIN football.product_teams oh ON oh.team_id = o.home_team_id
+JOIN football.product_teams oa ON oa.team_id = o.away_team_id
+WHERE c.competition_id = %(copy)s AND c.identity_status = 'VERIFIED'
+  AND o.competition_id = ANY(%(roots)s)
+  AND (c.home_team_id = o.home_team_id OR lower(ch.name) = lower(oh.name)
+       OR c.away_team_id = o.away_team_id OR lower(ca.name) = lower(oa.name))
+GROUP BY o.competition_id
+HAVING count(DISTINCT c.fixture_id) >= %(minimum)s
+ORDER BY shared DESC, o.competition_id
+LIMIT 3
+"""
+
+
+def _overlap_proposals(
+    connection: Connection[Any], rows: list[tuple[Any, ...]]
+) -> list[tuple[tuple[Any, ...], tuple[Any, ...]]]:
+    """Schedules propose where names cannot (#910, F12): a copy no live provider syncs
+    (a season-named import, often with a ``World`` country or another language's
+    league name) against the synced competitions sharing most same-day matches of
+    one of its clubs. Only a proposal; the schedule alignment decides."""
+    synced = [row for row in rows if row[6]]
+    by_id = {row[0]: row for row in synced}
+    proposed = []
+    for copy in rows:
+        if copy[6]:
+            continue
+        for root, _shared in connection.execute(
+            _OVERLAP,
+            {"copy": copy[0], "roots": list(by_id), "minimum": MIN_ALIGNED_FIXTURES},
+        ).fetchall():
+            if competition_markers(copy[1]) == competition_markers(by_id[root][1]):
+                proposed.append((copy, by_id[root]))
+    return proposed
+
+
 def _root_and_copy(
     left: tuple[Any, ...], right: tuple[Any, ...]
 ) -> tuple[tuple[Any, ...], tuple[Any, ...]] | None:
@@ -208,11 +268,106 @@ def _root_and_copy(
 
 
 def _load(
-    connection: Connection[Any], competition: UUID, lo: Any, hi: Any
+    connection: Connection[Any],
+    competition: UUID,
+    lo: Any,
+    hi: Any,
+    statuses: Sequence[str] = ("VERIFIED",),
 ) -> list[tuple[Any, ...]]:
+    """A competition's fixtures in a window. The copy aligns with its verified fixtures
+    only; the root's provider fixtures still awaiting identity admission are evidence
+    of its schedule too (a quarantined fixture never is)."""
     return connection.execute(
-        _FIXTURES, {"competition": competition, "lo": lo, "hi": hi}
+        _FIXTURES,
+        {"competition": competition, "lo": lo, "hi": hi, "statuses": list(statuses)},
     ).fetchall()
+
+
+ROOT_STATUSES = ("VERIFIED", "PROVISIONAL")
+# A copy importer that stored local wall-clock times as UTC: the zone must explain
+# this share of the copy's same-day matches.
+SLIP_SHARE = 0.8
+_ZONES = frozenset(available_timezones()) - {"Factory", "localtime"}
+
+
+def _is_date_only(kickoff: datetime) -> bool:
+    return kickoff.astimezone(UTC).timetz().replace(tzinfo=None) == time.max
+
+
+def _same_day_root(row: tuple[Any, ...], canonical_rows: Sequence[tuple[Any, ...]]) -> set[Any]:
+    """Kickoffs of root fixtures on the copy fixture's UTC date sharing either team."""
+    day = row[2].astimezone(UTC).date()
+    home, away = normalize_team_name(row[5]), normalize_team_name(row[6])
+    return {
+        other[2]
+        for other in canonical_rows
+        if other[2].astimezone(UTC).date() == day
+        and not _is_date_only(other[2])
+        and (
+            row[3] == other[3]
+            or row[4] == other[4]
+            or home in {normalize_team_name(other[5]), *other[7]}
+            or away in {normalize_team_name(other[6]), *other[8]}
+        )
+    }
+
+
+def _slip_zone(
+    observed_rows: Sequence[tuple[Any, ...]], candidates: Sequence[set[Any]]
+) -> str | None:
+    """The time zone whose local wall-clock times a copy importer stored as UTC.
+
+    Each copy match with exactly one same-day root kickoff votes for every zone in
+    which its stored time, read as local time there, is that kickoff. A zone must
+    explain at least ``SLIP_SHARE`` of those matches; a copy already right in UTC
+    has no slip.
+    """
+    pairs = [
+        (row[2].astimezone(UTC).replace(tzinfo=None), next(iter(found)))
+        for row, found in zip(observed_rows, candidates, strict=True)
+        if not _is_date_only(row[2]) and len(found) == 1
+    ]
+    if not pairs or sum(wall.replace(tzinfo=UTC) == kickoff for wall, kickoff in pairs) >= (
+        SLIP_SHARE * len(pairs)
+    ):
+        return None
+    votes: Counter[str] = Counter()
+    for name in sorted(_ZONES):
+        zone = ZoneInfo(name)
+        votes[name] = sum(wall.replace(tzinfo=zone) == kickoff for wall, kickoff in pairs)
+    if not votes:
+        return None
+    best = max(votes.values())
+    if best < SLIP_SHARE * len(pairs):
+        return None
+    # Zones that agree on every pair are the same answer; name the first.
+    return min(name for name, count in votes.items() if count == best)
+
+
+def _slots(
+    observed_rows: Sequence[tuple[Any, ...]], canonical_rows: Sequence[tuple[Any, ...]]
+) -> tuple[list[datetime], str | None]:
+    """The kickoff to align each copy fixture at, and the copy's time-zone slip.
+
+    A copy known only by dates (``23:59:59.999999`` UTC, ``kickoff_time.date_only``)
+    has no kickoff to compare: it takes the kickoff of the one root fixture that day
+    sharing a team. A copy whose importer stored local times as UTC (``_slip_zone``):
+    each match whose stored time, read in that zone, is the one same-day root
+    kickoff takes it. Everything else keeps its own kickoff. ``align`` then applies
+    the whole contract as for an exact kickoff.
+    """
+    candidates = [_same_day_root(row, canonical_rows) for row in observed_rows]
+    slip = _slip_zone(observed_rows, candidates)
+    zone = ZoneInfo(slip) if slip is not None else None
+    slots = []
+    for row, found in zip(observed_rows, candidates, strict=True):
+        kickoff = next(iter(found)) if len(found) == 1 else None
+        local = row[2].astimezone(UTC).replace(tzinfo=zone) if zone is not None else None
+        if kickoff is not None and (_is_date_only(row[2]) or local == kickoff):
+            slots.append(kickoff)
+        else:
+            slots.append(row[2])
+    return slots, slip
 
 
 def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
@@ -225,7 +380,11 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
     """
     rows = connection.execute(_COMPETITIONS, {"sync": list(_SYNC_PROVIDERS)}).fetchall()
     redirects: list[Redirect] = []
-    for left, right in _proposals(rows):
+    seen: set[frozenset[Any]] = set()
+    for left, right in [*_proposals(rows), *_overlap_proposals(connection, rows)]:
+        if frozenset((left[0], right[0])) in seen:
+            continue
+        seen.add(frozenset((left[0], right[0])))
         ordered = _root_and_copy(left, right)
         if ordered is None:
             continue
@@ -233,9 +392,11 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
         lo = max(root[4], copy[4]) - PAIR_WINDOW
         hi = min(root[5], copy[5]) + PAIR_WINDOW
         observed_rows = _load(connection, copy[0], lo, hi)
-        canonical_rows = _load(connection, root[0], lo, hi)
+        canonical_rows = _load(connection, root[0], lo, hi, ROOT_STATUSES)
+        slots, slip = _slots(observed_rows, canonical_rows)
         observed = [
-            Observed(str(r[0]), str(r[3]), r[5], str(r[4]), r[6], r[2]) for r in observed_rows
+            Observed(str(r[0]), str(r[3]), r[5], str(r[4]), r[6], slot)
+            for r, slot in zip(observed_rows, slots, strict=True)
         ]
         canonical = [
             Canonical(
@@ -256,13 +417,26 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
         }
         trusted = {native: UUID(native) for native in shared}
         alignment = align(observed, canonical, trusted, names=names)
-        if alignment.reason != "ALIGNED" or alignment.competition_id != root[0]:
-            continue
-        teams = {
-            native: str(team)
-            for native, team in sorted(alignment.teams.items())
-            if native != str(team)
-        }
+        groups: dict[str, list[str]] = {}
+        if alignment.reason == "ALIGNED" and alignment.competition_id == root[0]:
+            teams = {
+                native: str(team)
+                for native, team in sorted(alignment.teams.items())
+                if native != str(team)
+            }
+            # Split clubs align does not accept still reach team identity reconciliation.
+            groups = {
+                native: list(group)
+                for native, group in (
+                    alignment.evidence.get("canonical_duplicate_team_groups") or {}
+                ).items()
+            }
+        else:
+            grouped = _group_alignment(observed, canonical, trusted, names, root[0])
+            if grouped is None:
+                continue
+            alignment, groups = grouped
+            teams = {}
         redirects.append(
             Redirect(
                 copy[0],
@@ -277,6 +451,8 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
                         [row.match, str(fixture.fixture_id)] for row, fixture in alignment.fixtures
                     ],
                     "team_pairs": teams,
+                    "team_groups": groups,
+                    "kickoff_slip_zone": slip,
                 },
             )
         )
@@ -284,16 +460,123 @@ def schedule_candidates(connection: Connection[Any]) -> list[Redirect]:
 
 
 def team_pairs(connection: Connection[Any]) -> list[tuple[UUID, UUID]]:
-    """Team pairs proven one-to-one by active schedule-corroborated redirects."""
-    return [
-        (UUID(copy), UUID(root))
-        for (evidence,) in connection.execute(
-            """SELECT evidence FROM football.competition_identity_redirects
-               WHERE reversed_at IS NULL AND rule = %s""",
-            (SCHEDULE_RULE,),
-        )
-        for copy, root in (evidence.get("team_pairs") or {}).items()
+    """Team pairs proven by active schedule-corroborated redirects: one-to-one pairs,
+    and each copy team with every root team of its split group. Team identity
+    reconciliation decides every pair under its own gates."""
+    pairs: list[tuple[UUID, UUID]] = []
+    for (evidence,) in connection.execute(
+        """SELECT evidence FROM football.competition_identity_redirects
+           WHERE reversed_at IS NULL AND rule = %s""",
+        (SCHEDULE_RULE,),
+    ):
+        pairs += [(UUID(c), UUID(r)) for c, r in (evidence.get("team_pairs") or {}).items()]
+        pairs += [
+            (UUID(c), UUID(r))
+            for c, group in (evidence.get("team_groups") or {}).items()
+            for r in group
+            if r != c
+        ]
+    return pairs
+
+
+def _group_alignment(
+    observed: Sequence[Observed],
+    canonical: Sequence[Canonical],
+    trusted: dict[str, UUID],
+    names: dict[UUID, str],
+    root: UUID,
+) -> tuple[Alignment, dict[str, list[str]]] | None:
+    """``align`` with the root's unmerged duplicate teams (#910).
+
+    ``align`` accepts a copy team only when it votes for exactly one root team. A root
+    whose clubs are still split across several IDs (each claimed by no other copy
+    team, the ``canonical_duplicate_team_groups`` case) then aligns nothing. Here a
+    copy team is accepted for its whole group under the same thresholds: at least
+    ``MIN_TEAM_FIXTURES`` votes, every team in the group claimed by it alone, the
+    same women's/youth/reserve category, an admitted (shared) team inside its group;
+    a fixture aligns when both sides fall in the sides' groups, uniquely; a kickoff
+    where grouped teams meet anyone else contradicts both; at most
+    ``MAX_CONFLICT_SHARE`` of the touched matches may conflict.
+    """
+    pairs = [
+        (row, fixture)
+        for row, fixture in _seeds(observed, canonical, trusted)
+        if fixture.competition_id == root
     ]
+    votes: dict[str, Counter[UUID]] = defaultdict(Counter)
+    claims: dict[UUID, set[str]] = defaultdict(set)
+    labels: dict[str, str] = {}
+    for row, fixture in pairs:
+        for provider, name, team in (
+            (row.home, row.home_name, fixture.home),
+            (row.away, row.away_name, fixture.away),
+        ):
+            votes[provider][team] += 1
+            claims[team].add(provider)
+            labels[provider] = name
+    groups = {
+        provider: frozenset(counter)
+        for provider, counter in votes.items()
+        if sum(counter.values()) >= MIN_TEAM_FIXTURES
+        and all(claims[team] == {provider} for team in counter)
+        and (provider not in trusted or trusted[provider] in counter)
+        and all(category(labels[provider]) == category(names.get(t, "")) for t in counter)
+    }
+    contradicted: set[str] = set()
+    for row, fixture in pairs:
+        home, away = groups.get(row.home), groups.get(row.away)
+        if (
+            home is not None
+            and away is not None
+            and not (fixture.home in home and fixture.away in away)
+            and {fixture.home, fixture.away} & (home | away)
+        ):
+            contradicted |= {row.home, row.away}
+    for provider in contradicted:
+        groups.pop(provider, None)
+    matched = [
+        (row, fixture)
+        for row, fixture in pairs
+        if fixture.home in groups.get(row.home, ()) and fixture.away in groups.get(row.away, ())
+    ]
+    aligned = _unique_fixture_pairs(matched)
+    conflicted = contradicted | {
+        provider
+        for provider, counter in votes.items()
+        if provider not in groups
+        and (
+            any(claims[team] != {provider} for team in counter)
+            or any(category(labels[provider]) != category(names.get(t, "")) for t in counter)
+        )
+    }
+    touched = {row.match for row, _ in pairs}
+    conflicts = {row.match for row, _ in pairs if {row.home, row.away} & conflicted}
+    share = len(conflicts) / len(touched) if touched else 1.0
+    if len(aligned) < MIN_COMPETITION_FIXTURES or share > MAX_CONFLICT_SHARE:
+        return None
+    evidence = {
+        "rule": SCHEDULE_RULE,
+        "mode": "SPLIT_GROUPS",
+        "canonical_competition_id": str(root),
+        "aligned_fixtures": len(aligned),
+        "provider_fixtures_touching_competition": len(touched),
+        "conflicting_fixtures": len(conflicts),
+        "conflict_share": round(share, 4),
+        "accepted_teams": len(groups),
+        "conflicting_teams": sorted(conflicted),
+        "min_team_fixtures": MIN_TEAM_FIXTURES,
+        "min_competition_fixtures": MIN_COMPETITION_FIXTURES,
+        "max_conflict_share": MAX_CONFLICT_SHARE,
+    }
+    alignment = Alignment(
+        root, {}, sorted(aligned, key=lambda p: (p[0].kickoff, p[0].match)), "ALIGNED", evidence
+    )
+    # Copy teams are canonical team IDs; a group of just the team itself adds nothing.
+    return alignment, {
+        provider: sorted(str(team) for team in group)
+        for provider, group in sorted(groups.items())
+        if group != {UUID(provider)}
+    }
 
 
 def plan(connection: Connection[Any]) -> list[Redirect]:

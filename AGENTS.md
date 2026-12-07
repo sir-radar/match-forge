@@ -936,7 +936,11 @@ evaluations, syncs, backfills and any command expected to take more than about
    `scripts/integration.sh` and `scripts/storage-integration.sh` create and
    drop. Never point a test, migration rehearsal or experiment at the
    operating `DATABASE_URL`; follow `docs/testing.md` for isolated targets.
-8. **Delegate the same rules.** A brief to a subagent or another session must
+8. **Survive interruptions.** A run that must outlive the agent session (local CI
+   before a merge) starts detached: `make local-ci DETACH=1`. Local CI saves its
+   signed record after every job, so a rerun after an interruption resumes at the
+   first unfinished job instead of repeating finished ones.
+9. **Delegate the same rules.** A brief to a subagent or another session must
    require this policy and ask for the summary in rule 4, not raw logs.
 
 **Claude Code.** Use the Bash tool with `run_in_background: true`; the harness

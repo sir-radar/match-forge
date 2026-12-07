@@ -1689,7 +1689,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         """Latest validated Soccerway report per match of this pairing near the span.
 
         A side matches when its Soccerway team maps to the same merged team or, unmapped,
-        carries the canonical team's normalized name.
+        carries the canonical team's normalized name or belongs to the split team group
+        the competition's schedule alignment recorded for it.
         """
         reports = self.connection.execute(
             """WITH nearby AS (
@@ -1732,22 +1733,47 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                          ON p.id=m.provider_id AND p.code='soccerway'
                        WHERE m.provider_team_id=o.provider_away_team_id
                          AND m.valid_to IS NULL LIMIT 1),
-                      o.home_score,o.away_score
+                      o.home_score,o.away_score,
+                      ARRAY(SELECT football.product_team_merge_at(
+                                       g.team::uuid,statement_timestamp())
+                            FROM football.product_provider_competition_alignments a
+                            CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(
+                                a.evidence->'canonical_duplicate_team_groups'
+                                    ->o.provider_home_team_id,'[]'::jsonb)) g(team)
+                            WHERE a.provider_code='soccerway'
+                              AND a.provider_competition_id=o.provider_competition_id
+                              AND a.evidence->>'canonical_competition_id'
+                                  =%(competition)s::text),
+                      ARRAY(SELECT football.product_team_merge_at(
+                                       g.team::uuid,statement_timestamp())
+                            FROM football.product_provider_competition_alignments a
+                            CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(
+                                a.evidence->'canonical_duplicate_team_groups'
+                                    ->o.provider_away_team_id,'[]'::jsonb)) g(team)
+                            WHERE a.provider_code='soccerway'
+                              AND a.provider_competition_id=o.provider_competition_id
+                              AND a.evidence->>'canonical_competition_id'
+                                  =%(competition)s::text)
                FROM latest o ORDER BY o.provider_match_id""",
             {"start": span[0] - REVISED_KICKOFF_WINDOW,
              "end": span[1] + REVISED_KICKOFF_WINDOW,
              "competition": competition},
         ).fetchall()  # fmt: skip
 
-        def side(root: UUID | None, name: str, team_root: UUID, team_name: str) -> bool:
+        def side(
+            root: UUID | None, name: str, group: list[UUID], team_root: UUID, team_name: str
+        ) -> bool:
             if root is not None:
                 return bool(root == team_root)
-            return normalize_team_name(name) == normalize_team_name(team_name)
+            # The competition alignment proved this unmapped Soccerway team plays as
+            # every canonical team in its split group (unmerged duplicates, #910).
+            return team_root in group or normalize_team_name(name) == normalize_team_name(team_name)
 
         return [
-            report
+            report[:12]
             for report in reports
-            if side(report[8], report[6], *home) and side(report[9], report[7], *away)
+            if side(report[8], report[6], report[12], *home)
+            and side(report[9], report[7], report[13], *away)
         ]
 
     def _unresolved_schedule_candidate(

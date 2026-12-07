@@ -2325,7 +2325,7 @@ components:
       required: [id, kickoff_at, status, home, away, home_score, away_score, venue, round, forecast_availability, forecast]
       properties:
         id: { type: string, format: uuid }
-        kickoff_at: { type: string, format: date-time }
+        kickoff_at: { type: string, format: date-time, description: 'Kickoff instant. A fixture known only by its date carries the end of that UTC day (23:59:59.999999Z); it is listed on that date in every timezone and has no confirmed kickoff time.' }
         status: { type: string, enum: [SCHEDULED, LIVE, HALF_TIME, FINISHED, POSTPONED, CANCELLED, ABANDONED, SUSPENDED, INTERRUPTED, AWARDED] }
         home: { $ref: '#/components/schemas/Team' }
         away: { $ref: '#/components/schemas/Team' }
