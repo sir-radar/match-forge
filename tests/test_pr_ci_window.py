@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.request import Request
 
 import pytest
@@ -185,6 +185,29 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     assert "(deny network-outbound)" not in browser
     assert '(deny network-outbound (remote ip "localhost:55433"))' in browser
     assert "com.apple.SecurityServer" in browser
+
+
+def test_concurrent_jobs_get_separate_temporary_directories(tmp_path: Path) -> None:
+    # pytest keeps three pytest-<n> trees per TMPDIR: a shared one let a shard
+    # delete the files of a job still running.
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": []})
+    )
+    runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+    seen: list[Path] = []
+
+    def shell(work: Path, command: str, **options: object) -> None:
+        tmp = cast(Path, options["tmp"])
+        assert tmp.is_dir() and runner.environment(tmp)["TMPDIR"] == str(tmp)
+        seen.append(tmp)
+
+    runner.shell = shell  # type: ignore[method-assign]
+    (state / "runs").mkdir()
+    for name in ("python", "integration-core"):
+        runner.job(tmp_path, name, ["true"], state / "runs" / "key")
+    assert len(set(seen)) == 2 and not any(path.exists() for path in seen)
 
 
 def reuse_runner(tmp_path: Path) -> pr_local_ci.Runner:

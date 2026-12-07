@@ -383,12 +383,15 @@ class Runner:
         subprocess.run(["git", f"--git-dir={self.mirror}", "worktree", "prune"], check=False)
 
     # -- execution ---------------------------------------------------------
-    def environment(self) -> dict[str, str]:
+    def environment(self, tmp: Path | None = None) -> dict[str, str]:
         return {
             "PATH": self.path,
             "HOME": str(Path.home()),
             "LANG": "en_US.UTF-8",
-            "TMPDIR": str(self.tmp),
+            # Concurrent jobs each need their own TMPDIR: pytest keeps only the three
+            # newest pytest-of-<user>/pytest-<n> trees, so a shared one lets a shard
+            # delete the temporary files of a job that is still running.
+            "TMPDIR": str(tmp or self.tmp),
             "CI": "true",
             "MATCHFORGE_CACHE_ROOT": str(self.cache),
             "UV_COMPILE_BYTECODE": "false",
@@ -443,6 +446,7 @@ class Runner:
         sandbox: bool = True,
         internet: bool = False,
         log: Any = None,
+        tmp: Path | None = None,
     ) -> None:
         script = f"set -eu; FOOTBALL_PROJECT_ROOT='{work}'; . ./scripts/toolchain.sh; {command}"
         argv = ["/bin/sh", "-c", script]
@@ -451,7 +455,7 @@ class Runner:
         process = subprocess.run(
             argv,
             cwd=work,
-            env=self.environment(),
+            env=self.environment(tmp),
             stdout=log or subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=JOB_TIMEOUT,
@@ -468,12 +472,15 @@ class Runner:
             self.record(name, "reused", 0.0, self.reused[name])
             return
         started = time.monotonic()
+        tmp = self.tmp / f"{log.stem}.{name}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(mode=0o700, parents=True)
         try:
             with (log.parent / f"{log.stem}.{name}.log").open("w") as handle:
                 for command in commands:
                     handle.write(f"$ {command}\n")
                     handle.flush()
-                    self.shell(work, command, internet=name in INTERNET_JOBS, log=handle)
+                    self.shell(work, command, internet=name in INTERNET_JOBS, log=handle, tmp=tmp)
         except (JobFailed, subprocess.TimeoutExpired) as error:
             # Other jobs still run, so every applicable check has a verdict and a
             # pre-existing failure cannot hide a new regression elsewhere.
@@ -482,6 +489,8 @@ class Runner:
             failures = setup_failures(name, text) + failure_signatures(text)
             self.record(name, "failure", seconds, str(error), failures)
             return
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         self.record(name, "success", time.monotonic() - started)
 
     def record(
