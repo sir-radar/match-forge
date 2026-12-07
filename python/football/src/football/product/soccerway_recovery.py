@@ -51,6 +51,7 @@ from football.product.fixture_reconciliation import (
     settle_fixture_identity,
 )
 from football.product.history_requests import HistoryDeferred
+from football.product.mapping_convergence import converge_all_providers
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -1138,6 +1139,15 @@ def acquire_soccerway_fixtures(
         }
         if first_visible is None and after["admitted"] + after["mapped"] > 0:
             first_visible = time.monotonic() - started
+    # Held natives whose fixture another provider admitted since are bound now, so
+    # mapping does not depend on which provider listed the match first (#931).
+    # Every provider retaining observations is converged, not only Soccerway.
+    try:
+        convergence = converge_all_providers(sync.connection, sync.data_root)
+    except Error as error:
+        # Convergence never fails the listing run; the summary keeps the error.
+        sync.connection.rollback()
+        convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
     if run.counts.canonical_fixtures_created or run.counts.updated:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
@@ -1155,6 +1165,7 @@ def acquire_soccerway_fixtures(
         "summary": _admission_counts(run.counts),
         "days": days,
         "acquisition": run.counts.to_dict(),
+        "mapping_convergence": convergence,
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
     }
