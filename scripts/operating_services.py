@@ -244,6 +244,11 @@ def operation_summary(state: dict[str, Any], directory: Path) -> list[str]:
         lines.append(
             f"  operation {key}: {status.get('status')}" + (f" — {reason}" if reason else "")
         )
+        if (yields := status.get("cutover_yields")) and yields.get("breaches"):
+            lines.append(
+                f"    gave way to releases late {yields['breaches']} time(s);"
+                f" longest {yields.get('max_seconds')} s (limit 120 s)"
+            )
         if job := status.get("job"):
             lines.append(f"    job PID {job.get('pid')} since {job.get('started_at')}")
     return lines

@@ -346,21 +346,30 @@ def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
     clock = [1000.0]
     monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
     assert not worker.cutover_waiting()
-    blocked = {"state": "BLOCKED", "step": "MIGRATE", "operation_conflict": True}
+    blocked = {
+        "state": "BLOCKED",
+        "step": "MIGRATE",
+        "operation_conflict": True,
+        "fence_waiting_since": module.iso(NOW - timedelta(seconds=6)),
+    }
     worker.agent.state["releases"].append(blocked)
     assert not worker.cutover_waiting()  # state is reread at most every 30 s
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert worker.cutover_waiting()
-    # The yield is timed from when the step first saw the release; late is a breach.
-    clock[0] += 4
+    # A yield is timed from when the release began to wait, detection delay included.
+    worker.now = lambda: NOW  # type: ignore[method-assign]
     progress: dict[str, Any] = {"status": "RUNNING"}
     worker.record_yield("op", progress)
-    assert progress["cutover_yields"]["last_seconds"] == 4
+    assert progress["cutover_yields"]["last_seconds"] == 6
     assert "breaches" not in progress["cutover_yields"]
-    clock[0] += operations.YIELD_LIMIT_SECONDS + 1
-    worker.record_yield("op", progress)
-    assert progress["cutover_yields"]["breaches"] == 1
+    late = NOW + timedelta(seconds=operations.YIELD_LIMIT_SECONDS)
+    worker.now = lambda: late  # type: ignore[method-assign]
+    for _ in range(3):
+        worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["breaches"] == 3
     assert progress["cutover_yields"]["max_seconds"] > operations.YIELD_LIMIT_SECONDS
+    assert "late" not in progress.get("reason", "")
+    assert progress["failure"]["stage"] == "cutover"  # every third breach is a problem
     blocked["state"] = "SUCCEEDED"
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert not worker.cutover_waiting()

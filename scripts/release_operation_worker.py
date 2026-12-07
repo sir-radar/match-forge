@@ -225,7 +225,9 @@ class Worker:
         self._noted = 0.0
         self._cutover_checked = float("-inf")
         self._cutover_waiting = False
-        self._waiting_since: float | None = None
+        # When the waiting release began to wait (the agent's fence_waiting_since), so a
+        # yield is timed from the release's view, detection delay included.
+        self._waiting_since: datetime | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -457,9 +459,16 @@ class Worker:
         if now - self._cutover_checked >= CUTOVER_CHECK_SECONDS:
             self._cutover_checked = now
             with contextlib.suppress(OSError, ValueError):
-                self._cutover_waiting = self.defer_to_cutover(self.agent.load())
-            if self._cutover_waiting and self._waiting_since is None:
-                self._waiting_since = now
+                state = self.agent.load()
+                self._cutover_waiting = self.defer_to_cutover(state)
+                waiting = [
+                    parse_time(record["fence_waiting_since"])
+                    for record in state["releases"]
+                    if record.get("fence_waiting_since")
+                    and record["state"] not in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}
+                ]
+                if self._cutover_waiting and self._waiting_since is None:
+                    self._waiting_since = min(waiting, default=self.now())
         return self._cutover_waiting
 
     @contextlib.contextmanager
@@ -504,10 +513,10 @@ class Worker:
 
     def record_yield(self, key: str, progress: dict[str, Any]) -> None:
         """Evidence that a step gave the lock to a waiting release (Admin shows it): how
-        long after the step first saw the release it returned, and any contract breach."""
+        long the release had waited when the step returned, and any contract breach."""
         yields = dict(progress.get("cutover_yields") or {})
-        seen = self._waiting_since if self._waiting_since is not None else time.monotonic()
-        latency = round(time.monotonic() - seen, 1)
+        since = self._waiting_since or self.now()
+        latency = round((self.now() - since).total_seconds(), 1)
         yields.update(
             count=int(yields.get("count", 0)) + 1,
             last_at=iso(self.now()),
@@ -516,6 +525,15 @@ class Worker:
         )
         if latency > operations.YIELD_LIMIT_SECONDS:
             yields["breaches"] = int(yields.get("breaches", 0)) + 1
+            # Recurring breaches (every third) surface as Admin's "Last problem".
+            if yields["breaches"] % 3 == 0:
+                progress["failure"] = {
+                    "at": iso(self.now()),
+                    "summary": f"Gave way to a release {latency:.0f} s after seeing it"
+                    f" (limit {operations.YIELD_LIMIT_SECONDS} s);"
+                    f" {yields['breaches']} late yields so far.",
+                    "stage": "cutover",
+                }
         progress["cutover_yields"] = yields
         self.save(key, progress)
 
@@ -566,9 +584,16 @@ class Worker:
             self.require_dependencies(operation)
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
+            step_started = time.monotonic()
             done = self.execute(operation, activation, progress, running)
+            # Measured, not assumed from the declared batch size (Admin, #929).
+            spent = round(time.monotonic() - step_started, 1)
+            longest = max(spent, float((progress.get("step_seconds") or {}).get("max", 0)))
+            progress["step_seconds"] = {"last": spent, "max": longest}
             if self._cutover_waiting:
                 self.record_yield(key, progress)
+            else:
+                self.save(key, progress)
             self.clear_recovered(key, progress)
             return done
         except (
