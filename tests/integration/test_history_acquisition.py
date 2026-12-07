@@ -892,6 +892,9 @@ def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> 
     from football.product.cli import _fotmob_web_options
     from football.providers.base import ProviderFetchError
 
+    from tests.integration.provider_control import admit_provider
+    from tests.integration.test_team_identity_correction import isolated_database
+
     day = datetime.now(UTC).date()
     row = {
         "id": "990001",
@@ -932,7 +935,10 @@ def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> 
             web_min_interval_seconds=0,
         )
 
-    with psycopg.connect(DATABASE_URL) as c, c.transaction(force_rollback=True):
+    # The sync commits as it goes, so it runs in a disposable database.
+    with isolated_database() as url, psycopg.connect(url) as c:
+        admit_provider(c, "fotmob")
+        c.commit()
         sync = OperationalProviderSync(c, tmp_path, provider_code="fotmob")
         result = sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
         assert result["acquisition"]["api"] == "REFUSED"
