@@ -287,7 +287,12 @@ func TestServingDatabaseSyncListKeepsActiveRunsBeyondHistoryLimit(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != syncRunListLimit+1 || runs[len(runs)-1].ID != bulkID || runs[len(runs)-1].Status != "RUNNING" {
+	// Earlier tests in this shared database may leave their own active runs listed too.
+	found := false
+	for _, run := range runs {
+		found = found || (run.ID == bulkID && run.Status == "RUNNING")
+	}
+	if len(runs) < syncRunListLimit+1 || !found {
 		t.Fatalf("active bulk run missing from listing of %d runs", len(runs))
 	}
 }
