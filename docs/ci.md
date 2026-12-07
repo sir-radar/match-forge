@@ -465,11 +465,17 @@ targets run through `scripts/host_resources.py gate`. That gives them host-wide
 slots, one per 8 GiB of RAM, so two on the 16 GB Mac; `MATCHFORGE_HEAVY_SLOTS`
 overrides the count. A job in a linked worktree waits while every slot is taken
 or memory pressure is critical. It also waits while pressure is elevated and the
-host is writing pages to swap. Reading old swap back in does not count. A running `pg_dump`, `pg_restore` or `restic` takes one slot. Under
-elevated pressure the job runs with half the compiler parallelism. Nothing
-blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800) the job
-runs anyway. Release copies and the operating checkout never wait. Nested
-targets reuse their parent's slot.
+host is writing pages to swap. Reading old swap back in does not count. A running `pg_dump`, `pg_restore` or `restic` takes one slot.
+Waiters are served first come, first served: each holds a ticket in
+`heavy-jobs/queue/` and takes a slot only when no older live waiter could, and a
+ticket whose process died is removed. Each slot holder gets an equal share of the
+CPUs (`cpus / slots`) for Cargo, Go, uv and pytest workers, so two heavy jobs
+never oversubscribe the host; under elevated pressure the share is halved.
+Nothing blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800)
+the job runs anyway with half its share. Every admission (label, wait, slot count,
+outcome) is appended to `heavy-jobs/waits.jsonl`, which rotates at about 1 MB.
+Release copies and the operating checkout never wait and keep the whole host.
+Nested targets reuse their parent's slot.
 `services-start` and `services-stop` manage only the
 application and release jobs. Controller status shows the installed pin,
 launchd state and PID, heartbeat and local delivery mode, then labels each
