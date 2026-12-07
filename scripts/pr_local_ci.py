@@ -10,6 +10,7 @@ The signed evidence names the base, merge tree, plan, job results and runner.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import hmac
@@ -493,6 +494,23 @@ class Runner:
             shutil.rmtree(tmp, ignore_errors=True)
         self.record(name, "success", time.monotonic() - started)
 
+    def run_lane(self, work: Path, lane: list[tuple[str, list[str]]], log: Path) -> None:
+        first, shards = split_shards(lane)
+        for name, commands in first:
+            self.job(work, name, commands, log)
+        if len(shards) < 2:
+            for name, commands in shards:
+                self.job(work, name, commands, log)
+            return
+        # Shards use their own PID-suffixed databases, temporary directories and API
+        # ports; the heavy-job gate bounds how many run at once. Start the shared
+        # Compose stack once so they do not race to create it.
+        stack = log.parent / f"{log.stem}.integration-stack.log"
+        with stack.open("w") as handle, contextlib.suppress(JobFailed, subprocess.TimeoutExpired):
+            self.shell(work, "./scripts/compose.sh up -d --wait", log=handle)
+        with ThreadPoolExecutor(max_workers=len(shards)) as pool:
+            list(pool.map(lambda job: self.job(work, job[0], job[1], log), shards))
+
     def record(
         self,
         name: str,
@@ -906,8 +924,7 @@ class Runner:
                 lanes = [lane for lane in (python, native) if lane]
 
                 def lane_runner(lane: list[tuple[str, list[str]]]) -> None:
-                    for name, commands in lane:
-                        self.job(work, name, commands, log)
+                    self.run_lane(work, lane, log)
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(lane_runner, lanes))
@@ -925,6 +942,17 @@ class Runner:
             log=str(log),
         )
         return record
+
+
+def split_shards(
+    lane: list[tuple[str, list[str]]],
+) -> tuple[list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:
+    """A lane's leading jobs, then its integration shards, longest first (measured
+    medians: identity, core, recovery), so the slot queue starts the longest."""
+    order = ["integration-identity", "integration-core", "integration-recovery"]
+    shards = [job for job in lane if job[0].startswith("integration-")]
+    shards.sort(key=lambda job: order.index(job[0]) if job[0] in order else len(order))
+    return [job for job in lane if not job[0].startswith("integration-")], shards
 
 
 def locked(path: Path, *, wait: bool) -> Any:

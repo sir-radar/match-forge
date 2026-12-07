@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -214,6 +215,45 @@ def test_concurrent_jobs_get_separate_temporary_directories(tmp_path: Path) -> N
     for name in ("python", "integration-core"):
         runner.job(tmp_path, name, ["true"], state / "runs" / "key")
     assert len(set(seen)) == 2 and not any(path.exists() for path in seen)
+
+
+def test_integration_shards_run_concurrently_after_the_leading_jobs(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    (state / "runs").mkdir(parents=True)
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": []})
+    )
+    runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+    started: list[str] = []
+    shells: list[str] = []
+    together = threading.Barrier(3, timeout=10)  # breaks if the shards ran one by one
+
+    def job(work: Path, name: str, commands: list[str], log: Path) -> None:
+        started.append(name)
+        if name.startswith("integration-"):
+            together.wait()
+
+    runner.job = job  # type: ignore[method-assign]
+    runner.shell = lambda work, command, **options: shells.append(command)  # type: ignore[method-assign]
+    lane = [
+        (name, ["true"])
+        for name in (
+            "go",
+            "rust",
+            "integration-recovery",
+            "integration-core",
+            "integration-identity",
+        )
+    ]
+    runner.run_lane(tmp_path, lane, state / "runs" / "key")
+    assert started[:2] == ["go", "rust"] and len(started) == 5
+    assert shells == ["./scripts/compose.sh up -d --wait"]
+    _, shards = pr_local_ci.split_shards(lane)
+    assert [name for name, _ in shards] == [
+        "integration-identity",
+        "integration-core",
+        "integration-recovery",
+    ]
 
 
 def reuse_runner(tmp_path: Path) -> pr_local_ci.Runner:
