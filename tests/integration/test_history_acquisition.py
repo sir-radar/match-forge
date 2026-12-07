@@ -949,8 +949,16 @@ def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> 
         ).fetchone()
         assert cooling == (True,)
         assert len(requests) == 2
-        # The next run reuses the retained page instead of requesting it again.
-        sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
+        backoff = c.execute(
+            """SELECT next_attempt_at - last_attempt_at
+               FROM football.product_provider_history_discovery
+               WHERE provider_code = 'fotmob' AND resource_name = 'api-access'
+                 AND last_error LIKE '%%http_status=401%%'"""
+        ).fetchone()
+        assert backoff is not None and backoff[0] >= timedelta(minutes=59)
+        # The next run neither probes the API nor requests the retained page again.
+        second = sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
+        assert second["acquisition"]["api"] == "COOLING"
         assert requests.count("https://www.fotmob.com/leagues/990047") == 1
         # Routine scope includes the observed league and skips cooling stage IDs.
         budget = SimpleNamespace(before_request=lambda: None, record_http_error=lambda _: None)

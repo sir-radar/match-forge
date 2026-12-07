@@ -61,13 +61,31 @@ class FotmobNoLeaguePage(FotmobPayloadError):
 
 
 class FotmobPageCache(Protocol):
-    """Retained league pages shared across runs, and durable failure cooldowns."""
+    """Durable acquisition state shared across runs.
+
+    Retained league and match pages, failure cooldowns, the API's refusal backoff
+    and stage-to-parent league relations proven by match pages.
+    """
 
     def load(self, league_id: str) -> FotmobResponse | None: ...
 
     def store(self, league_id: str, response: FotmobResponse) -> None: ...
 
     def failed(self, league_id: str, reason: str, *, permanent: bool) -> None: ...
+
+    def load_match(self, match_id: str) -> FotmobResponse | None: ...
+
+    def store_match(self, match_id: str, response: FotmobResponse) -> None: ...
+
+    def api_due(self) -> bool: ...
+
+    def api_refused(self, reason: str) -> None: ...
+
+    def api_recovered(self) -> None: ...
+
+    def stage_match(self, league_id: str) -> str | None: ...
+
+    def record_parent(self, league_id: str, parent_id: str, match_id: str) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +185,7 @@ class FotmobClient:
         web_max_bytes: int = 8_000_000,
         web_max_leagues: int = 200,
         web_min_interval_seconds: float = 1.0,
+        web_max_tbd_checks: int = 40,
     ) -> None:
         if timeout_seconds <= 0 or max_bytes <= 0 or web_max_bytes <= 0:
             raise ValueError("FotMob transport limits must be positive")
@@ -182,6 +201,7 @@ class FotmobClient:
         self._web_transport = web_transport or UrllibHttpTransport(
             user_agent="MatchForge/0.1 approved-provider-adapter",
             accept="text/html",
+            compressed=True,
         )
         self._timeout_seconds = timeout_seconds
         self._max_bytes = max_bytes
@@ -193,6 +213,8 @@ class FotmobClient:
         self._league_pages: dict[tuple[str, str | None], FotmobResponse] = {}
         self._league_failures: dict[str, str] = {}
         self._page_cache: FotmobPageCache | None = None
+        self._tbd_checks = 0
+        self._web_max_tbd_checks = web_max_tbd_checks
         self.acquisition = FotmobAcquisitionState(preferred=acquisition)
 
     def matches_by_date(self, day: date) -> FotmobResponse:
@@ -261,7 +283,18 @@ class FotmobClient:
         self, api: Callable[[], FotmobResponse], web: Callable[[], FotmobResponse]
     ) -> FotmobResponse:
         state = self.acquisition
-        if state.preferred == "web" or (state.preferred == "auto" and state.api == "REFUSED"):
+        cache = self._page_cache
+        if (
+            state.preferred == "auto"
+            and state.api == "UNTESTED"
+            and cache is not None
+            and not cache.api_due()
+        ):
+            # Refused by an earlier run and still backing off: no probe this run.
+            state.api = "COOLING"
+        if state.preferred == "web" or (
+            state.preferred == "auto" and state.api in {"REFUSED", "COOLING"}
+        ):
             return web()
         try:
             response = api()
@@ -271,7 +304,11 @@ class FotmobClient:
             # Refusal, not an outage: no retry against the API for this run.
             state.api = "REFUSED"
             state.api_refusal = str(error)[:300]
+            if cache is not None:
+                cache.api_refused(state.api_refusal)
             return web()
+        if state.api != "AVAILABLE" and cache is not None:
+            cache.api_recovered()
         state.api = "AVAILABLE"
         return response
 
@@ -328,9 +365,15 @@ class FotmobClient:
         key = (league_id, season)
         if key in self._league_pages:
             return self._league_pages[key]
-        props, url, cache = self._web_page(
-            f"/leagues/{league_id}", {"season": season} if season else {}
-        )
+        try:
+            props, url, cache = self._web_page(
+                f"/leagues/{league_id}", {"season": season} if season else {}
+            )
+        except ProviderFetchError as error:
+            if "http_status=404" in str(error):
+                # Stage IDs have no league page; FotMob answers 404 for them.
+                raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}") from error
+            raise
         details = props.get("details")
         if not isinstance(details, Mapping) or not details.get("id"):
             raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}")
@@ -370,10 +413,89 @@ class FotmobClient:
             self._page_cache.store(league_id, page)
         return page
 
+    def _match_page(self, match_id: str) -> FotmobResponse:
+        cache = self._page_cache
+        cached = cache.load_match(match_id) if cache is not None else None
+        if cached is not None:
+            return cached
+        page = self._web_match(match_id)
+        if cache is not None:
+            cache.store_match(match_id, page)
+        return page
+
+    def _stage_parent(self, league_id: str) -> str | None:
+        """The parent league a retained match of this stage ID names on its page."""
+        cache = self._page_cache
+        match_id = cache.stage_match(league_id) if cache is not None else None
+        if cache is None or match_id is None:
+            return None
+        try:
+            general = _object(self._match_page(match_id).data.get("general"), "general")  # type: ignore[union-attr]
+        except (ProviderFetchError, FotmobPayloadError) as error:
+            self.acquisition.web_failures.append(f"stage {league_id}: {str(error)[:150]}")
+            return None
+        if str(general.get("leagueId")) != league_id:
+            return None
+        parent = general.get("parentLeagueId")
+        if type(parent) not in (int, str) or str(parent) == league_id:
+            return None
+        parent_id = _provider_id(parent)
+        cache.record_parent(league_id, parent_id, match_id)
+        return parent_id
+
+    def _with_kickoff_evidence(
+        self, row: Mapping[str, Any], status: Mapping[str, Any], kickoff: datetime
+    ) -> Mapping[str, Any]:
+        """Ask the match page whether an unplayed midnight kickoff is real.
+
+        League rows omit ``matchDateTbd``; without the page the kickoff stays
+        date-only. Bounded per run; pages are retained and reused across runs.
+        """
+        unplayed = not status.get("started") and not status.get("finished")
+        if not unplayed or (kickoff.hour, kickoff.minute, kickoff.second) != (0, 0, 0):
+            return row
+        if "matchDateTbd" in status or self._tbd_checks >= self._web_max_tbd_checks:
+            return row
+        self._tbd_checks += 1
+        try:
+            page = self._match_page(_provider_id(row.get("id")))
+            header = _object(page.data.get("header"), "match header")  # type: ignore[union-attr]
+            flag = _object(header.get("status"), "match header status").get("matchDateTbd")
+        except (ProviderFetchError, FotmobPayloadError) as error:
+            self.acquisition.web_failures.append(f"kickoff {row.get('id')}: {str(error)[:150]}")
+            return row
+        # A page without the flag states a fixed time; only an explicit flag is TBD.
+        return {**row, "status": {**status, "matchDateTbd": flag is True}}
+
+    def _daily_league_page(
+        self, league_id: str, queue: list[str], skipped: list[dict[str, str]]
+    ) -> FotmobResponse | None:
+        """One league page for a daily listing; a stage ID queues its parent instead."""
+        if league_id in self._league_failures:
+            # A page that failed this run is not requested again until the next run.
+            skipped.append({"league": league_id, "reason": self._league_failures[league_id]})
+            return None
+        try:
+            return self._cached_league_page(league_id)
+        except (ProviderFetchError, FotmobPayloadError) as error:
+            reason = str(error)[:200]
+            self._league_failures[league_id] = reason
+            skipped.append({"league": league_id, "reason": reason})
+            stage = isinstance(error, FotmobNoLeaguePage)
+            if self._page_cache is not None:
+                self._page_cache.failed(league_id, reason, permanent=stage)
+            parent = self._stage_parent(league_id) if stage else None
+            if parent is not None and parent not in queue:
+                # The parent page lists the stage's matches under its own ID, as the
+                # API's daily listing did with ``primaryId``.
+                queue.append(parent)
+            return None
+
     def _web_daily(self, day: date) -> FotmobResponse:
         """A daily listing assembled from the league pages that schedule matches that day.
 
-        Each row is copied verbatim; ``sources`` records every page it came from.
+        Rows are copied verbatim, except that an unplayed midnight row gains the
+        ``matchDateTbd`` flag its match page states; ``sources`` records every page.
         One failed league page is skipped and reported, not fatal to the others.
         """
         if self._web_league_ids is None:
@@ -384,21 +506,10 @@ class FotmobClient:
         sources: list[dict[str, str]] = []
         skipped: list[dict[str, str]] = []
         seen: set[str] = set()
-        for league_id in ids:
-            if league_id in self._league_failures:
-                # A page that failed this run is not requested again until the next run.
-                skipped.append({"league": league_id, "reason": self._league_failures[league_id]})
-                continue
-            try:
-                page = self._cached_league_page(league_id)
-            except (ProviderFetchError, FotmobPayloadError) as error:
-                reason = str(error)[:200]
-                self._league_failures[league_id] = reason
-                skipped.append({"league": league_id, "reason": reason})
-                if self._page_cache is not None:
-                    self._page_cache.failed(
-                        league_id, reason, permanent=isinstance(error, FotmobNoLeaguePage)
-                    )
+        queue = list(ids)
+        for league_id in queue:
+            page = self._daily_league_page(league_id, queue, skipped)
+            if page is None:
                 continue
             data = cast(Mapping[str, Any], page.data)
             sources.append({"url": page.resource_url, "sha256": page.sha256})
@@ -409,7 +520,7 @@ class FotmobClient:
                 if kickoff is None or kickoff.date() != day or str(row.get("id")) in seen:
                     continue
                 seen.add(str(row.get("id")))
-                rows.append(row)
+                rows.append(self._with_kickoff_evidence(row, status, kickoff))
             if rows:
                 name = data["details"].get("name")
                 leagues.append(
@@ -717,11 +828,12 @@ def _known_kickoff(kickoff: datetime, status: Mapping[str, Any]) -> datetime:
 
     Match pages flag it (``matchDateTbd``); league rows do not, so an unplayed row at
     exactly midnight UTC is kept date-only (the repository's 23:59:59.999999 stamp)
-    rather than taken as a kickoff. A real midnight kickoff regains its time once
-    the match starts or Soccerway reports it.
+    rather than taken as a kickoff, unless its match page stated the flag false.
     """
     unplayed = not status.get("started") and not status.get("finished")
     midnight = (kickoff.hour, kickoff.minute, kickoff.second, kickoff.microsecond) == (0, 0, 0, 0)
+    if status.get("matchDateTbd") is False:
+        return kickoff
     if status.get("matchDateTbd") is True or (unplayed and midnight):
         return datetime.combine(kickoff.date(), time.max, UTC)
     return kickoff

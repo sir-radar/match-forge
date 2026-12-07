@@ -491,3 +491,117 @@ def test_unset_kickoff_time_stays_date_only(
     status = {"utcTime": utc_time, "started": False, "finished": False, "cancelled": False}
     row = match(status={**status, **flags}, home_score=None, away_score=None)
     assert normalize_daily_matches(response([row]))[0].kickoff_at == expected
+
+
+class FakeCache:
+    """In-memory stand-in for the retained-snapshot store the sync attaches."""
+
+    def __init__(self, *, api_due: bool = True, stages: dict[str, str] | None = None) -> None:
+        self.due = api_due
+        self.stages = stages or {}
+        self.refusals: list[str] = []
+        self.parents: list[tuple[str, str]] = []
+        self.failures: list[tuple[str, bool]] = []
+        self.matches: dict[str, FotmobResponse] = {}
+
+    def load(self, league_id: str) -> FotmobResponse | None:
+        return None
+
+    def store(self, league_id: str, response: FotmobResponse) -> None:
+        pass
+
+    def failed(self, league_id: str, reason: str, *, permanent: bool) -> None:
+        self.failures.append((league_id, permanent))
+
+    def load_match(self, match_id: str) -> FotmobResponse | None:
+        return self.matches.get(match_id)
+
+    def store_match(self, match_id: str, response: FotmobResponse) -> None:
+        self.matches[match_id] = response
+
+    def api_due(self) -> bool:
+        return self.due
+
+    def api_refused(self, reason: str) -> None:
+        self.refusals.append(reason)
+
+    def api_recovered(self) -> None:
+        self.due = True
+
+    def stage_match(self, league_id: str) -> str | None:
+        return self.stages.get(league_id)
+
+    def record_parent(self, league_id: str, parent_id: str, match_id: str) -> None:
+        self.parents.append((league_id, parent_id))
+
+
+def match_page(match_id: int, league: int, parent: int, tbd: bool | None = None) -> Any:
+    status: dict[str, Any] = {"utcTime": "2026-10-10T00:00:00Z"}
+    if tbd is not None:
+        status["matchDateTbd"] = tbd
+    return {
+        "general": {"matchId": str(match_id), "leagueId": league, "parentLeagueId": parent},
+        "header": {"status": status},
+        "content": {},
+    }
+
+
+def test_api_refusal_is_remembered_across_runs_and_backs_off() -> None:
+    pages = {"/leagues/47": league_page(47, [match(101)])}
+    client, api, _ = web_client(pages, web_league_ids=lambda day: ["47"])
+    cache = FakeCache()
+    client.attach_page_cache(cache)
+    client.matches_by_date(date(2026, 10, 9))
+    assert len(api.calls) == 1 and len(cache.refusals) == 1
+    # The next run sees the backoff and does not probe the API at all.
+    later, later_api, _ = web_client(pages, web_league_ids=lambda day: ["47"])
+    later.attach_page_cache(FakeCache(api_due=False))
+    later.matches_by_date(date(2026, 10, 9))
+    assert later_api.calls == [] and later.acquisition.api == "COOLING"
+
+
+def test_stage_id_reads_the_parent_league_its_match_page_names() -> None:
+    stage_row = match(201)
+    client, _, web = web_client(
+        {
+            "/leagues/943230": {"appFallback": {}},
+            "/match/6106396": match_page(6106396, 943230, 42),
+            "/leagues/42": league_page(42, [stage_row]),
+        },
+        acquisition="web",
+        web_league_ids=lambda day: ["943230"],
+    )
+    cache = FakeCache(stages={"943230": "6106396"})
+    client.attach_page_cache(cache)
+    rows = normalize_daily_matches(client.matches_by_date(date(2026, 10, 9)))
+    assert [(row.provider_match_id, row.provider_competition_id) for row in rows] == [("201", "42")]
+    assert cache.parents == [("943230", "42")] and cache.failures == [("943230", True)]
+    # The parent's match page is retained for the next run.
+    assert "6106396" in cache.matches and len(web.calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("tbd", "expected"),
+    [
+        (False, datetime(2026, 10, 10, tzinfo=UTC)),
+        (True, datetime(2026, 10, 10, 23, 59, 59, 999999, tzinfo=UTC)),
+    ],
+)
+def test_match_page_decides_whether_a_midnight_kickoff_is_real(
+    tbd: bool, expected: datetime
+) -> None:
+    row = match(301)
+    row["status"] = {
+        "utcTime": "2026-10-10T00:00:00Z",
+        "started": False,
+        "finished": False,
+        "cancelled": False,
+    }
+    client, _, _ = web_client(
+        {"/leagues/47": league_page(47, [row]), "/match/301": match_page(301, 47, 47, tbd)},
+        acquisition="web",
+        web_league_ids=lambda day: ["47"],
+    )
+    client.attach_page_cache(FakeCache())
+    rows = normalize_daily_matches(client.matches_by_date(date(2026, 10, 10)))
+    assert rows[0].kickoff_at == expected

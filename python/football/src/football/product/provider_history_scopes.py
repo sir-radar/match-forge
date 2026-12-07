@@ -613,11 +613,13 @@ def _scope_response(
 
 
 class RetainedLeaguePages:
-    """FotMob public league pages retained as snapshots and reused across runs.
+    """Durable FotMob acquisition state in retained snapshots and the discovery table.
 
-    A page is requested again only after ``freshness`` (the CDN serves pages up to an
-    hour old, so polling faster gains nothing). IDs without a league page, such as
-    stage IDs, cool down for a week; other failures for an hour.
+    A league page is requested again only after ``freshness`` (the CDN serves pages
+    up to an hour old, so polling faster gains nothing); match pages after 6 hours.
+    IDs without a league page, such as stage IDs, cool down for a week and are
+    replaced by the parent league their match page names; other failures cool down
+    for an hour. An API refusal backs off from 1 hour, doubling up to a day.
     """
 
     def __init__(
@@ -635,6 +637,78 @@ class RetainedLeaguePages:
         snapshot = self.sync._record_response(resource, response)
         record_history_check(
             self.sync.connection, "fotmob", resource, snapshot, competition=league_id
+        )
+        self.sync.connection.commit()
+
+    def load_match(self, match_id: str) -> FotmobResponse | None:
+        cached = cached_response(self.sync, f"match-page-{match_id}", freshness=timedelta(hours=6))
+        return cached if isinstance(cached, FotmobResponse) else None
+
+    def store_match(self, match_id: str, response: FotmobResponse) -> None:
+        resource = f"match-page-{match_id}"
+        snapshot = self.sync._record_response(resource, response)
+        record_history_check(self.sync.connection, "fotmob", resource, snapshot)
+        self.sync.connection.commit()
+
+    def api_due(self) -> bool:
+        """False while an earlier run's API refusal is still backing off."""
+        row = self.sync.connection.execute(
+            """SELECT 1 FROM football.product_provider_history_discovery
+               WHERE provider_code = 'fotmob' AND resource_name = 'api-access'
+                 AND last_error IS NOT NULL AND next_attempt_at > clock_timestamp()"""
+        ).fetchone()
+        return row is None
+
+    def api_refused(self, reason: str) -> None:
+        """Back off 1 hour, doubling per consecutive refusal up to a day."""
+        self.sync.connection.execute(
+            """INSERT INTO football.product_provider_history_discovery
+               (provider_code, resource_name, last_attempt_at, next_attempt_at, last_error)
+               VALUES ('fotmob', 'api-access', clock_timestamp(),
+                       clock_timestamp() + interval '1 hour', %s)
+               ON CONFLICT (provider_code, resource_name) DO UPDATE
+               SET next_attempt_at = clock_timestamp() + CASE
+                       WHEN football.product_provider_history_discovery.last_error IS NULL
+                       THEN interval '1 hour'
+                       ELSE least(interval '24 hours', greatest(interval '1 hour', 2 * (
+                           football.product_provider_history_discovery.next_attempt_at
+                           - football.product_provider_history_discovery.last_attempt_at)))
+                       END,
+                   last_attempt_at = clock_timestamp(), last_error = EXCLUDED.last_error""",
+            (reason,),
+        )
+        self.sync.connection.commit()
+
+    def api_recovered(self) -> None:
+        self.sync.connection.execute(
+            """UPDATE football.product_provider_history_discovery SET last_error = NULL
+               WHERE provider_code = 'fotmob' AND resource_name = 'api-access'"""
+        )
+        self.sync.connection.commit()
+
+    def stage_match(self, league_id: str) -> str | None:
+        """The newest retained match listed under a stage ID, to ask its page for a parent."""
+        row = self.sync.connection.execute(
+            """SELECT provider_match_id FROM football.product_provider_fixture_observations
+               WHERE provider_code = 'fotmob' AND provider_competition_id = %s
+               ORDER BY kickoff_at DESC LIMIT 1""",
+            (league_id,),
+        ).fetchone()
+        return str(row[0]) if row is not None else None
+
+    def record_parent(self, league_id: str, parent_id: str, match_id: str) -> None:
+        """Stage-to-parent relation the match page states, rechecked after 30 days."""
+        self.sync.connection.execute(
+            """INSERT INTO football.product_provider_history_discovery
+               (provider_code, provider_competition_id, resource_name, last_attempt_at,
+                next_attempt_at, last_error)
+               VALUES ('fotmob', %s, %s, clock_timestamp(),
+                       clock_timestamp() + interval '30 days', NULL)
+               ON CONFLICT (provider_code, resource_name) DO UPDATE
+               SET provider_competition_id = EXCLUDED.provider_competition_id,
+                   last_attempt_at = EXCLUDED.last_attempt_at,
+                   next_attempt_at = EXCLUDED.next_attempt_at, last_error = NULL""",
+            (parent_id, f"league-parent-{league_id}"),
         )
         self.sync.connection.commit()
 

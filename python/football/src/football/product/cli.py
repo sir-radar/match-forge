@@ -1065,14 +1065,22 @@ def _fotmob_web_options(
                    WHERE fixture.kickoff_at >= %(day)s::date - 1
                      AND fixture.kickoff_at < %(day)s::date + 2
                )
-               SELECT scope.id FROM scope
+               , resolved AS (
+                   -- A stage ID is read through the parent league its match page named.
+                   SELECT coalesce(parent.provider_competition_id, scope.id) AS id
+                   FROM scope LEFT JOIN football.product_provider_history_discovery parent
+                     ON parent.provider_code = 'fotmob'
+                    AND parent.resource_name = 'league-parent-' || scope.id
+                    AND parent.last_error IS NULL
+               )
+               SELECT resolved.id FROM resolved
                WHERE NOT EXISTS (
                    SELECT 1 FROM football.product_provider_history_discovery cooling
                    WHERE cooling.provider_code = 'fotmob'
-                     AND cooling.resource_name = 'league-page-' || scope.id
+                     AND cooling.resource_name = 'league-page-' || resolved.id
                      AND cooling.last_error IS NOT NULL
                      AND cooling.next_attempt_at > clock_timestamp())
-               GROUP BY scope.id ORDER BY count(*) DESC, scope.id""",
+               GROUP BY resolved.id ORDER BY count(*) DESC, resolved.id""",
             {"day": day},
         ).fetchall()
         return [str(row[0]) for row in rows]
@@ -1082,6 +1090,7 @@ def _fotmob_web_options(
         "web_transport": UrllibHttpTransport(
             user_agent="MatchForge/0.1 approved-provider-adapter",
             accept="text/html",
+            compressed=True,
             request_guard=budget.before_request,
             http_error_observer=budget.record_http_error,
         ),
