@@ -317,38 +317,42 @@ SELECT DISTINCT mapped.competition_id, mapped.native, (o.kickoff_at AT TIME ZONE
        o.provider_home_team_name, o.provider_away_team_name
 FROM football.product_provider_fixture_observations o
 JOIN mapped ON mapped.native = o.provider_competition_id
-WHERE o.provider_code = %(provider)s
-  AND o.kickoff_at >= %(lo)s AND o.kickoff_at < %(hi)s
-  AND (o.kickoff_at AT TIME ZONE 'UTC')::date = ANY(%(days)s)
+WHERE o.provider_code = %(provider)s AND o.kickoff_at >= %(lo)s AND o.kickoff_at < %(hi)s
 """
 
+# (root, native) -> UTC day -> the clubs listed that day.
+_Listings = dict[tuple[UUID, str], dict[Any, list[frozenset[str]]]]
 
-def _archive_overlap(
-    connection: Connection[Any], copy: UUID, roots: list[UUID]
-) -> list[tuple[UUID, str, int]]:
-    """Provider competitions mapped to synced roots whose retained matches share
-    the most same-day clubs (by distinctive name words) with the copy: at most three
-    with at least ``MIN_ALIGNED_FIXTURES`` shared matches, most first."""
-    matches = connection.execute(_COPY_MATCHES, {"copy": copy}).fetchall()
-    if not matches or not roots:
-        return []
-    days = sorted({day for _, day, _, _ in matches})
-    listed: dict[tuple[UUID, str], dict[Any, list[frozenset[str]]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+
+def _archive_listings(
+    connection: Connection[Any], roots: list[UUID], copies: Sequence[tuple[Any, ...]]
+) -> _Listings:
+    """Every retained listing of the roots' archive provider competitions over the
+    copies' dates, read in one pass (one scan per copy took ~30 s on production)."""
+    listed: _Listings = defaultdict(lambda: defaultdict(list))
+    if not roots or not copies:
+        return listed
     for root, native, day, home, away in connection.execute(
         _ARCHIVE_LISTINGS,
         {
             "provider": ARCHIVE_PROVIDER,
             "roots": roots,
-            "days": days,
-            "lo": datetime.combine(days[0], time(), UTC) - PAIR_WINDOW,
-            "hi": datetime.combine(days[-1], time(), UTC) + PAIR_WINDOW,
+            "lo": min(copy[4] for copy in copies) - PAIR_WINDOW,
+            "hi": max(copy[5] for copy in copies) + PAIR_WINDOW,
         },
     ).fetchall():
         listed[(root, native)][day].extend((name_tokens(home), name_tokens(away)))
+    return listed
+
+
+def _archive_overlap(
+    connection: Connection[Any], copy: UUID, listed: _Listings
+) -> list[tuple[UUID, str, int]]:
+    """Provider competitions mapped to synced roots whose retained matches share
+    the most same-day clubs (by distinctive name words) with the copy: at most three
+    with at least ``MIN_ALIGNED_FIXTURES`` shared matches, most first."""
     shared: Counter[tuple[UUID, str]] = Counter()
-    for _, day, home, away in matches:
+    for _, day, home, away in connection.execute(_COPY_MATCHES, {"copy": copy}).fetchall():
         sides = (name_tokens(home), name_tokens(away))
         for key, days_listed in listed.items():
             if any(clubs_agree(side, club) for side in sides for club in days_listed.get(day, ())):
@@ -365,13 +369,7 @@ def _archive_overlap(
 # stands as its (merged) team; any other as a stand-in ID no team carries.
 _ARCHIVE_ROWS = """
 WITH provider AS (SELECT id FROM football.providers WHERE code = %(provider)s),
-teams AS (
-    SELECT m.provider_team_id,
-           football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
-    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
-    WHERE m.valid_to IS NULL AND m.mapping_confidence = 1
-      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
-), latest AS (
+latest AS (
     SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id, o.kickoff_at,
            o.provider_home_team_id, o.provider_home_team_name,
            o.provider_away_team_id, o.provider_away_team_name
@@ -389,8 +387,21 @@ SELECT l.provider_match_id, l.kickoff_at, l.provider_home_team_id, l.provider_ho
        ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
              WHERE x.team_id = a.team_id)
 FROM latest l
-LEFT JOIN teams h ON h.provider_team_id = l.provider_home_team_id
-LEFT JOIN teams a ON a.provider_team_id = l.provider_away_team_id
+-- A listed team with a trusted mapping stands as its (merged) team.
+LEFT JOIN LATERAL (
+    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
+    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
+    WHERE m.provider_team_id = l.provider_home_team_id AND m.valid_to IS NULL
+      AND m.mapping_confidence = 1
+      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
+    LIMIT 1) h ON true
+LEFT JOIN LATERAL (
+    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
+    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
+    WHERE m.provider_team_id = l.provider_away_team_id AND m.valid_to IS NULL
+      AND m.mapping_confidence = 1
+      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
+    LIMIT 1) a ON true
 """
 
 
@@ -444,11 +455,11 @@ def _archive_proposals(
     Archive reads (``soccerway_recovery``) reach seasons before the root synced, so
     this proves copies holding only seasons the root never held."""
     synced = {row[0]: row for row in rows if row[6]}
+    copies = [row for row in rows if not row[6]]
+    listed = _archive_listings(connection, list(synced), copies)
     proposed = []
-    for copy in rows:
-        if copy[6]:
-            continue
-        for root, native, _shared in _archive_overlap(connection, copy[0], list(synced)):
+    for copy in copies:
+        for root, native, _shared in _archive_overlap(connection, copy[0], listed):
             if competition_markers(copy[1]) == competition_markers(synced[root][1]):
                 proposed.append((copy, synced[root], native))
     return proposed
