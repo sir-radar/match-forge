@@ -308,7 +308,9 @@ SELECT f.fixture_id,
        football.product_competition_root(f.competition_id) AS competition_root,
        (SELECT c.competition_type FROM football.product_competitions c
         WHERE c.competition_id=f.competition_id) AS competition_type,
-       m.season_id,
+       football.product_season_root(m.season_id) AS season_id,
+       football.product_team_merge_at(f.home_team_id,statement_timestamp()) AS canonical_home,
+       football.product_team_merge_at(f.away_team_id,statement_timestamp()) AS canonical_away,
        r.canonical_real_fixture_id,r.resolution_version
 FROM football.product_fixtures f
 JOIN football.matches m ON m.id=f.fixture_id
@@ -567,11 +569,16 @@ def _one_season(
     evidence: Evidence, left: Member, right: Member, left_at: datetime, right_at: datetime
 ) -> bool:
     """PARALLEL_SEASON_ROWS_V1: providers keep separate season rows of one competition,
-    so two rows of one competition root are one season for copies at one kickoff, as
-    ``product_fixture_successor_chain`` treats them; another kickoff needs one row."""
+    so two rows of one competition root are one season for copies at one kickoff, or
+    on one UTC day with the same canonical (merge-root) home and away teams, exactly as
+    ``product_fixture_successor_chain`` carries forecasts and results between them
+    (20261206120005); another day needs one row."""
     a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    same_day_pairing = left_at.astimezone(UTC).date() == right_at.astimezone(UTC).date() and (
+        (a["canonical_home"], a["canonical_away"]) == (b["canonical_home"], b["canonical_away"])
+    )
     return a["competition_root"] == b["competition_root"] and (
-        a["season_id"] == b["season_id"] or left_at == right_at
+        a["season_id"] == b["season_id"] or left_at == right_at or same_day_pairing
     )
 
 

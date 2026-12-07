@@ -24,6 +24,7 @@ from football.product import (
     competition_rehoming,
     provider_integrity_holds,
     result_review,
+    season_identity,
     team_admission,
 )
 from football.product import external_fixture_reconciliation as external_fixtures
@@ -1747,6 +1748,19 @@ class Worker:
         except psycopg.Error as error:
             return {"error": str(error)[:300]}
 
+    def reconcile_seasons(self) -> dict[str, Any]:
+        """CanonicalSeasonIdentityV1: redirect parallel season rows of one real season
+        (provider label spellings) to one canonical row before the history resweep, so
+        their copies are compared as one season. A failure leaves the redirects as they
+        were for the next resweep; the sweep goes on."""
+        try:
+            with self.connect(read_only=False) as db:
+                result = season_identity.reconcile_season_rows(db)
+                db.commit()
+                return {key: value for key, value in result.items() if key != "mismatched_sample"}
+        except psycopg.Error as error:
+            return {"error": str(error)[:300]}
+
     def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
         """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
 
@@ -1764,6 +1778,7 @@ class Worker:
         started = sweep.get("history_started_at")
         if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
             sweep["name_refold"] = self.refold_names()
+            sweep["season_identity"] = self.reconcile_seasons()
             with self.connect() as db:
                 found = matchday_duplicates.history_candidate_days(db)
             queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
