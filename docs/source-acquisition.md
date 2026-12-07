@@ -1224,6 +1224,41 @@ Team, player, search and transfer resources remain API-only. Provider trust and
 fetch permission are unchanged: the owner's FotMob suspension still stops every
 request until it is lifted.
 
+League pages are retained as snapshots (`league-page-{id}`) and reused for 20
+minutes across runs. The daily scope combines two sources:
+
+- retained FotMob fixtures within a day of the date;
+- FotMob mappings of competitions whose canonical fixtures, from any provider,
+  fall in the same window.
+
+The second source finds leagues whose retained FotMob schedule is stale. Stage
+IDs (9xxxxx, 1000xxxxxx) have no league page. They cool down for 7 days in
+`product_provider_history_discovery`, and failed pages for 1 hour. Their matches
+are listed on the parent league's page. An unplayed row stamped exactly 00:00 UTC,
+or flagged `matchDateTbd`, means "time not set" (140 Ligue 1 rows on 7 December).
+It is stored date-only, never as a midnight kickoff.
+
+FotMob public-page coverage, checked on 7 December 2026:
+
+| Data | Page and field | History and scope | Status |
+| --- | --- | --- | --- |
+| Fixtures, kickoffs, statuses, scores | `/leagues/{id}[?season=]` `fixtures.allMatches` | Full seasons; PL 2010/11 380/380; CL from 2010/11 | Implemented |
+| Daily listing | Assembled from league pages | Mapped and observed leagues | Implemented |
+| Season catalogue, rounds, standings | League `allAvailableSeasons`, `fixtures.fixtureInfo`, `table` | Same as above | Seasons used by discovery; standings not consumed |
+| Cup brackets | League `playoff` | Cups | Not consumed |
+| Match details: events, lineups, formations, substitutions, statistics, xG, shot map, momentum, H2H, unavailable players | `/match/{id}` | Per match | Implemented (`match_details`); same consumers as the API |
+| Teams, squads, coach history | `/teams/{id}` `fallback.team-{id}` | Current | Available; API-only in the client |
+| Players | `/players/{id}` `data` | Current | Available; API-only in the client |
+| Competition discovery | `sitemap/en/leagues.xml` (390 leagues) | Partial: 160 of 470 mapped IDs | Not used; mappings drive discovery |
+| Live scores | League and match pages | CDN-cached up to 1 h | Not a live source; Soccerway and PitchAPI stay live |
+| Search, transfers, `allLeagues` | No page equivalent | n/a | API-only |
+
+Against retained FotMob observations for six top leagues, every current-season
+native ID matched, with 0 score and 0 team differences. Kickoff differences
+(0–192 per league) were stale retained schedules that the pages correct; for
+example, Elversberg v Stuttgart moved to 6 December 16:30 UTC, which matches
+Soccerway. Cup results with `AET` and `Pen` keep the API's reason codes.
+
 PitchAPI sends its server-side token and requests
 `status=all` for fixture listings. Live lanes have priority over bulk history.
 API-Football reads daily and minute quota from distinct response headers,
