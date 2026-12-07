@@ -937,7 +937,7 @@ def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> 
         result = sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
         assert result["acquisition"]["api"] == "REFUSED"
         observed = c.execute(
-            """SELECT provider_competition_id, status, home_score, away_score
+            """SELECT provider_competition_id, canonical_status, home_score, away_score
                FROM football.product_provider_fixture_observations
                WHERE provider_code = 'fotmob' AND provider_match_id = '990001'"""
         ).fetchone()
