@@ -610,3 +610,49 @@ def _scope_response(
     sync.connection.execute("SELECT football.check_provider_scope_work()")
     sync.connection.commit()
     return response, acquired
+
+
+class RetainedLeaguePages:
+    """FotMob public league pages retained as snapshots and reused across runs.
+
+    A page is requested again only after ``freshness`` (the CDN serves pages up to an
+    hour old, so polling faster gains nothing). IDs without a league page, such as
+    stage IDs, cool down for a week; other failures for an hour.
+    """
+
+    def __init__(
+        self, sync: OperationalProviderSync, *, freshness: timedelta = timedelta(minutes=20)
+    ) -> None:
+        self.sync = sync
+        self.freshness = freshness
+
+    def load(self, league_id: str) -> FotmobResponse | None:
+        cached = cached_response(self.sync, f"league-page-{league_id}", freshness=self.freshness)
+        return cached if isinstance(cached, FotmobResponse) else None
+
+    def store(self, league_id: str, response: FotmobResponse) -> None:
+        resource = f"league-page-{league_id}"
+        snapshot = self.sync._record_response(resource, response)
+        record_history_check(
+            self.sync.connection, "fotmob", resource, snapshot, competition=league_id
+        )
+        self.sync.connection.commit()
+
+    def failed(self, league_id: str, reason: str, *, permanent: bool) -> None:
+        self.sync.connection.execute(
+            """INSERT INTO football.product_provider_history_discovery
+               (provider_code, provider_competition_id, resource_name, last_attempt_at,
+                next_attempt_at, last_error)
+               VALUES ('fotmob', %s, %s, clock_timestamp(), clock_timestamp() + %s, %s)
+               ON CONFLICT (provider_code, resource_name) DO UPDATE
+               SET last_attempt_at = EXCLUDED.last_attempt_at,
+                   next_attempt_at = EXCLUDED.next_attempt_at,
+                   last_error = EXCLUDED.last_error""",
+            (
+                league_id,
+                f"league-page-{league_id}",
+                timedelta(days=7) if permanent else timedelta(hours=1),
+                reason,
+            ),
+        )
+        self.sync.connection.commit()

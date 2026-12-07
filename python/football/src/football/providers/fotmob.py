@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import urlencode
 
 from football.contracts.observations import played_scores
@@ -54,6 +54,20 @@ class FotmobAccessError(RuntimeError):
 
 class FotmobPayloadError(ValueError):
     """A provider payload is missing required match identity or timing data."""
+
+
+class FotmobNoLeaguePage(FotmobPayloadError):
+    """The ID is not a primary league (for example a stage ID): no page to read."""
+
+
+class FotmobPageCache(Protocol):
+    """Retained league pages shared across runs, and durable failure cooldowns."""
+
+    def load(self, league_id: str) -> FotmobResponse | None: ...
+
+    def store(self, league_id: str, response: FotmobResponse) -> None: ...
+
+    def failed(self, league_id: str, reason: str, *, permanent: bool) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +192,7 @@ class FotmobClient:
         self._web_last_request: float | None = None
         self._league_pages: dict[tuple[str, str | None], FotmobResponse] = {}
         self._league_failures: dict[str, str] = {}
+        self._page_cache: FotmobPageCache | None = None
         self.acquisition = FotmobAcquisitionState(preferred=acquisition)
 
     def matches_by_date(self, day: date) -> FotmobResponse:
@@ -238,6 +253,9 @@ class FotmobClient:
         if type(page) is not int or page < 1 or page > 1000:
             raise ValueError("invalid FotMob transfers page")
         return self._get("transfers", {"page": str(page)})
+
+    def attach_page_cache(self, cache: FotmobPageCache | None) -> None:
+        self._page_cache = cache
 
     def _dispatch(
         self, api: Callable[[], FotmobResponse], web: Callable[[], FotmobResponse]
@@ -313,7 +331,9 @@ class FotmobClient:
         props, url, cache = self._web_page(
             f"/leagues/{league_id}", {"season": season} if season else {}
         )
-        details = _object(props.get("details"), "league page details")
+        details = props.get("details")
+        if not isinstance(details, Mapping) or not details.get("id"):
+            raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}")
         if str(details.get("id")) != league_id:
             raise FotmobPayloadError("FotMob league page returned a different league")
         if season is not None and details.get("selectedSeason") != season:
@@ -336,6 +356,20 @@ class FotmobClient:
         data = {k: v for k, v in props.items() if k not in {"appFallback", "seo", "nav"}}
         return self._web_response(url, data, cache)
 
+    def _cached_league_page(self, league_id: str) -> FotmobResponse:
+        """A fresh retained page from an earlier run before any request."""
+        key = (league_id, None)
+        if key not in self._league_pages and self._page_cache is not None:
+            cached = self._page_cache.load(league_id)
+            if cached is not None:
+                self._league_pages[key] = cached
+                return cached
+        fetched = key not in self._league_pages
+        page = self._web_league(league_id, None)
+        if fetched and self._page_cache is not None:
+            self._page_cache.store(league_id, page)
+        return page
+
     def _web_daily(self, day: date) -> FotmobResponse:
         """A daily listing assembled from the league pages that schedule matches that day.
 
@@ -356,10 +390,15 @@ class FotmobClient:
                 skipped.append({"league": league_id, "reason": self._league_failures[league_id]})
                 continue
             try:
-                page = self._web_league(league_id, None)
+                page = self._cached_league_page(league_id)
             except (ProviderFetchError, FotmobPayloadError) as error:
-                self._league_failures[league_id] = str(error)[:200]
-                skipped.append({"league": league_id, "reason": str(error)[:200]})
+                reason = str(error)[:200]
+                self._league_failures[league_id] = reason
+                skipped.append({"league": league_id, "reason": reason})
+                if self._page_cache is not None:
+                    self._page_cache.failed(
+                        league_id, reason, permanent=isinstance(error, FotmobNoLeaguePage)
+                    )
                 continue
             data = cast(Mapping[str, Any], page.data)
             sources.append({"url": page.resource_url, "sha256": page.sha256})

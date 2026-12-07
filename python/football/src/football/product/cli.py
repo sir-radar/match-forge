@@ -1041,19 +1041,39 @@ def _fotmob_web_options(
 ) -> dict[str, Any]:
     """Public-page acquisition shares the API's request budget and 429 handling.
 
-    The daily web listing reads only leagues with retained FotMob fixtures within a
-    day of the requested date, so routine syncs never walk every league.
+    The daily web listing reads only leagues with fixtures within a day of the
+    requested date, so routine syncs never walk every league.
     """
 
     def league_ids(day: date) -> list[str]:
+        # Canonical fixtures from any provider find leagues whose retained FotMob
+        # schedule is stale or missing; cooling IDs (stage IDs, failed pages) wait.
         rows = connection.execute(
-            """SELECT provider_competition_id
-               FROM football.product_provider_fixture_observations
-               WHERE provider_code = 'fotmob'
-                 AND kickoff_at >= %s::date - 1 AND kickoff_at < %s::date + 2
-               GROUP BY provider_competition_id
-               ORDER BY count(*) DESC""",
-            (day, day),
+            """WITH scope AS (
+                   SELECT provider_competition_id AS id
+                   FROM football.product_provider_fixture_observations
+                   WHERE provider_code = 'fotmob'
+                     AND kickoff_at >= %(day)s::date - 1 AND kickoff_at < %(day)s::date + 2
+                   UNION ALL
+                   SELECT mapping.provider_competition_id
+                   FROM football.product_fixtures fixture
+                   JOIN football.competition_provider_mappings mapping
+                     ON mapping.competition_id = fixture.competition_id
+                    AND mapping.valid_to IS NULL
+                   JOIN football.providers provider
+                     ON provider.id = mapping.provider_id AND provider.code = 'fotmob'
+                   WHERE fixture.kickoff_at >= %(day)s::date - 1
+                     AND fixture.kickoff_at < %(day)s::date + 2
+               )
+               SELECT scope.id FROM scope
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM football.product_provider_history_discovery cooling
+                   WHERE cooling.provider_code = 'fotmob'
+                     AND cooling.resource_name = 'league-page-' || scope.id
+                     AND cooling.last_error IS NOT NULL
+                     AND cooling.next_attempt_at > clock_timestamp())
+               GROUP BY scope.id ORDER BY count(*) DESC, scope.id""",
+            {"day": day},
         ).fetchall()
         return [str(row[0]) for row in rows]
 

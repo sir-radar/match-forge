@@ -882,3 +882,77 @@ def test_completed_scope_can_fetch_fresh_evidence_same_day(
             ).fetchall() == [(1,), (2,)]
         finally:
             _remove_policy_scopes(connection, [league])
+
+
+def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> None:
+    """API 401 -> league pages; pages reused across runs; stage IDs cool down a week."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from football.product.cli import _fotmob_web_options
+    from football.providers.base import ProviderFetchError
+
+    day = datetime.now(UTC).date()
+    row = {
+        "id": "990001",
+        "home": {"id": "991", "name": "Home FC"},
+        "away": {"id": "992", "name": "Away FC"},
+        "status": {
+            "utcTime": f"{day.isoformat()}T12:00:00Z",
+            "started": True,
+            "finished": True,
+            "cancelled": False,
+            "scoreStr": "2 - 1",
+            "reason": {"short": "FT"},
+        },
+    }
+    league = {
+        "details": {"id": 990047, "name": "Web League", "selectedSeason": "2026/2027"},
+        "fixtures": {"allMatches": [row]},
+    }
+    requests: list[str] = []
+
+    class Refusing:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            raise ProviderFetchError(f"provider fetch failed for {url}; http_status=401")
+
+    class Pages:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            requests.append(url)
+            props = league if url.endswith("/990047") else {"appFallback": {}}
+            state = json.dumps({"props": {"pageProps": props}})
+            return f'<script id="__NEXT_DATA__" type="application/json">{state}</script>'.encode()
+
+    def client() -> FotmobClient:
+        return FotmobClient(
+            access_approved=True,
+            transport=Refusing(),
+            web_transport=Pages(),
+            web_league_ids=lambda _: ["990047", "990048"],
+            web_min_interval_seconds=0,
+        )
+
+    with psycopg.connect(DATABASE_URL) as c, c.transaction(force_rollback=True):
+        sync = OperationalProviderSync(c, tmp_path, provider_code="fotmob")
+        result = sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
+        assert result["acquisition"]["api"] == "REFUSED"
+        observed = c.execute(
+            """SELECT provider_competition_id, status, home_score, away_score
+               FROM football.product_provider_fixture_observations
+               WHERE provider_code = 'fotmob' AND provider_match_id = '990001'"""
+        ).fetchone()
+        assert observed == ("990047", "FINISHED", 2, 1)
+        cooling = c.execute(
+            """SELECT next_attempt_at - last_attempt_at > interval '6 days'
+               FROM football.product_provider_history_discovery
+               WHERE provider_code = 'fotmob' AND resource_name = 'league-page-990048'"""
+        ).fetchone()
+        assert cooling == (True,)
+        assert len(requests) == 2
+        # The next run reuses the retained page instead of requesting it again.
+        sync.sync_fotmob(client(), day, day, details_limit=0, live_details_limit=0)
+        assert requests.count("https://www.fotmob.com/leagues/990047") == 1
+        # Routine scope includes the observed league and skips cooling stage IDs.
+        budget = SimpleNamespace(before_request=lambda: None, record_http_error=lambda _: None)
+        scope = _fotmob_web_options(c, budget)["web_league_ids"]  # type: ignore[arg-type]
+        assert "990047" in scope(day) and "990048" not in scope(date.today())
