@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
@@ -1202,7 +1203,7 @@ def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> N
     assert legacy["status"] == "FAILED" and legacy["retry_token"]
 
 
-def test_a_failed_standing_operation_recovers_once_per_release_and_stays_bounded(
+def test_a_failed_standing_operation_recovers_once_per_release_with_bounded_retries(
     tmp_path: Path,
 ) -> None:
     """7 December 2026: one refused commit left R08 FAILED until a manual Retry."""
@@ -1228,10 +1229,14 @@ def test_a_failed_standing_operation_recovers_once_per_release_and_stays_bounded
         sha = str(n) * 40
         worker.auto_recover(operation, progress, {"sha": sha})
         assert progress["status"] == "PENDING" and "retry_token" not in progress
-        worker.auto_recover(operation, progress, {"sha": sha})  # no second attempt
+        worker.auto_recover(operation, progress, {"sha": sha})  # no second restart
         progress["following_sha"] = sha
+        # A transient failure after the restart is retried with backoff, not final.
+        worker.record_failure("r08", progress, subprocess.TimeoutExpired("sh", 15), standing=True)
+        assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+        progress["retry_attempts"] = Config.max_attempts - 1
         worker.record_failure("r08", progress, error, standing=True)
-        assert progress["status"] == "FAILED" and progress["retry_token"]  # one attempt
+        assert progress["status"] == "FAILED" and progress["retry_token"]
     # The circuit breaker leaves it for the owner's Retry.
     worker.auto_recover(operation, progress, {"sha": "f" * 40})
     assert progress["status"] == "FAILED"

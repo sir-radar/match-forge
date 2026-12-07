@@ -794,8 +794,10 @@ class Worker:
         """A failed standing operation is restarted once by a later serving release.
 
         A release is how a defect behind a failure gets corrected, so each new serving
-        release earns one attempt from the saved checkpoint; a repeat of the failure
-        returns it to FAILED at once. After ``AUTO_RECOVERY_LIMIT`` attempts without a
+        release restarts it from the saved checkpoint with the full bounded retry budget:
+        a transient error after the restart (a timeout under host load) is retried with
+        backoff, not made final (7 December 2026: one timeout eight seconds after the
+        restart left R08 FAILED). After ``AUTO_RECOVERY_LIMIT`` releases without a
         successful step it waits for the owner's Retry. Paused, blocked and one-time
         operations are never restarted here.
         """
@@ -819,8 +821,7 @@ class Worker:
             reason=f"Restarted automatically by release {running['sha'][:12]} after a failure "
             f"({len(recoveries)}/{AUTO_RECOVERY_LIMIT}); resumes from the saved checkpoint.",
             auto_recoveries=recoveries,
-            # One attempt: a repeat of the failure is final until the next release.
-            retry_attempts=max(self.agent.config.max_attempts - 1, 0),
+            retry_attempts=0,
             next_attempt_at=None,
         )
         self.save(operation["id"], progress)
