@@ -129,9 +129,13 @@ test-rust:
 test-go:
 	@$(TOOL_ENV); cd go/api && $(HEAVY) go test ./...
 
-# Runs the unit suite once and fails below the floor in pyproject.toml.
+# Runs the unit suite once and fails below the floor in pyproject.toml. The suite is
+# subprocess- and Git-bound: six workers took it from 1,116 s to 382 s (#949).
+PYTEST_WORKERS ?= 6
 test-coverage:
-	@$(TOOL_ENV); $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration
+	@$(TOOL_ENV); uv run coverage erase
+	@$(TOOL_ENV); $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration -n $(PYTEST_WORKERS)
+	@$(TOOL_ENV); uv run coverage combine -q
 	@$(TOOL_ENV); uv run coverage report --skip-covered
 
 build: build-python build-rust build-go

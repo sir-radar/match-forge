@@ -31,6 +31,7 @@ dev = [
   "hypothesis>=6.138,<7",
   "mypy>=1.17,<2",
   "pytest>=9.0.3,<10",
+  "pytest-xdist>=3.8,<4",
   "ruff>=0.12,<1",
 ]
 
@@ -63,6 +64,9 @@ markers = ["numerical: full numerical regression, required on forecasting change
 
 [tool.coverage.run]
 branch = true
+# pytest-xdist workers are subprocesses: measure them and combine their data.
+parallel = true
+patch = ["subprocess"]
 source = ["python/football/src/football"]
 
 [tool.coverage.report]
