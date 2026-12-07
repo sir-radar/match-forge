@@ -55,6 +55,8 @@ _TOKEN_VARIANTS = {
     "belgrade": "beograd",
     "bucharest": "bucuresti",
     "kiev": "kyiv",
+    "moscow": "moskva",
+    "warsaw": "warszawa",
 }
 # German and Scandinavian vowels are printed as "ae", "oe", "ue" and "aa" by some
 # sources and as single letters by others; names compare on the single-letter form.
