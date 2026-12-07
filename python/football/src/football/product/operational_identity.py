@@ -403,9 +403,11 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         under a new ID reissues it: the old binding is closed and recorded as
         superseded. Any other second native is a collision and is refused, so the
         binding owner records the reason instead of serving two natives. An
-        operator's explicit review keeps precedence and is never refused here.
+        operator's explicit review keeps precedence and is never refused here, but
+        it still supersedes a reissued native: otherwise the abandoned or postponed
+        listing stays bound beside the replayed one.
         """
-        if table != "match_provider_mappings" or mapping_method == "manual":
+        if table != "match_provider_mappings":
             return
         others = self.connection.execute(
             """SELECT m.id,m.provider_match_id,(
@@ -419,6 +421,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ).fetchall()
         for mapping_id, native, status in others:
             if status not in REISSUED_STATUSES:
+                if mapping_method == "manual":
+                    continue
                 raise ValueError(NATIVE_COLLISION)
             self.connection.execute(
                 """UPDATE football.match_provider_mappings
@@ -2183,3 +2187,68 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "rule": "own_provisional_native_copy_at_revised_kickoff",
             },
         )
+
+
+def settle_reissued_natives(connection: Any) -> int:
+    """Close bindings an operator's binding of a reissued match left behind (R08_ID).
+
+    ``_settle_native_collision`` once returned early for manual bindings, so an
+    abandoned or postponed native stayed bound beside the operator-bound replay
+    (FotMob 5110001/6425703, USL Championship, 10/14 October 2026). Each such
+    binding is closed with the same reissue decision the resolver records.
+    """
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+        rows = connection.execute(
+            """SELECT stale.id, provider.code, stale.provider_match_id, stale.match_id,
+                      kept.provider_match_id, old.canonical_status, old.source_snapshot_id,
+                      old.observed_at
+               FROM football.match_provider_mappings stale
+               JOIN football.providers provider ON provider.id = stale.provider_id
+               JOIN football.match_provider_mappings kept
+                 ON kept.provider_id = stale.provider_id AND kept.match_id = stale.match_id
+                AND kept.valid_to IS NULL AND kept.id <> stale.id
+                AND kept.mapping_method = 'manual'
+               JOIN LATERAL (
+                   SELECT o.canonical_status, o.source_snapshot_id, o.observed_at
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = provider.code
+                     AND o.provider_match_id = stale.provider_match_id
+                   ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1) old ON true
+               JOIN LATERAL (
+                   SELECT o.canonical_status
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = provider.code
+                     AND o.provider_match_id = kept.provider_match_id
+                   ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1) new ON true
+               WHERE stale.valid_to IS NULL AND stale.mapping_method <> 'manual'
+                 AND old.canonical_status = ANY(%(reissued)s)
+                 AND NOT new.canonical_status = ANY(%(reissued)s)
+               FOR UPDATE OF stale""",
+            {"reissued": sorted(REISSUED_STATUSES)},
+        ).fetchall()
+        for mapping_id, provider, native, fixture, kept, status, snapshot, observed in rows:
+            connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to = greatest(clock_timestamp(),
+                       coalesce(valid_from, first_seen_at) + interval '1 microsecond')
+                   WHERE id = %s""",
+                (mapping_id,),
+            )
+            record_fixture_mapping_decision(
+                connection,
+                provider,
+                native,
+                observed,
+                snapshot,
+                None,
+                "REVIEW_REQUIRED",
+                "provider reissued the match under a new native ID",
+                {
+                    "rule": REISSUE_RULE,
+                    "superseded_fixture_id": str(fixture),
+                    "superseded_status": status,
+                    "reissued_as": kept,
+                },
+            )
+    return len(rows)
