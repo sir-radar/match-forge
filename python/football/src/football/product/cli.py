@@ -45,7 +45,7 @@ from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.identity_admission import RetainedEvidenceChanged
 from football.product.identity_backlog import add_backlog_arguments, run_backlog
-from football.product.mapping_convergence import converge_provider_mappings
+from football.product.mapping_convergence import converge_all_providers
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_admission import (
@@ -1563,12 +1563,12 @@ def _run_competition_geography(args: argparse.Namespace) -> int:
     return 1 if result["invalid_snapshots"] else 0
 
 
-def _converge_mappings(sync: OperationalProviderSync) -> dict[str, object]:
-    """Bind held natives to fixtures other providers admitted; never fails the sync."""
+def _converge_mappings(connection: psycopg.Connection[Any], data_root: Path) -> dict[str, object]:
+    """Bind held natives of every provider to fixtures admitted since; never fails the sync."""
     try:
-        return converge_provider_mappings(sync)
+        return converge_all_providers(connection, data_root)
     except Exception as error:
-        sync.connection.rollback()
+        connection.rollback()
         return {"error": f"{type(error).__name__}: {error}"[:500]}
 
 
@@ -1633,9 +1633,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     **live_settings,
                 )
             result["mapping_repair"] = repair
-            result["mapping_convergence"] = _converge_mappings(
-                OperationalProviderSync(connection, args.data_root, provider_code=provider)
-            )
+            result["mapping_convergence"] = _converge_mappings(connection, args.data_root)
             connection.commit()
     except _DATA_OPERATION_ERRORS as error:
         print(f"error: {error}", file=sys.stderr)

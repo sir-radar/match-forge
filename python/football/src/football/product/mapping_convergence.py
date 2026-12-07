@@ -17,9 +17,10 @@ for review; suspended providers are skipped. Nothing is requested from a provide
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from psycopg import Error
+from psycopg import Connection, Error
 
 from football.product.provider_admission import provider_permission
 
@@ -29,21 +30,39 @@ if TYPE_CHECKING:
 CONVERGENCE_VERSION = "ProviderMappingConvergenceV1"
 CONVERGENCE_LIMIT = 200
 CONVERGENCE_BUDGET = timedelta(seconds=60)
-CONVERGENCE_LOOKBACK = timedelta(days=120)
 CONVERGENCE_LOOKAHEAD = timedelta(days=14)
 
-# A native is due when it was never decided, or when its fixture, the fixture's
-# other mappings, or this provider's identity admissions changed after its last
-# decision. A refusal therefore is not replayed again until something changes.
+CONVERGENCE_LOCK = "football.provider_mapping_convergence"
+RETRY_BASE = timedelta(minutes=10)
+RETRY_CAP = timedelta(days=1)
+
+# A native is due when it was never attempted, or when its fixture, the fixture's
+# other mappings or an identity change followed its last attempt, and its retry
+# backoff has passed. Attempts are recorded per native in the existing provider
+# refresh state, so a pass resumes where the last one stopped over the whole
+# history, and a refusal is not replayed until something changes.
 _PROPOSALS = """
 WITH provider AS (SELECT id FROM football.providers WHERE code=%(provider)s),
+changed AS (
+    -- Identity changes that can make a refused native resolvable: crosswalk
+    -- admission or alignment, team merges, competition redirects and this
+    -- provider's own trust decisions (a reactivation after a suspension).
+    SELECT greatest(
+        (SELECT max(decided_at) FROM football.product_identity_admissions
+         WHERE provider_code=%(provider)s),
+        (SELECT max(decided_at) FROM football.product_team_merge_decisions),
+        (SELECT max(greatest(decided_at,reversed_at))
+         FROM football.competition_identity_redirects),
+        (SELECT max(decided_at) FROM football.provider_admission_decisions
+         WHERE provider_code=%(provider)s)) AS at
+),
 evidence AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,o.provider_competition_id,
            o.provider_competition_name,o.provider_home_team_id,o.provider_away_team_id,
            o.kickoff_at
     FROM football.product_provider_fixture_observations o
     WHERE o.provider_code=%(provider)s
-      AND o.kickoff_at>=statement_timestamp()-%(lookback)s
+      AND (%(lookback)s::interval IS NULL OR o.kickoff_at>=statement_timestamp()-%(lookback)s)
       AND o.kickoff_at<statement_timestamp()+%(lookahead)s
       AND o.provider_home_team_id IS NOT NULL AND o.provider_away_team_id IS NOT NULL
     ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
@@ -91,18 +110,19 @@ evidence AS MATERIALIZED (
 )
 SELECT s.provider_match_id,s.fixture_id,count(*) OVER ()
 FROM single s
-LEFT JOIN LATERAL (
-    SELECT max(d.created_at) AS at FROM football.product_provider_mapping_decisions d
-    WHERE d.provider_code=%(provider)s AND d.provider_match_id=s.provider_match_id) d ON true
+LEFT JOIN football.product_provider_refresh_state d
+  ON d.provider_code=%(provider)s AND d.resource_name='convergence:'||s.provider_match_id
 WHERE NOT EXISTS (
         SELECT 1 FROM football.match_provider_mappings m JOIN provider p ON p.id=m.provider_id
         WHERE m.match_id=s.fixture_id AND m.valid_to IS NULL)
-  AND (d.at IS NULL OR d.at<s.updated_at
-       OR d.at<(SELECT max(m.created_at) FROM football.match_provider_mappings m
+  AND (d.provider_code IS NULL OR (d.next_attempt_at<=statement_timestamp() AND (
+       d.last_attempt_at<s.updated_at
+       OR d.last_attempt_at<(SELECT max(m.created_at) FROM football.match_provider_mappings m
                 WHERE m.match_id=s.fixture_id AND m.valid_to IS NULL)
-       OR d.at<(SELECT max(a.decided_at) FROM football.product_identity_admissions a
-                WHERE a.provider_code=%(provider)s))
-ORDER BY s.kickoff_at DESC,s.provider_match_id
+       OR d.last_attempt_at<(SELECT at FROM changed))))
+-- Never-attempted natives first, then the longest-waiting refusal: every due native
+-- is reached within a bounded number of passes, so no backlog starves.
+ORDER BY d.last_attempt_at ASC NULLS FIRST,s.kickoff_at DESC,s.provider_match_id
 LIMIT %(limit)s
 """
 
@@ -124,12 +144,64 @@ ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
 """
 
 
+def converge_all_providers(
+    connection: Connection[Any],
+    data_root: Path,
+    *,
+    limit: int = CONVERGENCE_LIMIT,
+    budget: timedelta = CONVERGENCE_BUDGET,
+) -> dict[str, Any]:
+    """Converge every provider that retains fixture observations, one pass at a time.
+
+    A provider adapter that retains observations is included without registration.
+    A concurrent pass (another lane) skips instead of repeating the same work.
+    """
+    from football.product.operational_provider_sync import OperationalProviderSync
+
+    lock = connection.execute(
+        "SELECT pg_try_advisory_lock(hashtextextended(%s,0))", (CONVERGENCE_LOCK,)
+    ).fetchone()
+    connection.commit()
+    if lock is None or not lock[0]:
+        return {"version": CONVERGENCE_VERSION, "skipped": "CONCURRENT_PASS"}
+    try:
+        providers = [
+            str(row[0])
+            for row in connection.execute(
+                """SELECT p.code FROM football.providers p WHERE EXISTS (
+                       SELECT 1 FROM football.product_provider_fixture_observations o
+                       WHERE o.provider_code=p.code) ORDER BY p.code"""
+            ).fetchall()
+        ]
+        connection.commit()
+        deadline = datetime.now(UTC) + budget
+        result: dict[str, Any] = {"version": CONVERGENCE_VERSION, "providers": {}}
+        for code in providers:
+            remaining = deadline - datetime.now(UTC)
+            if remaining <= timedelta(0):
+                result["providers"][code] = {"skipped": "BUDGET"}
+                continue
+            sync = OperationalProviderSync(connection, data_root, provider_code=code)
+            try:
+                result["providers"][code] = converge_provider_mappings(
+                    sync, limit=limit, budget=remaining
+                )
+            except Error as error:
+                # One provider's failure never stops the others.
+                connection.rollback()
+                result["providers"][code] = {"error": f"{type(error).__name__}: {error}"[:300]}
+        return result
+    finally:
+        connection.execute("SELECT pg_advisory_unlock(hashtextextended(%s,0))", (CONVERGENCE_LOCK,))
+        connection.commit()
+
+
 def converge_provider_mappings(
     sync: OperationalProviderSync,
     *,
     limit: int = CONVERGENCE_LIMIT,
     budget: timedelta = CONVERGENCE_BUDGET,
-    lookback: timedelta = CONVERGENCE_LOOKBACK,
+    lookback: timedelta | None = None,
 ) -> dict[str, Any]:
     """Bind this provider's held natives to fixtures other providers admitted since."""
     provider = sync.provider_code
@@ -137,7 +209,8 @@ def converge_provider_mappings(
     sync.connection.commit()
     if not permission.allows("FULL"):
         return {"version": CONVERGENCE_VERSION, "skipped": f"CANONICAL_{permission.level}"}
-    deadline = datetime.now(UTC) + budget
+    started = datetime.now(UTC)
+    deadline = started + budget
     proposals = sync.connection.execute(
         _PROPOSALS,
         {
@@ -149,17 +222,18 @@ def converge_provider_mappings(
         },
     ).fetchall()
     proposed = {str(row[0]): row[1] for row in proposals}
-    sources = (
-        sync.connection.execute(_SOURCES, (provider, sorted(proposed))).fetchall()
-        if proposed
-        else []
+    rows = (
+        sync.connection.execute(_SOURCES, (provider, list(proposed))).fetchall() if proposed else []
     )
     sync.connection.commit()
+    by_native = {str(row[0]): row for row in rows}
+    sources = [by_native[native] for native in proposed if native in by_native]
     bound = declined = 0
     reasons: dict[str, int] = {}
     for source in sources:
         if datetime.now(UTC) >= deadline:
             break
+        native = str(source[0])
         try:
             with sync.connection.transaction():
                 fixture = sync.reconcile_retained_observation(source)
@@ -168,7 +242,9 @@ def converge_provider_mappings(
             reason = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
         else:
             reason = "BOUND_ELSEWHERE" if fixture is not None else "RESOLVER_DECLINED"
-        if fixture is not None and fixture == proposed[str(source[0])]:
+        success = fixture is not None and fixture == proposed[native]
+        _record_attempt(sync, native, None if success else reason)
+        if success:
             bound += 1
             continue
         declined += 1
@@ -177,7 +253,39 @@ def converge_provider_mappings(
         "version": CONVERGENCE_VERSION,
         "due": int(proposals[0][2]) if proposals else 0,
         "proposed": len(proposed),
+        "attempted": bound + declined,
         "bound": bound,
         "declined": declined,
         "declined_reasons": dict(sorted(reasons.items())),
+        "elapsed_seconds": round((datetime.now(UTC) - started).total_seconds(), 3),
     }
+
+
+def _record_attempt(sync: OperationalProviderSync, native: str, error: str | None) -> None:
+    """Checkpoint one native's attempt; a refusal backs off until something changes."""
+    with sync.connection.transaction():
+        sync.connection.execute(
+            """INSERT INTO football.product_provider_refresh_state AS s (
+                   provider_code,resource_name,last_attempt_at,last_success_at,
+                   next_attempt_at,failed_requests,last_error)
+               VALUES (%(provider)s,'convergence:'||%(native)s,clock_timestamp(),
+                       CASE WHEN %(error)s::text IS NULL THEN clock_timestamp() END,
+                       clock_timestamp()+%(base)s,%(failed)s,%(error)s)
+               ON CONFLICT (provider_code,resource_name) DO UPDATE SET
+                   last_attempt_at=excluded.last_attempt_at,
+                   last_success_at=COALESCE(excluded.last_success_at,s.last_success_at),
+                   failed_requests=CASE WHEN %(error)s::text IS NULL THEN 0
+                                        ELSE s.failed_requests+1 END,
+                   next_attempt_at=clock_timestamp()+least(
+                       %(cap)s::interval,
+                       %(base)s::interval*power(2,least(s.failed_requests,8))),
+                   last_error=excluded.last_error""",
+            {
+                "provider": sync.provider_code,
+                "native": native,
+                "error": error,
+                "failed": 0 if error is None else 1,
+                "base": RETRY_BASE,
+                "cap": RETRY_CAP,
+            },
+        )

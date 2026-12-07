@@ -51,7 +51,7 @@ from football.product.fixture_reconciliation import (
     settle_fixture_identity,
 )
 from football.product.history_requests import HistoryDeferred
-from football.product.mapping_convergence import converge_provider_mappings
+from football.product.mapping_convergence import converge_all_providers
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -1141,8 +1141,9 @@ def acquire_soccerway_fixtures(
             first_visible = time.monotonic() - started
     # Held natives whose fixture another provider admitted since are bound now, so
     # mapping does not depend on which provider listed the match first (#931).
+    # Every provider retaining observations is converged, not only Soccerway.
     try:
-        convergence = converge_provider_mappings(sync)
+        convergence = converge_all_providers(sync.connection, sync.data_root)
     except Error as error:
         # Convergence never fails the listing run; the summary keeps the error.
         sync.connection.rollback()
