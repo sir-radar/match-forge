@@ -322,6 +322,31 @@ def _lineage_serves(pair: dict[str, Any], member: UUID, representative: UUID) ->
     return served[1] and same_event and (served[2] or not held[2])
 
 
+def _keep_served_copy(
+    pair: dict[str, Any], representative: Any, member: Any, member_in_history: bool
+) -> tuple[Any, Any, bool]:
+    """A served product fixture is never resolved into a copy that is not served.
+
+    A history-only copy (no product fixture) cannot serve the result, forecasts or
+    predictions of the copy it would hide; the commit-time backstop refuses that as
+    RESULT_STRANDED (Cottbus–Nürnberg, 16 October 2026, failed R08 on 7 December).
+    When the served copy is eligible history it becomes the representative and the
+    history-only copy is retired into it; otherwise nothing is resolved: the
+    history-only copy keeps the eligible history and the served copy stays served.
+    """
+    roles = {pair["absorbed_fixture"]: "absorbed", pair["survivor_fixture"]: "survivor"}
+
+    def served(fixture: Any) -> bool:
+        lineage = pair.get(f"{roles[fixture]}_lineage")
+        return True if lineage is None else bool(lineage[1])
+
+    if not served(member) or served(representative):
+        return representative, member, member_in_history
+    if pair[f"{roles[member]}_in_history"]:
+        return member, representative, bool(pair[f"{roles[representative]}_in_history"])
+    return representative, None, False
+
+
 @dataclass(frozen=True, slots=True)
 class _PairOutcome:
     record: dict[str, Any]
@@ -368,6 +393,10 @@ def _classify_pair(
     else:
         representative, member = pair["survivor_fixture"], fixture
         member_in_history = pair["absorbed_in_history"]
+    if settled is None and member is not None:
+        representative, member, member_in_history = _keep_served_copy(
+            pair, representative, member, member_in_history
+        )
     # Forecasts on a resolved copy are served under the representative through forecast
     # lineage (#869). A pair whose lineage would not serve them swaps representative
     # when that keeps eligible history and serves the other copy's forecasts; otherwise
