@@ -929,6 +929,38 @@ holds at the boundary while the cutover is pending. It rechecks serving code and
 the Goose ledger before resuming. The V4 handler treats changes in its declared
 source paths or migrations as incompatible until they can be reviewed.
 
+#### Release precedence over operations
+
+Releases go first (#927, #929). A release conflicts with the worker if it adds
+migrations or touches the conflict paths of a handler that has unsettled work.
+Settled operations no longer count: #922 changed only Soccerway code but waited
+behind R08 because the completed contextual backfill still claimed
+`python/football/`. The worker cannot start a step while a conflicting release
+is in `MIGRATE`, `DEPLOY` or `VERIFY`. A step that is already running rereads the
+release state every 30 s and gives way at its next safe point:
+
+- R08 merge batches, the duplicate-day sweep, competition rehoming and provider
+  holds stop after the current committed unit, batch or day. Admission stops
+  after the current read-only assessment. Each run commits at least one unit
+  before it stops, so repeated releases cannot keep an operation at zero.
+- The read-only R08 plan is cancelled (`cancel_safe`). Preparation stays done.
+  After `PLAN_YIELD_LIMIT` (3) cancelled replans in a row, one batch runs from
+  the saved plan; every merge still rebuilds and checks its own evidence.
+  Migrations are not run alongside a plan, because the plan's open read
+  transaction would hold back a migration's exclusive locks.
+- Within its cycle the agent waits up to `FENCE_WAIT_SECONDS` (45 s) for the
+  lock instead of retrying a minute later. When it gets the lock it records
+  `OPERATION_FENCE_ACQUIRED` in the ledger and
+  `fence_waited_seconds` on the release. The step
+  records `cutover_yields` (count, last time) in its checkpoint.
+
+The remaining waits that cannot be avoided are bounded:
+
+- One committed unit: an R08 merge group, a rehoming batch, a hold batch or a
+  duplicate day. A mutation transaction is never interrupted.
+- Up to 30 s for the step's next check.
+- Detached jobs (backups and command handlers) never hold the lock.
+
 A new handler needs a versioned entry in `scripts/release_operations.py`, a fixed
 dispatcher in `scripts/release_operation_worker.py`, and tests for authorization,
 resource claims, limited execution, retries, verification and recovery. Deploy
