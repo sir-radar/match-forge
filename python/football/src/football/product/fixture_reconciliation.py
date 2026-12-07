@@ -276,6 +276,10 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     if connection.info.transaction_status != TransactionStatus.IDLE:
         return claimed, written, 0
     rescheduled = resolve_reschedules(connection)
+    # Before any same-day work reads bindings: one active native per provider and fixture.
+    from football.product.operational_identity import settle_reissued_natives
+
+    settle_reissued_natives(connection)
     same_day = settle_same_day(connection)
     if connection.info.transaction_status != TransactionStatus.IDLE:
         connection.commit()
