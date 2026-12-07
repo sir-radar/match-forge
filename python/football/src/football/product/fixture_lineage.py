@@ -209,12 +209,62 @@ _SCOPED_FINALS = _UNCONSOLIDATED_FINALS.format(
 )
 
 
+_OTHER, _MEMBER = canonical_pairing("other"), canonical_pairing("member")
+
+# A served copy holding a final, hidden behind a copy that is no product fixture (a
+# history-only archive row): nothing serves the final, so the copy is shown again. Its
+# final is proven by the eligible history of that copy (same kickoff and score) or by a
+# provider observation; a served copy of the same occurrence, open quarantines and
+# recorded conflicts leave it in review (77 production copies on 7 December 2026, from
+# RealFixtureIdentityV1 and team merges before the #869 backstop refused the pattern).
+_UNSERVED_REPRESENTATIVE = f"""
+SELECT r.member_fixture_id, r.representative_fixture_id, member.status, member.home_score,
+       member.away_score, member.result_score_basis
+FROM football.fixture_identity_resolutions r
+JOIN football.product_fixtures member ON member.fixture_id=r.member_fixture_id
+WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+  AND r.member_fixture_id<>r.representative_fixture_id
+  AND (%(fixtures)s::uuid[] IS NULL OR r.member_fixture_id=ANY(%(fixtures)s::uuid[])
+       OR r.representative_fixture_id=ANY(%(fixtures)s::uuid[]))
+  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures t
+                  WHERE t.fixture_id=r.representative_fixture_id)
+  AND member.status IN ('FINISHED','AWARDED')
+  AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
+  AND (EXISTS (SELECT 1 FROM football.product_eligible_fixture_history_at(
+                   statement_timestamp(), ARRAY[r.representative_fixture_id]) h
+               WHERE h.kickoff_at=member.kickoff_at
+                 AND (h.home_goals,h.away_goals)=(member.home_score,member.away_score))
+       OR EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
+                  WHERE o.canonical_fixture_id=member.fixture_id
+                    AND o.kickoff_at=member.kickoff_at AND o.canonical_status=member.status
+                    AND (o.home_score,o.away_score)=(member.home_score,member.away_score)))
+  AND NOT EXISTS (
+      SELECT 1 FROM football.product_fixtures other
+      WHERE other.fixture_id<>member.fixture_id
+        AND other.kickoff_at BETWEEN member.kickoff_at - interval '2 days'
+                                 AND member.kickoff_at + interval '2 days'
+        AND (other.kickoff_at AT TIME ZONE 'UTC')::date
+            =(member.kickoff_at AT TIME ZONE 'UTC')::date
+        AND ({_OTHER[0]},{_OTHER[1]})=({_MEMBER[0]},{_MEMBER[1]})
+        AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions x
+                        WHERE x.member_fixture_id=other.fixture_id AND x.active
+                          AND x.resolution_status='DUPLICATE_RESOLVED'
+                          AND x.representative_fixture_id<>x.member_fixture_id))
+  AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                  WHERE q.fixture_id=member.fixture_id AND q.released_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
+                  WHERE c.canonical_match_id=member.fixture_id)
+ORDER BY r.member_fixture_id
+"""
+
+
 def reveal_unconsolidated_finals(
     connection: Connection[Any], *, fixture_ids: list[UUID] | None = None
 ) -> list[dict[str, Any]]:
     """Show again each hidden copy whose late final consolidation cannot carry.
 
-    The hiding resolution is deactivated, so the copy and its final are served. The
+    The hiding resolution is deactivated, so the copy and its final are served; so is a
+    served copy hidden behind a copy that is no product fixture. The
     dependents backstop is checked inside a savepoint: a reveal it refuses (it would
     unserve an upstream copy's forecasts) is rolled back alone and left for review.
     """
@@ -222,13 +272,22 @@ def reveal_unconsolidated_finals(
         return []
     query = _ALL_FINALS if fixture_ids is None else _SCOPED_FINALS
     rows = connection.execute(query, {"fixtures": fixture_ids}).fetchall()
+    decisions = _reveal(connection, rows, "REVEAL_UNCONSOLIDATED_FINAL")
+    rows = connection.execute(_UNSERVED_REPRESENTATIVE, {"fixtures": fixture_ids}).fetchall()
+    return decisions + _reveal(connection, rows, "REVEAL_UNSERVED_REPRESENTATIVE_FINAL")
+
+
+def _reveal(
+    connection: Connection[Any], rows: list[tuple[Any, ...]], action: str
+) -> list[dict[str, Any]]:
+    """Deactivate each row's hiding resolution, checking the backstop per copy."""
     decisions = []
     for member, served, status, home, away, basis in rows:
         decision = {
             "served_fixture_id": str(served),
             "hidden_fixture_ids": [str(member)],
             "result": [status, home, away, basis],
-            "action": "REVEAL_UNCONSOLIDATED_FINAL",
+            "action": action,
             "applied": False,
             "refusal": None,
         }
