@@ -225,6 +225,7 @@ class Worker:
         self._noted = 0.0
         self._cutover_checked = float("-inf")
         self._cutover_waiting = False
+        self._waiting_since: float | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -457,6 +458,8 @@ class Worker:
             self._cutover_checked = now
             with contextlib.suppress(OSError, ValueError):
                 self._cutover_waiting = self.defer_to_cutover(self.agent.load())
+            if self._cutover_waiting and self._waiting_since is None:
+                self._waiting_since = now
         return self._cutover_waiting
 
     @contextlib.contextmanager
@@ -500,9 +503,19 @@ class Worker:
         return {}, iso(self.now())
 
     def record_yield(self, key: str, progress: dict[str, Any]) -> None:
-        """Evidence that a step gave the lock to a waiting release (Admin shows it)."""
+        """Evidence that a step gave the lock to a waiting release (Admin shows it): how
+        long after the step first saw the release it returned, and any contract breach."""
         yields = dict(progress.get("cutover_yields") or {})
-        yields.update(count=int(yields.get("count", 0)) + 1, last_at=iso(self.now()))
+        seen = self._waiting_since if self._waiting_since is not None else time.monotonic()
+        latency = round(time.monotonic() - seen, 1)
+        yields.update(
+            count=int(yields.get("count", 0)) + 1,
+            last_at=iso(self.now()),
+            last_seconds=latency,
+            max_seconds=max(latency, float(yields.get("max_seconds", 0))),
+        )
+        if latency > operations.YIELD_LIMIT_SECONDS:
+            yields["breaches"] = int(yields.get("breaches", 0)) + 1
         progress["cutover_yields"] = yields
         self.save(key, progress)
 

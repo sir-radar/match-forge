@@ -351,6 +351,16 @@ def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
     assert not worker.cutover_waiting()  # state is reread at most every 30 s
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert worker.cutover_waiting()
+    # The yield is timed from when the step first saw the release; late is a breach.
+    clock[0] += 4
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["last_seconds"] == 4
+    assert "breaches" not in progress["cutover_yields"]
+    clock[0] += operations.YIELD_LIMIT_SECONDS + 1
+    worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["breaches"] == 1
+    assert progress["cutover_yields"]["max_seconds"] > operations.YIELD_LIMIT_SECONDS
     blocked["state"] = "SUCCEEDED"
     clock[0] += module.CUTOVER_CHECK_SECONDS
     assert not worker.cutover_waiting()
@@ -376,6 +386,25 @@ def test_every_handler_declares_how_it_yields_to_releases() -> None:
         operations.check_handler_contract({"new@1": replace(ledger, execution="")})
     with pytest.raises(ValueError, match="DETACHED"):
         operations.check_handler_contract({"new@1": replace(ledger, execution="DETACHED")})
+    oversized = replace(ledger, batch_limit=operations.MAX_BOUNDED_BATCH + 1)
+    with pytest.raises(ValueError, match="BOUNDED_STEP"):
+        operations.check_handler_contract({"new@1": oversized})
+
+
+def test_a_partial_plan_expires_with_its_original_age(tmp_path: Path) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    path = tmp_path / "team-identity-plan-partial.json"
+    started = NOW - module.TEAM_PLAN_MAX_AGE + timedelta(minutes=5)
+    path.write_text(json.dumps({"started_at": started.isoformat(), "done": {"k": []}}))
+    assert worker.partial_plan(path) == ({"k": []}, started.isoformat())  # resumes, age kept
+    worker.now = lambda: NOW + timedelta(minutes=10)  # type: ignore[method-assign]
+    done, fresh = worker.partial_plan(path)
+    assert done == {} and fresh == module.iso(NOW + timedelta(minutes=10))
+    assert not path.exists()  # expired: discarded, never resumed
+    path.write_text("{not json")
+    assert worker.partial_plan(path)[0] == {}  # unreadable: discarded
 
 
 def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(

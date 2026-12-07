@@ -947,7 +947,15 @@ The worker cannot start a step while a conflicting release is in `MIGRATE`,
 as `BLOCKED` with `fence_waiting_since`, so the worker can see it.
 
 Every handler must declare `execution` (`EXECUTION_KINDS`). A handler that
-doesn't declare it fails to import.
+doesn't declare it fails to import. The contract is also enforced in
+behaviour:
+
+- A `BOUNDED_STEP` batch is at most `MAX_BOUNDED_BATCH` (25).
+- `DETACHED` handlers are exactly the command handlers.
+- Every yield records how long the step took to give way after it first saw
+  the waiting release (`cutover_yields.last_seconds` and `max_seconds`).
+- A yield later than `YIELD_LIMIT_SECONDS` (120 s) counts as a breach
+  (`cutover_yields.breaches`).
 
 - `BOUNDED_STEP`: one small batch per worker step. Used by the ledger,
   kickoffs, result reviews, external fixtures and the contextual backfill.
@@ -997,9 +1005,12 @@ and justified:
 - **One `BOUNDED_STEP` batch:** at most 25 items.
 - **The R08 census and discovery (about 1.5 minutes):** only after three
   cancellations in a row that saved nothing, and only for one plan.
-- **One provider-assessment phase:** only after three cancellations, for one run.
-  This handler has never run in production, so its phase times are not yet
-  measured.
+- **One provider-assessment run:** only after three cancellations in a row,
+  and only while a provider-assessment operation is open. None is open: the
+  handler has never been registered as an operation, so it has no production
+  times. Its ceiling is the worker's hard limit, `MATCHFORGE_WORKER_TIMEOUT`
+  (3600 s), with each query also capped by the 30-minute `statement_timeout`.
+  That is the worst case for any single step.
 
 Migrations are not run alongside a read-only plan, because the plan's open
 transaction would hold back the migration's exclusive locks (`lock_timeout` is

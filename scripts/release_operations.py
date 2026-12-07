@@ -98,6 +98,12 @@ class Handler:
     execution: str = ""
 
 
+# The largest batch a BOUNDED_STEP handler may take in one worker step.
+MAX_BOUNDED_BATCH = 25
+# A step that yields later than this after a release started waiting breaches the
+# contract; the breach is recorded on its checkpoint (cutover_yields.breaches).
+YIELD_LIMIT_SECONDS = 120
+
 # The release-precedence contract (#929): a release that waits for the operation lock
 # gets it at the step's next safe point, never after an unbounded step.
 EXECUTION_KINDS = {
@@ -318,6 +324,8 @@ def check_handler_contract(handlers: dict[str, Handler]) -> None:
             raise ValueError(f"Handler {name} must declare execution in {sorted(EXECUTION_KINDS)}.")
         if (handler.execution == "DETACHED") != bool(handler.command):
             raise ValueError(f"Handler {name}: DETACHED is exactly the command handlers.")
+        if handler.execution == "BOUNDED_STEP" and handler.batch_limit > MAX_BOUNDED_BATCH:
+            raise ValueError(f"Handler {name}: BOUNDED_STEP batches are <= {MAX_BOUNDED_BATCH}.")
 
 
 check_handler_contract(HANDLERS)
