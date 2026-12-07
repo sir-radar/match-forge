@@ -30,6 +30,7 @@ from tests.integration.test_fixture_same_event import (
     PROVIDER_A,
     PROVIDER_B,
     SATURDAY,
+    SEASON,
     SNAPSHOT_B,
     SPURS_A,
     _fixture,
@@ -173,4 +174,38 @@ def test_a_late_final_consolidation_cannot_carry_is_shown_again(c: Connection[An
     census = prediction_integrity_census(c)
     assert census["hidden_only_finals"] == census["unconsolidated_hidden_finals"] == 0
     # The next sync does not hide it again: reconciliation leaves the shown copy alone.
+    assert consolidate_hidden_finals(c) == []
+
+
+def test_a_final_hidden_behind_an_unserved_copy_is_shown_again(c: Connection[Any]) -> None:
+    """A served copy resolved into a history-only row (no product fixture) left its
+    final unserved before the #869 backstop refused that; it is shown again (#900)."""
+    copy = _fixture(c, 3, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=False,
+                    provider=PROVIDER_B)  # fmt: skip
+    _final_on_hidden(c, copy, (2, 1))
+    archive = uuid4()
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (archive, LEAGUE, SEASON),
+    )
+    c.execute("SET session_replication_role = replica")  # the pre-backstop write
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'test','{}',md5('x')||md5('x'),
+                   'RealFixtureIdentityV1:test',true,clock_timestamp())""",
+        (archive, copy, archive, LEAGUE),
+    )
+    c.execute("SET session_replication_role = origin")
+    c.commit()
+    [decision] = consolidate_hidden_finals(c)
+    assert decision["action"] == "REVEAL_UNSERVED_REPRESENTATIVE_FINAL" and decision["applied"]
+    c.commit()
+    assert c.execute(
+        """SELECT count(*) FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND active AND resolution_status='DUPLICATE_RESOLVED'""",
+        (copy,),
+    ).fetchone() == (0,)
     assert consolidate_hidden_finals(c) == []
