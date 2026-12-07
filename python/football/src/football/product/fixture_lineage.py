@@ -162,6 +162,7 @@ def consolidate_hidden_finals(
 # is shown again rather than hiding the result. Same evidence as consolidation; open
 # quarantines and recorded conflicts stay in review.
 _UNCONSOLIDATED_FINALS = f"""
+{{scope}}
 SELECT r.member_fixture_id, served.fixture_id, member.status, member.home_score,
        member.away_score, member.result_score_basis
 FROM football.fixture_identity_resolutions r
@@ -180,8 +181,7 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
       WHERE o.canonical_fixture_id=member.fixture_id AND o.kickoff_at=member.kickoff_at
         AND o.canonical_status=member.status
         AND (o.home_score,o.away_score)=(member.home_score,member.away_score))
-  AND (%(fixtures)s::uuid[] IS NULL OR served.fixture_id=ANY(%(fixtures)s::uuid[])
-       OR member.fixture_id=ANY(%(fixtures)s::uuid[]))
+  {{filter}}
   AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
                   WHERE q.fixture_id IN (member.fixture_id,served.fixture_id)
                     AND q.released_at IS NULL)
@@ -189,6 +189,24 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
                   WHERE c.canonical_match_id IN (member.fixture_id,served.fixture_id))
 ORDER BY r.member_fixture_id
 """
+
+_ALL_FINALS = _UNCONSOLIDATED_FINALS.format(scope="", filter="")
+
+# Scoped to fixtures: the resolutions that can name one of them as served or hidden
+# copy are found through the member, representative and successor indexes first, so a
+# consolidation under the identity locks no longer scans every resolution (#931).
+_SCOPED_FINALS = _UNCONSOLIDATED_FINALS.format(
+    scope="""WITH scoped AS MATERIALIZED (
+    SELECT member_fixture_id FROM football.fixture_identity_resolutions
+    WHERE active AND member_fixture_id=ANY(%(fixtures)s::uuid[])
+    UNION SELECT member_fixture_id FROM football.fixture_identity_resolutions
+    WHERE active AND representative_fixture_id=ANY(%(fixtures)s::uuid[])
+    UNION SELECT member_fixture_id FROM football.product_fixture_successors
+    WHERE successor_fixture_id=ANY(%(fixtures)s::uuid[]))""",
+    filter="""AND r.member_fixture_id IN (SELECT member_fixture_id FROM scoped)
+  AND (served.fixture_id=ANY(%(fixtures)s::uuid[])
+       OR member.fixture_id=ANY(%(fixtures)s::uuid[]))""",
+)
 
 
 def reveal_unconsolidated_finals(
@@ -200,7 +218,10 @@ def reveal_unconsolidated_finals(
     dependents backstop is checked inside a savepoint: a reveal it refuses (it would
     unserve an upstream copy's forecasts) is rolled back alone and left for review.
     """
-    rows = connection.execute(_UNCONSOLIDATED_FINALS, {"fixtures": fixture_ids}).fetchall()
+    if fixture_ids is not None and not fixture_ids:
+        return []
+    query = _ALL_FINALS if fixture_ids is None else _SCOPED_FINALS
+    rows = connection.execute(query, {"fixtures": fixture_ids}).fetchall()
     decisions = []
     for member, served, status, home, away, basis in rows:
         decision = {
