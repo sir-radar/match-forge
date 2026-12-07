@@ -73,6 +73,7 @@
     "POST /v1/admin/sync/pitchapi": { "domain": "Live Sync", "class": "ROUTINE", "automation": "AUTOMATIC", "evidence": "WORK_LEDGER" },
     "POST /v1/admin/sync/soccerway-live": { "domain": "Live Sync", "class": "ROUTINE", "automation": "AUTOMATIC", "evidence": "WORK_LEDGER" },
     "POST /v1/admin/sync/soccerway-backfill": { "domain": "Data Sync", "class": "ROUTINE", "automation": "AUTOMATIC", "evidence": "WORK_LEDGER" },
+    "POST /v1/admin/sync/soccerway-fixtures": { "domain": "Data Sync", "class": "ROUTINE", "automation": "AUTOMATIC", "evidence": "WORK_LEDGER" },
     "POST /v1/admin/sync/all": { "domain": "Data Sync", "class": "ROUTINE", "automation": "OWNER_INITIATED", "evidence": "WORK_LEDGER" },
     "POST /v1/admin/official-sources/proposals": { "domain": "External Sources", "class": "READ_ONLY", "automation": "OWNER_INITIATED", "evidence": "NONE" },
     "POST /v1/admin/official-sources/discovery": { "domain": "External Sources", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "SOURCE_REGISTRY" },

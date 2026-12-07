@@ -66,6 +66,10 @@ type Config struct {
 	// a start while one runs is skipped. Zero turns it off, as does disabling
 	// Soccerway.
 	SoccerwayBackfillInterval time.Duration
+	// SoccerwayFixturesInterval schedules SOCCERWAY_FIXTURES (default fifteen
+	// minutes; MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL). Zero turns it off, as does
+	// disabling Soccerway; Full Sync then acquires no Soccerway fixtures.
+	SoccerwayFixturesInterval time.Duration
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
 	EventStreamsEnabled bool
@@ -116,6 +120,10 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	soccerwayFixtures, err := soccerwayFixturesIntervalFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	statisticsRecovery, err := statisticsRecoveryIntervalFromEnv()
 	if err != nil {
 		return Config{}, err
@@ -151,6 +159,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
 		SoccerwayLiveEnabled:       soccerwayLive,
 		SoccerwayBackfillInterval:  soccerwayBackfill,
+		SoccerwayFixturesInterval:  soccerwayFixtures,
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
@@ -250,6 +259,20 @@ func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
 	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_LIVE_ENABLED")) != "false"
 	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", soccerwayBackfillInterval)
 	return live, backfill, err
+}
+
+// soccerwayFixturesInterval is the default SOCCERWAY_FIXTURES schedule (#910).
+const soccerwayFixturesInterval = 15 * time.Minute
+
+// soccerwayFixturesIntervalFromEnv reads MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL;
+// "0" or MATCHFORGE_SOCCERWAY_ENABLED=false turns the lane off, and Full Sync and
+// SOCCERWAY_BACKFILL then acquire fixtures inline.
+func soccerwayFixturesIntervalFromEnv() (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" ||
+		strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL")) == "0" {
+		return 0, nil
+	}
+	return durationFromEnv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", soccerwayFixturesInterval)
 }
 
 // databaseMaxConnsFromEnv reads MATCHFORGE_API_DB_MAX_CONNS, a positive pool size

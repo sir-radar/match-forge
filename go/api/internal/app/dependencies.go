@@ -69,6 +69,7 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncProviderIntegrity:   "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261205053409 AND is_applied)",
 	SyncSoccerwayLive:       soccerwaySyncProbe,
 	SyncSoccerwayBackfill:   soccerwaySyncProbe,
+	SyncSoccerwayFixtures:   "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261207120000 AND is_applied)",
 }
 
 func requireProviderSyncSchema(

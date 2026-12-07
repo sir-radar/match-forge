@@ -712,7 +712,8 @@ metrics, so a failure in one never stops the others:
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Independent fixture acquisition, historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | First [independent fixture acquisition](#soccerway-independent-fixture-acquisition), then [Soccerway historical backfill](#soccerway-historical-backfill). |
+| Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | `MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL` (default `15m`; a scheduled start skips a claimed lane) | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only for selected dates or when the fixture lane is off. |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
 #### Soccerway independent fixture acquisition
@@ -729,10 +730,13 @@ what was already acquired. A failed, empty or partial listing removes nothing.
 Identity conflicts are held with their reason. Each run reports per day and in
 total: fetched, admitted, updated, mapped, held, failed, skipped and requests.
 
-It runs at the start of every `SOCCERWAY_BACKFILL` (scheduled: the rolling
-window; manual: the selected UTC days, up to seven days ahead, read even when
-fresh), and as the first step of Full Sync (`sync-all`) before API-Football,
-FotMob and PitchAPI, each of which fails on its own.
+It runs on its own `SOCCERWAY_FIXTURES` lane (scheduled: the rolling window;
+manual: the selected UTC days, up to seven days ahead, read even when fresh).
+Full Sync (`sync-all`) dispatches a `SOCCERWAY_FIXTURES` run instead of reading
+inline, and the general history backfill dispatches Soccerway history to
+`SOCCERWAY_BACKFILL`, so neither duplicates a lane's work or waits on it. With
+`MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL=0` the fixture lane is off and
+`SOCCERWAY_BACKFILL` and Full Sync acquire fixtures inline as before.
 
 #### Soccerway post-match details
 

@@ -167,6 +167,10 @@ _WORKER_SOURCE_CONTRACTS = {
         "application.syncRunner.Start(ctx, SyncRequest{",
     ),
     # The watcher wakes existing schedules. Only those schedules submit work.
+    "go/api/internal/app/soccerway_fixtures.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures",
+    ),
     "go/api/internal/app/live_recovery_schedule.go": (
         "application.syncRunner.(*CommandSyncRunner)",
         "signalLiveRecovery(liveWake)",
