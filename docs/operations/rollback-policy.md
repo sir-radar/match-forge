@@ -933,33 +933,89 @@ source paths or migrations as incompatible until they can be reviewed.
 
 Releases go first (#927, #929). A release conflicts with the worker if it adds
 migrations or touches the conflict paths of a handler that has unsettled work.
-Settled operations no longer count: #922 changed only Soccerway code but waited
-behind R08 because the completed contextual backfill still claimed
-`python/football/`. The worker cannot start a step while a conflicting release
-is in `MIGRATE`, `DEPLOY` or `VERIFY`. A step that is already running rereads the
-release state every 30 s and gives way at its next safe point:
+Failed and paused work counts as unsettled, because it can be retried.
+
+The agent saves the changed paths at `ASSESS` (`operation_paths`) and judges the
+conflict again at every cutover step. An operation that settles, opens or is
+retried after assessment changes the outcome. Settled operations no longer
+count: #922 changed only Soccerway code but waited behind R08 because the
+completed contextual backfill still claimed `python/football/`. A release that
+doesn't conflict cuts over while operations keep running.
+
+The worker cannot start a step while a conflicting release is in `MIGRATE`,
+`DEPLOY` or `VERIFY`. Before it polls for the lock, the agent saves the release
+as `BLOCKED` with `fence_waiting_since`, so the worker can see it.
+
+Every handler must declare `execution` (`EXECUTION_KINDS`). A handler that
+doesn't declare it fails to import.
+
+- `BOUNDED_STEP`: one small batch per worker step. Used by the ledger,
+  kickoffs, result reviews, external fixtures and the contextual backfill.
+- `COOPERATIVE`: rereads the release state every `CUTOVER_CHECK_SECONDS` (10 s)
+  and stops at the next safe point. Used by R08, provider holds and the provider
+  assessment.
+- `DETACHED`: command jobs. The worker never holds the lock for them.
+- `NO_DATABASE`: the step never connects to the operating database.
+
+Cooperative steps give way as follows:
 
 - R08 merge batches, the duplicate-day sweep, competition rehoming and provider
   holds stop after the current committed unit, batch or day. Admission stops
   after the current read-only assessment. Each run commits at least one unit
-  before it stops, so repeated releases cannot keep an operation at zero.
-- The read-only R08 plan is cancelled (`cancel_safe`). Preparation stays done.
-  After `PLAN_YIELD_LIMIT` (3) cancelled replans in a row, one batch runs from
-  the saved plan; every merge still rebuilds and checks its own evidence.
-  Migrations are not run alongside a plan, because the plan's open read
-  transaction would hold back a migration's exclusive locks.
-- Within its cycle the agent waits up to `FENCE_WAIT_SECONDS` (45 s) for the
-  lock instead of retrying a minute later. When it gets the lock it records
-  `OPERATION_FENCE_ACQUIRED` in the ledger and
-  `fence_waited_seconds` on the release. The step
-  records `cutover_yields` (count, last time) in its checkpoint.
+  before it stops.
+- The read-only R08 plan is cancelled. `cancel_safe` stops a running query, and
+  the evaluation loop checks between components, because a cancel can land
+  between queries. Evaluated components are saved every 10 s and at the cancel
+  (`team-identity-plan-partial.json`, at most `TEAM_PLAN_MAX_AGE` old), so the
+  next run resumes. Preparation stays recorded until a plan is saved.
+- Only a cancelled run that saved no evaluation counts towards `PLAN_YIELD_LIMIT`
+  (3). Such a run was cancelled during the shared census and discovery, about
+  1.5 minutes. After that limit, one batch runs from the saved plan, or else the
+  next plan completes uncancelled.
+- Saved and partial plans are safe after deployments and migrations: every
+  merge rebuilds and checks its own evidence under the identity fence. A refusal
+  rolls that unit back.
+- The provider-integrity assessment judges the whole population at once
+  (duplicates, kickoff patterns per file), so it cannot be split. It stops
+  before its load, between load and checks, and before it completes. The
+  cancelled run is recorded as failed with `AssessmentCancelled` and starts
+  again. A saved FULL run is never repeated. After `PLAN_YIELD_LIMIT`
+  cancellations a run completes.
 
-The remaining waits that cannot be avoided are bounded:
+The agent polls for the lock every second for up to `FENCE_WAIT_SECONDS`
+(50 s) within its cycle. When it gets the lock it records
+`OPERATION_FENCE_ACQUIRED` in the ledger and `fence_waited_seconds` on the
+release. Steps record `cutover_yields`, `plan_yields` and `assessment_yields`.
 
-- One committed unit: an R08 merge group, a rehoming batch, a hold batch or a
-  duplicate day. A mutation transaction is never interrupted.
-- Up to 30 s for the step's next check.
-- Detached jobs (backups and command handlers) never hold the lock.
+Release blocking is at most 10 s (the next check), plus the rest of one
+committed unit, plus 1 s (the agent's poll). The waits that remain are bounded
+and justified:
+
+- **One committed unit:** an R08 merge group, a rehoming batch, a hold batch or
+  a duplicate day. Interrupting a mutation transaction could leave half a merge
+  behind, so it is never done.
+- **One `BOUNDED_STEP` batch:** at most 25 items.
+- **The R08 census and discovery (about 1.5 minutes):** only after three
+  cancellations in a row that saved nothing, and only for one plan.
+- **One provider-assessment phase:** only after three cancellations, for one run.
+  This handler has never run in production, so its phase times are not yet
+  measured.
+
+Migrations are not run alongside a read-only plan, because the plan's open
+transaction would hold back the migration's exclusive locks (`lock_timeout` is
+5 s).
+
+Recovery:
+
+- The operating-operation lock is an `flock`, so the kernel releases it when a
+  process dies. No lock is ever left stale.
+- A failed, rolled-back or superseded release is terminal, and the worker
+  resumes.
+- A worker that is killed mid-unit loses only that uncommitted transaction. The
+  unit is replayed as `ALREADY_APPLIED` or applied again.
+- A partial plan older than `TEAM_PLAN_MAX_AGE` is discarded. Its age is read
+  from the file, so it never restarts.
+- Only one agent cycle runs at a time, so releases cut over one after another.
 
 A new handler needs a versioned entry in `scripts/release_operations.py`, a fixed
 dispatcher in `scripts/release_operation_worker.py`, and tests for authorization,
