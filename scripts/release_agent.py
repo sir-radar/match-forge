@@ -62,7 +62,7 @@ from scripts.release_environment import (
 from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
 # Seconds a release waits in one cycle for a running operation step to yield.
-FENCE_WAIT_SECONDS = 45
+FENCE_WAIT_SECONDS = 50
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 3
 DEPLOYMENT_PAUSE = "deployment-paused.json"
@@ -3135,11 +3135,28 @@ class Agent:
         )
         self.save()
 
-    def wait_for_fence(self, resources: contextlib.ExitStack) -> bool:
-        """Wait up to FENCE_WAIT_SECONDS inside this cycle for the operation lock: a
-        running step checks every 30 s and yields at its next commit, so the release
-        need not wait for the agent's next 60 s cycle."""
+    def refresh_conflict(self, record: dict[str, Any]) -> None:
+        """Judge the conflict again at cutover: operations may have settled, opened or
+        been retried since the release was assessed. Older records keep theirs."""
+        if "operation_paths" not in record:
+            return
+        record["operation_conflict"] = operations.conflicts(
+            record["operation_paths"], record.get("added_migrations") or [], self.open_handlers()
+        )
+
+    def wait_for_fence(self, record: dict[str, Any], resources: contextlib.ExitStack) -> bool:
+        """Wait up to FENCE_WAIT_SECONDS inside this cycle for the operation lock.
+
+        The waiting step is saved first: the worker reads it from the state file, and
+        a running step checks every CUTOVER_CHECK_SECONDS and yields at its next commit,
+        so the release need not wait for the agent's next 60 s cycle."""
         for attempt in range(FENCE_WAIT_SECONDS + 1):
+            if attempt == 1:
+                record.update(
+                    state="BLOCKED", blocked_reason="Waiting for an operation checkpoint."
+                )
+                record.setdefault("fence_waiting_since", iso(self.clock()))
+                self.save()
             if attempt:
                 self.sleep(1)
             lock = resource_lock(self.config.state_dir, "operating-operation")
@@ -3198,17 +3215,15 @@ class Agent:
             if self.hold_before_cutover(record):
                 return
             step = record["step"]
+            if not fenced and step in {"MIGRATE", "DEPLOY", "VERIFY"}:
+                self.refresh_conflict(record)
             if (
                 not fenced
                 and record.get("operation_conflict")
                 and step in {"MIGRATE", "DEPLOY", "VERIFY"}
             ):
-                fenced = self.wait_for_fence(resources)
+                fenced = self.wait_for_fence(record, resources)
                 if not fenced:
-                    record.update(
-                        state="BLOCKED", blocked_reason="Waiting for an operation checkpoint."
-                    )
-                    record.setdefault("fence_waiting_since", iso(self.clock()))
                     return
                 resources.callback(self.save)
                 self.fence_acquired(record)
@@ -3519,6 +3534,7 @@ class Agent:
         self.check_ledger(sha)
         self.check_open_handlers(sha)
         record["added_migrations"] = added
+        record["operation_paths"] = sorted(paths)
         record["operation_conflict"] = operations.conflicts(paths, added, self.open_handlers())
         record["migration_analysis"] = {
             m[1]: change.get("analysis")

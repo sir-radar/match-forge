@@ -367,6 +367,17 @@ def test_only_handlers_with_unsettled_work_hold_a_release_back() -> None:
     assert operations.conflicts([], [20261207000000], set())  # migrations always fence
 
 
+def test_every_handler_declares_how_it_yields_to_releases() -> None:
+    from dataclasses import replace
+
+    operations.check_handler_contract(operations.HANDLERS)
+    ledger = operations.HANDLERS[operations.LEDGER_HANDLER]
+    with pytest.raises(ValueError, match="must declare execution"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="")})
+    with pytest.raises(ValueError, match="DETACHED"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="DETACHED")})
+
+
 def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,7 +398,7 @@ def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
         def rollback(self) -> None:
             return None
 
-    def plan(db: object, step: Any) -> dict[str, Any]:
+    def plan(db: object, step: Any, checkpoint: Any = None) -> dict[str, Any]:
         assert released.wait(5)
         raise psycopg.errors.QueryCanceled("canceling statement due to user request")
 
@@ -400,6 +411,17 @@ def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
         assert not worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
         assert progress["team_prepared_at"] == NOW.isoformat()  # preparation is not redone
         assert progress["plan_yields"] == attempt
+
+    # Past the limit with no saved plan, the next plan is not cancelled: it completes.
+    def uncancelled(*_: object) -> dict[str, Any]:
+        assert not released.wait(0.1)
+        raise RuntimeError("ran to completion")
+
+    released.clear()
+    monkeypatch.setattr(module.team_identity, "plan", uncancelled)
+    with pytest.raises(RuntimeError, match="completion"):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+    progress["plan_yields"] = 0
     # A read-only plan cancelled for any other reason still fails the step.
     monkeypatch.setattr(worker, "cutover_waiting", lambda: False)
     monkeypatch.setattr(
