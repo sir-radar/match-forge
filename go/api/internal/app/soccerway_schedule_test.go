@@ -133,3 +133,33 @@ func TestSoccerwayHandoffOnlyContinuesSuccessfulActiveSessions(t *testing.T) {
 		})
 	}
 }
+
+func TestSoccerwayFixtureSyncRunsOnItsOwnLane(t *testing.T) {
+	if liveSyncLane(SyncSoccerwayFixtures) {
+		t.Fatal("SOCCERWAY_FIXTURES is not a live lane")
+	}
+	if syncProvider(SyncRequest{Type: SyncSoccerwayFixtures}) != "soccerway" {
+		t.Fatal("SOCCERWAY_FIXTURES fetches from Soccerway")
+	}
+	args, err := providerSyncCommandArgs(SyncRequest{Type: SyncSoccerwayFixtures})
+	if err != nil || !slices.Contains(args, "soccerway-fixtures") || slices.Contains(args, "--yield-to-manual") {
+		t.Fatalf("fixture command = %v %v", args, err)
+	}
+}
+
+func TestSoccerwayFixtureScheduleDefaultsOnAndFollowsTheProviderSwitch(t *testing.T) {
+	t.Setenv("MATCHFORGE_SOCCERWAY_ENABLED", "")
+	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "")
+	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 15*time.Minute {
+		t.Fatalf("default = %v %v, want fifteen minutes", interval, err)
+	}
+	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "0")
+	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 0 {
+		t.Fatalf("zero = %v %v, want off", interval, err)
+	}
+	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "5m")
+	t.Setenv("MATCHFORGE_SOCCERWAY_ENABLED", "false")
+	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 0 {
+		t.Fatalf("provider off = %v %v, want off", interval, err)
+	}
+}

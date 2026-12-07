@@ -272,11 +272,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="longest session; it ends earlier when no fixture needs Soccerway",
     )
+    soccerway_fixtures = commands.add_parser(
+        "soccerway-fixtures",
+        help="current, upcoming or selected-date Soccerway fixtures on their own lane",
+    )
     soccerway_backfill.add_argument("--full-history", action="store_true")
     soccerway_backfill.add_argument(
         "--yield-to-manual", action="store_true", help=argparse.SUPPRESS
     )
-    for soccerway_parser in (soccerway_backfill, soccerway_live):
+    for soccerway_parser in (soccerway_backfill, soccerway_live, soccerway_fixtures):
         soccerway_parser.add_argument(
             "--date", type=date.fromisoformat, help="Last fixture date (UTC)"
         )
@@ -675,6 +679,7 @@ def main(argv: list[str] | None = None) -> int:
         "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
+        "soccerway-fixtures",
         "refresh-forecasts",
         "refresh-context-reports",
         "refresh-public-reports",
@@ -1334,6 +1339,7 @@ _DATA_OPERATIONS: dict[
     "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
+    "soccerway-fixtures": lambda connection, args: _soccerway_fixtures(connection, args),
 }
 
 
@@ -1408,9 +1414,14 @@ def _soccerway_backfill(
         )
     sync, client = _soccerway_sync(connection, args.data_root, historical=True)
     _with_progress(sync, args.database_url)
-    # Current and upcoming fixtures come first, from Soccerway alone; history waits.
-    sync.progress("Acquiring Soccerway daily fixtures")
-    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    acquisition: dict[str, object] | None = None
+    if dates is not None or not _soccerway_fixture_lane():
+        # A selected range, or no fixture lane: its fixtures come first, from
+        # Soccerway alone; history waits.
+        sync.progress("Acquiring Soccerway daily fixtures")
+        acquisition = acquire_soccerway_fixtures(
+            sync, client, dates=dates, forced=dates is not None
+        )
     history_dates = None if dates is None else (dates[0], min(dates[1], today))
     if history_dates is not None and history_dates[0] > history_dates[1]:
         return {
@@ -1446,6 +1457,36 @@ def _soccerway_backfill(
             issue="Soccerway rate-limited this backfill. Check the cooldown before trying again.",
         )
     return summary
+
+
+def _soccerway_fixtures(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """SOCCERWAY_FIXTURES: current, upcoming or selected-date fixtures on their own
+    lane (#910), apart from historical backfill, identity work and Full Sync."""
+    dates = _soccerway_dates(args)
+    today = datetime.now(UTC).date()
+    if dates and dates[1] > today + timedelta(days=SOCCERWAY_DAY_WINDOW):
+        raise ValueError(f"dates must end within {SOCCERWAY_DAY_WINDOW} days after today (UTC)")
+    sync, client = _soccerway_sync(connection, args.data_root)
+    _with_progress(sync, args.database_url)
+    sync.progress("Acquiring Soccerway fixtures")
+    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
+
+
+def _soccerway_fixture_lane() -> bool:
+    """Whether SOCCERWAY_FIXTURES runs on its own schedule (the API's
+    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes); Full Sync and
+    the backfills then leave current and upcoming fixtures to it."""
+    interval = os.environ.get("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "15m").strip()
+    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
+
+
+def _soccerway_backfill_lane() -> bool:
+    """Whether SOCCERWAY_BACKFILL runs on its own schedule (default ten minutes)."""
+    interval = os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", "10m").strip()
+    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
 
 
 def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
@@ -1652,8 +1693,12 @@ def _history_backfill(
         football_data_uk = _run_sync_step(
             connection, "football-data-uk", lambda: _football_data_uk(connection, args), errors
         )
-    soccerway = None
-    if not scheduled and args.provider_only in (None, "soccerway") and _soccerway_enabled():
+    soccerway: dict[str, object] | None = None
+    if args.provider_only in (None, "soccerway") and _soccerway_backfill_lane():
+        # Soccerway history runs on its own SOCCERWAY_BACKFILL schedule (#910), with
+        # its checkpoints and pacing; a turn here would duplicate that work.
+        soccerway = {"status": "DISPATCHED", "lane": "SOCCERWAY_BACKFILL"}
+    elif not scheduled and args.provider_only in (None, "soccerway") and _soccerway_enabled():
         # The general backfill includes Soccerway: current and upcoming fixtures from
         # its daily listings first, then its due competition-season reads, on the
         # same per-resource claims as its own lane, so overlapping runs never read a
@@ -1825,7 +1870,11 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         )
 
     soccerway: dict[str, object] | None = None
-    if _soccerway_enabled():
+    if _soccerway_fixture_lane():
+        # The API started SOCCERWAY_FIXTURES with this run (#910); acquiring here too
+        # would read the same listings twice.
+        soccerway = {"status": "DISPATCHED", "lane": "SOCCERWAY_FIXTURES"}
+    elif _soccerway_enabled():
         # Soccerway populates current and upcoming fixtures first and on its own,
         # so another provider failing (FotMob 401, API-Football quota) cannot
         # leave the fixture pages empty.

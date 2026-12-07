@@ -75,6 +75,10 @@ const (
 	// run on their own lane, independent of RESULT_RECOVERY.
 	SyncSoccerwayLive     SyncType = "SOCCERWAY_LIVE"
 	SyncSoccerwayBackfill SyncType = "SOCCERWAY_BACKFILL"
+	// SyncSoccerwayFixtures acquires current, upcoming and selected-date Soccerway
+	// fixtures on its own SOCCERWAY_FIXTURES lane (#910), so historical backfill,
+	// identity reconciliation and Full Sync can neither delay nor duplicate it.
+	SyncSoccerwayFixtures SyncType = "SOCCERWAY_FIXTURES"
 	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
 	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
 	SyncProviderIntegrity SyncType = "PROVIDER_INTEGRITY"
@@ -880,7 +884,8 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 // reports, so Admin can show why a website check or qualification failed.
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
 	switch request.Type {
-	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill:
+	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill,
+		SyncSoccerwayFixtures:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
@@ -1637,6 +1642,7 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncOfficialSources:     "official-sources",
 		SyncSoccerwayLive:       "soccerway-live",
 		SyncSoccerwayBackfill:   "soccerway-backfill",
+		SyncSoccerwayFixtures:   "soccerway-fixtures",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -1738,7 +1744,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
 		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncOfficialSources: true,
-		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true,
+		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
@@ -1746,7 +1752,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	fromDateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
 		SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
-		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true,
+		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
@@ -1934,6 +1940,11 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 		if err != nil {
 			application.writeSyncError(response, err)
 			return
+		}
+		// Full Sync dispatches Soccerway fixtures to their own lane (#910); the
+		// Python run no longer acquires them inline.
+		if syncType == SyncAllData && application.config.SoccerwayFixturesInterval > 0 {
+			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator)
 		}
 		application.writeJSON(response, http.StatusAccepted, run)
 	}

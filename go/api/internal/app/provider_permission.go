@@ -44,7 +44,7 @@ func syncProvider(request SyncRequest) string {
 		return "fotmob"
 	case SyncPitchAPI:
 		return "pitchapi"
-	case SyncSoccerwayLive, SyncSoccerwayBackfill:
+	case SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures:
 		return "soccerway"
 	case SyncHistoryBackfill:
 		return request.HistoryProvider

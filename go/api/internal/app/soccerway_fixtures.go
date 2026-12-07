@@ -1,0 +1,44 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Soccerway Fixture Sync (#910): current, upcoming and selected-date fixtures on
+// their own SOCCERWAY_FIXTURES lane. Historical backfill and identity reconciliation
+// never run on it, so they cannot delay the fixture pages, and Full Sync dispatches
+// here instead of acquiring inline. A start while a run holds the lane joins it.
+
+const (
+	soccerwayFixturesScheduleInitiator = "scheduled-soccerway-fixtures"
+	soccerwayFixturesFullSyncInitiator = "full-sync"
+)
+
+func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); !durable {
+		return
+	}
+	ticker := time.NewTicker(application.config.SoccerwayFixturesInterval)
+	defer ticker.Stop()
+	for {
+		application.startSoccerwayFixtures(ctx, soccerwayFixturesScheduleInitiator)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// startSoccerwayFixtures starts one acquisition run; a busy lane, a pending
+// migration or a provider that may not fetch now leaves it to the next tick.
+func (application *App) startSoccerwayFixtures(ctx context.Context, initiator string) {
+	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures, Initiator: initiator})
+	var conflict syncConflictError
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && !errors.As(err, &conflict) &&
+		!routineStartRefusal(err) && ctx.Err() == nil {
+		application.logger.Warn("Soccerway fixture sync failed to start", "initiator", initiator, "error", err)
+	}
+}

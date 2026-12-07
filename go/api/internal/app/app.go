@@ -174,6 +174,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
+	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
 	// CORS wraps the deadline so a timed-out response stays readable by the browser;
 	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".
@@ -217,6 +218,9 @@ func (application *App) Run(ctx context.Context) error {
 		go application.runStatisticsRecoverySchedule(ctx)
 	}
 	application.startSoccerwaySchedule(ctx)
+	if application.config.SoccerwayFixturesInterval > 0 {
+		go application.runSoccerwayFixtureSchedule(ctx)
+	}
 	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
 	go application.resumeInterruptedRuns(ctx)
