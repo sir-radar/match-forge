@@ -811,3 +811,47 @@ def test_the_sweep_consolidates_eligible_copies_and_respects_reversals(
     again = duplicates.resolve_cross_kickoff(c)
     assert [r["refusal"] for r in again] == ["PREVIOUSLY_REVERSED_DECISION"]
     assert _served(c, final, copy) == {final, copy}
+
+
+def test_an_international_spelling_split_consolidates_into_the_forecast_copy(
+    connection: Connection[Any],
+) -> None:
+    """Viborg v Sønderjyske / Viborg v Sonderjyske, one slot (UNIVERSAL_NAME_FOLD_V1):
+    the copies merge onto the forecast holder; the split opponent stays for R08, and a
+    stored alias the old fold wrote ("s nderjyske") is rewritten once."""
+    from football.product.team_identity_reconciliation import refold_aliases
+
+    c = connection
+    c.execute("UPDATE football.product_teams SET name='Sønderjyske' WHERE team_id=%s", (IPSWICH_A,))
+    c.execute("UPDATE football.product_teams SET name='Sonderjyske' WHERE team_id=%s", (IPSWICH_B,))
+    c.execute(
+        """INSERT INTO football.product_team_aliases
+               (provider_code,provider_team_id,normalized_name,team_id)
+           VALUES ('same_event_a','8487','s nderjyske',%s),
+                  ('owner_review','kept','s nderjyske x',%s)""",
+        (IPSWICH_A, IPSWICH_A),
+    )
+    copy = _fixture(c, 61, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True,
+                    provider=PROVIDER_A)  # fmt: skip
+    kept = _fixture(c, 62, SPURS_A, IPSWICH_B, SATURDAY, score=None, verified=True,
+                    provider=PROVIDER_B)  # fmt: skip
+    forecast(c, kept, SATURDAY - timedelta(days=1))
+    c.commit()
+    assert refold_aliases(c, apply=False)["aliases"] == 1
+    assert refold_aliases(c)["aliases"] == 1
+    assert refold_aliases(c)["aliases"] == 0  # idempotent; the unrelated alias stays
+    assert {row[0] for row in c.execute(
+        "SELECT normalized_name FROM football.product_team_aliases WHERE team_id=%s",
+        (IPSWICH_A,))} == {"sonderjyske", "s nderjyske x"}  # fmt: skip
+    c.commit()
+    preview = _bridge(c, "duplicate_preview", {"fixture_ids": [str(copy), str(kept)]})
+    assert preview["status"] == "QUALIFIED", preview["blockers"]
+    assert preview["kickoff_proof"] == ["SHARED_TEAM_SAME_DAY"]
+    assert preview["recommended_survivor_id"] == str(kept)
+    result = _submit(c, [copy, kept])["result"]
+    assert result["status"] == "CONSOLIDATED", result
+    c.commit()
+    assert _served(c, copy, kept) == {kept}
+    assert c.execute(
+        "SELECT count(*) FROM football.product_forecasts WHERE fixture_id=%s", (kept,)
+    ).fetchone() == (1,)

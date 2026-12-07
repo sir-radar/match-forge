@@ -174,3 +174,24 @@ def test_parallel_season_rows_are_one_season_only_at_one_kickoff() -> None:
     moved = _evidence(left, later, season=OTHER_SEASON)
     assert not reports._one_season(moved, left, later, KICKOFF, later.kickoff_at)
     assert not same_day(moved, left, later)
+
+
+def test_an_international_spelling_of_the_opponent_proves_one_occurrence() -> None:
+    """Viborg v Sønderjyske and Viborg v Sonderjyske in one slot (7 December 2026)."""
+    left = _member(1, AWAY, "Sønderjyske")
+    right = _member(2, AWAY_COPY, "Sonderjyske")
+    evidence = _evidence(left, right)
+    assert "SHARED_TEAM_SAME_DAY" in reports._pair_proofs(evidence, left, right)
+    assert reports._kickoff_proof(evidence)[0] == []
+
+
+def test_a_differently_named_opponent_names_the_team_identity_gap() -> None:
+    left = _member(1, AWAY, "Sønderjyske")
+    right = _member(2, STRANGER, "Brøndby", KICKOFF + timedelta(hours=2))
+    blockers = reports._kickoff_proof(_evidence(left, right))[0]
+    assert blockers == ["OCCURRENCE_UNPROVEN", "TEAM_IDENTITY_UNPROVEN:away"]
+    assert matchday.disposition({"blockers": blockers}) == "AWAITING_EVIDENCE"
+    reserve = _member(3, AWAY_COPY, "Sønderjyske II")
+    assert "SHARED_TEAM_SAME_DAY" not in reports._pair_proofs(
+        _evidence(left, reserve), left, reserve
+    )

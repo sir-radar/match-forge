@@ -237,7 +237,14 @@ its first population.
   names it (`NATIVE_CONTINUITY_PRECEDENCE_V1`, unless a pair records a score or side
   conflict). A reserve side listed under its own name without a marker (`RESERVE_ALIAS_V1`)
   matches its marked IDs only with a corroborated schedule; women's and youth markers
-  never cross.
+  never cross. Every name comparison folds through `domain.fold`
+  (`UNIVERSAL_NAME_FOLD_V1`, 7 December 2026): accents are removed and letters NFKD
+  cannot decompose are transliterated (ø, æ, œ, ß, ł, đ, ð, þ, ı), so "Sønderjyske"
+  and "Sonderjyske" are one name; similarity also accepts a spelled-out umlaut
+  ("Koeln"). Similarity stays a reason to look closer, never proof. Each history
+  resweep first rewrites stored alias and rivalry names the earlier fold produced
+  and reports new name collisions for R08. A blocked cluster names the gap
+  (`TEAM_IDENTITY_UNPROVEN:<side>`) when only one side's team identity is missing.
 
 ### Provider control and integrity (R14–R16, G4)
 
