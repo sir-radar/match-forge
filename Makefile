@@ -171,6 +171,11 @@ architecture-check:
 docs-check:
 	@python3 scripts/check_docs.py
 
+# AGENTS.md, Test governance: make test-footprint [BASE=origin/main] [BODY=<PR description>]
+.PHONY: test-footprint
+test-footprint:
+	@python3 -m scripts.check_test_footprint --base "$(or $(BASE),origin/main)" $(if $(BODY),--body-file "$(BODY)")
+
 # Issue #411 (docs/git-delivery.md, "Issue closure"). Read-only unless APPLY=1.
 # make issue-links-check PR=<number> | BODY=<file>
 # make issue-closure-reconcile [LIMIT=200] [APPLY=1]
