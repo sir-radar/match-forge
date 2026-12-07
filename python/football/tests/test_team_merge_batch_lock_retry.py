@@ -83,3 +83,19 @@ def test_a_lock_held_past_the_budget_returns_what_was_merged(
     assert connection.rollbacks == result["lock_waits"]
     assert result["stopped"] is None
     assert len(result["applied"]) == 1
+
+
+def test_a_waiting_cutover_ends_the_batch_after_a_committed_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    applied = _patch(monkeypatch, lambda: False)
+    pairs = [_pair(), _pair(), _pair()]
+    connection: Any = _Connection()
+    waiting = iter([False, True])
+    result = reconciliation.run_batch(
+        connection, pairs, 10, timedelta(minutes=5), stop=lambda: next(waiting)
+    )
+    # Deployment precedes the batch: it stops between committed units, never inside one.
+    assert applied == [pairs[0].absorbed, pairs[1].absorbed]
+    assert result["stopped"] is None
+    assert len(result["applied"]) == 2

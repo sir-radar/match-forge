@@ -77,6 +77,8 @@ TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
 TEAM_STAGES = ("prepare", "plan", "backup", "batch")
 TEAM_PROGRESS_SECONDS = 15
+# How often a running step rereads release state to see a cutover waiting on it.
+CUTOVER_CHECK_SECONDS = 30
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
@@ -217,6 +219,8 @@ class Worker:
         # run_operation_worker.sh stops a worker after MATCHFORGE_WORKER_TIMEOUT.
         self.started = time.monotonic()
         self._noted = 0.0
+        self._cutover_checked = float("-inf")
+        self._cutover_waiting = False
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -439,6 +443,17 @@ class Worker:
     def record_census(path: Path, now: datetime, outcome: dict[str, Any]) -> None:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private(path, {"date": now.date().isoformat(), **outcome})
+
+    def cutover_waiting(self) -> bool:
+        """Deployment precedes operations: a running step asks this between its
+        committed units and stops there, releasing the lock to a conflicting release
+        instead of holding it until its time budget ends."""
+        now = time.monotonic()
+        if now - self._cutover_checked >= CUTOVER_CHECK_SECONDS:
+            self._cutover_checked = now
+            with contextlib.suppress(OSError, ValueError):
+                self._cutover_waiting = self.defer_to_cutover(self.agent.load())
+        return self._cutover_waiting
 
     @staticmethod
     def defer_to_cutover(state: dict[str, Any]) -> bool:
@@ -1493,7 +1508,9 @@ class Worker:
             db.execute("SET lock_timeout = '30s'")
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit, budget, merged)
+            result = team_identity.run_batch(
+                db, eligible, limit, budget, merged, stop=self.cutover_waiting
+            )
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         replayed = sum(row["apply"].get("status") == "ALREADY_APPLIED" for row in result["applied"])
@@ -1588,7 +1605,12 @@ class Worker:
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '15min'")
             db.execute("SET lock_timeout = '30s'")
-            while queue and time.monotonic() < deadline:
+            # A waiting release cutover ends the sweep after a committed, saved day.
+            while (
+                queue
+                and time.monotonic() < deadline
+                and not (sweep.get("days_done") and self.cutover_waiting())
+            ):
                 day = queue[0]
                 try:
                     result = matchday_duplicates.resolve_matchday(
