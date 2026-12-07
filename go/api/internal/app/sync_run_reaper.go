@@ -21,6 +21,7 @@ const expireStaleSyncRun = `UPDATE football.product_sync_runs
 	SET status = 'FAILED', finished_at = clock_timestamp(),
 	    error_message = 'worker lease expired; safe to retry'
 	WHERE run_id = $1 AND status IN ('QUEUED', 'RUNNING')
+	  AND NOT (` + manualSoccerwayWaiting + `)
 	  AND COALESCE(heartbeat_at, requested_at) <
 	      clock_timestamp() - $2 * interval '1 second'`
 
@@ -29,14 +30,16 @@ type staleSyncRunReaper interface {
 }
 
 // ReapStaleSyncRuns fails every QUEUED or RUNNING run whose worker stopped
-// heartbeating, whatever lane it holds. Enqueue reaps only the lanes a new
+// heartbeating, whatever lane it holds. A manual Soccerway run waiting for its
+// lane has no worker yet and is not an orphan: dispatchSoccerwayManual starts it
+// when the lane frees, and expireSoccerwayLease requeues it (#910). Enqueue reaps only the lanes a new
 // request needs, so without this sweep an orphan keeps its lane until another
 // run asks for it. It is idempotent: a reaped run is no longer active, and a
 // run with a live heartbeat is never selected.
 func (runner *CommandSyncRunner) ReapStaleSyncRuns(ctx context.Context) (int, error) {
 	leaseSeconds := int64(syncRunLease / time.Second)
 	rows, err := runner.pool.Query(ctx, `SELECT run_id::text FROM football.product_sync_runs
-		WHERE status IN ('QUEUED', 'RUNNING')
+		WHERE status IN ('QUEUED', 'RUNNING') AND NOT (`+manualSoccerwayWaiting+`)
 		  AND COALESCE(heartbeat_at, requested_at) < clock_timestamp() - $1 * interval '1 second'
 		ORDER BY requested_at, run_id LIMIT $2`, leaseSeconds, syncRunReapBatch)
 	if err != nil {
