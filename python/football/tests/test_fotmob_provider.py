@@ -340,3 +340,128 @@ def test_reported_half_time_clock_also_sets_status_when_reason_is_absent() -> No
     }
     row = normalize_daily_matches(response([match(status=status)]))[0]
     assert (row.status, row.period, row.minute, row.added_time) == ("HALF_TIME", "HT", 45, 3)
+
+
+class RefusingTransport:
+    def __init__(self, status: int = 401) -> None:
+        self.status = status
+        self.calls: list[str] = []
+
+    def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+        from football.providers.base import ProviderFetchError
+
+        self.calls.append(url)
+        raise ProviderFetchError(f"provider fetch failed for {url}; http_status={self.status}")
+
+
+class PageTransport:
+    """Serves public pages carrying the server-rendered state FotMob embeds."""
+
+    def __init__(self, pages: dict[str, Any]) -> None:
+        self.pages = pages
+        self.calls: list[str] = []
+
+    def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+        from football.providers.base import ProviderFetchError
+
+        self.calls.append(url)
+        path = url.removeprefix("https://www.fotmob.com")
+        if path not in self.pages:
+            raise ProviderFetchError(f"provider fetch failed for {url}; http_status=404")
+        page = self.pages[path]
+        if isinstance(page, str):
+            return page.encode()
+        state = json.dumps({"props": {"pageProps": page}, "buildId": "b"})
+        return (
+            f'<html><script id="__NEXT_DATA__" type="application/json">{state}</script></html>'
+        ).encode()
+
+
+def league_page(league_id: int, rows: list[dict[str, Any]], season: str = "2026/2027") -> Any:
+    return {
+        "details": {"id": league_id, "name": f"League {league_id}", "selectedSeason": season},
+        "fixtures": {"allMatches": rows},
+        "appFallback": {},
+    }
+
+
+def web_client(pages: dict[str, Any], **options: Any) -> tuple[FotmobClient, Any, Any]:
+    api, web = RefusingTransport(), PageTransport(pages)
+    client = FotmobClient(
+        access_approved=True,
+        transport=api,
+        web_transport=web,
+        web_min_interval_seconds=0,
+        **options,
+    )
+    return client, api, web
+
+
+def test_api_refusal_falls_back_to_public_league_pages_with_same_native_ids() -> None:
+    today, other = match(101), match(102)
+    other["status"] = dict(other["status"], utcTime="2026-10-10T12:00:00Z")
+    client, api, web = web_client(
+        {"/leagues/47": league_page(47, [today, other]), "/leagues/87": "<html>moved</html>"},
+        web_league_ids=lambda day: ["87", "47", "47"],
+    )
+    first = client.matches_by_date(date(2026, 10, 9))
+    second = client.matches_by_date(date(2026, 10, 10))
+    rows = normalize_daily_matches(first)
+    assert [row.provider_match_id for row in rows] == ["101"]
+    assert rows[0].provider_competition_id == "47"
+    assert [row.provider_match_id for row in normalize_daily_matches(second)] == ["102"]
+    # The API is tried once per run; each league page is read once and reused.
+    assert len(api.calls) == 1
+    assert web.calls == ["https://www.fotmob.com/leagues/47", "https://www.fotmob.com/leagues/87"]
+    assert first.acquisition_method == "WEB_LEAGUE_PAGES"
+    assert first.data["sources"][0]["url"] == "https://www.fotmob.com/leagues/47"
+    assert "layout changed" in first.data["skipped"][0]["reason"]
+    assert client.acquisition.to_dict()["api"] == "REFUSED"
+
+
+def test_outage_is_not_a_refusal_and_api_mode_never_reads_pages() -> None:
+    from football.providers.base import ProviderFetchError
+
+    pages = {"/leagues/47": league_page(47, [match()])}
+    client, _, web = web_client(pages, web_league_ids=lambda day: ["47"])
+    client._transport = RefusingTransport(503)
+    with pytest.raises(ProviderFetchError, match="503"):
+        client.matches_by_date(date(2026, 8, 1))
+    strict, _, strict_web = web_client(pages, acquisition="api")
+    with pytest.raises(ProviderFetchError, match="401"):
+        strict.league(47)
+    assert web.calls == [] and strict_web.calls == []
+
+
+def test_web_pages_must_be_the_requested_league_season_and_match() -> None:
+    client, _, _ = web_client(
+        {
+            "/leagues/47": league_page(48, []),
+            "/leagues/47?season=2023%2F2024": league_page(47, []),
+            "/match/5": {"general": {"matchId": "6"}, "header": {}, "content": {}},
+            "/match/7": {"general": {"matchId": 7}, "header": {}, "content": {}, "seo": {}},
+        },
+        acquisition="web",
+    )
+    with pytest.raises(FotmobPayloadError, match="different league"):
+        client.league(47)
+    with pytest.raises(FotmobPayloadError, match="different season"):
+        client.league(47, "2023/2024")
+    with pytest.raises(FotmobPayloadError, match="different match"):
+        client.match_details(5)
+    details = client.match_details(7)
+    assert details.acquisition_method == "WEB_PAGE"
+    assert details.resource_url == "https://www.fotmob.com/match/7"
+    assert "seo" not in details.data and json.loads(details.raw) == details.data
+    assert details.sha256 == hashlib.sha256(details.raw).hexdigest()
+
+
+def test_web_daily_fails_when_every_league_page_fails_or_scope_is_missing() -> None:
+    from football.providers.base import ProviderFetchError
+
+    client, _, _ = web_client({}, acquisition="web", web_league_ids=lambda day: ["47"])
+    with pytest.raises(ProviderFetchError, match="every FotMob league page failed"):
+        client.matches_by_date(date(2026, 8, 1))
+    unscoped, _, _ = web_client({}, acquisition="web")
+    with pytest.raises(ProviderFetchError, match="league scope"):
+        unscoped.matches_by_date(date(2026, 8, 1))
