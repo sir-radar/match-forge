@@ -24,7 +24,6 @@ import functools
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -35,6 +34,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product import official_source_lookup as lookup
+from football.product.domain import fold
 from football.product.external_source_http import source_url
 from football.product.official_source_catalog import canonical_domain
 
@@ -123,8 +123,7 @@ class DiscoverySummary:
 
 
 def normalize(value: str) -> str:
-    text = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().casefold()
-    return " ".join(re.findall(r"[a-z0-9]+", text))
+    return " ".join(re.findall(r"[a-z0-9]+", fold(value)))
 
 
 def _literal(name: str) -> str:

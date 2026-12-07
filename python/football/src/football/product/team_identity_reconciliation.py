@@ -30,7 +30,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg.errors import LockNotAvailable
+from psycopg.errors import CheckViolation, LockNotAvailable
 from psycopg.types.json import Jsonb
 
 from football.product import (
@@ -40,7 +40,12 @@ from football.product import (
     team_merge,
     team_native_continuity,
 )
-from football.product.domain import normalize_team_name, similar_names, stable_id
+from football.product.domain import (
+    TRANSLITERATION,
+    normalize_team_name,
+    similar_names,
+    stable_id,
+)
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -2178,6 +2183,32 @@ def _unit_failures(
     return failures
 
 
+def _commit_unit(
+    connection: Connection[Any], records: list[dict[str, Any]]
+) -> list[dict[str, Any]] | None:
+    """Commit one unit; the refused records when a commit-time check refuses it.
+
+    The commit-time dependents backstop (#869) can refuse a unit: COMMIT rolls back
+    every write of this unit only, so it stays held and the batch goes on
+    (7 December 2026: one RESULT_STRANDED refusal failed the whole operation).
+    """
+    try:
+        connection.commit()
+    except CheckViolation as error:
+        connection.rollback()
+        reason = str(error).splitlines()[0][:300]
+        return [
+            record
+            | {
+                "apply": record["apply"]
+                | {"status": "REFUSED_AT_COMMIT", "applied": False, "reason": reason},
+                "closed_contradictions": 0,
+            }
+            for record in records
+        ]
+    return None
+
+
 def run_batch(
     connection: Connection[Any],
     evaluations: list[PairEvaluation],
@@ -2199,13 +2230,11 @@ def run_batch(
     longest = 0.0
     for unit in _units(evaluations):
         unit_started = time.monotonic()
-        if count and count + len(unit) > limit:
-            break
-        # A time budget keeps one batch, and the time since its backup, bounded;
-        # the next batch takes a fresh backup and continues.
+        # The limit and a time budget keep one batch, and the time since its backup,
+        # bounded; the next batch takes a fresh backup and continues.
         # A waiting release cutover (``stop``) ends it at the same boundary.
         over = budget is not None and datetime.now(UTC) - started > budget
-        if count and (over or (stop is not None and stop())):
+        if count and (count + len(unit) > limit or over or (stop is not None and stop())):
             break
         prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
         if prepared is None:
@@ -2249,7 +2278,12 @@ def run_batch(
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
-        connection.commit()
+        refused = _commit_unit(connection, records)
+        if refused:
+            count -= len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
+            applied.extend(refused)
+            continue
         longest = max(longest, time.monotonic() - unit_started)
         applied.extend(records)
         done(count)
@@ -2308,3 +2342,81 @@ def _prepare_and_apply(
             lock_waits[0] += 1
             if budget is not None and datetime.now(UTC) - started > budget:
                 return None
+
+
+# --- UNIVERSAL_NAME_FOLD_V1: persisted names folded before transliteration -------------
+
+_REFOLD_CANDIDATES = """
+SELECT a.provider_code,a.provider_team_id,a.normalized_name,
+       array_remove(ARRAY[o.name,t.name],NULL) AS names
+FROM football.product_team_aliases a
+JOIN football.product_teams t ON t.team_id=a.team_id
+LEFT JOIN football.providers p ON p.code=a.provider_code
+LEFT JOIN football.current_team_observations o
+       ON o.provider_id=p.id AND o.provider_team_id=a.provider_team_id
+WHERE t.name ~ %(letters)s OR o.name ~ %(letters)s
+"""
+
+
+def _legacy_name(name: str) -> str:
+    """``normalize_team_name`` as it was before transliteration: letters NFKD cannot
+    decompose ("ø", "ł", "æ") became word breaks."""
+    blanked = "".join(" " if ord(c) in TRANSLITERATION else c for c in name.casefold())
+    return normalize_team_name(blanked)
+
+
+def refold_aliases(connection: Connection[Any], *, apply: bool = True) -> dict[str, Any]:
+    """Rewrite stored alias and rivalry names that the earlier fold produced from a name
+    with letters NFKD cannot decompose ("s nderjyske" for "Sønderjyske"), from the
+    provider's current observed name or the team's own name. Only a value the old fold
+    produced from one of those names is rewritten, so a reviewed or hand-written alias
+    stays. A rewritten name another team already holds (same country) is reported as a
+    collision: both teams keep their rows and R08 judges them by schedules and
+    provider evidence, never by the name. Idempotent; the caller commits."""
+    letters = "[" + "".join(chr(code) for code in TRANSLITERATION) + "]"
+    updates: list[tuple[str, str, str, str]] = []
+    for code, native, stored, names in connection.execute(_REFOLD_CANDIDATES, {"letters": letters}):
+        for name in names:
+            folded = normalize_team_name(name)
+            if folded and folded != stored and _legacy_name(name) == stored:
+                updates.append((folded, code, native, stored))
+                break
+    collisions: list[dict[str, str]] = []
+    for folded, code, native, _stored in updates:
+        other = connection.execute(
+            """SELECT b.team_id FROM football.product_team_aliases a
+               JOIN football.product_team_aliases b
+                 ON b.normalized_name=%s AND b.team_id<>a.team_id
+                AND b.country IS NOT DISTINCT FROM a.country
+               WHERE a.provider_code=%s AND a.provider_team_id=%s LIMIT 1""",
+            (folded, code, native),
+        ).fetchone()
+        if other is not None:
+            collisions.append({"provider": code, "native": native, "name": folded,
+                               "other_team_id": str(other[0])})  # fmt: skip
+    if apply and updates:
+        connection.cursor().executemany(
+            """UPDATE football.product_team_aliases SET normalized_name=%s
+               WHERE provider_code=%s AND provider_team_id=%s AND normalized_name=%s""",
+            updates,
+        )
+    rivalries = _refold_rivalry_aliases(connection, apply=apply)
+    return {"aliases": len(updates), "rivalry_clubs": rivalries,
+            "collisions": len(collisions), "collision_sample": collisions[:20]}  # fmt: skip
+
+
+def _refold_rivalry_aliases(connection: Connection[Any], *, apply: bool) -> int:
+    from football.rivalries.registry import normalized_aliases
+
+    changed = []
+    for key, name, aliases, stored in connection.execute(
+        "SELECT club_key,name,aliases,normalized_aliases FROM football.rivalry_clubs"
+    ):
+        merged = sorted(set(stored) | set(normalized_aliases({"name": name, "aliases": aliases})))
+        if merged != sorted(stored):
+            changed.append((merged, key))
+    if apply and changed:
+        connection.cursor().executemany(
+            "UPDATE football.rivalry_clubs SET normalized_aliases=%s WHERE club_key=%s", changed
+        )
+    return len(changed)

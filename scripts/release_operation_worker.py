@@ -93,6 +93,9 @@ TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 LOCK_NOT_AVAILABLE = "55P03"
 LOCK_WAIT_SECONDS = 120
 LOCK_WAIT_LIMIT = 24
+# A standing operation that failed is restarted once by each later serving release, at
+# most this many times in a row without progress; then it waits for the owner.
+AUTO_RECOVERY_LIMIT = 3
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
 EXECUTOR_RECHECK_SECONDS = 300
@@ -573,6 +576,7 @@ class Worker:
                 return True
             self.resume_reviewed_operation(operation, progress)
             self.accept_retry(key, progress)
+            self.auto_recover(operation, progress, running)
             self.resume_live_job(operation, progress)
             if progress["status"] in operations.TERMINAL:
                 return False
@@ -604,7 +608,10 @@ class Worker:
             ValueError,
             subprocess.SubprocessError,
         ) as error:
-            self.record_failure(key, progress, error)
+            standing = operations.HANDLERS.get(operation["handler"])
+            self.record_failure(
+                key, progress, error, standing=bool(standing and standing.follows_release)
+            )
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
 
     def require_dependencies(self, operation: dict[str, Any]) -> None:
@@ -626,6 +633,8 @@ class Worker:
         changed = False
         if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
             changed = progress.pop("failure", None) is not None
+            # A successful step ends the run of automatic restarts after failures.
+            changed = progress.pop("auto_recoveries", None) is not None or changed
         if "lock_waits" in progress and progress["status"] not in WAITING_AGAIN:
             progress.pop("lock_waits")
             changed = True
@@ -777,6 +786,43 @@ class Worker:
             progress.pop("retry_attempts", None)
             self.save(operation["id"], progress)
 
+    def auto_recover(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> None:
+        """A failed standing operation is restarted once by a later serving release.
+
+        A release is how a defect behind a failure gets corrected, so each new serving
+        release earns one attempt from the saved checkpoint; a repeat of the failure
+        returns it to FAILED at once. After ``AUTO_RECOVERY_LIMIT`` attempts without a
+        successful step it waits for the owner's Retry. Paused, blocked and one-time
+        operations are never restarted here.
+        """
+        handler = operations.HANDLERS.get(operation["handler"])
+        failed_sha = (progress.get("failure") or {}).get("sha") or progress.get("following_sha")
+        recoveries = list(progress.get("auto_recoveries") or [])
+        if (
+            progress["status"] != "FAILED"
+            or handler is None
+            or not handler.follows_release
+            or not failed_sha
+            or running["sha"] == failed_sha
+            or any(item.get("sha") == running["sha"] for item in recoveries)
+            or len(recoveries) >= AUTO_RECOVERY_LIMIT
+        ):
+            return
+        recoveries.append({"sha": running["sha"], "at": iso(self.now()), "after": failed_sha})
+        progress.pop("retry_token", None)
+        progress.update(
+            status="PENDING",
+            reason=f"Restarted automatically by release {running['sha'][:12]} after a failure "
+            f"({len(recoveries)}/{AUTO_RECOVERY_LIMIT}); resumes from the saved checkpoint.",
+            auto_recoveries=recoveries,
+            # One attempt: a repeat of the failure is final until the next release.
+            retry_attempts=max(self.agent.config.max_attempts - 1, 0),
+            next_attempt_at=None,
+        )
+        self.save(operation["id"], progress)
+
     def accept_retry(self, key: str, progress: dict[str, Any]) -> None:
         if (
             progress["status"] == "FAILED"
@@ -891,7 +937,9 @@ class Worker:
         expected = set(migration_blobs(self.agent.git.mirror, live)) | set(applied_only)
         return set(self.agent.database.applied()) == expected
 
-    def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
+    def record_failure(
+        self, key: str, progress: dict[str, Any], error: Exception, *, standing: bool = False
+    ) -> None:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
         if isinstance(error, psycopg.Error) and error.sqlstate:
             reason += f" ({error.sqlstate})"
@@ -917,8 +965,13 @@ class Worker:
                 lock_waits=waits,
                 next_attempt_at=iso(later),
             )
-        elif isinstance(error, (Retry, subprocess.TimeoutExpired)) or (
-            isinstance(error, psycopg.Error) and retryable(error)
+        elif (
+            isinstance(error, (Retry, subprocess.TimeoutExpired))
+            or (isinstance(error, psycopg.Error) and retryable(error))
+            # Standing reconciliation saves every step, so any other error is retried
+            # from the checkpoint with bounded backoff before it waits for the owner
+            # (7 December 2026: one refused commit stopped R08 until a manual Retry).
+            or standing
         ):
             # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
@@ -998,6 +1051,8 @@ class Worker:
         ]
         if failed:
             record["stage"] = failed[-1]
+        if progress.get("following_sha"):
+            record["sha"] = progress["following_sha"]
         return record
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
@@ -1680,6 +1735,18 @@ class Worker:
         self.save(key, progress)
         return False
 
+    def refold_names(self) -> dict[str, Any]:
+        """UNIVERSAL_NAME_FOLD_V1: rewrite stored names folded before transliteration, so
+        the sweep and R08 compare "Sønderjyske" and "Sonderjyske" as one name. A lock
+        wait leaves the rewrite to the next resweep; the sweep goes on."""
+        try:
+            with self.connect(read_only=False) as db:
+                result = team_identity.refold_aliases(db)
+                db.commit()
+                return result
+        except psycopg.Error as error:
+            return {"error": str(error)[:300]}
+
     def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
         """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
 
@@ -1696,6 +1763,7 @@ class Worker:
         sweep = progress.setdefault("duplicate_sweep", {})
         started = sweep.get("history_started_at")
         if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
+            sweep["name_refold"] = self.refold_names()
             with self.connect() as db:
                 found = matchday_duplicates.history_candidate_days(db)
             queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}

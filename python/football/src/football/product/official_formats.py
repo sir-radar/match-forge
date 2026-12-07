@@ -39,6 +39,7 @@ from football.contracts.observations_v2 import (
 )
 from football.contracts.observations_v3 import PeriodScoreObservationV3
 from football.product import kickoff_time
+from football.product.domain import fold
 from football.providers.normalization.common import ObservationCollector
 
 MAX_ROWS = 5000
@@ -862,9 +863,7 @@ _TEAM_FILLER = {
 
 def _team_words(name: str) -> tuple[set[str], set[str]]:
     """A club name's distinctive words, and all its words."""
-    folded = unicodedata.normalize("NFKD", name.casefold())
-    plain = "".join(c for c in folded if not unicodedata.combining(c))
-    words = {w for w in re.findall(r"[a-z0-9]+", plain) if len(w) > 2}
+    words = {w for w in re.findall(r"[a-z0-9]+", fold(name)) if len(w) > 2}
     # "Athletic Club" or "RC Deportivo" is all filler; then its own words identify it.
     return (words - _TEAM_FILLER) or words, words
 

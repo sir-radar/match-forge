@@ -100,9 +100,23 @@ def work_request(resource: SourceResource, member: str) -> WorkRequest:
 def enqueue(connection: Connection[Any], data_root: Path) -> dict[str, int]:
     """Register one item per retained resource member; existing items are unchanged."""
     registry = WorkRegistry(connection)
-    counts = {"resources": 0, "items": 0, "resources_without_bytes": 0, "unreadable": 0}
+    counts = {
+        "resources": 0,
+        "items": 0,
+        "resources_without_bytes": 0,
+        "unreadable": 0,
+        "duplicate_content": 0,
+    }
+    seen: set[str] = set()
     for resource in statistic_resources(connection):
         counts["resources"] += 1
+        # Items are keyed by content: a later acquisition of unchanged bytes (another
+        # resource ID) is the same work, registered from its first acquisition. Every
+        # run failed on it from 6 December 2026, when unchanged files were re-acquired.
+        if resource.sha256 in seen:
+            counts["duplicate_content"] += 1
+            continue
+        seen.add(resource.sha256)
         payload = retained_bytes(data_root, resource)
         if payload is None:
             counts["resources_without_bytes"] += 1

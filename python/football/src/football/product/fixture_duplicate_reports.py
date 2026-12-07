@@ -675,15 +675,20 @@ def _kickoff_proof(evidence: Evidence) -> tuple[list[str], list[str]]:
     members = evidence.members
     proofs: set[str] = set()
     edges = []
+    gaps: set[str] = set()
     for left, right in combinations(members, 2):
         found = _pair_proofs(evidence, left, right)
         proofs |= found
         if found:
             edges.append((left.fixture_id, right.fixture_id))
+        else:
+            gaps |= _identity_gaps(left, right)
     blockers = []
     linked = clusters(edges)
     if len(members) > 1 and not any(len(group) == len(members) for group in linked):
-        blockers.append("OCCURRENCE_UNPROVEN")
+        # Name what is missing: on one day with one side shared, only the other side's
+        # team identity (R08) keeps the copies apart, not their kickoffs.
+        blockers += ["OCCURRENCE_UNPROVEN", *sorted(gaps)]
     first = min(member.kickoff_at for member in members)
     last = max(member.kickoff_at for member in members)
     ids = {member.fixture_id for member in members}
@@ -695,8 +700,22 @@ def _kickoff_proof(evidence: Evidence) -> tuple[list[str], list[str]]:
     elif last - first > UNPROVEN_KICKOFF_GAP and not (moved or "RESCHEDULE_RULE" in proofs):
         blockers.append("KICKOFF_DIFFERENCE_UNPROVEN")
     if "KICKOFF_DIFFERENCE_UNPROVEN" in blockers or "KICKOFFS_MORE_THAN_150_DAYS_APART" in blockers:
-        blockers = [item for item in blockers if item != "OCCURRENCE_UNPROVEN"]
+        blockers = [
+            item
+            for item in blockers
+            if item != "OCCURRENCE_UNPROVEN" and not item.startswith("TEAM_IDENTITY_UNPROVEN")
+        ]
     return blockers, sorted(proofs - {"SAME_SLOT"})
+
+
+def _identity_gaps(left: Member, right: Member) -> set[str]:
+    """``TEAM_IDENTITY_UNPROVEN:<side>`` for two copies on one UTC day that share one
+    side and differ only by the other side's team ID."""
+    if left.kickoff_at.astimezone(UTC).date() != right.kickoff_at.astimezone(UTC).date():
+        return set()
+    differ = [side for side in ("home", "away")
+              if getattr(left, side + "_team_id") != getattr(right, side + "_team_id")]  # fmt: skip
+    return {f"TEAM_IDENTITY_UNPROVEN:{differ[0]}"} if len(differ) == 1 else set()
 
 
 def _blockers(evidence: Evidence) -> list[str]:

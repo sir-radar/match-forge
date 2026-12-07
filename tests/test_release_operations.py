@@ -822,6 +822,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     monkeypatch.setattr(worker, "backup", backup)
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: [])
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
     monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", lambda db, teams: [])
     pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
     for pair in pairs:
@@ -936,6 +937,7 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
     days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
     resolved: list[tuple[date, bool]] = []
 
     def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
@@ -1194,6 +1196,50 @@ def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> N
     legacy: dict[str, Any] = {"status": "FAILED", "reason": "ValueError"}
     worker.accept_retry("any-failure", legacy)
     assert legacy["status"] == "FAILED" and legacy["retry_token"]
+
+
+def test_a_failed_standing_operation_recovers_once_per_release_and_stays_bounded(
+    tmp_path: Path,
+) -> None:
+    """7 December 2026: one refused commit left R08 FAILED until a manual Retry."""
+    from scripts.release_agent import Config
+    from scripts.release_operation_worker import AUTO_RECOVERY_LIMIT
+
+    operation = ledger_operation(id="r08", handler=operations.TEAM_IDENTITY_HANDLER)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    error = psycopg.errors.CheckViolation()
+    # A standing operation retries any error from its checkpoint with bounded backoff.
+    progress: dict[str, Any] = {"status": "RUNNING", "following_sha": "a" * 40}
+    worker.record_failure("r08", progress, error, standing=True)
+    assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+    progress["retry_attempts"] = Config.max_attempts - 1
+    worker.record_failure("r08", progress, error, standing=True)
+    assert progress["status"] == "FAILED" and progress["failure"]["sha"] == "a" * 40
+    # The same release never restarts it; each later release restarts it once.
+    worker.auto_recover(operation, progress, {"sha": "a" * 40})
+    assert progress["status"] == "FAILED"
+    for n in range(1, AUTO_RECOVERY_LIMIT + 1):
+        sha = str(n) * 40
+        worker.auto_recover(operation, progress, {"sha": sha})
+        assert progress["status"] == "PENDING" and "retry_token" not in progress
+        worker.auto_recover(operation, progress, {"sha": sha})  # no second attempt
+        progress["following_sha"] = sha
+        worker.record_failure("r08", progress, error, standing=True)
+        assert progress["status"] == "FAILED" and progress["retry_token"]  # one attempt
+    # The circuit breaker leaves it for the owner's Retry.
+    worker.auto_recover(operation, progress, {"sha": "f" * 40})
+    assert progress["status"] == "FAILED"
+    assert len(progress["auto_recoveries"]) == AUTO_RECOVERY_LIMIT
+    # One-time operations and owner pauses are never restarted.
+    one_time = ledger_operation(id="once")
+    failed = {"status": "FAILED", "following_sha": "a" * 40}
+    worker.auto_recover(one_time, failed, {"sha": "b" * 40})
+    assert failed["status"] == "FAILED"
+    paused = {"status": operations.PAUSED, "following_sha": "a" * 40}
+    worker.auto_recover(operation, paused, {"sha": "b" * 40})
+    assert paused["status"] == operations.PAUSED
 
 
 def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
