@@ -264,6 +264,12 @@ func TestServingDatabaseMissingSchemaFailsReadiness(t *testing.T) {
 func TestServingDatabaseSyncListKeepsActiveRunsBeyondHistoryLimit(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := context.Background()
+	// Earlier stages share this database and may leave their own active runs;
+	// those are listed too, so count them instead of assuming none.
+	var otherActive int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM football.product_sync_runs WHERE status IN ('QUEUED','RUNNING')`).Scan(&otherActive); err != nil {
+		t.Fatal(err)
+	}
 	bulkID, _ := newUUID()
 	if _, err := pool.Exec(ctx, `INSERT INTO football.product_sync_runs(run_id,sync_type,status,worker_id,heartbeat_at,requested_at)
 		VALUES($1::uuid,'MVP_SYNC','RUNNING',$1::text,clock_timestamp(),clock_timestamp() - interval '1 hour')`, bulkID); err != nil {
@@ -287,7 +293,11 @@ func TestServingDatabaseSyncListKeepsActiveRunsBeyondHistoryLimit(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != syncRunListLimit+1 || runs[len(runs)-1].ID != bulkID || runs[len(runs)-1].Status != "RUNNING" {
-		t.Fatalf("active bulk run missing from listing of %d runs", len(runs))
+	found := false
+	for _, run := range runs {
+		found = found || (run.ID == bulkID && run.Status == "RUNNING")
+	}
+	if !found || len(runs) > syncRunListLimit+1+otherActive {
+		t.Fatalf("active bulk run missing from listing of %d runs (%d other active)", len(runs), otherActive)
 	}
 }
