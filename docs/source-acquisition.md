@@ -1242,10 +1242,11 @@ daily scope then requests the parent directly. Parent-page rows use the parent I
 like the API's `primaryId`.
 
 FotMob stamps an unset kickoff time as 00:00 UTC (140 Ligue 1 rows on
-7 December); league rows don't flag it. For an unplayed midnight row, the client
-reads `matchDateTbd` from the match page (at most 40 per run, retained 6 hours).
-The time is kept only if the flag is explicitly false; otherwise the kickoff is
-stored date-only.
+7 December). League-page rows don't flag it, so the page reader marks an unplayed
+midnight row `kickoffTimeUnconfirmed` and reads `matchDateTbd` from its match page
+(at most 40 per run, retained 6 hours). Only an explicit false keeps the time;
+otherwise the kickoff is stored date-only. API rows keep their time unless FotMob
+flags them, so real midnight kickoffs (Americas evenings) are unaffected.
 
 FotMob public-page coverage, checked on 7 December 2026:
 
