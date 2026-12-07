@@ -1032,7 +1032,42 @@ def _live_fotmob_client(
             request_guard=budget.before_request,
             http_error_observer=budget.record_http_error,
         ),
+        **_fotmob_web_options(connection, budget),
     )
+
+
+def _fotmob_web_options(
+    connection: psycopg.Connection[Any], budget: HistoryRequestBudget
+) -> dict[str, Any]:
+    """Public-page acquisition shares the API's request budget and 429 handling.
+
+    The daily web listing reads only leagues with retained FotMob fixtures within a
+    day of the requested date, so routine syncs never walk every league.
+    """
+
+    def league_ids(day: date) -> list[str]:
+        rows = connection.execute(
+            """SELECT provider_competition_id
+               FROM football.product_provider_fixture_observations
+               WHERE provider_code = 'fotmob'
+                 AND kickoff_at >= %s::date - 1 AND kickoff_at < %s::date + 2
+               GROUP BY provider_competition_id
+               ORDER BY count(*) DESC""",
+            (day, day),
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    return {
+        "acquisition": os.environ.get("MATCHFORGE_FOTMOB_ACQUISITION", "auto").strip() or "auto",
+        "web_transport": UrllibHttpTransport(
+            user_agent="MatchForge/0.1 approved-provider-adapter",
+            accept="text/html",
+            request_guard=budget.before_request,
+            http_error_observer=budget.record_http_error,
+        ),
+        "web_league_ids": league_ids,
+        "web_max_leagues": int(os.environ.get("MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES", "200")),
+    }
 
 
 def _pitchapi_live_settings() -> dict[str, Any]:
@@ -1792,6 +1827,7 @@ def _operational_history(
                 request_guard=budget.before_request,
                 http_error_observer=budget.record_http_error,
             ),
+            **_fotmob_web_options(connection, budget),
         )
     )
     if discovery:

@@ -37,7 +37,7 @@ class OperationalProviderSync(
         live_details_limit: int = 10,
         competition_id: str | None = None,
     ) -> dict[str, object]:
-        return self._sync_dates(
+        result = self._sync_dates(
             from_date,
             through_date,
             fetch=client.matches_by_date,
@@ -47,6 +47,9 @@ class OperationalProviderSync(
             live_details_limit=live_details_limit,
             competition_id=competition_id,
         )
+        # Which method served this run, and why the API was skipped, for Admin/PIC.
+        result["acquisition"] = client.acquisition.to_dict()
+        return result
 
     def sync_pitchapi(
         self,
