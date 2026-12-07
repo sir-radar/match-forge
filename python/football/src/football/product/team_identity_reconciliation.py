@@ -1770,27 +1770,75 @@ def _forecast_digest(connection: Connection[Any], forecasts: Sequence[str] | Non
     return f"{row[0]}:{row[1]}"
 
 
-def snapshot(connection: Connection[Any]) -> dict[str, Any]:
+_SCOPE_FIXTURES = """
+WITH own AS (
+    SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = ANY(%(teams)s)
+    UNION SELECT fixture_id FROM football.product_fixtures WHERE away_team_id = ANY(%(teams)s)
+)
+SELECT fixture_id FROM own
+UNION SELECT r.representative_fixture_id
+      FROM football.fixture_identity_resolutions r JOIN own o ON o.fixture_id=r.member_fixture_id
+UNION SELECT r.member_fixture_id
+      FROM football.fixture_identity_resolutions r
+      JOIN own o ON o.fixture_id=r.representative_fixture_id
+"""
+
+
+def _settlements(
+    connection: Connection[Any], predictions: Sequence[str] | None = None
+) -> dict[str, tuple[Any, Any]]:
+    where = "" if predictions is None else " AND prediction_id = ANY(%s::uuid[])"
+    rows = connection.execute(
+        f"""SELECT prediction_id::text, accepted_revision_id::text, accepted_state
+           FROM football.external_settlement_integrity
+           WHERE accepted_revision_id IS NOT NULL{where}""",
+        () if predictions is None else (list(predictions),),
+    ).fetchall()
+    return {item[0]: (item[1], item[2]) for item in rows}
+
+
+def snapshot(connection: Connection[Any], teams: Sequence[UUID] | None = None) -> dict[str, Any]:
     """Published forecasts and accepted settlements, which a merge must not change.
 
     Forecasts are append-only, so the rows that already exist are compared.
     Settlement refresh state (queued, requested_at) may move; accepted revisions may not.
+    With ``teams`` only the rows a merge of those teams can reach are taken: forecasts
+    and predictions on the teams' fixtures and on fixtures resolved with them. The
+    whole-table snapshot cost about 100 s per merge in production (batch 24, 7 December
+    2026), which held a 30-minute batch to 18 merges.
     """
     row = connection.execute("SELECT statement_timestamp()").fetchone()
     assert row is not None
-    forecasts = [
-        str(item[0])
-        for item in connection.execute("SELECT forecast_id FROM football.product_forecasts")
-    ]
-    settlements = connection.execute(
-        """SELECT prediction_id::text, accepted_revision_id::text, accepted_state
-           FROM football.external_settlement_integrity WHERE accepted_revision_id IS NOT NULL"""
-    ).fetchall()
+    if teams is None:
+        forecasts = [
+            str(item[0])
+            for item in connection.execute("SELECT forecast_id FROM football.product_forecasts")
+        ]
+        settlements = _settlements(connection)
+    else:
+        scope = {"teams": list(teams)}
+        forecasts = [
+            str(item[0])
+            for item in connection.execute(
+                f"""SELECT f.forecast_id FROM football.product_forecasts f
+                   WHERE f.fixture_id IN ({_SCOPE_FIXTURES})""",
+                scope,
+            )
+        ]
+        predictions = [
+            str(item[0])
+            for item in connection.execute(
+                f"""SELECT p.prediction_id FROM football.external_predictions p
+                   WHERE p.fixture_id IN ({_SCOPE_FIXTURES})""",
+                scope,
+            )
+        ]
+        settlements = _settlements(connection, predictions)
     return {
         "cutoff": row[0],
         "forecast_ids": forecasts,
         "forecasts": _forecast_digest(connection, forecasts),
-        "settlements": {item[0]: (item[1], item[2]) for item in settlements},
+        "settlements": settlements,
     }
 
 
@@ -1890,7 +1938,7 @@ def verify(
             added = now[kind] - earlier[kind]
             if added:
                 failures.append(f"{code}:{len(added)}")
-    after = snapshot(connection)["settlements"]
+    after = _settlements(connection, list(before["settlements"]))
     if any(
         after.get(prediction) != accepted for prediction, accepted in before["settlements"].items()
     ):
@@ -1982,6 +2030,17 @@ def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
         else:
             groups[key].append(item)
     return units
+
+
+def unattempted(evaluations: list[PairEvaluation], attempted: set[str]) -> list[PairEvaluation]:
+    """The eligible units of a kept plan that no earlier batch applied or refused; a
+    unit with any attempted member is left out whole, so a group is never split."""
+    return [
+        member
+        for unit in _units(evaluations)
+        if not any(str(member.absorbed) in attempted for member in unit)
+        for member in unit
+    ]
 
 
 def _complete_group(unit: list[PairEvaluation]) -> bool:
@@ -2219,7 +2278,17 @@ def _prepare_and_apply(
     """
     while True:
         try:
-            before = snapshot(connection)
+            before = snapshot(
+                connection,
+                sorted(
+                    {
+                        team
+                        for member in unit
+                        for team in (member.survivor, member.absorbed)
+                        if team is not None
+                    }
+                ),
+            )
             before["hidden"] = {
                 member.absorbed: hidden(connection, member.survivor, member.absorbed)
                 for member in unit

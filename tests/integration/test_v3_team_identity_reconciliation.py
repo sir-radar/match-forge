@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -375,6 +375,39 @@ def test_a_duplicate_slot_the_survivor_already_held_does_not_reverse_the_merge(
         assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == [
             "SURVIVOR_MATCH_TWICE:1"
         ]
+
+
+def _forecast(c: psycopg.Connection[Any], fixture: UUID) -> str:
+    forecast = uuid4()
+    c.execute(
+        """INSERT INTO football.product_forecasts
+           (forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
+            model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
+            expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
+            publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
+            context_snapshot_sha256,revision_reason_codes,new_information_ids)
+           VALUES (%s,%s,%s,'MVP_FORECAST','test-only',%s,%s,%s,%s,'bitemporal',
+                   1.2,1.1,'{}','[]',%s,'MVP_OWNER_AUTHORIZED','24H',%s,%s,
+                   '["INITIAL_FORECAST"]','[]')""",
+        (forecast, sha256_json(["forecast", str(forecast)]), fixture, "f" * 64,
+         *[EARLY_KICKOFF - timedelta(days=1)] * 3, "1" * 64, "2" * 64, "3" * 64),
+    )  # fmt: skip
+    return str(forecast)
+
+
+def test_scoped_snapshot_takes_only_what_the_merge_can_reach(database: str) -> None:
+    """A merge's before-state covers the pair's fixtures, not the whole table (#900)."""
+    with _seeded(database) as c:
+        unrelated = UUID(int=9800)
+        _fixture(c, unrelated, OPPONENTS[0], OPPONENTS[1], EARLY_KICKOFF + timedelta(days=1))
+        reached = _forecast(c, _fixture_id(EARLY, 0))
+        other = _forecast(c, unrelated)
+        scoped = reconciliation.snapshot(c, [EARLY, LATE])
+        assert scoped["forecast_ids"] == [reached]
+        assert other in reconciliation.snapshot(c)["forecast_ids"]
+        result = reconciliation.run_batch(c, [_evaluation(c)], 3)
+        assert result["stopped"] is None
+        assert result["applied"][0]["apply"]["status"] == "APPLIED"
 
 
 def test_merged_pairs_are_restated_between_merge_roots(database: str) -> None:
