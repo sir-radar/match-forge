@@ -12,7 +12,24 @@ import unicodedata
 from dataclasses import dataclass
 
 WOMEN_WORDS = frozenset(
-    {"w", "women", "womens", "woman", "ladies", "fem", "femenino", "feminine", "wfc", "lfc"}
+    {
+        "w",
+        "women",
+        "womens",
+        "woman",
+        "ladies",
+        "fem",
+        "femenino",
+        "femenina",
+        "feminino",
+        "feminine",
+        "feminin",
+        "frauen",
+        "damen",
+        "dames",
+        "wfc",
+        "lfc",
+    }
 )
 # Letters NFKD does not decompose into a base letter and a combining mark.
 _TRANSLITERATION = str.maketrans(
@@ -33,6 +50,9 @@ _SYNONYMS = {
     "liga": "league",
     "intl": "international",
     "zona": "zone",
+    "first": "1",
+    "second": "2",
+    "third": "3",
 }
 # Words that never distinguish one competition from another.
 _FILLER = frozenset({"the", "of", "de", "del", "clubs", "s", "fc"})
@@ -89,3 +109,90 @@ def competition_name_key(name: str | None) -> CompetitionNameKey:
         and not (word.isdigit() and f"U{word}" in markers)
     )
     return CompetitionNameKey(words, markers)
+
+
+# A season label printed after a competition name: "2018/19", "2019-20", "2025".
+_SEASON_SUFFIX = re.compile(r"\s+(19|20)\d\d([/-]\d{2,4})?\s*$")
+# A "Country: " or "Country | " prefix some sources print before the name.
+_SCOPE_PREFIX = re.compile(r"^[^|:]+(\||:\s)\s*")
+_CONFEDERATIONS = frozenset({"conmebol", "uefa", "afc", "caf", "concacaf", "ofc", "fifa"})
+# Words a source may add to or drop from one competition's name.
+_GENERIC_WORDS = frozenset({"copa", "cup", "league", "championship", "trophy", "football"})
+# Route prefixes under which Soccerway files international competitions.
+CONTINENTS = (
+    "world",
+    "europe",
+    "south-america",
+    "asia",
+    "africa",
+    "north-central-america",
+    "australia-oceania",
+)
+_ANY_SCOPE = frozenset({"", "international", "world", "unknown"})
+# Country spellings that differ between sources.
+_COUNTRY_ALIASES = {
+    "czechia": "czech republic",
+    "turkiye": "turkey",
+    "korea republic": "south korea",
+    "republic of korea": "south korea",
+    "united states": "usa",
+    "england": "england",
+    "macedonia": "north macedonia",
+    "cote d ivoire": "ivory coast",
+}
+
+
+def country_slug(scope: str | None) -> str:
+    """A country as a route segment: ``Czech-Republic`` and ``Czechia`` give
+    ``czech-republic``; international scopes give ``""``."""
+    words = competition_scope(scope).replace("-", " ")
+    words = _COUNTRY_ALIASES.get(words, words)
+    return "" if words in _ANY_SCOPE else words.replace(" ", "-")
+
+
+# Adjectives some sources print instead of the country ("Turkish 1. Lig").
+_DEMONYMS = {
+    "turkish": "turkey", "swiss": "switzerland", "greek": "greece", "german": "germany",
+    "deutsche": "germany", "osterr": "austria", "austrian": "austria", "hungarian": "hungary",
+    "czech": "czech-republic", "russian": "russia", "belgian": "belgium", "english": "england",
+    "spanish": "spain", "italian": "italy", "french": "france", "portuguese": "portugal",
+    "dutch": "netherlands", "scottish": "scotland", "brazilian": "brazil",
+    "argentine": "argentina", "argentinian": "argentina", "brasileiro": "brazil",
+    "brasileirao": "brazil", "chinese": "china",
+    "japanese": "japan", "polish": "poland", "danish": "denmark", "swedish": "sweden",
+    "norwegian": "norway", "romanian": "romania", "ukrainian": "ukraine",
+}  # fmt: skip
+
+
+def competition_name_variants(name: str | None, country: str = "") -> set[CompetitionNameKey]:
+    """Keys of the ways a source may print one competition's name: without its
+    season label, without a "Country:" or "Country |" prefix, without the country
+    (``country``, a route segment) or its adjective leading the name ("Swiss
+    Challenge League"), and without a confederation prefix ("CONMEBOL Libertadores")."""
+    text = name or ""
+    bare = _SEASON_SUFFIX.sub("", _SCOPE_PREFIX.sub("", text))
+    words = competition_scope(bare).split()
+    variants = {text, _SEASON_SUFFIX.sub("", text), bare}
+    if words and words[0] in _CONFEDERATIONS:
+        variants.add(" ".join(words[1:]))
+    country_words = country.split("-") if country else []
+    if country_words and words[: len(country_words)] == country_words:
+        variants.add(" ".join(words[len(country_words) :]))
+    if country and words and _DEMONYMS.get(words[0]) == country:
+        variants.add(" ".join(words[1:]))
+    return {key for key in map(competition_name_key, variants) if key.words}
+
+
+def names_agree(left: CompetitionNameKey, right: CompetitionNameKey) -> bool:
+    """One competition's names: the same words and category markers, except for
+    generic words one source adds ("Copa Libertadores", "Libertadores")."""
+    if left.markers != right.markers:
+        return False
+    if left.words == right.words:
+        return True
+    smaller, larger = sorted((left.words, right.words), key=len)
+    return (
+        bool(smaller - _GENERIC_WORDS)
+        and smaller < larger
+        and not ((larger - smaller) - _GENERIC_WORDS)
+    )

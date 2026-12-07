@@ -18,6 +18,7 @@ from football.product import competition_redirects
 from football.product import team_identity_reconciliation as reconciliation
 from football.product.team_merge import preview
 from psycopg.errors import RaiseException
+from psycopg.types.json import Jsonb
 
 from tests.integration.test_team_identity_correction import isolated_database
 from tests.integration.test_team_merge import (
@@ -318,3 +319,106 @@ def test_a_renamed_copy_in_local_time_aligns_with_a_provisional_synced_root() ->
         for day in (datetime(2024, 9, 14, tzinfo=UTC), datetime(2024, 12, 1, tzinfo=UTC)):
             assert day.astimezone(zone).utcoffset() == timedelta(hours=1)
         assert redirect.evidence["alignment"]["aligned_fixtures"] >= 5
+
+
+def test_a_copy_of_seasons_its_root_never_held_aligns_with_the_root_archive() -> None:
+    """#910 F12: a season-named copy holding only seasons before its root synced
+    (all finished) aligns with the root's mapped Soccerway competition's archived
+    listings. A provider team no MatchForge team carries never becomes a team pair."""
+    root, copy = UUID(int=9700), UUID(int=9701)
+    provider, snapshot = UUID(int=9740), UUID(int=9741)
+    with isolated_database() as url, psycopg.connect(url) as c:
+        _league(c, root, "Ligue 1", [UUID(int=9710 + n) for n in range(4)])
+        _league(c, copy, "Championnat National 2018/19", [UUID(int=9720 + n) for n in range(4)])
+        # The root synced a year later: no root fixture shares the copy's dates.
+        c.execute(
+            "UPDATE football.product_fixtures SET kickoff_at=kickoff_at + interval '400 days' "
+            "WHERE competition_id=%s",
+            (root,),
+        )
+        c.execute(
+            """INSERT INTO football.providers (id,code,name,source_type)
+               VALUES (%s,'soccerway','Soccerway','http_api')""",
+            (provider,),
+        )
+        c.execute(
+            """INSERT INTO football.source_snapshots (id,provider_id,source_identity,
+                   source_revision,acquired_at,manifest_path,manifest_sha256,status)
+               VALUES (%s,%s,'competition-results:algeria/ligue-1-2018-2019:1','v1',%s,
+                       'tests/archive.json',%s,'validated')""",
+            (snapshot, provider, KICKOFF, "e" * 64),
+        )
+        mapping = c.execute(
+            """INSERT INTO football.competition_provider_mappings (competition_id,provider_id,
+                   provider_competition_id,valid_from,first_seen_at,last_seen_at,
+                   mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,'dz-ligue-1',%s,%s,%s,'explicit_crosswalk',1,%s)
+               RETURNING id""",
+            (root, provider, KICKOFF, KICKOFF, KICKOFF, snapshot),
+        ).fetchone()
+        resource = c.execute(
+            """INSERT INTO football.source_resources (source_snapshot_id,provider_path,sha256,
+                   size_bytes,media_type,parse_status,validation_status,acquired_at)
+               VALUES (%s,'archive.json',%s,5,'application/json','parsed','valid',%s)
+               RETURNING id""",
+            (snapshot, "a" * 64, KICKOFF),
+        ).fetchone()
+        assert mapping and resource
+        # Only a trusted mapping (an admitted crosswalk) names the root's archive.
+        c.execute(
+            """INSERT INTO football.product_identity_admissions (entity_type,mapping_id,
+                   canonical_id,provider_code,provider_entity_id,disposition,reason,
+                   source_snapshot_id,source_observed_at,evidence,evidence_sha256)
+               VALUES ('competition',%s,%s,'soccerway','dz-ligue-1','CROSSWALK','test',
+                       %s,%s,%s,%s)""",
+            (
+                mapping[0], root, snapshot, KICKOFF,
+                Jsonb({"source_resource_id": str(resource[0]), "sha256": "a" * 64,
+                       "provider_entity_id": "dz-ligue-1"}), "b" * 64,
+            ),
+        )  # fmt: skip
+        # The archive lists the copy's matches under the root's provider competition.
+        c.execute(
+            """INSERT INTO football.product_provider_fixture_observations (semantic_sha256,
+                   provider_code,provider_match_id,provider_competition_id,source_snapshot_id,
+                   kickoff_at,canonical_status,home_score,away_score,result_score_basis,
+                   observed_at,stale_after,last_fetched_at,provider_home_team_id,
+                   provider_home_team_name,provider_away_team_id,provider_away_team_name)
+               SELECT md5(f.fixture_id::text)||md5(f.fixture_id::text),'soccerway',
+                      'archive-'||f.fixture_id,'dz-ligue-1',%s,f.kickoff_at,'FINISHED',
+                      f.home_score,f.away_score,'REGULATION_90',%s,%s,%s,
+                      'sw-'||h.name,h.name,'sw-'||a.name,a.name
+               FROM football.product_fixtures f
+               JOIN football.product_teams h ON h.team_id=f.home_team_id
+               JOIN football.product_teams a ON a.team_id=f.away_team_id
+               WHERE f.competition_id=%s""",
+            (snapshot, KICKOFF, KICKOFF, KICKOFF, copy),
+        )
+        # OpenFootball keeps local club names; Soccerway lists English ones.
+        local = ["Slavia Praha", "Sparta Praha", "Viktoria Plzeň", "Baník Ostrava"]
+        english = ["Slavia Prague", "Sparta Prague", "Viktoria Plzen", "Banik Ostrava"]
+        for n in range(4):
+            c.execute(
+                "UPDATE football.product_teams SET name=%s WHERE team_id=%s",
+                (local[n], UUID(int=9720 + n)),
+            )
+            c.execute(
+                "UPDATE football.product_teams SET name=%s WHERE team_id=%s",
+                (english[n], UUID(int=9710 + n)),
+            )
+            for side in ("home", "away"):
+                c.execute(
+                    f"""UPDATE football.product_provider_fixture_observations
+                        SET provider_{side}_team_name=%s, provider_{side}_team_id=%s
+                        WHERE provider_{side}_team_name=%s""",
+                    (english[n], f"sw-{n}", f"Club {n}"),
+                )
+        c.commit()
+        (redirect,) = competition_redirects.plan(c)
+        assert (redirect.competition, redirect.root) == (copy, root)
+        assert redirect.evidence["archive"] == {
+            "provider": "soccerway",
+            "competition": "dz-ligue-1",
+        }
+        assert redirect.evidence["alignment"]["aligned_fixtures"] >= 5
+        assert redirect.evidence["team_pairs"] == {}
