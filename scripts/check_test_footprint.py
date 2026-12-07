@@ -32,25 +32,25 @@ LANGUAGES = (
         "python",
         re.compile(r"^(?:tests|python/[^/]+/tests)/(?:.*/)?test_[^/]*\.py$"),
         re.compile(r"^\s*(?:async\s+)?def\s+test_\w*\s*\(", re.M),
-        re.compile(r"@pytest\.mark\.skip\b(?!if)|@unittest\.skip\(|@pytest\.mark\.xfail\b"),
+        re.compile(r"^\s*@(?:pytest\.mark\.skip\b(?!if)|unittest\.skip\(|pytest\.mark\.xfail\b)"),
     ),
     Language(
         "go",
         re.compile(r"_test\.go$"),
         re.compile(r"^func\s+(?:Test|Fuzz)\w*\s*\(", re.M),
-        re.compile(r"\bt\.Skip(?:Now|f)?\("),
+        re.compile(r"^\s*t\.Skip(?:Now|f)?\("),
     ),
     Language(
         "web",
         re.compile(r"\.(?:test|spec)\.tsx?$"),
         re.compile(r"^\s*(?:it|test)(?:\.each\([^)]*\))?\(", re.M),
-        re.compile(r"\b(?:it|test|describe)\.(?:skip|only|todo)\(|\bx(?:it|describe)\("),
+        re.compile(r"^\s*(?:(?:it|test|describe)\.(?:skip|only|todo)|x(?:it|describe))\("),
     ),
     Language(
         "rust",
         re.compile(r"\.rs$"),
         re.compile(r"#\[(?:tokio::)?test\]", re.M),
-        re.compile(r"#\[ignore\b"),
+        re.compile(r"^\s*#\[ignore\b"),
     ),
 )
 
