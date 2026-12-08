@@ -209,9 +209,7 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                 continue
             matched[index] = fixture_id
             cache_expires = getattr(row, "cache_expires_at", None)
-            stale_after = max(
-                row.observed_at + self.stale_after, cache_expires or row.observed_at
-            )
+            stale_after = max(row.observed_at + self.stale_after, cache_expires or row.observed_at)
             prev = refreshes.get(hit)
             if prev is None:
                 refreshes[hit] = (row.observed_at, stale_after)

@@ -293,12 +293,12 @@ func (unavailableSyncRunner) Coverage(context.Context) (Coverage, error) {
 }
 
 type CommandSyncRunner struct {
-	ctx                  context.Context
-	pool                 *pgxpool.Pool
-	repoRoot             string
-	logger               *slog.Logger
-	mu                   sync.Mutex
-	active               map[string]*syncRunControl
+	ctx                   context.Context
+	pool                  *pgxpool.Pool
+	repoRoot              string
+	logger                *slog.Logger
+	mu                    sync.Mutex
+	active                map[string]*syncRunControl
 	resolutionWake        chan struct{}
 	soccerwayLiveHandoff  chan struct{}
 	soccerwayDispatchWake chan struct{}

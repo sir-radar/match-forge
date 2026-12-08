@@ -137,11 +137,13 @@ func requireIndependentSoccerwayRuns(t *testing.T, runner *CommandSyncRunner, ba
 	}
 }
 
-func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRunner, background string, first SyncRun) {
+func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRunner, first SyncRun) {
 	t.Helper()
 	ctx, pool := t.Context(), runner.pool
+	// A recent HTTP 429 stop holds dispatch until its cooldown window expires.
+	throttled := insertTestSyncRun(t, pool, string(SyncSoccerwayBackfill), "RUNNING", "")
 	mustExec(t, pool, `UPDATE football.product_sync_runs SET status='FAILED',started_at=clock_timestamp()-interval '1 minute',
-		finished_at=clock_timestamp(),summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}' WHERE run_id=$1`, background)
+		finished_at=clock_timestamp(),summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}' WHERE run_id=$1`, throttled)
 	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayBackfill); err != nil {
 		t.Fatal(err)
 	}
@@ -150,10 +152,9 @@ func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRun
 		t.Fatalf("HTTP 429 cooldown must keep the request queued: %+v, %v", waiting, err)
 	}
 	mustExec(t, pool, `UPDATE football.product_sync_runs
-		SET status='CANCELLED', summary='{}'::jsonb,
-		    requested_at=clock_timestamp()-interval '20 minutes',
+		SET requested_at=clock_timestamp()-interval '20 minutes',
 		    started_at=clock_timestamp()-interval '19 minutes',
-		    finished_at=clock_timestamp()-interval '15 minutes' WHERE run_id=$1`, background)
+		    finished_at=clock_timestamp()-interval '15 minutes' WHERE run_id=$1`, throttled)
 }
 
 func restartAfterSoccerwayCheckpoint(t *testing.T, runner *CommandSyncRunner, background string, first SyncRun) *CommandSyncRunner {
@@ -166,7 +167,7 @@ func restartAfterSoccerwayCheckpoint(t *testing.T, runner *CommandSyncRunner, ba
 	if got, _ := runner.Get(ctx, background); got.Status != "CANCELLED" {
 		t.Fatalf("legacy automatic backfill status = %s, want CANCELLED", got.Status)
 	}
-	requireSoccerwayCooldownHoldsManualRun(t, runner, background, first)
+	requireSoccerwayCooldownHoldsManualRun(t, runner, first)
 	// A process died after reserving the job and before marking it RUNNING.
 	mustExec(t, pool, `UPDATE football.product_sync_runs
 		SET worker_id=run_id::text, heartbeat_at=clock_timestamp()-interval '3 minutes'

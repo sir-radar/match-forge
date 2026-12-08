@@ -392,9 +392,7 @@ def test_paced_read_uses_http_fetch_time_instead_of_db_contention(
 ) -> None:
     now = 0.0
     pacer = RequestPacer(4.0)
-    sync = cast(
-        OperationalProviderSync, SimpleNamespace(pacer=pacer, progress=lambda _phase: None)
-    )
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=pacer, progress=lambda _phase: None))
     run = soccerway_recovery._Run(
         sync,
         SoccerwayClient(),

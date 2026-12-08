@@ -154,10 +154,10 @@ func ConfigFromEnv(version string) (Config, error) {
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
 		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
-		SoccerwayEnabled:          soccerwayEnabledFromEnv(),
-		SoccerwayLiveEnabled:      soccerwayLive,
-		SoccerwayBackfillInterval: soccerwayBackfill,
-		SoccerwayFixturesInterval: soccerwayFixtures,
+		SoccerwayEnabled:           soccerwayEnabledFromEnv(),
+		SoccerwayLiveEnabled:       soccerwayLive,
+		SoccerwayBackfillInterval:  soccerwayBackfill,
+		SoccerwayFixturesInterval:  soccerwayFixtures,
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
