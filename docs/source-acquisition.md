@@ -713,7 +713,7 @@ metrics, so a failure in one never stops the others:
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
 | Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | `MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL` (default `15m`; a scheduled start skips a claimed lane) | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
-| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` (default `10m`; a scheduled start skips a claimed lane) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only for selected dates or when the fixture lane is off. |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | Manual-only (automatic scheduling permanently disabled; `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` cannot reactivate it) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only when selected dates intersect the daily listing window (or full history without the fixture lane). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
 #### Soccerway independent fixture acquisition

@@ -155,6 +155,7 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   };
   const laneBusy = (type: SyncType) => blockedReason(type) !== undefined;
   const retryBlocked = (run: SyncRun) => {
+    if (run.sync_type === "SOCCERWAY_BACKFILL" && run.parameters.soccerway_manual !== true) return true;
     if (inFlight(submissions, run.run_id, run.lanes ?? [])) return true;
     if (operation(run.sync_type)?.queues) return false;
     if (run.lanes === undefined) return laneBusy(run.sync_type);

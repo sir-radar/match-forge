@@ -131,6 +131,9 @@ describe("LiveSyncAdmin", () => {
     });
     render(<LiveSyncAdmin initial={live} initialDate="2026-11-16" />);
     const soccerway = within(screen.getByRole("heading", { name: "Soccerway" }).closest("section")!);
+    expect(soccerway.getByText("Live score synchronization").nextElementSibling).toHaveTextContent("Enabled");
+    expect(soccerway.getByText("Automatic historical backfill").nextElementSibling).toHaveTextContent("Disabled");
+    expect(soccerway.getByText("Manual historical backfill").nextElementSibling).toHaveTextContent("Enabled");
     expect(soccerway.getByText("Live sessions").nextElementSibling).toHaveTextContent("2 sessions · 110 min · 380 successful change polls · 20 failed requests · up to 12 fixtures covered · up to 5 unmapped fixtures checked · 3 new mappings · provider to fetch · median session p50 9s · highest session p95 15s · 41 score updates · 1 listing refresh");
     expect(soccerway.getByText("Session handoff latency").nextElementSibling).toHaveTextContent("2 handoffs · p50 4.2s · p95 6.1s · max 6.4s");
     expect(soccerway.getByText("Targets missing from listing").nextElementSibling).toHaveTextContent("1");

@@ -76,6 +76,7 @@ from football.product.soccerway_recovery import (
     BACKFILL_REQUESTS_PER_HOUR,
     BACKFILL_SECONDS,
     acquire_soccerway_fixtures,
+    acquisition_days,
     backfill_soccerway_history,
     recover_soccerway_results,
     refresh_soccerway_catalog,
@@ -298,6 +299,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="current, upcoming or selected-date Soccerway fixtures on their own lane",
     )
     soccerway_backfill.add_argument("--full-history", action="store_true")
+    soccerway_backfill.add_argument(
+        "--manual",
+        action="store_true",
+        help="explicitly authorize a manual Soccerway historical backfill",
+    )
     soccerway_backfill.add_argument(
         "--yield-to-manual", action="store_true", help=argparse.SUPPRESS
     )
@@ -1521,10 +1527,41 @@ def _soccerway_dates(args: argparse.Namespace) -> tuple[date, date] | None:
     return first, args.date
 
 
+def _require_manual_soccerway_backfill(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> None:
+    """Enforce the permanent manual-only Soccerway backfill policy at worker execution."""
+    if getattr(args, "yield_to_manual", False):
+        raise ValueError("automatic Soccerway historical backfill is disabled (manual-only policy)")
+    sync_run_id = _sync_run_id()
+    if sync_run_id is not None:
+        if not getattr(args, "manual", False):
+            raise ValueError(
+                "automatic Soccerway historical backfill is disabled (manual-only policy)"
+            )
+        row = connection.execute(
+            """SELECT coalesce(parameters->>'soccerway_manual', 'false') = 'true'
+               FROM football.product_sync_runs WHERE run_id = %s""",
+            (sync_run_id,),
+        ).fetchone()
+        connection.commit()
+        if not row or not row[0]:
+            raise ValueError(
+                "automatic Soccerway historical backfill is disabled (manual-only policy)"
+            )
+        return
+    if not getattr(args, "manual", False) and args.date is None and not args.full_history:
+        raise ValueError(
+            "Soccerway historical backfill is manual-only; "
+            "pass --manual with --date or --full-history"
+        )
+
+
 def _soccerway_backfill(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """SOCCERWAY_BACKFILL: continuous catch-up on its own lane and checkpoints (#505)."""
+    """SOCCERWAY_BACKFILL: manual-only historical backfill on its own lane (#505)."""
+    _require_manual_soccerway_backfill(connection, args)
     if not 1 <= args.requests_per_hour <= MAX_BACKFILL_REQUESTS_PER_HOUR:
         raise ValueError(
             "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR must be between 1 and "
@@ -1540,9 +1577,10 @@ def _soccerway_backfill(
     sync, client = _soccerway_sync(connection, args.data_root, historical=True)
     _with_progress(sync, args.database_url)
     acquisition: dict[str, object] | None = None
-    if dates is not None or not _soccerway_fixture_lane():
-        # A selected range, or no fixture lane: its fixtures come first, from
-        # Soccerway alone; history waits.
+    in_listing_window = dates is not None and bool(acquisition_days(today, dates))
+    if in_listing_window or (dates is None and not _soccerway_fixture_lane()):
+        # Only read daily listings when the requested range intersects Soccerway's
+        # daily listing window (or when full history runs without a fixture lane).
         sync.progress("Acquiring Soccerway daily fixtures")
         acquisition = acquire_soccerway_fixtures(
             sync, client, dates=dates, forced=dates is not None
@@ -1566,7 +1604,7 @@ def _soccerway_backfill(
         seconds=max(1.0, min(args.seconds, 3500.0)),
         max_requests=None if args.max_requests is None else max(1, args.max_requests),
         dates=history_dates,
-        yield_to_manual=args.yield_to_manual,
+        yield_to_manual=False,
         previous_spacing=_soccerway_backfill_spacing(connection),
     )
     summary["fixture_acquisition"] = acquisition
@@ -1608,18 +1646,15 @@ def _soccerway_fixture_lane() -> bool:
     return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
 
 
-def _soccerway_backfill_lane() -> bool:
-    """Whether SOCCERWAY_BACKFILL runs on its own schedule (default ten minutes)."""
-    interval = os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", "10m").strip()
-    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
-
-
 def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
+    """Carry spacing forward only after recent HTTP 403/429 throttling."""
     row = connection.execute(
         """SELECT summary->'pacing'->>'spacing_seconds'
            FROM football.product_sync_runs
            WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL
              AND finished_at IS NOT NULL
+             AND finished_at >= clock_timestamp() - interval '1 hour'
+             AND summary->>'ended' IN ('SOCCERWAY_HTTP_403','SOCCERWAY_HTTP_429')
            ORDER BY finished_at DESC LIMIT 1"""
     ).fetchone()
     connection.commit()
@@ -1829,21 +1864,14 @@ def _history_backfill(
             connection, "football-data-uk", lambda: _football_data_uk(connection, args), errors
         )
     soccerway: dict[str, object] | None = None
-    if args.provider_only in (None, "soccerway") and _soccerway_backfill_lane():
-        # Soccerway history runs on its own SOCCERWAY_BACKFILL schedule (#910), with
-        # its checkpoints and pacing; a turn here would duplicate that work.
-        soccerway = {"status": "DISPATCHED", "lane": "SOCCERWAY_BACKFILL"}
-    elif not scheduled and args.provider_only in (None, "soccerway") and _soccerway_enabled():
-        # The general backfill includes Soccerway: current and upcoming fixtures from
-        # its daily listings first, then its due competition-season reads, on the
-        # same per-resource claims as its own lane, so overlapping runs never read a
-        # page twice.
-        soccerway = _run_sync_step(
-            connection,
-            "soccerway",
-            lambda: _soccerway_backfill(connection, _general_soccerway_backfill(args)),
-            errors,
+    if args.provider_only == "soccerway":
+        raise ValueError(
+            "Soccerway historical backfill is manual-only; run soccerway-backfill explicitly"
         )
+    if args.provider_only is None and _soccerway_enabled():
+        # Soccerway historical backfill is permanently manual-only and is never
+        # triggered indirectly by the general historical backfill job.
+        soccerway = {"status": "MANUAL_ONLY", "policy": "SOCCERWAY_BACKFILL_MANUAL_ONLY"}
     return {
         "status": "COMPLETED_WITH_ERRORS" if errors else "COMPLETED",
         "errors": errors,
@@ -1853,27 +1881,6 @@ def _history_backfill(
         "fotmob": providers.get("fotmob", {"stored": None, "acquired": []}),
         "pitchapi": providers.get("pitchapi", {"stored": None, "acquired": []}),
     }
-
-
-def _general_soccerway_backfill(args: argparse.Namespace) -> argparse.Namespace:
-    """The Soccerway backfill arguments for one bounded turn inside the general backfill."""
-    return argparse.Namespace(
-        data_root=args.data_root,
-        database_url=args.database_url,
-        date=None,
-        from_date=None,
-        full_history=False,
-        max_requests=None,
-        yield_to_manual=False,
-        requests_per_hour=int(
-            os.environ.get(
-                "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR", str(BACKFILL_REQUESTS_PER_HOUR)
-            )
-        ),
-        seconds=float(
-            os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS", str(BACKFILL_SECONDS))
-        ),
-    )
 
 
 def _operational_history(

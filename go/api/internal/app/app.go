@@ -427,41 +427,45 @@ func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-ch
 }
 
 func (application *App) startSoccerwaySchedule(ctx context.Context) {
-	if _, durable := application.syncRunner.(*CommandSyncRunner); durable || application.config.SoccerwayBackfillInterval > 0 {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); durable {
 		go application.runSoccerwayBackfillSchedule(ctx)
 	}
 }
 
-// runSoccerwayBackfillSchedule supervises backfill, durable manual requests
-// and immediate scheduled live handoffs.
+// runSoccerwayBackfillSchedule cancels any legacy automatic backfills at startup,
+// dispatches durable manual Soccerway requests immediately on wake or tick, and
+// drives scheduled SOCCERWAY_LIVE handoffs. Automatic historical backfill is
+// permanently disabled (manual-only policy).
 func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
-	var scheduled <-chan time.Time
-	if interval := application.config.SoccerwayBackfillInterval; interval > 0 {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		scheduled = ticker.C
-	}
 	runner, durable := application.syncRunner.(*CommandSyncRunner)
+	if !durable {
+		return
+	}
+	application.cancelLegacySoccerwayBackfills(ctx, runner)
 	liveHandoff := application.soccerwayLiveHandoff(runner, durable)
 	dispatch := time.NewTicker(2 * time.Second)
 	defer dispatch.Stop()
-	automaticDue := scheduled != nil
 	for {
-		if scheduled != nil {
-			automaticDue = application.tickScheduledSoccerwayBackfill(ctx, runner, automaticDue)
-		}
-		if durable {
-			application.dispatchSoccerway(ctx, runner)
-		}
+		application.dispatchSoccerway(ctx, runner)
 		select {
 		case <-ctx.Done():
 			return
-		case <-scheduled:
-			automaticDue = true
+		case <-runner.soccerwayDispatchWake:
 		case <-dispatch.C:
 		case <-liveHandoff:
 			application.enqueueOperationalProvider(ctx, SyncSoccerwayLive)
 		}
+	}
+}
+
+func (application *App) cancelLegacySoccerwayBackfills(ctx context.Context, runner *CommandSyncRunner) {
+	cancelled, err := runner.cancelAutomaticSoccerwayBackfills(ctx)
+	if err != nil && !errors.Is(err, errSyncSchemaPending) && ctx.Err() == nil {
+		application.logger.Warn("cancel legacy automatic Soccerway backfills", "error", err)
+		return
+	}
+	if cancelled > 0 {
+		application.logger.Info("cancelled automatic Soccerway historical backfills under manual-only policy", "count", cancelled)
 	}
 }
 
@@ -471,23 +475,6 @@ func (application *App) soccerwayLiveHandoff(runner *CommandSyncRunner, durable 
 		return runner.soccerwayLiveHandoff
 	}
 	return nil
-}
-
-func (application *App) tickScheduledSoccerwayBackfill(ctx context.Context, runner *CommandSyncRunner, due bool) bool {
-	if runner != nil && !due {
-		due, _ = runner.soccerwayBackfillResumeDue(ctx)
-	}
-	// A due background turn survives a busy tick so an uninterrupted manual
-	// queue cannot prevent automatic progress.
-	return due && !application.startScheduledSoccerwayBackfill(ctx)
-}
-
-func (application *App) startScheduledSoccerwayBackfill(ctx context.Context) bool {
-	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill, FullHistory: true})
-	if err != nil && !routineStartRefusal(err) && ctx.Err() == nil {
-		application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
-	}
-	return err == nil
 }
 
 func (application *App) dispatchSoccerway(ctx context.Context, runner *CommandSyncRunner) {
