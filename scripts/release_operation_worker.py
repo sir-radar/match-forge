@@ -98,6 +98,9 @@ LOCK_WAIT_LIMIT = 24
 # A standing operation that failed is restarted once by each later serving release, at
 # most this many times in a row without progress; then it waits for the owner.
 AUTO_RECOVERY_LIMIT = 3
+# Blocks that a later release resolves on its own: the worker that raised them could not
+# finish work it had already recorded, and newer workers finish it from the receipt.
+RELEASE_HEALED_BLOCKS = ("The pending team identity batch already has counts for its backup.",)
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
 EXECUTOR_RECHECK_SECONDS = 300
@@ -804,8 +807,11 @@ class Worker:
         handler = operations.HANDLERS.get(operation["handler"])
         failed_sha = (progress.get("failure") or {}).get("sha") or progress.get("following_sha")
         recoveries = list(progress.get("auto_recoveries") or [])
+        healed = progress["status"] == "BLOCKED" and str(
+            (progress.get("failure") or {}).get("error") or progress.get("reason") or ""
+        ).startswith(RELEASE_HEALED_BLOCKS)
         if (
-            progress["status"] != "FAILED"
+            (progress["status"] != "FAILED" and not healed)
             or handler is None
             or not handler.follows_release
             or not failed_sha
@@ -1600,11 +1606,23 @@ class Worker:
         batches = progress.get("batches", [])
         backup_id = (progress.get("backup_evidence") or {}).get("snapshot_id")
         if cycle and backup_id and batches and batches[-1].get("backup") == backup_id:
-            # Older workers could save the counts before the receipt and cycle cleanup.
-            raise Block(
-                "The pending team identity batch already has counts for its backup. "
-                "Reconcile its committed decisions before retrying."
-            )
+            # A step stopped after a batch's receipt and counts were saved but before its
+            # bookkeeping (8 December 2026: the post-batch day lookup hit the 15-second
+            # timeout and every retry blocked here). The receipt records what the batch
+            # did, so the bookkeeping is finished from it.
+            try:
+                receipt = json.loads(
+                    (directory / f"team-identity-batch-{len(batches)}.json").read_text()
+                )
+            except (OSError, ValueError):
+                raise Block(
+                    "The pending team identity batch already has counts for its backup. "
+                    "Reconcile its committed decisions before retrying."
+                ) from None
+            self.close_team_batch(progress, cycle, receipt, eligible=None)
+            self.save(key, progress)
+            cycle = progress.get("team_cycle") or {}
+        self.queue_merged_days(key, progress)
         # A plan survives later releases and batches (each merge still rebuilds and
         # compares its evidence under the identity fence); it is redone only once it is
         # old or exhausted, so the 25-minute plan no longer precedes every batch.
@@ -1694,35 +1712,11 @@ class Worker:
                 "longest_unit_seconds": result.get("longest_unit_seconds"),
             }
         )
-        merged_teams = {
-            UUID(row[side])
-            for row in applied
-            if not row.get("reversed")
-            for side in ("survivor_team_id", "absorbed_team_id")
-            if row.get(side)
-        }
-        if merged_teams:
-            with self.connect() as db:
-                found = matchday_duplicates.days_for_teams(db, merged_teams)
-            queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
-            progress["duplicate_days"] = [
-                day.isoformat()
-                for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
-            ]
-        # The next batch needs a backup captured after these decisions. The plan is kept
-        # until it is exhausted or stale (each merge rebuilds and compares its evidence
-        # under the identity fence); units this batch applied or refused are not retried.
-        # Replanning after every batch cost a 25-minute plan per 30-minute batch.
-        progress.pop("backup_evidence", None)
-        attempted = set(cycle.get("attempted") or []) | {
-            row["absorbed_team_id"] for row in result["applied"] if row.get("absorbed_team_id")
-        }
-        left_over = len(team_identity.unattempted(eligible, attempted))
-        if result["stopped"] or not left_over:
-            progress.pop("team_cycle", None)
-        else:
-            cycle["attempted"] = sorted(attempted)
-            progress["team_cycle"] = cycle
+        left_over = self.close_team_batch(progress, cycle, result, eligible=eligible)
+        # The bookkeeping is saved before the day lookup: a failure there is retried
+        # from the saved days, never from a batch whose counts are already recorded.
+        self.save(key, progress)
+        self.queue_merged_days(key, progress)
         if result["stopped"]:
             raise Block(
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
@@ -1737,6 +1731,63 @@ class Worker:
         )
         self.save(key, progress)
         return False
+
+    @staticmethod
+    def close_team_batch(
+        progress: dict[str, Any],
+        cycle: dict[str, Any],
+        result: dict[str, Any],
+        *,
+        eligible: list[Any] | None,
+    ) -> int | None:
+        """Finish a recorded batch: queue its teams' days, retire its backup, keep the plan.
+
+        The next batch needs a backup captured after these decisions. The plan is kept
+        until it is exhausted or stale (each merge rebuilds and compares its evidence
+        under the identity fence); units this batch applied or refused are not retried.
+        Replanning after every batch cost a 25-minute plan per 30-minute batch.
+        """
+        teams = set(progress.get("duplicate_teams") or []) | {
+            row[side]
+            for row in result["applied"]
+            if row["apply"].get("applied") and not row.get("reversed")
+            for side in ("survivor_team_id", "absorbed_team_id")
+            if row.get(side)
+        }
+        if teams:
+            progress["duplicate_teams"] = sorted(str(team) for team in teams)
+        progress.pop("backup_evidence", None)
+        attempted = set(cycle.get("attempted") or []) | {
+            row["absorbed_team_id"] for row in result["applied"] if row.get("absorbed_team_id")
+        }
+        left_over = (
+            None if eligible is None else len(team_identity.unattempted(eligible, attempted))
+        )
+        if result.get("stopped") or left_over == 0:
+            progress.pop("team_cycle", None)
+        else:
+            cycle["attempted"] = sorted(attempted)
+            progress["team_cycle"] = cycle
+        return left_over
+
+    def queue_merged_days(self, key: str, progress: dict[str, Any]) -> None:
+        """Queue for Resolve Duplicates the candidate days of teams a batch merged, so
+        copies a team identity held apart are consolidated as soon as it is settled."""
+        teams = progress.get("duplicate_teams")
+        if not teams:
+            return
+        with self.connect() as db:
+            # The lookup scans every fixture of the merged teams; under host load it
+            # outlived the 15-second default (8 December 2026).
+            db.execute("SET statement_timeout = '10min'")
+            found = matchday_duplicates.days_for_teams(db, [UUID(team) for team in teams])
+        queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
+        progress["duplicate_days"] = [
+            day.isoformat()
+            for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
+        ]
+        progress.pop("duplicate_teams", None)
+        self.save(key, progress)
 
     def refold_names(self) -> dict[str, Any]:
         """UNIVERSAL_NAME_FOLD_V1: rewrite stored names folded before transliteration, so
