@@ -416,14 +416,11 @@ def test_reassigned_mapping_orphan_consolidated_and_inconclusive_never_confirmed
     real_twin = _fixture(
         c, 41, BODO, LUDOGORETS, SUNDAY, score=(1, 0), verified=True, provider=PROVIDER_B
     )
-    provider_a_id = c.execute(
-        "SELECT id FROM football.providers WHERE code = %s", (PROVIDER_A,)
-    ).fetchone()[0]
     c.execute(
         """UPDATE football.match_provider_mappings
            SET valid_to = %s
            WHERE match_id = %s AND provider_id = %s AND provider_match_id = '40'""",
-        (SATURDAY - timedelta(days=1), orphan, provider_a_id),
+        (SATURDAY - timedelta(days=1), orphan, PROVIDER_A),
     )
     _native(c, real_twin, PROVIDER_A, "40")
 

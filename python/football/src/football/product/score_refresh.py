@@ -179,9 +179,7 @@ def _relocate_awaiting_kickoffs(
     _idle(connection)
     with connection.transaction():
         member_map = {m.fixture_id: m for m in kickoff_authority.members(connection, remaining)}
-        groups = [
-            ([member_map[fid]], member_map[fid]) for fid in remaining if fid in member_map
-        ]
+        groups = [([member_map[fid]], member_map[fid]) for fid in remaining if fid in member_map]
         rulings = kickoff_authority.decide_batch(connection, groups)
     consolidated = 0
     relocated = 0

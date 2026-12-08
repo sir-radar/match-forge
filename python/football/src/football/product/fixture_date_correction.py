@@ -852,8 +852,8 @@ def correct_matchday_dates(
     # DB-first: evaluate in batch and apply all immediately verified corrections BEFORE any
     # external provider call so verified fixes commit fast and never wait on slow fetches.
     assessed = _assess_rows(connection, remaining, now)
-    summary.suspicious_detected = sum(1 for _r, _u, sigs in assessed if sigs) + len(orphans) + len(
-        consolidated
+    summary.suspicious_detected = (
+        sum(1 for _r, _u, sigs in assessed if sigs) + len(orphans) + len(consolidated)
     )
     immediate = [
         item
