@@ -318,17 +318,31 @@ def test_recommendation_upgrades_provisional_rep_to_verified_and_prefers_soccerw
     # When FotMob (VERIFIED, round='6') joins, FotMob must be recommended — never the
     # ineligible PROVISIONAL PitchAPI copy.
     pitch = _member(
-        1, AWAY_COPY, "Sporting CP", identity_status="PROVISIONAL",
-        resolution_status="UNIQUE", providers=("pitchapi",), round_name=None,
+        1,
+        AWAY_COPY,
+        "Sporting CP",
+        identity_status="PROVISIONAL",
+        resolution_status="UNIQUE",
+        providers=("pitchapi",),
+        round_name=None,
     )
     soccerway = _member(
-        2, AWAY, "Sporting CP", identity_status="PROVISIONAL",
-        resolution_status="DUPLICATE_RESOLVED", representative_fixture_id=pitch.fixture_id,
-        providers=("soccerway",), round_name=None,
+        2,
+        AWAY,
+        "Sporting CP",
+        identity_status="PROVISIONAL",
+        resolution_status="DUPLICATE_RESOLVED",
+        representative_fixture_id=pitch.fixture_id,
+        providers=("soccerway",),
+        round_name=None,
     )
     fotmob = _member(
-        3, AWAY, "Sporting CP", identity_status="VERIFIED",
-        providers=("fotmob",), round_name="6",
+        3,
+        AWAY,
+        "Sporting CP",
+        identity_status="VERIFIED",
+        providers=("fotmob",),
+        round_name="6",
     )
     assert reports._recommend([pitch, soccerway, fotmob]) is fotmob
     assert same_event.representative([pitch, soccerway, fotmob]) is fotmob

@@ -600,14 +600,14 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"assessment_kind": request.AssessmentKind,
 		"initiator":       request.Initiator,
 		"scope":           request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
-		"governed_sha256":               request.BackupGovernedSHA256,
-		"source":                        request.ExternalSource,
-		"source_operation":              request.ExternalOperation,
-		"source_timezone":               request.ExternalTimezone,
-		"source_version":                request.ExternalVersion,
-		"official_scope":                request.OfficialScope,
-		"score_refresh_matchday":        request.ScoreRefreshMatchday,
-		"score_refresh_timezone":        request.ScoreRefreshTimezone,
+		"governed_sha256":        request.BackupGovernedSHA256,
+		"source":                 request.ExternalSource,
+		"source_operation":       request.ExternalOperation,
+		"source_timezone":        request.ExternalTimezone,
+		"source_version":         request.ExternalVersion,
+		"official_scope":         request.OfficialScope,
+		"score_refresh_matchday": request.ScoreRefreshMatchday,
+		"score_refresh_timezone": request.ScoreRefreshTimezone,
 		"duplicate_resolution_matchday": valueOrDefault(request.DuplicateResolutionMatchday, valueOrDefault(request.DateCorrectionMatchday, func() string {
 			if request.DuplicateSubmitPayload != "" {
 				return "manual-duplicate-submit"

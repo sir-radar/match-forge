@@ -201,8 +201,12 @@ function Comparison() {
   // Recover a queued merge after page refresh or reconnect.
   useEffect(() => {
     if (!assessment) return;
+    let cancelled = false;
     const saved = readPendingMerge(assessment.case_key);
-    if (saved) setPending(saved);
+    queueMicrotask(() => {
+      if (!cancelled && saved) setPending(saved);
+    });
+    return () => { cancelled = true; };
   }, [assessment]);
 
   useEffect(() => {
