@@ -92,11 +92,17 @@ identity tests/integration/test_team_merge.py
 identity tests/integration/test_team_merge_apply.py
 identity tests/integration/test_team_reconciliation.py
 identity tests/integration/test_fixture_duplicate_reports.py
+identity tests/integration/test_fixture_deletion.py
+critical tests/integration/test_migration_20261206150000.py
+critical tests/integration/test_migration_20261206150001.py
+critical tests/integration/test_migration_20261206150002.py
+critical tests/integration/test_migration_20261206150003.py
 identity tests/integration/test_fixture_lineage.py
 identity tests/integration/test_fixture_same_day.py
 identity tests/integration/test_fixture_dependents_contention.py
 identity tests/integration/test_fixture_reschedule.py
 identity tests/integration/test_fixture_same_event.py
+identity tests/integration/test_fixture_kickoff_reassessment.py
 recovery tests/integration/test_fixture_date_census.py
 identity tests/integration/test_fixture_requalification.py
 critical tests/integration/test_migration_202611200300.py
@@ -126,6 +132,7 @@ critical tests/integration/test_v3_census.py
 critical tests/integration/test_v3_roles.py
 identity tests/integration/test_v3_identity_races.py
 identity tests/integration/test_v3_held_mapping_reassessment.py
+identity tests/integration/test_provider_mapping_convergence.py
 feature tests/integration/test_v3_evidence_authority.py
 critical tests/integration/test_migration_20261128090000.py
 critical tests/integration/test_migration_20261128091304.py
@@ -208,3 +215,7 @@ critical tests/integration/test_migration_20261206120006.py
 critical tests/integration/test_migration_20261206120007.py
 identity tests/integration/test_fixture_matchday_duplicates.py
 critical tests/integration/test_team_native_continuity.py
+critical tests/integration/test_migration_20261207010000.py
+critical tests/integration/test_migration_20261207035230.py
+critical tests/integration/test_migration_20261207043244.py
+critical tests/integration/test_migration_20261207183414.py

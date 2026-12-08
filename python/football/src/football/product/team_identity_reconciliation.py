@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -29,7 +30,7 @@ from typing import Any
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg.errors import LockNotAvailable
+from psycopg.errors import CheckViolation, LockNotAvailable
 from psycopg.types.json import Jsonb
 
 from football.product import (
@@ -39,7 +40,12 @@ from football.product import (
     team_merge,
     team_native_continuity,
 )
-from football.product.domain import normalize_team_name, stable_id
+from football.product.domain import (
+    TRANSLITERATION,
+    normalize_team_name,
+    similar_names,
+    stable_id,
+)
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -47,6 +53,8 @@ SHARED_POLICY = "ProductTeamMergeAutomationPolicyV1.1"
 SHARED_DECISION = "SCOPE_DUPLICATE_CAUSED_CONTRADICTIONS_V1"
 CONTINUITY_CONTRACT = "ProductTeamContinuityMergeV1"
 CONTINUITY_DECISION = "APPROVE_PRODUCT_TEAM_CONTINUITY_MERGE_V1"
+INTERLEAVED_MODE = "INTERLEAVED_COVERAGE_V1"
+INTERLEAVED_DECISION = "EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1"
 OUTCOME_RULE = "team_identity_merge_resolved_v1"
 GROUP_CONTRACT = "ProductTeamGroupMergeV1"
 GROUP_DECISION = "APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1"
@@ -360,6 +368,15 @@ def _planned_root(team: str) -> str:
 # are one club: the same merge root, or (JOINT_DEPENDENT_TEAM_MERGES) the root a
 # dependent closure in the same plan gives them. The last two columns name the
 # opponents' current roots, so a closure knows which other merges it relies on.
+# The copy of the match under the other ID: the exact kickoff for an impossible-schedule
+# quarantine; for a provisional provider-identity quarantine the same UTC day, since
+# those providers list some kickoffs at another time (owner same-day rule, #888).
+_TWIN_KICKOFF = """
+     g.kickoff_at>=date_trunc('day',f.kickoff_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+ AND g.kickoff_at<(date_trunc('day',f.kickoff_at AT TIME ZONE 'UTC')
+                  + interval '1 day') AT TIME ZONE 'UTC'
+ AND (g.kickoff_at=f.kickoff_at OR r.resolution_status='AMBIGUOUS_QUARANTINED')"""
+
 _EXPLAINED_QUARANTINES = f"""
 SELECT DISTINCT f.fixture_id::text,
        football.product_team_merge_at(CASE WHEN side.home THEN f.away_team_id
@@ -369,11 +386,12 @@ SELECT DISTINCT f.fixture_id::text,
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures g
-  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+  ON g.fixture_id<>f.fixture_id
  AND football.product_competition_root(g.competition_id)
      = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
 CROSS JOIN LATERAL (VALUES (true), (false)) side(home)
-WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
   AND (f.home_team_id = ANY(%(teams)s) OR f.away_team_id = ANY(%(teams)s))
   -- RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1: the opponent is the same club when
   -- both copies resolve to one merge root (an opponent duplicate already merged).
@@ -438,23 +456,24 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
 # and one side's club, the teams on the other side are copies of one club: a
 # candidate pair (the gates still decide). Without it the quarantine holds the merges
 # around that club while nothing ever proposes the merge that would settle it.
-_QUARANTINE_TWIN_PAIRS = """
+_QUARANTINE_TWIN_PAIRS = f"""
 SELECT DISTINCT
        CASE WHEN home.same THEN f.away_team_id ELSE f.home_team_id END,
        CASE WHEN home.same THEN g.away_team_id ELSE g.home_team_id END
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures g
-  ON g.fixture_id<>f.fixture_id AND g.kickoff_at=f.kickoff_at
+  ON g.fixture_id<>f.fixture_id
  AND football.product_competition_root(g.competition_id)
      = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
 CROSS JOIN LATERAL (VALUES (
     football.product_team_merge_at(f.home_team_id, statement_timestamp())
         = football.product_team_merge_at(g.home_team_id, statement_timestamp()),
     football.product_team_merge_at(f.away_team_id, statement_timestamp())
         = football.product_team_merge_at(g.away_team_id, statement_timestamp())
 )) home(same, away_same)
-WHERE r.active AND r.resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
   AND home.same <> home.away_same
 """
 
@@ -510,6 +529,11 @@ def _exclusions(
                JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
                WHERE r.active AND %s IN (f.home_team_id,f.away_team_id)
                  AND r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                 -- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: a provisional provider-identity
+                 -- quarantine stays on its row and a merge leaves it unchanged; one on a
+                 -- copy of a match the other ID holds is judged with the pair instead.
+                 AND NOT (r.resolution_status='AMBIGUOUS_QUARANTINED'
+                          AND r.resolution_reason='PROVISIONAL_PROVIDER_IDENTITY')
                  AND f.fixture_id::text <> ALL(%s) LIMIT 1""",
             (team, list(explained)),
         ).fetchone()
@@ -882,8 +906,7 @@ def evaluate_continuity(
     last_earlier = copies[earlier][-1][2]
     first_later = copies[later][0][2]
     if last_earlier >= first_later:
-        result.reasons.append("CONTINUITY_HISTORIES_OVERLAP")
-        return result
+        return _evaluate_interleaved(connection, teams, names, copies, result)
     meets = connection.execute(
         """SELECT count(*) FROM football.product_fixtures
            WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
@@ -922,6 +945,75 @@ def evaluate_continuity(
         "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
     }
     result.survivor, result.absorbed = later, earlier
+    return result
+
+
+def _evaluate_interleaved(
+    connection: Connection[Any],
+    teams: tuple[UUID, UUID],
+    names: dict[UUID, str],
+    copies: dict[UUID, list[tuple[Any, ...]]],
+    result: PairEvaluation,
+) -> PairEvaluation:
+    """INTERLEAVED_COVERAGE_V1: one club whose providers cover different matches.
+
+    EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1 (owner directive 6 December
+    2026). A provider that covers only a club's European or cup matches mints a second ID
+    whose history interleaves with the first and shares no stored match. The same
+    provider evidence as a continuity merge then decides: a native mapped to one ID
+    aligns with the other ID's matches, an independent provider family corroborates and
+    no native claims a third team. Two sides never play on one day, never meet, carry
+    the same category markers and similar names, so a reserve, youth or women's side or
+    another club of one city is never joined.
+    """
+    reasons = ["CONTINUITY_HISTORIES_OVERLAP"]
+    days = [{row[2].date() for row in copies[team]} for team in teams]
+    shared_days = len(days[0] & days[1])
+    if shared_days:
+        reasons.append(f"INTERLEAVED_SAME_DAY:{shared_days}")
+    meets = connection.execute(
+        """SELECT count(*) FROM football.product_fixtures
+           WHERE (home_team_id,away_team_id) IN ((%(a)s,%(b)s),(%(b)s,%(a)s))""",
+        {"a": teams[0], "b": teams[1]},
+    ).fetchone()
+    if meets and meets[0]:
+        reasons.append(f"TEAMS_MEET:{meets[0]}")
+    markers = {str(team): sorted(category(names.get(team, ""))) for team in teams}
+    if markers[str(teams[0])] != markers[str(teams[1])]:
+        reasons.append("CATEGORY_MARKERS_DIFFER")
+    labels = [{normalize_team_name(names.get(team) or "")} - {""} for team in teams]
+    if not similar_names(labels[0], labels[1]):
+        reasons.append("INTERLEAVED_NAMES_DIFFER")
+    for team in teams:
+        if _provider_scoped(team, connection):
+            reasons.append(f"PROVIDER_SCOPED_TEAM:{team}")
+    survivor, absorbed = sorted(teams, key=lambda team: (-len(copies[team]), str(team)))
+    continuity, continuity_reasons = _provider_continuity(connection, absorbed, survivor)
+    if not shared_days and not continuity_reasons and len(reasons) == 1:
+        reasons = []  # the provider evidence settles the overlap
+    reasons.extend(continuity_reasons)
+    result.reasons.extend(reasons)
+    result.evidence = {
+        "contract": CONTINUITY_CONTRACT,
+        "decision": CONTINUITY_DECISION,
+        "mode": INTERLEAVED_MODE,
+        "mode_decision": INTERLEAVED_DECISION,
+        "survivor_team_id": str(survivor),
+        "absorbed_team_id": str(absorbed),
+        "names": {"survivor": names.get(survivor), "absorbed": names.get(absorbed)},
+        "name_support": name_support(names.get(survivor), names.get(absorbed)),
+        "thresholds": {
+            "min_provider_aligned": MIN_PROVIDER_ALIGNED,
+            "min_corroboration_aligned": MIN_CORROBORATION_ALIGNED,
+            "kickoff_window_minutes": int(PAIR_WINDOW / timedelta(minutes=1)),
+        },
+        "history_copies": {str(team): len(copies[team]) for team in teams},
+        "shared_days": shared_days,
+        "category": markers,
+        "provider_continuity": continuity,
+        "gate": {"passed": not result.reasons, "failures": sorted(set(result.reasons))},
+    }
+    result.survivor, result.absorbed = survivor, absorbed
     return result
 
 
@@ -1034,7 +1126,7 @@ def _evaluate_pair(
     if _shares_stored_matches(connection, pair):
         return evaluate_shared(connection, pair, names, survivor, club)
     result = evaluate_continuity(connection, pair, names)
-    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons:
+    if "CONTINUITY_HISTORIES_OVERLAP" in result.reasons and not result.evidence:
         result.reasons.append("INTERLEAVED_WITHOUT_SHARED_MATCHES")
     if survivor is not None and result.survivor not in (None, survivor):
         result.reasons.append("CONTINUITY_SURVIVOR_DIFFERS_FROM_GROUP")
@@ -1134,32 +1226,86 @@ def evaluate_group(
     return members
 
 
+@dataclass
+class PlanCheckpoint:
+    """Components evaluated so far, keyed by their exact member pairs and natives.
+
+    Evaluations are read-only and judged again at apply (the evidence is rebuilt under
+    the identity fence), so a resumed plan may reuse them; the worker discards a
+    checkpoint older than the plan's own maximum age.
+    """
+
+    done: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    save: Callable[[dict[str, list[dict[str, Any]]]], None] = lambda _done: None
+    every_seconds: float = 10.0
+    # Checked between components: a cancel can land between queries, where no
+    # statement is running for the server to cancel.
+    stop: Callable[[], bool] = lambda: False
+
+
+class PlanCancelled(Exception):
+    """The plan stopped between components; its checkpoint is saved."""
+
+
+def _component_key(members: list[tuple[UUID, UUID]], pairs: dict[tuple[UUID, UUID], int]) -> str:
+    return _sha256(sorted([str(a), str(b), pairs[(a, b)]] for a, b in members))
+
+
+def _saved(item: PairEvaluation) -> dict[str, Any]:
+    # The gate in the evidence decides dependent holds after evaluation.
+    return item.record() | {"evidence": json.loads(json.dumps(item.evidence, default=str))}
+
+
+def _restored(record: dict[str, Any]) -> PairEvaluation:
+    item = PairEvaluation.from_record(record)
+    item.evidence = dict(record.get("evidence") or {})
+    return item
+
+
 def evaluate(
     connection: Connection[Any],
     pairs: dict[tuple[UUID, UUID], int],
     census: dict[str, Any],
+    checkpoint: PlanCheckpoint | None = None,
 ) -> list[PairEvaluation]:
     """Classify every candidate pair or group under the contract its evidence fits."""
     names = _names(connection, {team for pair in pairs for team in pair})
     with team_history_pass(connection):
-        return _evaluate_components(connection, pairs, names)
+        return _evaluate_components(connection, pairs, names, checkpoint)
 
 
 def _evaluate_components(
-    connection: Connection[Any], pairs: dict[tuple[UUID, UUID], int], names: dict[UUID, str]
+    connection: Connection[Any],
+    pairs: dict[tuple[UUID, UUID], int],
+    names: dict[UUID, str],
+    checkpoint: PlanCheckpoint | None = None,
 ) -> list[PairEvaluation]:
     results: list[PairEvaluation] = []
+    saved_at = time.monotonic()
     for teams, members in _components(pairs):
+        if checkpoint is not None and checkpoint.stop():
+            checkpoint.save(checkpoint.done)
+            raise PlanCancelled
+        key = _component_key(members, pairs) if checkpoint is not None else ""
+        if checkpoint is not None and key in checkpoint.done:
+            results.extend(_restored(record) for record in checkpoint.done[key])
+            continue
         if len(teams) == 2:
             (pair,) = members
             result = _evaluate_pair(connection, pair, names)
             _finish(connection, result, None)
             result.natives = pairs[pair]
-            results.append(result)
+            found = [result]
         else:
-            results.extend(
-                evaluate_group(connection, teams, {pair: pairs[pair] for pair in members}, names)
+            found = evaluate_group(
+                connection, teams, {pair: pairs[pair] for pair in members}, names
             )
+        results.extend(found)
+        if checkpoint is not None:
+            checkpoint.done[key] = [_saved(item) for item in found]
+            if time.monotonic() - saved_at >= checkpoint.every_seconds:
+                checkpoint.save(checkpoint.done)
+                saved_at = time.monotonic()
     return results
 
 
@@ -1174,7 +1320,7 @@ def _dependent_hold(reason: str) -> bool:
     if kind == "ACTIVE_RESOLUTION":
         return reason.startswith("ACTIVE_RESOLUTION:IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED:")
     if kind == "RESOLUTION_HELD":
-        return reason.endswith(":IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED")
+        return reason.rsplit(":", 1)[1] in team_merge.SUPERSEDABLE_STATUSES
     return kind in {"GROUP_MEMBER_HELD", "GROUP_MEMBER_PENDING"}
 
 
@@ -1319,24 +1465,86 @@ def resolve_dependent_holds(
     return [item for unit in ordered for item in unit], stats
 
 
-def plan(connection: Connection[Any]) -> dict[str, Any]:
-    """Read-only plan: every candidate pair, its contract and its outcome."""
+# Held reasons that say the two IDs' records disagree about a shared match: native
+# continuity does not look at shared matches, so these keep the pair held.
+NATIVE_PRECEDENCE_VETOES = frozenset({"SCORE_CONFLICT", "SIDE_CONFLICT"})
+NATIVE_FIRST = "NATIVE_CONTINUITY_FIRST"
+
+
+def native_continuity_precedence(
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    orphans: dict[UUID, tuple[UUID | None, dict[str, Any]]],
+) -> list[PairEvaluation]:
+    """NATIVE_CONTINUITY_PRECEDENCE_V1: add each disconnected team's native continuity
+    evaluation (AUTHORIZE_EVIDENCE_VERIFIED_TEAM_IDENTITY_RECONCILIATION_V1).
+
+    A team no candidate pair names is judged as before. A team a pair names was left
+    to that pair, whose name and schedule thresholds (SEASON_BELOW_THRESHOLD,
+    PAIR_NOT_ONE_TO_ONE, ...) then held it although its own provider native moved to
+    the other team: Sevilla 73327b37 was FotMob 8302 until 15 October and 8302 is
+    c582622a now. When no pair of the orphan or of its native target is eligible in
+    this plan, and no pair of the two records a score or side conflict, the native
+    evidence decides under its own gates; the held pairs wait for it
+    (NATIVE_CONTINUITY_FIRST) and are restated on the merge roots by the next plan.
+    """
+    by_team: dict[UUID, list[PairEvaluation]] = {}
+    for item in evaluations:
+        for team in set(item.teams):
+            by_team.setdefault(team, []).append(item)
+    result = list(evaluations)
+    for team, (survivor, native) in sorted(orphans.items(), key=lambda entry: str(entry[0])):
+        paired = by_team.get(team, []) + (by_team.get(survivor, []) if survivor else [])
+        if not paired:
+            result.append(team_native_continuity.evaluate(connection, team, survivor, native))
+            continue
+        if survivor is None or team not in by_team or any(item.eligible for item in paired):
+            continue
+        vetoed = any(
+            set(item.teams) == {team, survivor}
+            and {reason.split(":")[0] for reason in item.reasons} & NATIVE_PRECEDENCE_VETOES
+            for item in paired
+        )
+        if vetoed:
+            continue
+        candidate = team_native_continuity.evaluate(connection, team, survivor, native)
+        if not candidate.eligible:
+            continue
+        for item in paired:
+            item.reasons.append(NATIVE_FIRST)
+        result.append(candidate)
+    return result
+
+
+def plan(
+    connection: Connection[Any],
+    report: Callable[[str], None] | None = None,
+    checkpoint: PlanCheckpoint | None = None,
+) -> dict[str, Any]:
+    """Read-only plan: every candidate pair, its contract and its outcome.
+
+    ``report`` receives each step as it starts, so a long plan shows where it is.
+    ``checkpoint`` keeps evaluated components, so a plan cancelled for a release
+    resumes where it stopped instead of evaluating every pair again.
+    """
+    step = report or (lambda _: None)
+    step("counting shared matches")
     census = team_merge.census(connection, MIN_SHARED_MATCHES)
+    step("discovering candidate pairs")
     proposed = [
         *team_admission.proposals(connection),
         *competition_redirects.team_pairs(connection),
         *schedule_corroboration.split_team_pairs(connection),
     ]
     pairs = discover(connection, census, proposed)
+    step(f"evaluating {len(pairs)} candidate pairs")
     evaluations, joint = resolve_dependent_holds(
-        connection, pairs, evaluate(connection, pairs, census)
+        connection, pairs, evaluate(connection, pairs, census, checkpoint)
     )
-    # Teams a re-pointed provider mapping left disconnected; a team already in a
-    # candidate pair above is judged there instead.
-    evaluations.extend(
-        team_native_continuity.evaluations(
-            connection, frozenset(team for pair in pairs for team in pair)
-        )
+    # Teams a re-pointed provider mapping left disconnected.
+    step("checking native-ID continuity")
+    evaluations = native_continuity_precedence(
+        connection, evaluations, team_native_continuity.discover(connection)
     )
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
@@ -1346,6 +1554,96 @@ def plan(connection: Connection[Any]) -> dict[str, Any]:
         "eligible": sum(item.eligible for item in evaluations),
         "counts": {f"{contract}:{status}": n for (contract, status), n in sorted(counts.items())},
         "held_reasons": dict(reasons.most_common()),
+        "joint_dependent_merges": joint,
+        "evaluations": evaluations,
+    }
+
+
+# The quarantine twins of named teams only (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1).
+# A side counts as the same club when its two IDs are the same or a candidate pair, so
+# a match whose both clubs are split names the opponents' pair too.
+_TARGETED_TWIN_PAIRS = f"""
+WITH club(a,b) AS MATERIALIZED (
+    SELECT x,y FROM unnest(%(left)s::uuid[],%(right)s::uuid[]) p(x,y)
+    UNION SELECT y,x FROM unnest(%(left)s::uuid[],%(right)s::uuid[]) p(x,y)
+), quarantined AS MATERIALIZED (
+    SELECT r.member_fixture_id,r.resolution_status FROM football.fixture_identity_resolutions r
+    JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+    WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
+      AND (f.home_team_id IN (SELECT a FROM club) OR f.away_team_id IN (SELECT a FROM club))
+)
+SELECT DISTINCT
+       CASE WHEN side.home THEN f.away_team_id ELSE f.home_team_id END,
+       CASE WHEN side.home THEN g.away_team_id ELSE g.home_team_id END
+FROM quarantined r
+JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
+JOIN football.product_fixtures g
+  ON g.fixture_id<>f.fixture_id
+ AND football.product_competition_root(g.competition_id)
+     = football.product_competition_root(f.competition_id)
+ AND {_TWIN_KICKOFF}
+CROSS JOIN LATERAL (VALUES (true), (false)) side(home)
+WHERE CASE WHEN side.home
+           THEN f.home_team_id=g.home_team_id
+                OR (f.home_team_id,g.home_team_id) IN (SELECT a,b FROM club)
+           ELSE f.away_team_id=g.away_team_id
+                OR (f.away_team_id,g.away_team_id) IN (SELECT a,b FROM club)
+      END
+  AND CASE WHEN side.home THEN f.away_team_id<>g.away_team_id
+           ELSE f.home_team_id<>g.home_team_id END
+"""
+TARGETED_ROUNDS = 3
+MAX_TARGETED_PAIRS = 48
+
+
+def targeted_plan(
+    connection: Connection[Any], seeds: Iterable[tuple[UUID, UUID]]
+) -> dict[str, Any]:
+    """The plan for the teams one duplicate cluster splits, without a global scan.
+
+    AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: Resolve Duplicates hands the split team
+    pairs that block a fixture consolidation to the same contracts, gates and joint
+    closures ``plan`` uses. Only the seeds and the other clubs their duplicate-caused
+    quarantines name (both clubs of a match split) are discovered, a few rounds deep,
+    so a matchday costs its own teams, not the whole history.
+    """
+    with team_history_pass(connection):
+        return _targeted_plan(connection, seeds)
+
+
+def _targeted_plan(
+    connection: Connection[Any], seeds: Iterable[tuple[UUID, UUID]]
+) -> dict[str, Any]:
+    pairs = merge_roots(connection, {team_merge._team_pair(*seed): 0 for seed in seeds})
+    names: dict[UUID, str] = {}
+    for _ in range(TARGETED_ROUNDS):
+        teams = sorted({team for pair in pairs for team in pair}, key=str)
+        if not teams or len(pairs) >= MAX_TARGETED_PAIRS:
+            break
+        found = connection.execute(
+            _TARGETED_TWIN_PAIRS,
+            {"left": [pair[0] for pair in pairs], "right": [pair[1] for pair in pairs]},
+        ).fetchall()
+        names |= _names(connection, {team for row in found for team in row} - set(names))
+        grown = dict(pairs)
+        for left, right in found:
+            if category(names.get(left, "")) == category(names.get(right, "")):
+                grown.setdefault(team_merge._team_pair(left, right), 0)
+        grown = merge_roots(connection, grown)
+        if grown.keys() == pairs.keys():
+            break
+        pairs = dict(list(grown.items())[:MAX_TARGETED_PAIRS])
+    if not pairs:
+        return {"pairs": 0, "eligible": 0, "evaluations": [], "joint_dependent_merges": {}}
+    evaluations, joint = resolve_dependent_holds(connection, pairs, evaluate(connection, pairs, {}))
+    evaluations = native_continuity_precedence(
+        connection,
+        evaluations,
+        team_native_continuity.discover_teams(connection, {t for pair in pairs for t in pair}),
+    )
+    return {
+        "pairs": len(evaluations),
+        "eligible": sum(item.eligible for item in evaluations),
         "joint_dependent_merges": joint,
         "evaluations": evaluations,
     }
@@ -1477,27 +1775,75 @@ def _forecast_digest(connection: Connection[Any], forecasts: Sequence[str] | Non
     return f"{row[0]}:{row[1]}"
 
 
-def snapshot(connection: Connection[Any]) -> dict[str, Any]:
+_SCOPE_FIXTURES = """
+WITH own AS (
+    SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = ANY(%(teams)s)
+    UNION SELECT fixture_id FROM football.product_fixtures WHERE away_team_id = ANY(%(teams)s)
+)
+SELECT fixture_id FROM own
+UNION SELECT r.representative_fixture_id
+      FROM football.fixture_identity_resolutions r JOIN own o ON o.fixture_id=r.member_fixture_id
+UNION SELECT r.member_fixture_id
+      FROM football.fixture_identity_resolutions r
+      JOIN own o ON o.fixture_id=r.representative_fixture_id
+"""
+
+
+def _settlements(
+    connection: Connection[Any], predictions: Sequence[str] | None = None
+) -> dict[str, tuple[Any, Any]]:
+    where = "" if predictions is None else " AND prediction_id = ANY(%s::uuid[])"
+    rows = connection.execute(
+        f"""SELECT prediction_id::text, accepted_revision_id::text, accepted_state
+           FROM football.external_settlement_integrity
+           WHERE accepted_revision_id IS NOT NULL{where}""",
+        () if predictions is None else (list(predictions),),
+    ).fetchall()
+    return {item[0]: (item[1], item[2]) for item in rows}
+
+
+def snapshot(connection: Connection[Any], teams: Sequence[UUID] | None = None) -> dict[str, Any]:
     """Published forecasts and accepted settlements, which a merge must not change.
 
     Forecasts are append-only, so the rows that already exist are compared.
     Settlement refresh state (queued, requested_at) may move; accepted revisions may not.
+    With ``teams`` only the rows a merge of those teams can reach are taken: forecasts
+    and predictions on the teams' fixtures and on fixtures resolved with them. The
+    whole-table snapshot cost about 100 s per merge in production (batch 24, 7 December
+    2026), which held a 30-minute batch to 18 merges.
     """
     row = connection.execute("SELECT statement_timestamp()").fetchone()
     assert row is not None
-    forecasts = [
-        str(item[0])
-        for item in connection.execute("SELECT forecast_id FROM football.product_forecasts")
-    ]
-    settlements = connection.execute(
-        """SELECT prediction_id::text, accepted_revision_id::text, accepted_state
-           FROM football.external_settlement_integrity WHERE accepted_revision_id IS NOT NULL"""
-    ).fetchall()
+    if teams is None:
+        forecasts = [
+            str(item[0])
+            for item in connection.execute("SELECT forecast_id FROM football.product_forecasts")
+        ]
+        settlements = _settlements(connection)
+    else:
+        scope = {"teams": list(teams)}
+        forecasts = [
+            str(item[0])
+            for item in connection.execute(
+                f"""SELECT f.forecast_id FROM football.product_forecasts f
+                   WHERE f.fixture_id IN ({_SCOPE_FIXTURES})""",
+                scope,
+            )
+        ]
+        predictions = [
+            str(item[0])
+            for item in connection.execute(
+                f"""SELECT p.prediction_id FROM football.external_predictions p
+                   WHERE p.fixture_id IN ({_SCOPE_FIXTURES})""",
+                scope,
+            )
+        ]
+        settlements = _settlements(connection, predictions)
     return {
         "cutoff": row[0],
         "forecast_ids": forecasts,
         "forecasts": _forecast_digest(connection, forecasts),
-        "settlements": {item[0]: (item[1], item[2]) for item in settlements},
+        "settlements": settlements,
     }
 
 
@@ -1597,7 +1943,7 @@ def verify(
             added = now[kind] - earlier[kind]
             if added:
                 failures.append(f"{code}:{len(added)}")
-    after = snapshot(connection)["settlements"]
+    after = _settlements(connection, list(before["settlements"]))
     if any(
         after.get(prediction) != accepted for prediction, accepted in before["settlements"].items()
     ):
@@ -1689,6 +2035,17 @@ def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
         else:
             groups[key].append(item)
     return units
+
+
+def unattempted(evaluations: list[PairEvaluation], attempted: set[str]) -> list[PairEvaluation]:
+    """The eligible units of a kept plan that no earlier batch applied or refused; a
+    unit with any attempted member is left out whole, so a group is never split."""
+    return [
+        member
+        for unit in _units(evaluations)
+        if not any(str(member.absorbed) in attempted for member in unit)
+        for member in unit
+    ]
 
 
 def _complete_group(unit: list[PairEvaluation]) -> bool:
@@ -1798,8 +2155,8 @@ def _closure_unsettled(connection: Connection[Any], unit: list[PairEvaluation]) 
     is settled, so no merge stands on an explanation that did not hold."""
     planned = sorted({fixture for member in unit for fixture in member.superseded})
     rows = connection.execute(
-        """SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
-           WHERE active AND resolution_status='IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED'
+        f"""SELECT member_fixture_id::text FROM football.fixture_identity_resolutions
+           WHERE active AND {team_merge.SUPERSEDABLE_QUARANTINES}
              AND member_fixture_id::text = ANY(%s)""",
         (planned,),
     ).fetchall()
@@ -1826,24 +2183,58 @@ def _unit_failures(
     return failures
 
 
+def _commit_unit(
+    connection: Connection[Any], records: list[dict[str, Any]]
+) -> list[dict[str, Any]] | None:
+    """Commit one unit; the refused records when a commit-time check refuses it.
+
+    The commit-time dependents backstop (#869) can refuse a unit: COMMIT rolls back
+    every write of this unit only, so it stays held and the batch goes on
+    (7 December 2026: one RESULT_STRANDED refusal failed the whole operation).
+    """
+    try:
+        connection.commit()
+    except CheckViolation as error:
+        connection.rollback()
+        reason = str(error).splitlines()[0][:300]
+        return [
+            record
+            | {
+                "apply": record["apply"]
+                | {"status": "REFUSED_AT_COMMIT", "applied": False, "reason": reason},
+                "closed_contradictions": 0,
+            }
+            for record in records
+        ]
+    return None
+
+
 def run_batch(
     connection: Connection[Any],
     evaluations: list[PairEvaluation],
     limit: int,
     budget: timedelta | None = None,
+    report: Callable[[int], None] | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Apply up to ``limit`` merges; a group is never split. A failed check reverses
-    every merge of that unit and stops."""
+    every merge of that unit and stops. ``report`` receives the merges committed so
+    far after each unit; ``stop`` ends the batch between committed units (a release
+    waiting to cut over)."""
+    done = report or (lambda _: None)
     applied: list[dict[str, Any]] = []
     count = 0
     lock_waits = [0]
     started = datetime.now(UTC)
+    # The longest committed unit bounds how long a waiting release can be held.
+    longest = 0.0
     for unit in _units(evaluations):
-        if count and count + len(unit) > limit:
-            break
-        # A time budget keeps one batch, and the time since its backup, bounded;
-        # the next batch takes a fresh backup and continues.
-        if count and budget is not None and datetime.now(UTC) - started > budget:
+        unit_started = time.monotonic()
+        # The limit and a time budget keep one batch, and the time since its backup,
+        # bounded; the next batch takes a fresh backup and continues.
+        # A waiting release cutover (``stop``) ends it at the same boundary.
+        over = budget is not None and datetime.now(UTC) - started > budget
+        if count and (count + len(unit) > limit or over or (stop is not None and stop())):
             break
         prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
         if prepared is None:
@@ -1855,13 +2246,16 @@ def run_batch(
             for member, result in zip(unit, results, strict=False)
         ]
         if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
             continue
         if all(result.get("status") == "ALREADY_APPLIED" for result in results):
             # An earlier run (one stopped before it saved progress) applied and
             # verified this unit against this batch's backup and limit.
             count += len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
             applied.extend(records)
+            done(count)
             continue
         count += len(unit)
         failures = _unit_failures(connection, unit, before, existing)
@@ -1874,14 +2268,31 @@ def run_batch(
                 reopen(connection, UUID(result["decision_id"]), reason)
             connection.commit()
             applied.extend(record | {"failures": failures, "reversed": True} for record in records)
-            return {"applied": applied, "stopped": reason, "lock_waits": lock_waits[0]}
+            return {
+                "applied": applied,
+                "stopped": reason,
+                "lock_waits": lock_waits[0],
+                "longest_unit_seconds": round(longest, 1),
+            }
         for record, result in zip(records, results, strict=True):
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
             )
-        connection.commit()
+        refused = _commit_unit(connection, records)
+        if refused:
+            count -= len(unit)
+            longest = max(longest, time.monotonic() - unit_started)
+            applied.extend(refused)
+            continue
+        longest = max(longest, time.monotonic() - unit_started)
         applied.extend(records)
-    return {"applied": applied, "stopped": None, "lock_waits": lock_waits[0]}
+        done(count)
+    return {
+        "applied": applied,
+        "stopped": None,
+        "lock_waits": lock_waits[0],
+        "longest_unit_seconds": round(longest, 1),
+    }
 
 
 def _prepare_and_apply(
@@ -1901,7 +2312,17 @@ def _prepare_and_apply(
     """
     while True:
         try:
-            before = snapshot(connection)
+            before = snapshot(
+                connection,
+                sorted(
+                    {
+                        team
+                        for member in unit
+                        for team in (member.survivor, member.absorbed)
+                        if team is not None
+                    }
+                ),
+            )
             before["hidden"] = {
                 member.absorbed: hidden(connection, member.survivor, member.absorbed)
                 for member in unit
@@ -1921,3 +2342,63 @@ def _prepare_and_apply(
             lock_waits[0] += 1
             if budget is not None and datetime.now(UTC) - started > budget:
                 return None
+
+
+# --- UNIVERSAL_NAME_FOLD_V1: persisted names folded before transliteration -------------
+
+_REFOLD_CANDIDATES = """
+SELECT a.provider_code,a.provider_team_id,a.normalized_name,
+       array_remove(ARRAY[o.name,t.name],NULL) AS names
+FROM football.product_team_aliases a
+JOIN football.product_teams t ON t.team_id=a.team_id
+LEFT JOIN football.providers p ON p.code=a.provider_code
+LEFT JOIN football.current_team_observations o
+       ON o.provider_id=p.id AND o.provider_team_id=a.provider_team_id
+WHERE t.name ~ %(letters)s OR o.name ~ %(letters)s
+"""
+
+
+def _legacy_name(name: str) -> str:
+    """``normalize_team_name`` as it was before transliteration: letters NFKD cannot
+    decompose ("ø", "ł", "æ") became word breaks."""
+    blanked = "".join(" " if ord(c) in TRANSLITERATION else c for c in name.casefold())
+    return normalize_team_name(blanked)
+
+
+def refold_aliases(connection: Connection[Any], *, apply: bool = True) -> dict[str, Any]:
+    """Rewrite stored alias names that the earlier fold produced from a name
+    with letters NFKD cannot decompose ("s nderjyske" for "Sønderjyske"), from the
+    provider's current observed name or the team's own name. Only a value the old fold
+    produced from one of those names is rewritten, so a reviewed or hand-written alias
+    stays. A rewritten name another team already holds (same country) is reported as a
+    collision: both teams keep their rows and R08 judges them by schedules and
+    provider evidence, never by the name. Idempotent; the caller commits."""
+    letters = "[" + "".join(chr(code) for code in TRANSLITERATION) + "]"
+    updates: list[tuple[str, str, str, str]] = []
+    for code, native, stored, names in connection.execute(_REFOLD_CANDIDATES, {"letters": letters}):
+        for name in names:
+            folded = normalize_team_name(name)
+            if folded and folded != stored and _legacy_name(name) == stored:
+                updates.append((folded, code, native, stored))
+                break
+    collisions: list[dict[str, str]] = []
+    for folded, code, native, _stored in updates:
+        other = connection.execute(
+            """SELECT b.team_id FROM football.product_team_aliases a
+               JOIN football.product_team_aliases b
+                 ON b.normalized_name=%s AND b.team_id<>a.team_id
+                AND b.country IS NOT DISTINCT FROM a.country
+               WHERE a.provider_code=%s AND a.provider_team_id=%s LIMIT 1""",
+            (folded, code, native),
+        ).fetchone()
+        if other is not None:
+            collisions.append({"provider": code, "native": native, "name": folded,
+                               "other_team_id": str(other[0])})  # fmt: skip
+    if apply and updates:
+        connection.cursor().executemany(
+            """UPDATE football.product_team_aliases SET normalized_name=%s
+               WHERE provider_code=%s AND provider_team_id=%s AND normalized_name=%s""",
+            updates,
+        )
+    return {"aliases": len(updates),
+            "collisions": len(collisions), "collision_sample": collisions[:20]}  # fmt: skip

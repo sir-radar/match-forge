@@ -23,6 +23,7 @@ from football.product.domain import (
     stable_id,
 )
 from football.product.fixture_attribution import fixture_attribution
+from football.product.fixture_deletion import deleted_fixture
 from football.product.fixture_kickoff_authority import (
     OFFICIAL_SCHEDULE_CORRECTION,
     REJECTED_KICKOFF,
@@ -244,6 +245,8 @@ class ProductStorageMixin(ProductIdentityMixin):
                 fixture_attribution(self.connection, snapshot_id),
                 self.connection.cursor() as cursor,
             ):
+                if deleted_fixture(cursor, match_id):
+                    continue
                 cursor.execute(
                     """
                     INSERT INTO football.matches (id, competition_id, season_id)
@@ -359,6 +362,8 @@ class ProductStorageMixin(ProductIdentityMixin):
                 fixture_attribution(self.connection, snapshot_id),
                 self.connection.cursor() as cursor,
             ):
+                if deleted_fixture(cursor, match_id):
+                    continue
                 cursor.execute(
                     """
                     INSERT INTO football.matches (id, competition_id, season_id)
@@ -837,6 +842,8 @@ class ProductStorageMixin(ProductIdentityMixin):
             if match_id is None:
                 continue
             with self.connection.cursor() as cursor:
+                if deleted_fixture(cursor, match_id):
+                    continue
                 cursor.execute(
                     """
                     INSERT INTO football.matches (id, competition_id, season_id)

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 import pytest
@@ -318,3 +319,72 @@ def test_an_aggregate_provider_competition_never_gains_a_split_stage(
 )
 def test_split_season_stage_reads_one_stated_stage(name: str | None, stage: Stage | None) -> None:
     assert split_season_stage(name) == stage
+
+
+def test_catalog_routes_read_every_way_a_source_names_one_competition() -> None:
+    """#910: season-named, prefixed, accented, adjective-led, confederation-led and
+    sponsor-renamed names find their one Soccerway route; categories never cross."""
+    from football.product.competition_identity import competition_name_key
+    from football.product.soccerway_recovery import _catalog_routes
+
+    routes = [
+        "austria/ofb-cup",
+        "austria/ofb-cup-women",
+        "turkey/1-lig",
+        "switzerland/challenge-league",
+        "czech-republic/chance-liga",
+        "south-america/copa-libertadores",
+        "south-america/copa-libertadores-women",
+        "brazil/serie-b",
+        "brazil/serie-c",
+        "china/super-league",
+    ]
+    by_country: dict[str, list[Any]] = {}
+    for route in routes:
+        country, _, name = route.partition("/")
+        by_country.setdefault(country, []).append(
+            (route, competition_name_key(name.replace("-", " ")))
+        )
+    cases = [
+        ("ÖFB Cup 2018/19", "Austria", [], {"austria/ofb-cup"}),
+        ("Turkish 1. Lig 2019/20", "Turkey", [], {"turkey/1-lig"}),
+        ("Swiss Challenge League 2019/20", "Switzerland", [], {"switzerland/challenge-league"}),
+        ("CONMEBOL Libertadores", "International", [], {"south-america/copa-libertadores"}),
+        ("Copa Libertadores Femenina", "World", [], {"south-america/copa-libertadores-women"}),
+        ("Brasileiro Série B 2025", "Brazil", [], {"brazil/serie-b"}),
+        ("China | Super League 2019", "China", [], {"china/super-league"}),
+        # A sponsor name at another source, and a wrong country corrected by it.
+        ("Czech Liga", "World", ["CZECH REPUBLIC: Chance Liga"], {"czech-republic/chance-liga"}),
+        ("Russia 1. Division 2019/20", "Russia", [], set()),
+    ]
+    for name, scope, aliases, expected in cases:
+        assert _catalog_routes(by_country, name, scope, aliases) == expected, name
+
+
+def test_identity_listings_prefer_the_named_league_and_never_count_reserve_sides() -> None:
+    """#910: a copy's clubs, spelled locally, find their league by distinctive words
+    (Praha = Prague); a cup listing more of them loses to the league named like the
+    copy; a club's reserve side never stands for it."""
+    from collections import defaultdict
+
+    from football.product.competition_redirects import clubs_agree, name_tokens
+    from football.product.soccerway_recovery import _best_listings
+
+    league = ["Slavia Prague", "Sparta Prague", "Viktoria Plzen", "Banik Ostrava"]
+    cup = [*league, "Bohemians 1905", "Slovan Liberec"]
+    reserves = [f"{club} B" for club in cup]
+    clubs: dict[str, set[Any]] = defaultdict(set)
+    for native, route, names in (
+        ("L", "czech-republic/chance-liga", league),
+        ("C", "czech-republic/mol-cup", cup),
+        ("R", "czech-republic/cfl", reserves),
+    ):
+        for club in map(name_tokens, names):
+            for word in club:
+                if not word.startswith("#"):
+                    clubs[word].add((native, route, club))
+    copy = ["Slavia Praha", "Sparta Praha", "Viktoria Plzeň", "Baník Ostrava",
+            "Bohemians Praha 1905", "Slovan Liberec"]  # fmt: skip
+    assert _best_listings(copy, clubs, {"L"}) == [("czech-republic/chance-liga", "L")]
+    assert _best_listings(copy, clubs, set()) == [("czech-republic/mol-cup", "C")]
+    assert not clubs_agree(name_tokens("Slavia Praha"), name_tokens("Slavia Prague B"))

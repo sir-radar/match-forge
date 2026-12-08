@@ -73,7 +73,8 @@ WITH selected AS (
                 AND target.fixture_id<>f.fixture_id AND target.kickoff_at<>f.kickoff_at
                 AND target.competition_root=f.competition_root
               JOIN football.matches surviving ON surviving.id=target.fixture_id
-                AND surviving.season_id=member.season_id
+                AND football.product_season_root(surviving.season_id)
+                    =football.product_season_root(member.season_id)
               JOIN football.match_provider_mappings active ON active.match_id=target.fixture_id
                 AND active.provider_id=p.id AND active.provider_match_id=old.provider_match_id
                 AND active.mapping_confidence=1 AND active.valid_to IS NULL

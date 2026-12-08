@@ -154,6 +154,29 @@ func (store *PostgresProductStore) FixtureSnapshot(ctx context.Context, filters 
 	return groups, checkpoint, tx.Commit(ctx)
 }
 
+// fixtureDayArgs binds the day bounds, the date-only stamp and, across a
+// local-day boundary, the windows that exclude intervening prior-day times.
+func fixtureDayArgs(filters FixtureFilters) ([]any, string) {
+	var dateOnly any
+	if !filters.dateOnly.IsZero() {
+		dateOnly = filters.dateOnly
+	}
+	args := []any{filters.Start, filters.End, dateOnly}
+	if len(filters.dayWindows) <= 1 {
+		return args, ""
+	}
+	// Keep the indexed outer bound and exclude any intervening prior-day times.
+	windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
+	for _, window := range filters.dayWindows {
+		windows = append(windows, pgtype.Range[time.Time]{
+			Lower: window.start, Upper: window.end,
+			LowerType: pgtype.Inclusive, UpperType: pgtype.Exclusive, Valid: true,
+		})
+	}
+	args = append(args, windows)
+	return args, fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
+}
+
 func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier productQuerier, filters FixtureFilters) ([]FixtureGroup, error) {
 	relation, err := fixtureServingRelation(ctx, querier)
 	if err != nil {
@@ -233,23 +256,17 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		) coverage ON true
 		LEFT JOIN football.product_event_entities event_version
 		  ON event_version.entity_type = 'fixture' AND event_version.entity_id = pf.fixture_id
-		WHERE pf.kickoff_at >= $1 AND pf.kickoff_at < $2
+		WHERE ((pf.kickoff_at >= $1 AND pf.kickoff_at < $2
+		        AND to_char(pf.kickoff_at AT TIME ZONE 'UTC','HH24:MI:SS.US') <> '23:59:59.999999'
+		        /*DAY_WINDOWS*/)
+		       OR pf.kickoff_at = $3::timestamptz)
 		  AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
 `
 	query = strings.Replace(query, "FROM football.product_serving_fixtures pf", "FROM "+relation+" pf", 1)
-	args := []any{filters.Start, filters.End}
-	if len(filters.dayWindows) > 1 {
-		// Keep the indexed outer bound and exclude any intervening prior-day times.
-		windows := make(pgtype.Multirange[pgtype.Range[time.Time]], 0, len(filters.dayWindows))
-		for _, window := range filters.dayWindows {
-			windows = append(windows, pgtype.Range[time.Time]{
-				Lower: window.start, Upper: window.end,
-				LowerType: pgtype.Inclusive, UpperType: pgtype.Exclusive, Valid: true,
-			})
-		}
-		args = append(args, windows)
-		query += fmt.Sprintf(" AND pf.kickoff_at <@ $%d::tstzmultirange", len(args))
-	}
+	// A date-only stamp is not an instant: it belongs to its calendar date in every
+	// zone, never to the next local day (#910).
+	args, windowClause := fixtureDayArgs(filters)
+	query = strings.Replace(query, "/*DAY_WINDOWS*/", windowClause, 1)
 	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)

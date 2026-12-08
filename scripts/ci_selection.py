@@ -953,7 +953,6 @@ FULL_PATHS: tuple[tuple[tuple[str, ...], str], ...] = (
             ".github/*.yml",
             ".github/actions/*",
             ".github/scripts/*",
-            ".env.example",
             "compose*.yaml",
             "infrastructure/*",
         ),
@@ -980,6 +979,8 @@ INPUT_PATHS: tuple[tuple[tuple[str, ...], str], ...] = (
         "shared-contract",
     ),
     (("config/*", "data/*"), "shared-input"),
+    # A template no service loads: the environment contract check and its tests read it.
+    ((".env.example",), "environment-template"),
     # Release registries (exemptions, adoptions, resumes): read by the release tooling.
     (("infrastructure/release/*.json", "infrastructure/release/*/*.json"), "release-input"),
     (("python/football/src/football/contracts/*",), "shared-input"),

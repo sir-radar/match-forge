@@ -239,3 +239,35 @@ def test_a_club_meeting_no_canonical_team_is_confirmed_after_the_waiting_period(
     assert team_admission.record(connection, [later]) == {"confirmed": 1}
     assert _state(connection, NEW_CLUB)[0::3] == ("CONFIRMED", team_admission.RULE_NEW_CLUB)
     connection.rollback()
+
+
+def test_a_name_twin_of_a_confirmed_club_is_held_for_reconciliation_not_confirmed(
+    connection: psycopg.Connection[Any],
+) -> None:
+    # NAME_TWIN_ADMISSION_GUARD_V1: a provider covering only other matches of the same
+    # club mints an ID whose schedule meets no canonical fixture.
+    connection.execute("SET application_name = 'newcomer-sync'")
+    _team(connection, NEW_CLUB, "Club United FC")
+    _map(connection, NEW_CLUB, NEWCOMER, "new-1")
+    fixture, kickoff = UUID(int=7300), KICKOFF + timedelta(days=3)
+    connection.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, COMPETITION, SEASON),
+    )
+    connection.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,home_score,away_score,
+               forecast_availability,updated_at)
+           VALUES (%s,%s,%s,%s,%s,'FINISHED',2,0,'NOT_ENOUGH_HISTORY',%s)""",
+        (fixture, COMPETITION, NEW_CLUB, OPPONENTS[0], kickoff, KICKOFF),
+    )
+    for n in range(4):
+        _observe(connection, f"t-{n}", "new-1", f"opp-{n % 3}", kickoff + timedelta(days=7 * n))
+    connection.commit()
+    later = team_admission.assess(connection, NEW_CLUB, NOW - timedelta(days=8), NOW)
+    assert (later.outcome, later.reason) == ("DEFER", f"NAME_TWIN_IN_COMPETITION:{CLUB}")
+    assert team_admission.record(connection, [later]) == {"deferred": 1}
+    assert (NEW_CLUB, CLUB) in team_admission.proposals(connection)
+    # The opponent it played shares its match day: only the club is a twin.
+    assert team_admission.name_twins(connection, NEW_CLUB) == [CLUB]
+    connection.rollback()

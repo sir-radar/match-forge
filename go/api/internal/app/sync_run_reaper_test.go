@@ -33,6 +33,13 @@ func TestSyncLaneClaimsDatabaseReapsOrphanedRuns(t *testing.T) {
 		    heartbeat_at = clock_timestamp() - interval '10 minutes'
 		WHERE work_id = $1`, orphan)
 
+	// A manual Soccerway backfill waiting for its lane has no worker or heartbeat.
+	waiting := "00000000-0000-4000-8000-000000000910"
+	mustExec(t, pool, `INSERT INTO football.product_sync_runs
+		(run_id, sync_type, status, parameters, log_path, requested_at)
+		VALUES ($1, 'SOCCERWAY_BACKFILL', 'QUEUED', '{"soccerway_manual": true}', 'waiting.log',
+		        clock_timestamp() - interval '10 minutes')`, waiting)
+
 	if reaped, err := fixture.runner.ReapStaleSyncRuns(ctx); err != nil || reaped < 2 {
 		t.Fatalf("reaped %d runs: %v", reaped, err)
 	}
@@ -40,6 +47,9 @@ func TestSyncLaneClaimsDatabaseReapsOrphanedRuns(t *testing.T) {
 	requireReapedSyncRun(t, pool, queued)
 	if status, _ := readTestSyncRun(t, pool, live); status != "RUNNING" {
 		t.Fatalf("live run reaped: %s", status)
+	}
+	if status, _ := readTestSyncRun(t, pool, waiting); status != "QUEUED" {
+		t.Fatalf("waiting manual Soccerway run reaped: %s", status)
 	}
 	if claims := syncRunLaneClaims(t, pool, live); claims != 1 {
 		t.Fatalf("live run holds %d lane claims", claims)

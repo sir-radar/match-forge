@@ -212,6 +212,52 @@ its first population.
   finalized settlements.
 - **Resolution Center** shows cases, progress, evidence, outcomes and
   exceptions. It is not an approval step.
+- **Duplicate prerequisites** (`AUTONOMOUS_DUPLICATE_PREREQUISITES_V1`, owner
+  directive of 6 December 2026, #900). Resolve Duplicates hands the split team
+  pairs behind the clusters it cannot settle to R08
+  (`team_identity_reconciliation.targeted_plan`, then `run_batch`), discovering only
+  those teams and the opponents their quarantines name, and assesses each cluster
+  once more. A provisional provider-identity quarantine (`AMBIGUOUS_QUARANTINED`,
+  `PROVISIONAL_PROVIDER_IDENTITY`) on a copy the pair explains on the same UTC day
+  is superseded by the merge, like an impossible-schedule quarantine, and is
+  restored by its reversal. Schedule comparison no longer counts an awarded result
+  against the score on the field, or a mirrored side swap against the same opponent,
+  as two clubs. Fixture copies are consolidated without a team merge when evidence
+  that does not rest on the team IDs ties them (`SHARED_TEAM_SAME_DAY`: one team
+  in the same position on one UTC day, or in a league within 36 hours, the other
+  side's IDs similarly named and never contradicted). A final on such a copy is
+  carried to the verified survivor and checked (`FINAL_RESULT_NOT_CARRIED`).
+  Candidates proven to be two matches are dismissed. Everything else is
+  `AWAITING_EVIDENCE` (rechecked by the daily run) or, for a reversed decision or
+  conflicting results, `OWNER_DECISION`. The R08 worker reassesses every candidate
+  day of the history once, then the days of the teams each batch merged, without
+  merging teams outside its backup-gated batches; candidate days include copies
+  whose both clubs are split. A disconnected team whose provider native moved to
+  another team is judged by native continuity even when a held name or schedule pair
+  names it (`NATIVE_CONTINUITY_PRECEDENCE_V1`, unless a pair records a score or side
+  conflict). A reserve side listed under its own name without a marker (`RESERVE_ALIAS_V1`)
+  matches its marked IDs only with a corroborated schedule; women's and youth markers
+  never cross. Every name comparison folds through `domain.fold`
+  (`UNIVERSAL_NAME_FOLD_V1`, 7 December 2026): accents are removed and letters NFKD
+  cannot decompose are transliterated (ø, æ, œ, ß, ł, đ, ð, þ, ı), so "Sønderjyske"
+  and "Sonderjyske" are one name; similarity also accepts a spelled-out umlaut
+  ("Koeln"). Similarity stays a reason to look closer, never proof. Each history
+  resweep first rewrites stored alias and rivalry names the earlier fold produced
+  and reports new name collisions for R08. A blocked cluster names the gap
+  (`TEAM_IDENTITY_UNPROVEN:<side>`) when only one side's team identity is missing.
+  One real season is one canonical season row (`CanonicalSeasonIdentityV1`, #941,
+  7 December 2026). Providers spell one season's label differently ("2025", "2025-26",
+  "2025-2026"). Each spelling becomes its own `stable_id` season row, and copies
+  across such rows were refused as different seasons. Each history resweep calls
+  `season_identity.reconcile_season_rows`, which keys a row by its label and checks the key
+  against the row's own fixture span. A calendar or split season is taken from the
+  dates and never assumed to run July to June. Apertura and Clausura stay apart.
+  A row whose fixtures contradict its label is never merged. Equivalent rows of
+  one competition root are recorded in `football.season_redirects`, preferring
+  the Soccerway-backed row. Every season check (Python duplicate rules and
+  `product_fixture_successor_chain`) compares `football.product_season_root`. No
+  source row is rewritten, and a later provider row with the same label rejoins its
+  canonical row on the next resweep.
 
 ### Provider control and integrity (R14–R16, G4)
 

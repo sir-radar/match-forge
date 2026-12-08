@@ -16,6 +16,7 @@ from football.product.domain import (
     sha256_json,
     stable_id,
 )
+from football.product.fixture_deletion import deleted_fixture
 from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
@@ -66,7 +67,8 @@ WHERE o.fixture_id=%(original)s
              OR (t.home_score,t.away_score) IS DISTINCT FROM (o.home_score,o.away_score)))
        OR EXISTS (SELECT 1 FROM football.product_forecasts f WHERE f.fixture_id=o.fixture_id)
   AND (t.fixture_id IS NULL
-       OR (tm.season_id IS DISTINCT FROM om.season_id
+       OR (football.product_season_root(tm.season_id)
+           IS DISTINCT FROM football.product_season_root(om.season_id)
            AND t.kickoff_at IS DISTINCT FROM o.kickoff_at)
        OR (o.identity_status='VERIFIED' AND t.identity_status<>'VERIFIED')))
 """
@@ -401,9 +403,11 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         under a new ID reissues it: the old binding is closed and recorded as
         superseded. Any other second native is a collision and is refused, so the
         binding owner records the reason instead of serving two natives. An
-        operator's explicit review keeps precedence and is never refused here.
+        operator's explicit review keeps precedence and is never refused here, but
+        it still supersedes a reissued native: otherwise the abandoned or postponed
+        listing stays bound beside the replayed one.
         """
-        if table != "match_provider_mappings" or mapping_method == "manual":
+        if table != "match_provider_mappings":
             return
         others = self.connection.execute(
             """SELECT m.id,m.provider_match_id,(
@@ -417,6 +421,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ).fetchall()
         for mapping_id, native, status in others:
             if status not in REISSUED_STATUSES:
+                if mapping_method == "manual":
+                    continue
                 raise ValueError(NATIVE_COLLISION)
             self.connection.execute(
                 """UPDATE football.match_provider_mappings
@@ -1310,8 +1316,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             if verified
             else stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
         )
-        if home_id == away_id:
-            return None
+        # A copy removed by governed deletion lives on its survivor (#883).
+        survivor = None if home_id == away_id else deleted_fixture(self.connection, fixture_id)
+        if home_id == away_id or survivor:
+            return survivor
         with self.connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
@@ -1686,7 +1694,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         """Latest validated Soccerway report per match of this pairing near the span.
 
         A side matches when its Soccerway team maps to the same merged team or, unmapped,
-        carries the canonical team's normalized name.
+        carries the canonical team's normalized name or belongs to the split team group
+        the competition's schedule alignment recorded for it.
         """
         reports = self.connection.execute(
             """WITH nearby AS (
@@ -1729,22 +1738,47 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                          ON p.id=m.provider_id AND p.code='soccerway'
                        WHERE m.provider_team_id=o.provider_away_team_id
                          AND m.valid_to IS NULL LIMIT 1),
-                      o.home_score,o.away_score
+                      o.home_score,o.away_score,
+                      ARRAY(SELECT football.product_team_merge_at(
+                                       g.team::uuid,statement_timestamp())
+                            FROM football.product_provider_competition_alignments a
+                            CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(
+                                a.evidence->'canonical_duplicate_team_groups'
+                                    ->o.provider_home_team_id,'[]'::jsonb)) g(team)
+                            WHERE a.provider_code='soccerway'
+                              AND a.provider_competition_id=o.provider_competition_id
+                              AND a.evidence->>'canonical_competition_id'
+                                  =%(competition)s::text),
+                      ARRAY(SELECT football.product_team_merge_at(
+                                       g.team::uuid,statement_timestamp())
+                            FROM football.product_provider_competition_alignments a
+                            CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(
+                                a.evidence->'canonical_duplicate_team_groups'
+                                    ->o.provider_away_team_id,'[]'::jsonb)) g(team)
+                            WHERE a.provider_code='soccerway'
+                              AND a.provider_competition_id=o.provider_competition_id
+                              AND a.evidence->>'canonical_competition_id'
+                                  =%(competition)s::text)
                FROM latest o ORDER BY o.provider_match_id""",
             {"start": span[0] - REVISED_KICKOFF_WINDOW,
              "end": span[1] + REVISED_KICKOFF_WINDOW,
              "competition": competition},
         ).fetchall()  # fmt: skip
 
-        def side(root: UUID | None, name: str, team_root: UUID, team_name: str) -> bool:
+        def side(
+            root: UUID | None, name: str, group: list[UUID], team_root: UUID, team_name: str
+        ) -> bool:
             if root is not None:
                 return bool(root == team_root)
-            return normalize_team_name(name) == normalize_team_name(team_name)
+            # The competition alignment proved this unmapped Soccerway team plays as
+            # every canonical team in its split group (unmerged duplicates, #910).
+            return team_root in group or normalize_team_name(name) == normalize_team_name(team_name)
 
         return [
-            report
+            report[:12]
             for report in reports
-            if side(report[8], report[6], *home) and side(report[9], report[7], *away)
+            if side(report[8], report[6], report[12], *home)
+            and side(report[9], report[7], report[13], *away)
         ]
 
     def _unresolved_schedule_candidate(
@@ -2078,7 +2112,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             """SELECT f.kickoff_at,f.home_team_id,f.away_team_id,m.season_id
                FROM football.product_fixtures f
                JOIN football.matches m ON m.id=f.fixture_id
-               JOIN football.matches t ON t.id=%(target)s AND t.season_id=m.season_id
+               JOIN football.matches t ON t.id=%(target)s
+                AND football.product_season_root(t.season_id)
+                    =football.product_season_root(m.season_id)
                JOIN football.match_provider_mappings b ON b.match_id=f.fixture_id
                 AND b.valid_to IS NULL AND b.provider_match_id=%(native)s
                JOIN football.providers p ON p.id=b.provider_id AND p.code=%(provider)s
@@ -2107,7 +2143,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures near
                      JOIN football.matches nm ON nm.id=near.fixture_id
                      WHERE near.fixture_id NOT IN (f.fixture_id,%(target)s)
-                       AND nm.season_id=m.season_id AND near.competition_id=f.competition_id
+                       AND football.product_season_root(nm.season_id)
+                           =football.product_season_root(m.season_id)
+                       AND near.competition_id=f.competition_id
                        AND near.home_team_id IN (%(home)s,f.home_team_id)
                        AND near.away_team_id IN (%(away)s,f.away_team_id)
                        AND (near.kickoff_at BETWEEN f.kickoff_at-%(window)s
@@ -2149,3 +2187,68 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "rule": "own_provisional_native_copy_at_revised_kickoff",
             },
         )
+
+
+def settle_reissued_natives(connection: Any) -> int:
+    """Close bindings an operator's binding of a reissued match left behind (R08_ID).
+
+    ``_settle_native_collision`` once returned early for manual bindings, so an
+    abandoned or postponed native stayed bound beside the operator-bound replay
+    (FotMob 5110001/6425703, USL Championship, 10/14 October 2026). Each such
+    binding is closed with the same reissue decision the resolver records.
+    """
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
+        rows = connection.execute(
+            """SELECT stale.id, provider.code, stale.provider_match_id, stale.match_id,
+                      kept.provider_match_id, old.canonical_status, old.source_snapshot_id,
+                      old.observed_at
+               FROM football.match_provider_mappings stale
+               JOIN football.providers provider ON provider.id = stale.provider_id
+               JOIN football.match_provider_mappings kept
+                 ON kept.provider_id = stale.provider_id AND kept.match_id = stale.match_id
+                AND kept.valid_to IS NULL AND kept.id <> stale.id
+                AND kept.mapping_method = 'manual'
+               JOIN LATERAL (
+                   SELECT o.canonical_status, o.source_snapshot_id, o.observed_at
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = provider.code
+                     AND o.provider_match_id = stale.provider_match_id
+                   ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1) old ON true
+               JOIN LATERAL (
+                   SELECT o.canonical_status
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = provider.code
+                     AND o.provider_match_id = kept.provider_match_id
+                   ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1) new ON true
+               WHERE stale.valid_to IS NULL AND stale.mapping_method <> 'manual'
+                 AND old.canonical_status = ANY(%(reissued)s)
+                 AND NOT new.canonical_status = ANY(%(reissued)s)
+               FOR UPDATE OF stale""",
+            {"reissued": sorted(REISSUED_STATUSES)},
+        ).fetchall()
+        for mapping_id, provider, native, fixture, kept, status, snapshot, observed in rows:
+            connection.execute(
+                """UPDATE football.match_provider_mappings
+                   SET valid_to = greatest(clock_timestamp(),
+                       coalesce(valid_from, first_seen_at) + interval '1 microsecond')
+                   WHERE id = %s""",
+                (mapping_id,),
+            )
+            record_fixture_mapping_decision(
+                connection,
+                provider,
+                native,
+                observed,
+                snapshot,
+                None,
+                "REVIEW_REQUIRED",
+                "provider reissued the match under a new native ID",
+                {
+                    "rule": REISSUE_RULE,
+                    "superseded_fixture_id": str(fixture),
+                    "superseded_status": status,
+                    "reissued_as": kept,
+                },
+            )
+    return len(rows)

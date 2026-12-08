@@ -199,8 +199,9 @@ now, for an archived season (repeatable;
 works through the Soccerway historical backlog until nothing is due or the time
 budget ends, then repairs mappings from retained evidence, and
 `soccerway-live [--mode primary|fallback] [--seconds S]` runs one supervised
-primary live session. Both are scheduled as `SOCCERWAY_BACKFILL` and
-`SOCCERWAY_LIVE` on their own lanes
+primary live session, and `soccerway-fixtures [--date D | --from-date D]` runs
+independent fixture acquisition alone. They are scheduled as
+`SOCCERWAY_BACKFILL`, `SOCCERWAY_LIVE` and `SOCCERWAY_FIXTURES` on their own lanes
 ([Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
 `MATCHFORGE_RESULT_RECOVERY_INTERVAL` controls unattended submission. A zero
 interval disables scheduling. Start at `30m` after rollout: recent fixtures are

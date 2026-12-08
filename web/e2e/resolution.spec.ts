@@ -22,7 +22,7 @@ test("renders the overview and cases in the server response", async ({ request }
   const response = await request.get(`/admin/resolution?provider=api_football&kind=${marker}`);
   expect(response.headers()["cache-control"]).toContain("no-store");
   const html = await response.text();
-  for (const text of ["What needs attention", "Verify fixture integrity", "Waiting for owner approval", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
+  for (const text of ["What needs attention", "Needs your decision", "Proposed matches", "Resolving automatically", "Verify fixture integrity", "Waiting for owner approval", "Quarantined fixtures", "Inspect history qualification", "Club 1", "Club 25", "Review proposed match"]) expect(html).toContain(text);
   expect(html).not.toContain("Club 2<");
   expect(html).not.toContain("mock-owner");
   expect(html).not.toContain("58097");
@@ -101,8 +101,9 @@ for (const [term, title, detail] of [
 ] as const) {
   test(`classifies a ${term.slice(2)} failure without hiding it as empty`, async ({ page }) => {
     await page.goto(`/admin/resolution?q=${term}`);
-    const alert = page.getByRole("main").getByRole("alert");
-    await expect(alert).toContainText(title);
+    // The deletions panel raises its own alert for the same failure; check the cases one.
+    const alert = page.getByRole("main").getByRole("alert").filter({ hasText: title });
+    await expect(alert).toHaveCount(1);
     await expect(alert).toContainText(detail);
     await expect(page.getByText("There are currently no issues requiring attention.")).toHaveCount(0);
   });

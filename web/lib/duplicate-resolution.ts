@@ -4,8 +4,12 @@
 
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
+// AWAITING_EVIDENCE is revisited automatically; only OWNER_DECISION needs the owner.
+export type ConflictDisposition = "AWAITING_EVIDENCE" | "OWNER_DECISION";
+
 export type RemainingConflict = {
   fixture_ids: string[];
+  disposition?: ConflictDisposition;
   refusal?: string | null;
   blockers: string[];
   warnings?: string[];
@@ -19,6 +23,9 @@ export type DuplicateResolutionResult = {
   kickoff_corrections: { fixture_id?: string; status?: string; prior_kickoff_at?: string; kickoff_at?: string | null }[];
   aliases: { name: string; side: string }[];
   remaining: RemainingConflict[];
+  dismissed: RemainingConflict[];
+  dispositions: Record<string, number>;
+  team_identity: { seeds?: number; evaluated?: number; eligible?: number; merged?: number };
   unexamined_clusters: number;
   cluster_errors: string[];
   duration_ms: number;
@@ -53,6 +60,9 @@ export function parseDuplicateResolution(value: unknown): DuplicateResolution {
     outcomes: (typeof raw.outcomes === "object" && raw.outcomes !== null ? raw.outcomes : {}) as Record<string, number>,
     kickoff_corrections: list(raw.kickoff_corrections), aliases: list(raw.aliases),
     remaining: list<RemainingConflict>(raw.remaining).map((item) => ({ ...item, blockers: list(item.blockers), fixtures: list(item.fixtures) })),
+    dismissed: list<RemainingConflict>(raw.dismissed).map((item) => ({ ...item, blockers: list(item.blockers), fixtures: list(item.fixtures) })),
+    dispositions: (typeof raw.dispositions === "object" && raw.dispositions !== null ? raw.dispositions : {}) as Record<string, number>,
+    team_identity: (typeof raw.team_identity === "object" && raw.team_identity !== null ? raw.team_identity : {}) as DuplicateResolutionResult["team_identity"],
     unexamined_clusters: count(raw.unexamined_clusters), cluster_errors: list(raw.cluster_errors),
     duration_ms: count(raw.duration_ms), affected_dates: list(raw.affected_dates),
   } : undefined;
@@ -88,7 +98,13 @@ export function duplicateResolutionMessage(run: DuplicateResolution): string {
   if (corrected) parts.push(`${corrected} ${corrected === 1 ? "kickoff" : "kickoffs"} corrected`);
   if (unresolved) parts.push(`${unresolved} ${unresolved === 1 ? "kickoff" : "kickoffs"} without enough evidence`);
   if (result.aliases.length) parts.push(`${result.aliases.length} ${result.aliases.length === 1 ? "alias" : "aliases"} reconciled`);
-  parts.push(result.remaining.length ? `${result.remaining.length} need review` : "none left");
+  const merged = count(result.team_identity.merged);
+  if (merged) parts.push(`${merged} split ${merged === 1 ? "team" : "teams"} merged`);
+  if (result.dismissed.length) parts.push(`${result.dismissed.length} proven separate ${result.dismissed.length === 1 ? "match" : "matches"} dismissed`);
+  const owner = result.remaining.filter((item) => item.disposition === "OWNER_DECISION").length;
+  const awaiting = result.remaining.length - owner;
+  if (awaiting) parts.push(`${awaiting} awaiting evidence, rechecked automatically`);
+  parts.push(owner ? `${owner} need your decision` : awaiting ? "none need you" : "none left");
   if (result.cluster_errors.length) parts.push(`${result.cluster_errors.length} failed and can be retried`);
   parts.push(`${(result.duration_ms / 1000).toFixed(1)} s`);
   return parts.join(" · ");

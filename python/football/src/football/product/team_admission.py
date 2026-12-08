@@ -25,7 +25,7 @@ import hashlib
 import json
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -34,7 +34,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name, stable_id
+from football.product.domain import normalize_team_name, similar_names, stable_id
 from football.product.schedule_corroboration import (
     MIN_TEAM_FIXTURES,
     PAIR_WINDOW,
@@ -42,6 +42,7 @@ from football.product.schedule_corroboration import (
     Observed,
     _seeds,
     align,
+    category,
 )
 
 CONTRACT = "TeamProvisionalAdmissionV1"
@@ -54,6 +55,11 @@ REOPEN_RULE = "provider_scoped_placeholder_v1"
 CONFIRM_AFTER = timedelta(days=7)
 RETRY_AFTER = timedelta(hours=6)
 # Reasons that mean the evidence points at more than one identity: never confirm.
+# A CONFIRMED team of one competition with a similar name and the same category
+# markers that never plays on any of this team's match days is the same club seen
+# through another provider (NAME_TWIN_ADMISSION_GUARD_V1): never confirm a second
+# identity; team identity reconciliation evaluates the pair instead.
+NAME_TWIN = "NAME_TWIN_IN_COMPETITION"
 CONFLICTING = frozenset(
     {"CONFLICTING_SCHEDULE_EVIDENCE", "AMBIGUOUS_COMPETITION", "SPLIT_CANONICAL_CANDIDATES"}
 )
@@ -319,19 +325,70 @@ def assess(
         return Assessment(team, "DEFER", "TOO_FEW_OBSERVED_MATCHES", evidence=evidence)
     if now - admitted_at < CONFIRM_AFTER:
         return Assessment(team, "DEFER", "AWAITING_OTHER_PROVIDERS", evidence=evidence)
+    twins = name_twins(connection, team)
+    if twins:
+        evidence["name_twins"] = [str(twin) for twin in twins]
+        return Assessment(team, "DEFER", f"{NAME_TWIN}:{twins[0]}", evidence=evidence)
     evidence["rule"] = RULE_NEW_CLUB
     return Assessment(team, "CONFIRM", "NO_CANONICAL_TEAM_ALIGNS", evidence=evidence)
 
 
+def name_twins(connection: Connection[Any], team: UUID) -> list[UUID]:
+    """CONFIRMED teams of the team's competitions with a similar name and the same
+    category markers that never play on one of the team's match days (so never meet
+    it). Distinct clubs of one league share match days; a reserve, youth or women's
+    side carries other markers."""
+    rows = connection.execute(
+        """WITH mine AS MATERIALIZED (
+               SELECT competition_id, kickoff_at::date AS day
+               FROM football.product_fixtures
+               WHERE %(team)s IN (home_team_id, away_team_id)),
+           others AS (
+               SELECT DISTINCT side.team_id
+               FROM football.product_fixtures f
+               CROSS JOIN LATERAL (VALUES (f.home_team_id), (f.away_team_id)) side(team_id)
+               WHERE f.competition_id IN (SELECT competition_id FROM mine)
+                 AND side.team_id <> %(team)s)
+           SELECT t.team_id, t.name
+           FROM others o
+           JOIN football.product_teams t ON t.team_id = o.team_id
+           LEFT JOIN football.team_identity_admissions ad ON ad.team_id = o.team_id
+           WHERE coalesce(ad.state, 'CONFIRMED') = 'CONFIRMED'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.product_fixtures g
+                 WHERE o.team_id IN (g.home_team_id, g.away_team_id)
+                   AND g.kickoff_at::date IN (SELECT day FROM mine))""",
+        {"team": team},
+    ).fetchall()
+    own = connection.execute(
+        "SELECT name FROM football.product_teams WHERE team_id = %s", (team,)
+    ).fetchone()
+    if not own:
+        return []
+    label = {normalize_team_name(own[0])} - {""}
+    return sorted(
+        other
+        for other, name in rows
+        if category(name) == category(own[0])
+        and similar_names(label, {normalize_team_name(name)} - {""})
+    )
+
+
 def assess_due(
-    connection: Connection[Any], now: datetime, budget: timedelta | None = None
+    connection: Connection[Any],
+    now: datetime,
+    budget: timedelta | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> list[Assessment]:
-    """Assess due teams oldest first; with ``budget`` stop when it is spent. Teams not
+    """Assess due teams oldest first; with ``budget`` stop when it is spent, and once
+    ``stop`` (a release waiting to cut over) is true after one assessment. Teams not
     reached stay due, so the next cycle resumes with them."""
     started = time.monotonic()
-    found = []
+    found: list[Assessment] = []
     for team, admitted in due(connection, now):
         if budget is not None and time.monotonic() - started >= budget.total_seconds():
+            break
+        if found and stop is not None and stop():
             break
         found.append(assess(connection, team, admitted, now))
     return found
@@ -402,13 +459,16 @@ def record(connection: Connection[Any], assessments: Sequence[Assessment]) -> di
 
 
 def proposals(connection: Connection[Any]) -> list[tuple[UUID, UUID]]:
-    """Crosswalks proposed and not yet applied, as reconciliation candidate pairs."""
+    """Crosswalks proposed and not yet applied, and name twins held from
+    confirmation, as reconciliation candidate pairs."""
     return [
         (row[0], UUID(row[1]))
         for row in connection.execute(
-            """SELECT team_id, substr(reason, length('CROSSWALK_PROPOSED:') + 1)
+            """SELECT team_id, split_part(reason, ':', 2)
                FROM football.team_identity_admissions
-               WHERE state = 'PROVISIONAL' AND reason LIKE 'CROSSWALK_PROPOSED:%'
-               ORDER BY team_id"""
+               WHERE state = 'PROVISIONAL'
+                 AND (reason LIKE 'CROSSWALK_PROPOSED:%%' OR reason LIKE %s)
+               ORDER BY team_id""",
+            (f"{NAME_TWIN}:%",),
         )
     ]

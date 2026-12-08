@@ -1537,6 +1537,7 @@ paths:
   /v1/admin/sync/pitchapi: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/soccerway-live: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/soccerway-backfill: { $ref: '#/components/pathItems/StartSync' }
+  /v1/admin/sync/soccerway-fixtures: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/sync/all: { $ref: '#/components/pathItems/StartSync' }
   /v1/admin/market-capabilities:
     get:
@@ -1727,8 +1728,10 @@ paths:
         (200, reused) that resolves every safely identifiable duplicate of that local
         day plus 36 hours either side, across all competitions: the same-day rule, the
         cross-kickoff sweep and Mark as Duplicate's assessment of alias, identifier and
-        competition-identity candidates (actor system:matchday-duplicate-resolution).
-        It claims its own DUPLICATE_RESOLUTION lane.
+        competition-identity candidates (actor system:matchday-duplicate-resolution),
+        then the R08 team identity prerequisites of what remains and one more assessment.
+        It claims its own DUPLICATE_RESOLUTION lane. The API also runs it daily (UTC)
+        for yesterday to two days ahead.
       security: [ { AdminCLI: [] }, { OwnerSession: [] } ]
       responses:
         '200': { description: A recent run of the same day. }
@@ -1742,8 +1745,10 @@ paths:
       description: >-
         The run's status and, once finished, result: resolved, outcomes,
         kickoff_corrections (APPLIED or UNRESOLVED), aliases, remaining conflicts (fixture
-        IDs, fixtures, blockers, refusal) for Mark as Duplicate, unexamined_clusters,
-        cluster_errors, duration_ms and affected_dates.
+        IDs, fixtures, blockers, refusal, disposition AWAITING_EVIDENCE or OWNER_DECISION)
+        for Mark as Duplicate, dismissed candidates proven to be separate matches,
+        dispositions (counts), team_identity (seeds, evaluated, eligible, merged),
+        unexamined_clusters, cluster_errors, duration_ms and affected_dates.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1783,7 +1788,7 @@ paths:
         parity run. Errors carry a stable code and a retryable flag.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
-        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, results, parity, cutover, history, detail, overview] } }
+        - { name: view, in: path, required: true, schema: { type: string, enum: [identity, fixtures, external, missing, results, parity, cutover, history, detail, overview, deletions], description: 'deletions lists the latest governed duplicate deletion manifests (#883): status (READY under the owner's standing authorization, AWAITING_OWNER without it, EXECUTING, EXECUTED, SUPERSEDED, FAILED with its error), fixtures, rows per table, retained reasons, backup_id, rehearsal, whether the owner confirmed it, and the execution receipt.' } }
         - { $ref: '#/components/parameters/AdminPage' }
         - { $ref: '#/components/parameters/AdminPageSize' }
         - { name: q, in: query, schema: { type: string, maxLength: 256 } }
@@ -2105,7 +2110,8 @@ components:
         items: { type: array, maxItems: 100, items: { type: object, required: [case_key, status], properties: { case_key: { type: string }, status: { type: string }, problem: { type: string, description: The reason in plain language. }, next_step: { type: string, description: The recommended next step label. } } } }
         page: { type: integer, minimum: 1 }
         page_size: { type: integer, enum: [20, 50, 100] }
-        total: { type: integer, minimum: 0, description: Full filtered count, including on an empty page past the end. }
+        total: { type: integer, minimum: 0, description: Full filtered count, including on an empty page past the end. History stops at 10001; see total_capped. }
+        total_capped: { type: boolean, description: "History only: more than 10,000 rows match, and total and counts cover the first 10,001." }
         counts: { type: object, additionalProperties: { type: integer, minimum: 0 }, description: Filtered mutually exclusive status counts whose sum equals total. }
         groups: { type: array, maxItems: 100, items: { type: object } }
         groups_has_more: { type: boolean }
@@ -2158,7 +2164,7 @@ components:
         sections: { type: object }
         errors: { type: object, additionalProperties: { type: object, required: [code, error, retryable] } }
         categories: { type: array, items: { type: object, required: [key, label, count, description], properties: { count: { type: [integer, 'null'] } } } }
-        priorities: { type: array, items: { type: object, required: [priority, tab, filters, count, title, action, why], properties: { priority: { type: integer, minimum: 1, maximum: 5 } } } }
+        priorities: { type: array, items: { type: object, required: [priority, tab, filters, count, title, action, why, decision], properties: { priority: { type: integer, minimum: 1, maximum: 5 }, decision: { type: string, enum: [OWNER, AUTOMATIC], description: "OWNER waits for an owner decision; AUTOMATIC is reassessed by a scheduled reconciler or recovery." } } } }
     ResolutionError:
       type: object
       required: [error, code, retryable]
@@ -2181,7 +2187,7 @@ components:
         has_more: { type: boolean }
         items: { type: array, maxItems: 100, items: { type: object }, description: Selected metadata from the named existing domain owner. Model records wrap the unchanged registration under registration; experiment records are shared execution work. }
     Error: { type: object, required: [error], properties: { error: { type: string } } }
-    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict when their lanes overlap. An EXTERNAL_PREDICTIONS run with parameters.source claims only that source's lane. An OFFICIAL_SOURCES run with parameters.official_scope claims only that scope (OFFICIAL_SOURCE:publisher/scope); catalog and discovery runs have one lane each. SOCCERWAY_LIVE claims LIVE_SOCCERWAY and SOCCERWAY_BACKFILL claims SOCCERWAY_BACKFILL, so neither waits for RESULT_RECOVERY. STATISTICS_RECOVERY claims only STATISTICS. PROVIDER_INTEGRITY (one read-only provider integrity assessment; parameters.provider and parameters.assessment_kind) claims only PROVIDER_INTEGRITY. Unscoped external predictions, manual settlement and ALL_DATA still share the bulk external prediction lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY, RIVALRY_MAINTENANCE, OFFICIAL_SOURCES, SOCCERWAY_LIVE, SOCCERWAY_BACKFILL, STATISTICS_RECOVERY, PROVIDER_INTEGRITY] }
+    SyncType: { type: string, description: "Each active run claims lanes from football.sync_run_lanes; runs conflict when their lanes overlap. An EXTERNAL_PREDICTIONS run with parameters.source claims only that source's lane. An OFFICIAL_SOURCES run with parameters.official_scope claims only that scope (OFFICIAL_SOURCE:publisher/scope); catalog and discovery runs have one lane each. SOCCERWAY_LIVE claims LIVE_SOCCERWAY and SOCCERWAY_BACKFILL claims SOCCERWAY_BACKFILL, so neither waits for RESULT_RECOVERY. STATISTICS_RECOVERY claims only STATISTICS. PROVIDER_INTEGRITY (one read-only provider integrity assessment; parameters.provider and parameters.assessment_kind) claims only PROVIDER_INTEGRITY. Unscoped external predictions, manual settlement and ALL_DATA still share the bulk external prediction lane.", enum: [MVP_SYNC, OPENFOOTBALL, FOOTBALL_DATA_UK, HISTORY_BACKFILL, FORECAST_REFRESH, CONTEXT_REPORTS, PUBLIC_REPORTS, EXTERNAL_PREDICTIONS, EXTERNAL_PREDICTION_SETTLEMENT, ALL_DATA, FOTMOB_SYNC, PITCHAPI_SYNC, MANUAL_BACKUP, STORAGE_LIFECYCLE, RESULT_RECOVERY, RIVALRY_MAINTENANCE, OFFICIAL_SOURCES, SOCCERWAY_LIVE, SOCCERWAY_BACKFILL, SOCCERWAY_FIXTURES, STATISTICS_RECOVERY, PROVIDER_INTEGRITY] }
     SyncStatus: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED] }
     ExternalSourceRun:
       type: object
@@ -2320,7 +2326,7 @@ components:
       required: [id, kickoff_at, status, home, away, home_score, away_score, venue, round, forecast_availability, forecast]
       properties:
         id: { type: string, format: uuid }
-        kickoff_at: { type: string, format: date-time }
+        kickoff_at: { type: string, format: date-time, description: 'Kickoff instant. A fixture known only by its date carries the end of that UTC day (23:59:59.999999Z); it is listed on that date in every timezone and has no confirmed kickoff time.' }
         status: { type: string, enum: [SCHEDULED, LIVE, HALF_TIME, FINISHED, POSTPONED, CANCELLED, ABANDONED, SUSPENDED, INTERRUPTED, AWARDED] }
         home: { $ref: '#/components/schemas/Team' }
         away: { $ref: '#/components/schemas/Team' }

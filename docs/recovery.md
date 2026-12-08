@@ -939,3 +939,27 @@ remain available, and rejected rows stay out of canonical admission through
 those paths. Recovery must fetch the actual UTC day for a row reported across
 a calendar boundary. API-Football league history also checks the requested
 league and season, plus a finished status and a kickoff before acquisition.
+
+### Evidence-driven kickoff reassessment
+
+A provider schedule that is never refreshed keeps its provisional slot (for
+example the Saturday 15:00 placeholder before broadcast picks), and a final then
+freezes provider kickoff writes. The kickoff authority
+(`football.product.fixture_kickoff_authority`) therefore excludes a scheduled
+report read before another provider reported the match in play or finished at a
+different kickoff (`OUTDATED_SCHEDULE`, #910). A fixture-row vote is never
+excluded this way.
+
+Every operational sync reassesses kickoffs from three days back to two days
+ahead. The nightly Resolve Duplicates run reassesses every served fixture. A
+fixture is a candidate when its newest live correction is `UNRESOLVED`, or when
+all of its in-play and final reports name one kickoff other than the served
+one. A correction is applied only when the authority accepts a kickoff and no
+final at that kickoff reports a different score. The change is recorded in
+`football.fixture_kickoff_corrections` as `KickoffReassessmentV1`. The ledger's
+rejected kickoffs stop a later provider re-sync from restoring the old slot.
+Run a read-only census first, then `--apply` it on the approved target:
+
+```sh
+uv run --locked python -m football.product.fixture_kickoff_authority
+```

@@ -6,7 +6,7 @@ import argparse
 import json
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -93,6 +93,26 @@ class Handler:
     # checks) follows the serving release instead of blocking when a later
     # release changes its code or adds migrations; the worker records the switch.
     follows_release: bool = False
+    # How a step gives the operation lock back to a release (EXECUTION_KINDS). A
+    # handler without one does not import: every current and future handler states it.
+    execution: str = ""
+
+
+# The largest batch a BOUNDED_STEP handler may take in one worker step.
+MAX_BOUNDED_BATCH = 25
+# A step that yields later than this after a release started waiting breaches the
+# contract; the breach is recorded on its checkpoint (cutover_yields.breaches).
+YIELD_LIMIT_SECONDS = 120
+
+# The release-precedence contract (#929): a release that waits for the operation lock
+# gets it at the step's next safe point, never after an unbounded step.
+EXECUTION_KINDS = {
+    "BOUNDED_STEP": "Each worker step does one small bounded batch, then returns.",
+    "COOPERATIVE": "Steps check the waiting release every CUTOVER_CHECK_SECONDS and stop"
+    " at the next committed unit; read-only work is cancelled.",
+    "DETACHED": "A detached command job does the work; the worker never holds the lock for it.",
+    "NO_DATABASE": "The step never connects to the operating database.",
+}
 
 
 # pg_advisory_lock key of the historical recovery ledger (historical_recovery.LOCK_KEY).
@@ -108,6 +128,7 @@ HANDLERS = {
         1,
         "Verify that every declared Goose migration is applied to the operating database.",
         "Investigate the applied migration ledger before requesting a retry.",
+        execution="BOUNDED_STEP",
     ),
     FIXTURE_KICKOFF_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -117,6 +138,7 @@ HANDLERS = {
         14,
         "Verify each reviewed kickoff and the completed refresh work for both dates.",
         "Resolve any changed identity through Resolution Center and retry the same review.",
+        execution="BOUNDED_STEP",
     ),
     RESULT_REVIEW_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -126,6 +148,7 @@ HANDLERS = {
         3,
         "Verify each reviewed evidence document is registered in the result review ledger.",
         "Check the exact seed documents and their fixture IDs before retrying.",
+        execution="BOUNDED_STEP",
     ),
     # V3 R08_ID: merges duplicate canonical teams under the owner-approved
     # ProductTeamMergeAutomationPolicyV1.1, ProductTeamContinuityMergeV1 and
@@ -150,6 +173,7 @@ HANDLERS = {
         "A failed check reversed that merge and reopened its contradictions; review the"
         " recorded failure, then retry the operation from Admin.",
         follows_release=True,
+        execution="COOPERATIVE",
     ),
     EXTERNAL_FIXTURE_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -167,6 +191,7 @@ HANDLERS = {
         25,
         "Recheck the frozen Resolution Center cohort and verify retained picks and settlements.",
         "Keep committed evidence. Resume the same checkpoint after identity or backup checks pass.",
+        execution="BOUNDED_STEP",
     ),
     # Opens OPERATOR_HOLD result quarantines for a reviewed provider-integrity
     # manifest, after a verified backup; the quarantine trigger appends the
@@ -184,6 +209,7 @@ HANDLERS = {
         " from product_eligible_match_history.",
         "Holds already opened stay open. Investigate the reported fixtures, then retry;"
         " a retry opens only the missing holds.",
+        execution="COOPERATIVE",
     ),
     # Registers the reviewed provider integrity policy, then runs a FULL assessment of
     # OpenFootball and a VERIFICATION of its findings from retained raw bytes. Both
@@ -201,6 +227,7 @@ HANDLERS = {
         " COMPLETED VERIFICATION assessment of OpenFootball exist for this operation.",
         "Assessments are read-only; a FAILED run keeps its error. Investigate it, then retry;"
         " a retry reuses the completed runs and starts only the missing one.",
+        execution="COOPERATIVE",
     ),
     DECLARED_PROVIDER_HOLD_HANDLER: Handler(
         frozenset({"AUTOMATIC"}),
@@ -215,6 +242,7 @@ HANDLERS = {
         " OPERATOR_HOLD and is absent from product_eligible_match_history.",
         "Holds already opened stay open. Investigate the reported fixtures, then retry;"
         " a retry opens only the missing holds.",
+        execution="COOPERATIVE",
     ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
@@ -230,6 +258,7 @@ HANDLERS = {
         "Verify that the deployment-time cohort has no remaining eligible predictions.",
         "Keep committed predictions. Resolve authorization, source compatibility or database"
         " integrity before resuming from the saved cohort.",
+        execution="BOUNDED_STEP",
     ),
     # Benchmarks the release path when the host is idle (#465). It never
     # connects to the operating database and never delays a deployment.
@@ -243,6 +272,7 @@ HANDLERS = {
         "Results are evidence only. A run that a release interrupts waits for the next"
         " idle window; retry a failed run from Admin.",
         needs_migrations=False,
+        execution="NO_DATABASE",
     ),
     # Drives the one comprehensive historical recovery (#471, #486) to
     # completion. An executor already running it is adopted, not duplicated.
@@ -259,6 +289,7 @@ HANDLERS = {
         command=("historical-recovery", "--execute"),
         ledger_kind="COMPREHENSIVE_HISTORY_471",
         job_timeout_seconds=48 * 3600,
+        execution="DETACHED",
     ),
     # Result recovery with the deployed providers until none selects a date,
     # then external settlement, measured before and after (#492). Once per operation.
@@ -281,8 +312,23 @@ HANDLERS = {
             "{kind}",
         ),
         job_timeout_seconds=24 * 3600,
+        execution="DETACHED",
     ),
 }
+
+
+def check_handler_contract(handlers: dict[str, Handler]) -> None:
+    """Every handler states how it yields to releases; a command handler is DETACHED."""
+    for name, handler in handlers.items():
+        if handler.execution not in EXECUTION_KINDS:
+            raise ValueError(f"Handler {name} must declare execution in {sorted(EXECUTION_KINDS)}.")
+        if (handler.execution == "DETACHED") != bool(handler.command):
+            raise ValueError(f"Handler {name}: DETACHED is exactly the command handlers.")
+        if handler.execution == "BOUNDED_STEP" and handler.batch_limit > MAX_BOUNDED_BATCH:
+            raise ValueError(f"Handler {name}: BOUNDED_STEP batches are <= {MAX_BOUNDED_BATCH}.")
+
+
+check_handler_contract(HANDLERS)
 
 
 def provider_hold_manifest(operation: dict[str, Any]) -> str:
@@ -548,10 +594,20 @@ def merge_definitions(known: dict[str, Any], entries: list[dict[str, Any]]) -> d
     return merged
 
 
-def conflicts(paths: list[str], added_migrations: list[int]) -> bool:
+def conflicts(
+    paths: list[str], added_migrations: list[int], open_handlers: Collection[str] | None = None
+) -> bool:
+    """Whether a release must fence the operation worker during cutover. Only handlers
+    with unsettled work count: a settled operation never runs again, so its paths
+    (``python/football/`` for the contextual backfill) no longer hold releases back."""
+    handlers = [
+        handler
+        for name, handler in HANDLERS.items()
+        if open_handlers is None or name in open_handlers
+    ]
     return bool(added_migrations) or any(
         path.startswith((RESUME_REVIEW_PATH, *handler.conflict_paths))
-        for handler in HANDLERS.values()
+        for handler in handlers
         for path in paths
     )
 

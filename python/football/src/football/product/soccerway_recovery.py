@@ -27,7 +27,7 @@ import hashlib
 import re
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -36,12 +36,22 @@ from uuid import UUID
 
 from psycopg import Error
 
+from football.product.competition_identity import (
+    CONTINENTS,
+    CompetitionNameKey,
+    competition_name_key,
+    competition_name_variants,
+    country_slug,
+    names_agree,
+)
+from football.product.competition_redirects import SYNC_PROVIDERS, clubs_agree, name_tokens
 from football.product.domain import normalize_team_name, stable_id
 from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
     settle_fixture_identity,
 )
 from football.product.history_requests import HistoryDeferred
+from football.product.mapping_convergence import converge_all_providers
 from football.product.operational_support import SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
@@ -452,6 +462,13 @@ def _backfill_pass(
     def spent() -> bool:
         return _backfill_budget_spent(run, budget, deadline, clock(), yield_to_manual, attempted)
 
+    def manual_waiting() -> bool:
+        # A queued manual run takes the lane before each slow step (mapping repair,
+        # target selection), not only after this pass's next request.
+        return yield_to_manual and _manual_backfill_waiting(run.sync)
+
+    if manual_waiting():
+        return {}, False, 0
     if first and run.bounds is None and not spent():
         # Start one old fixture before expensive mapping replay. One request
         # leaves the rest of the run budget for results and resumed details.
@@ -467,12 +484,16 @@ def _backfill_pass(
         return {}, False, 0
 
     repair = run.bounds is None and _repair_backfill_pass(run)
+    if manual_waiting():
+        return {}, repair, 0
     pending = (
         _backfill_targets(run.sync, bounds=run.bounds)
         if run.bounds
         else _backfill_targets(run.sync)
     )
     count = len(pending)
+    if manual_waiting():
+        return {}, repair, count
     # Keep advancing retained batches when one network traversal could use
     # the rest of the run. The full target order is recomputed next pass.
     if run.mapping_repair and run.mapping_repair["due_after_batch"]:
@@ -1118,6 +1139,15 @@ def acquire_soccerway_fixtures(
         }
         if first_visible is None and after["admitted"] + after["mapped"] > 0:
             first_visible = time.monotonic() - started
+    # Held natives whose fixture another provider admitted since are bound now, so
+    # mapping does not depend on which provider listed the match first (#931).
+    # Every provider retaining observations is converged, not only Soccerway.
+    try:
+        convergence = converge_all_providers(sync.connection, sync.data_root)
+    except Error as error:
+        # Convergence never fails the listing run; the summary keeps the error.
+        sync.connection.rollback()
+        convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
     if run.counts.canonical_fixtures_created or run.counts.updated:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
@@ -1135,6 +1165,7 @@ def acquire_soccerway_fixtures(
         "summary": _admission_counts(run.counts),
         "days": days,
         "acquisition": run.counts.to_dict(),
+        "mapping_convergence": convergence,
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
     }
@@ -1698,7 +1729,7 @@ def _backfill_targets(
     # Missing finals already covered by recovery keep their route and historical
     # depth. The same request budget also advances fixture-only work.
     queued = {target.route: target for target in _fixture_discovery_targets(sync)}
-    for target in [*_catalog_discovery_targets(sync), *targets]:
+    for target in [*_catalog_discovery_targets(sync), *targets, *_identity_targets(sync)]:
         if target.route in queued and target.oldest_missing is not None:
             current = queued[target.route]
             oldest = min(current.oldest_missing or target.oldest_missing, target.oldest_missing)
@@ -1763,52 +1794,237 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
     return [_Target(*row) for row in rows]
 
 
-def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
-    """Find catalog routes with matching registered geography and competition names."""
-    rows = sync.connection.execute(
-        """WITH named AS (
-               SELECT c.competition_id,
-                   lower(trim(both '-' from regexp_replace(
-                       COALESCE(c.geographic_scope,c.country),'[^a-zA-Z0-9]+','-','g')))
-                   || '/' ||
-                   lower(trim(both '-' from regexp_replace(c.name,'[^a-zA-Z0-9]+','-','g')))
-                   AS route
+def _identity_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Soccerway competitions whose archived seasons can prove an unsynced copy (#910).
+
+    A copy no live provider syncs (a season-named import) holds seasons its root
+    may never have held, finished or not. The registered Soccerway competition whose
+    retained listings name the most of the copy's clubs (distinctive name words, at
+    least ``BACKFILL_NAME_OVERLAP`` and half of them) gets the copy's first kickoff
+    as its oldest date, so its archived seasons back to it are read; the competition
+    redirect plan then aligns the copy with those listings. No mapping is required:
+    reading the route is what lets corroboration map it.
+    """
+    copies = sync.connection.execute(
+        """WITH copies AS MATERIALIZED (
+               SELECT f.competition_id,min(f.kickoff_at) AS first
                FROM football.product_competitions c
-               WHERE c.metadata_status='VERIFIED'
+               JOIN football.product_fixtures f USING (competition_id)
+               WHERE c.metadata_status='VERIFIED' AND f.identity_status='VERIFIED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.competition_identity_redirects r
+                     WHERE r.reversed_at IS NULL AND r.competition_id=c.competition_id)
                  AND NOT EXISTS (
                      SELECT 1 FROM football.competition_provider_mappings m
-                     JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
+                     JOIN football.providers p ON p.id=m.provider_id
                      WHERE m.competition_id=c.competition_id AND m.valid_to IS NULL
-                       AND football.product_mapping_trusted('competition',m.id,c.competition_id))
-           ), routes AS (
-               SELECT split_part(resource_name,':',3) AS route,
-                      min(split_part(resource_name,':',2)) AS native
-               FROM football.product_provider_refresh_state
-               WHERE provider_code=%s AND resource_name LIKE 'competition-route:%%'
-               GROUP BY 1 HAVING count(*)=1
-           )
-           SELECT n.route,routes.native,min(f.kickoff_at),
+                       AND p.code=ANY(%(sync)s))
+               GROUP BY 1)
+           SELECT x.name,COALESCE(x.geographic_scope,x.country,''),c.first,
+                  -- Each club's name and known aliases, one entry per club.
+                  ARRAY(SELECT concat_ws(' ',t.name,(SELECT string_agg(a.normalized_name,' ')
+                                     FROM football.product_team_aliases a
+                                     WHERE a.team_id=t.team_id))
+                        FROM (SELECT DISTINCT s.team_id FROM football.product_fixtures f
+                              CROSS JOIN LATERAL (VALUES (f.home_team_id),(f.away_team_id))
+                                  s(team_id)
+                              WHERE f.competition_id=c.competition_id) teams
+                        JOIN football.product_teams t USING (team_id))
+           FROM copies c JOIN football.product_competitions x USING (competition_id)""",
+        {"sync": list(SYNC_PROVIDERS)},
+    ).fetchall()
+    if not copies:
+        sync.connection.commit()
+        return []
+    listed = sync.connection.execute(
+        """WITH routes AS (
+               SELECT DISTINCT ON (native) native,route FROM (
+                   SELECT split_part(resource_name,':',2) AS native,
+                          split_part(resource_name,':',3) AS route
+                   FROM football.product_provider_refresh_state
+                   WHERE provider_code=%(provider)s AND resource_name LIKE 'competition-route:%%'
+               ) registered
+               ORDER BY native,char_length(route),route)
+           -- One pass over the retained listings, not one per competition.
+           SELECT r.native,r.route,l.names
+           FROM routes r JOIN (
+               SELECT o.provider_competition_id AS native,
+                      array_agg(DISTINCT o.provider_home_team_name) AS names
+               FROM football.product_provider_fixture_observations o
+               WHERE o.provider_code=%(provider)s
+               GROUP BY 1) l USING (native)""",
+        {"provider": PROVIDER},
+    ).fetchall()
+    sync.connection.commit()
+    # Each listed club once, indexed by its distinctive words.
+    clubs: dict[str, set[tuple[str, str, frozenset[str]]]] = defaultdict(set)
+    for native, route, names in listed:
+        for club in map(name_tokens, names):
+            for word in club:
+                if not word.startswith("#"):
+                    clubs[word].add((native, route, club))
+    by_country: dict[str, list[tuple[str, CompetitionNameKey]]] = defaultdict(list)
+    natives = {}
+    for native, route, _names in listed:
+        country, _, label = route.partition("/")
+        by_country[country].append((route, competition_name_key(label.replace("-", " "))))
+        natives[route] = native
+    oldest: dict[tuple[str, str], datetime] = {}
+    for name, scope, first, names in copies:
+        # A route named like the copy wins over one merely sharing more clubs (a
+        # cup lists every league club); club overlap alone covers misnamed copies.
+        named = _catalog_routes(by_country, name, scope, ())
+        for route, native in _best_listings(names, clubs, {natives[r] for r in named}):
+            oldest[(route, native)] = min(oldest.get((route, native), first), first)
+    return [
+        _Target(route, native, first)
+        for (route, native), first in sorted(oldest.items(), key=lambda item: (item[1], item[0]))
+    ]
+
+
+def _best_listings(
+    names: Sequence[str],
+    clubs: Mapping[str, set[tuple[str, str, frozenset[str]]]],
+    named: set[str],
+) -> list[tuple[str, str]]:
+    """``(route, native)`` of the Soccerway competitions to read for these clubs:
+    those in ``named`` listing at least ``BACKFILL_NAME_OVERLAP`` of them, else
+    those listing the most, when that is at least half of them."""
+    teams = [club for club in map(name_tokens, names) if any(not w.startswith("#") for w in club)]
+    score: Counter[tuple[str, str]] = Counter()
+    for team in teams:
+        score.update(
+            {
+                (route, native)
+                for word in team
+                for native, route, club in clubs.get(word, ())
+                if clubs_agree(team, club)
+            }
+        )
+    preferred = [key for key, n in score.items() if key[1] in named and n >= BACKFILL_NAME_OVERLAP]
+    if preferred:
+        return preferred
+    best = max(score.values(), default=0)
+    if best < max(BACKFILL_NAME_OVERLAP, (len(teams) + 1) // 2):
+        return []
+    return [key for key, n in score.items() if n == best]
+
+
+def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
+    """Catalog routes for competitions no trusted Soccerway mapping covers yet.
+
+    A route names its competition by country (or continent) and an English name
+    without accents. A competition matches when one of its names agrees with the
+    route's (``names_agree``): its own name or any name another provider lists it
+    under (sponsor and historical names), each read without season labels,
+    "Country:" prefixes, a leading country or its adjective, and confederation
+    prefixes. International competitions match continental routes. A name may
+    also carry its country ("CZECH REPUBLIC: Chance Liga"), which corrects a wrong
+    country such as ``World``. Exactly one route must match: no guess picks
+    between two, and reading the route only proposes evidence corroboration admits.
+    """
+    competitions = sync.connection.execute(
+        """SELECT c.competition_id,c.name,COALESCE(c.geographic_scope,c.country,''),
+                  -- Names other providers list it under: mapped or aligned to it.
+                  ARRAY(SELECT DISTINCT a.provider_competition_name
+                        FROM football.product_provider_competition_alignments a
+                        WHERE a.provider_competition_name<>''
+                          AND (a.candidate_competition_id=c.competition_id
+                               OR EXISTS (
+                                   SELECT 1 FROM football.competition_provider_mappings m
+                                   JOIN football.providers p ON p.id=m.provider_id
+                                   WHERE m.competition_id=c.competition_id
+                                     AND m.valid_to IS NULL AND p.code=a.provider_code
+                                     AND m.provider_competition_id=a.provider_competition_id))),
+                  min(f.kickoff_at),
                   bool_or(f.kickoff_at>=date_trunc('day',statement_timestamp(),'UTC')
                           AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED',
                                            'SUSPENDED','POSTPONED'))
-           FROM named n JOIN football.product_provider_refresh_state catalog
-             ON catalog.provider_code=%s
-            AND catalog.resource_name='competition-catalog-route:'||n.route
+           FROM football.product_competitions c
            JOIN football.product_fixtures f USING (competition_id)
-           LEFT JOIN routes ON routes.route=n.route
+           WHERE c.metadata_status='VERIFIED'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.competition_provider_mappings m
+                 JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
+                 WHERE m.competition_id=c.competition_id AND m.valid_to IS NULL
+                   AND football.product_mapping_trusted('competition',m.id,c.competition_id))
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.fixture_identity_resolutions r
+                 WHERE r.member_fixture_id=f.fixture_id AND r.active
+                   AND r.representative_fixture_id<>f.fixture_id)
+           GROUP BY c.competition_id""",
+        {"provider": PROVIDER},
+    ).fetchall()
+    routes = sync.connection.execute(
+        """WITH registered AS (
+               SELECT split_part(resource_name,':',3) AS route,
+                      min(split_part(resource_name,':',2)) AS native
+               FROM football.product_provider_refresh_state
+               WHERE provider_code=%(provider)s AND resource_name LIKE 'competition-route:%%'
+               GROUP BY 1 HAVING count(*)=1)
+           SELECT catalog.route,registered.native,results.last_attempt_at
+           FROM (SELECT split_part(resource_name,':',2) AS route
+                 FROM football.product_provider_refresh_state
+                 WHERE provider_code=%(provider)s
+                   AND resource_name LIKE 'competition-catalog-route:%%') catalog
+           LEFT JOIN registered USING (route)
            LEFT JOIN football.product_provider_refresh_state results
-             ON results.provider_code=catalog.provider_code
-            AND results.resource_name='competition-results:'||n.route
-           WHERE NOT EXISTS (
-               SELECT 1 FROM football.fixture_identity_resolutions r
-               WHERE r.member_fixture_id=f.fixture_id AND r.active
-                 AND r.representative_fixture_id<>f.fixture_id)
-           GROUP BY n.route,routes.native
-           ORDER BY min(results.last_attempt_at) NULLS FIRST,min(f.kickoff_at),n.route""",
-        (PROVIDER, PROVIDER, PROVIDER),
+             ON results.provider_code=%(provider)s
+            AND results.resource_name='competition-results:'||catalog.route""",
+        {"provider": PROVIDER},
     ).fetchall()
     sync.connection.commit()
-    return [_Target(*row) for row in rows]
+    by_country: dict[str, list[tuple[str, CompetitionNameKey]]] = defaultdict(list)
+    state = {}
+    for route, native, attempted in routes:
+        country, _, name = route.partition("/")
+        by_country[country].append((route, competition_name_key(name.replace("-", " "))))
+        state[route] = (native, attempted)
+    found: dict[str, tuple[datetime, bool]] = {}
+    for _competition, name, scope, aliases, first, upcoming in competitions:
+        matched = _catalog_routes(by_country, name, scope, aliases)
+        if len(matched) != 1:
+            continue
+        (route,) = matched
+        oldest, live = found.get(route, (first, False))
+        found[route] = (min(oldest, first), live or bool(upcoming))
+    never = datetime.min.replace(tzinfo=UTC)
+    ordered = sorted(
+        found.items(),
+        key=lambda item: (
+            state[item[0]][1] is not None,
+            state[item[0]][1] or never,
+            item[1][0],
+            item[0],
+        ),
+    )
+    return [
+        _Target(route, state[route][0], first, upcoming) for route, (first, upcoming) in ordered
+    ]
+
+
+def _catalog_routes(
+    by_country: Mapping[str, list[tuple[str, CompetitionNameKey]]],
+    name: str,
+    scope: str,
+    aliases: Sequence[str],
+) -> set[str]:
+    """Catalog routes one of a competition's names agrees with (see above)."""
+    countries = {country_slug(scope)}
+    for alias in aliases:
+        prefix, separator, _ = alias.partition(": ")
+        if separator:
+            countries.add(country_slug(prefix))
+    if "" in countries:
+        countries.discard("")
+        countries.update(CONTINENTS)
+    matched = set()
+    for country in countries:
+        keys = set().union(*(competition_name_variants(text, country) for text in (name, *aliases)))
+        for route, route_key in by_country.get(country, ()):
+            if any(names_agree(key, route_key) for key in keys):
+                matched.add(route)
+    return matched
 
 
 def _history_targets(

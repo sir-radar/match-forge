@@ -936,7 +936,11 @@ evaluations, syncs, backfills and any command expected to take more than about
    `scripts/integration.sh` and `scripts/storage-integration.sh` create and
    drop. Never point a test, migration rehearsal or experiment at the
    operating `DATABASE_URL`; follow `docs/testing.md` for isolated targets.
-8. **Delegate the same rules.** A brief to a subagent or another session must
+8. **Survive interruptions.** A run that must outlive the agent session (local CI
+   before a merge) starts detached: `make local-ci DETACH=1`. Local CI saves its
+   signed record after every job, so a rerun after an interruption resumes at the
+   first unfinished job instead of repeating finished ones.
+9. **Delegate the same rules.** A brief to a subagent or another session must
    require this policy and ask for the summary in rule 4, not raw logs.
 
 **Claude Code.** Use the Bash tool with `run_in_background: true`; the harness
@@ -1029,3 +1033,25 @@ inspection and direct source reads; do not start or index CBM for routine work.
 - Follow the shortest safely executable critical path.
 - Never sacrifice correctness, data integrity, security, required verification or permanent recurrence prevention for token efficiency.
 - Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.
+
+# Mandatory Finding-to-Resolution Accountability
+
+Every agent must durably record all discovered defects, bottlenecks, architectural weaknesses, edge cases and incomplete requirements in the existing task or programme register.
+
+For every finding, record:
+
+- Root cause, supporting evidence and system-wide impact.
+- Required corrective action and recurrence-prevention mechanism.
+- Owning task, implementation PR, regression tests and dependencies.
+- Implementation, deployment and production-verification status.
+- Remaining blockers and recovery path.
+
+Automatically implement safely actionable findings within the current authorized scope. Register out-of-scope findings as linked actionable tasks without losing them.
+
+Resume unresolved findings from durable checkpoints across sessions and agents. Avoid duplicate investigations, tickets and implementations.
+
+Do not consider a finding resolved merely because it was documented, a fix was proposed, tests passed or a PR merged. Closure requires verified effectiveness in the applicable environment and actual production remediation where necessary.
+
+Before completing any programme, reconcile all findings against their implementation and verification evidence. No finding may silently disappear, remain indefinitely deferred or exist solely in conversation logs.
+
+Reuse existing GitHub issues, execution registers and checkpoint mechanisms. Do not introduce unnecessary tracking infrastructure.

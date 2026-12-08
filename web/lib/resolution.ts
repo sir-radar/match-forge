@@ -14,13 +14,16 @@ export type BulkCandidate = { home_team: string; away_team: string; competition:
 // The one association a bulk approval may confirm for an external case, from the backend.
 export type BulkProposal = { category: BulkCategory | null; eligible: boolean; outcome: BulkOutcome; blocker: string | null; explanation: string | null; fixture_id: string | null; review_reason: string | null; candidate: BulkCandidate | null; candidate_count: number };
 export type BatchOutcome = { case_key: string; status: "SUCCEEDED" | "BLOCKED"; outcome: BulkOutcome; error?: string };
-export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
+// total_capped: History stops counting after 10,000 rows; total is then 10,001.
+export type ResolutionPage = { items: CaseItem[]; page: number; page_size: number; total: number; total_capped?: boolean; counts: Record<string, number>; groups: RecordValue[]; scope?: string; blockers?: string[] };
 export type ActionOption = { value: Record<string, string>; label: string; basis: string };
 export type GuidedAction = { action: string; label: string; effect: string; eligible: boolean; blocked_reason: string | null; approval_required: boolean; options?: ActionOption[]; fields?: string[] };
 export type Guidance = { problem: string; owner: string; recommended: GuidedAction | null; actions: GuidedAction[]; missing_evidence: string[]; auto_recoverable: boolean; approval_required: boolean; expected_impact: string; downstream: string; blockers: string[] };
 export type CaseDetail = RecordValue & { case_key: string; status: string; evidence_version: string; guidance: Guidance };
 export type OverviewCategory = { key: string; label: string; count: number | null; description: string };
-export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string };
+// OWNER: waits for the owner's decision. AUTOMATIC: a scheduled reconciler or recovery resolves it.
+export type PriorityDecision = "OWNER" | "AUTOMATIC";
+export type OverviewPriority = { priority: number; tab: ResolutionView; filters: Record<string, string>; count: number; title: string; action: string; why: string; decision: PriorityDecision };
 export type Overview = { generated_at: string; scope: string; categories: OverviewCategory[]; priorities: OverviewPriority[]; errors: Record<string, { code: string; error: string; retryable: boolean }>; stale: Record<string, { checked_at: string; code: string }> };
 
 export const resolutionViews = ["identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history"] as const;
@@ -97,7 +100,7 @@ export function parseResolutionPage(value: unknown): ResolutionPage {
   const groups = records(data.groups);
   if (groups.length > 100 || groups.some((group) => integer(group.count) < 1 || integer(group.count) > total)) fail("invalid groups");
   if (data.blockers !== undefined && (!Array.isArray(data.blockers) || data.blockers.some((item) => typeof item !== "string"))) fail("invalid blockers");
-  return { items, page, page_size: size, total, counts, groups, scope: data.scope as string | undefined, blockers: data.blockers as string[] | undefined };
+  return { items, page, page_size: size, total, total_capped: data.total_capped === true, counts, groups, scope: data.scope as string | undefined, blockers: data.blockers as string[] | undefined };
 }
 
 function parseAction(value: unknown): GuidedAction {
@@ -135,7 +138,7 @@ export function parseOverview(value: unknown): Overview {
   const priorities = records(data.priorities).map((item) => {
     const tab = string(item.tab, "tab") as ResolutionView;
     if (!resolutionViews.includes(tab)) fail("unknown tab");
-    return { priority: integer(item.priority), tab, filters: Object.fromEntries(Object.entries(record(item.filters)).map(([key, entry]) => [key, string(entry, "filter")])), count: integer(item.count), title: string(item.title, "title"), action: string(item.action, "action"), why: string(item.why, "why") };
+    return { priority: integer(item.priority), tab, filters: Object.fromEntries(Object.entries(record(item.filters)).map(([key, entry]) => [key, string(entry, "filter")])), count: integer(item.count), title: string(item.title, "title"), action: string(item.action, "action"), why: string(item.why, "why"), decision: (item.decision === "AUTOMATIC" ? "AUTOMATIC" : "OWNER") as PriorityDecision };
   });
   const errors = Object.fromEntries(Object.entries(record(data.errors)).map(([key, entry]) => { const error = record(entry); return [key, { code: string(error.code, "code"), error: string(error.error, "error"), retryable: Boolean(error.retryable) }]; }));
   const generated_at = string(data.generated_at, "generated_at");

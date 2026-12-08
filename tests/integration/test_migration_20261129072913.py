@@ -80,3 +80,33 @@ def test_statistics_recovery_claims_only_its_own_lane(
         )
     assert lanes.pop("STATISTICS_RECOVERY") == ["STATISTICS"]
     assert all("STATISTICS" not in other for other in lanes.values())
+
+
+def test_a_reacquired_unchanged_resource_is_the_same_work(
+    scoped: tuple[str, str, Path, datetime],
+) -> None:
+    """6 December 2026: unchanged files were re-acquired under new resource IDs and
+    every recovery run failed on the conflicting work item (#900)."""
+    url, worker, root, _ = scoped
+    with psycopg.connect(worker, autocommit=True) as c:
+        first = run(c, root, RecoveryLimits(max_items=10, max_seconds=60, live_limit=100))
+    with psycopg.connect(url) as c:
+        # The same bytes acquired again: another snapshot and resource ID, same sha256.
+        c.execute(
+            """CREATE TEMP TABLE snap AS SELECT * FROM football.source_snapshots s
+               WHERE s.id=(SELECT source_snapshot_id FROM football.source_resources
+                           ORDER BY acquired_at LIMIT 1);
+               CREATE TEMP TABLE res AS SELECT * FROM football.source_resources
+               WHERE source_snapshot_id=(SELECT id FROM snap);
+               UPDATE snap SET id=gen_random_uuid(), source_revision=source_revision||':again';
+               UPDATE res SET id=gen_random_uuid(), source_snapshot_id=(SELECT id FROM snap),
+                              acquired_at='2026-12-06T00:00:00Z';
+               INSERT INTO football.source_snapshots SELECT * FROM snap;
+               INSERT INTO football.source_resources SELECT * FROM res;"""
+        )
+        c.commit()
+    with psycopg.connect(worker, autocommit=True) as c:
+        again = run(c, root, RecoveryLimits(max_items=10, max_seconds=60, live_limit=100))
+    assert again["enqueue"]["duplicate_content"] == 1
+    assert again["enqueue"]["items"] == first["enqueue"]["items"]
+    assert again["status"] == "COMPLETED"

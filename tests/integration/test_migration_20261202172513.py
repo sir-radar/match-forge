@@ -22,6 +22,10 @@ from tests.integration.test_team_identity_correction import isolated_database
 
 BEFORE = "20261202122241"
 VERSION = "20261202172513"
+# This schema predates football.season_redirects (20261207183414); with no redirects
+# every season is its own root, which the current fixture-identity code reads.
+SEASON_ROOT = """CREATE FUNCTION football.product_season_root(season uuid)
+RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT season $$"""
 # Today's settlement code reads accepted fixtures through a function added after VERSION;
 # the database gets that function alone so the old alias writer is what is under test.
 SETTLEMENT = (
@@ -33,6 +37,7 @@ SETTLEMENT = (
 def _settlement_functions(db: psycopg.Connection) -> None:
     up = SETTLEMENT.read_text().split("-- +goose Up", 1)[1].split("-- +goose Down", 1)[0]
     db.execute(up.replace("-- +goose StatementBegin", "").replace("-- +goose StatementEnd", ""))
+    db.execute(SEASON_ROOT)
 
 
 @pytest.mark.parametrize(

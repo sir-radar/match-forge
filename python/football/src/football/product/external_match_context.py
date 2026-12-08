@@ -16,9 +16,8 @@ from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
-    fold,
 )
-from football.product.domain import normalize_team_name
+from football.product.domain import fold, normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
 CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]
@@ -55,6 +54,8 @@ _TOKEN_VARIANTS = {
     "belgrade": "beograd",
     "bucharest": "bucuresti",
     "kiev": "kyiv",
+    "moscow": "moskva",
+    "warsaw": "warszawa",
 }
 # German and Scandinavian vowels are printed as "ae", "oe", "ue" and "aa" by some
 # sources and as single letters by others; names compare on the single-letter form.
@@ -126,7 +127,8 @@ def _marker(word: str, index: int, length: int) -> str:
         return "U" + word[1:]
     if word == "academy":
         return "ACADEMY"
-    if word in _RESERVE or (word == "b" and 0 < index == length - 1):
+    # A trailing "B" or "2" names a second team ("KV Mechelen 2" is "Mechelen II").
+    if word in _RESERVE or (word in {"b", "2"} and 0 < index == length - 1):
         return "RESERVE"
     return ""
 

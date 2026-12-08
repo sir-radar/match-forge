@@ -32,6 +32,9 @@ focused=0
 case "${INTEGRATION_TESTS:-all}" in all) ;; *) focused=1 ;; esac
 [ "$#" -gt 0 ] || [ "$focused" -eq 1 ] || { printf 'Integration shard is empty: %s\n' "$shard" >&2; exit 8; }
 
+# Before any database exists: the selected tests' build artifacts and tools.
+./scripts/integration-preflight.sh "$@"
+
 [ -f .env ] || { printf 'Missing .env\n' >&2; exit 8; }
 . ./scripts/load-env.sh
 : "${POSTGRES_USER:?Set POSTGRES_USER in .env}"

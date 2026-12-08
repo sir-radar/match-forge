@@ -33,6 +33,8 @@ from football.product.result_review import detail as result_review_detail
 
 # Statuses that need an action now. Active tabs list only these unless a status filter
 # names another one; closed records stay in History and behind that explicit filter.
+HISTORY_COUNT_CAP = 10_000
+
 OPEN_STATUSES = {
     "identity": ("CONTRADICTORY", "NEEDS_REVIEW", "UNRESOLVED", "BLOCKED"),
     "fixtures": ("CONTRADICTORY", "REVIEW_REQUIRED", "NEEDS_REVIEW", "BLOCKED"),
@@ -185,34 +187,41 @@ LATEST_BY_SKIP_SCAN = """latest AS (
 # duplicate, that is not quarantined: the case has no remaining action.
 FIXTURE_CASES = (
     """
-WITH RECURSIVE {latest_cte}, native AS MATERIALIZED (
+WITH RECURSIVE {latest_cte}, bound AS MATERIALIZED (
+    -- The latest observation of each native under review, found in one pass: a
+    -- correlated probe per native took 0.3 ms each, 16 s of a 24 s page at 56,000
+    -- natives. Ties on observed_at go to the later observation (uuidv7), the order of
+    -- product_provider_fixture_latest_idx; the probe picked one arbitrarily.
+    SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
+           o.provider_code,o.provider_match_id,o.canonical_fixture_id
+    FROM football.product_provider_fixture_observations o
+    JOIN latest r ON r.provider_code=o.provider_code AND r.provider_match_id=o.provider_match_id
+    WHERE r.disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
+      AND o.observed_at<=transaction_timestamp()
+    ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id DESC
+), settled AS MATERIALIZED (
+    SELECT b.provider_code,b.provider_match_id FROM bound b
+    LEFT JOIN football.fixture_identity_resolutions dr
+      ON dr.member_fixture_id=b.canonical_fixture_id AND dr.active
+     AND dr.resolution_status='DUPLICATE_RESOLVED'
+    JOIN football.product_fixtures f
+      ON f.fixture_id=coalesce(dr.representative_fixture_id,b.canonical_fixture_id)
+    LEFT JOIN football.fixture_identity_resolutions q
+      ON q.member_fixture_id=f.fixture_id AND q.active
+     AND q.resolution_status IN ('AMBIGUOUS_QUARANTINED','IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
+    WHERE f.identity_status='VERIFIED' AND q.member_fixture_id IS NULL
+), native AS MATERIALIZED (
     -- Materialized so each native's status is computed once, not again per reference.
-    SELECT 'fixture:'||provider_code||':'||provider_match_id AS case_key,'fixture' AS kind,
-           provider_code AS provider,provider_match_id AS name,
-           CASE WHEN disposition IN ('REVIEW_REQUIRED','CONTRADICTORY') AND EXISTS (
-                    SELECT 1 FROM (
-                        SELECT o.canonical_fixture_id
-                        FROM football.product_provider_fixture_observations o
-                        WHERE o.provider_code=latest.provider_code
-                          AND o.provider_match_id=latest.provider_match_id
-                          AND o.observed_at<=transaction_timestamp()
-                        -- The index order; a tie-break column would sort every row.
-                        ORDER BY o.observed_at DESC LIMIT 1) bound
-                    LEFT JOIN football.fixture_identity_resolutions dr
-                      ON dr.member_fixture_id=bound.canonical_fixture_id AND dr.active
-                     AND dr.resolution_status='DUPLICATE_RESOLVED'
-                    JOIN football.product_fixtures f
-                      ON f.fixture_id=coalesce(dr.representative_fixture_id,
-                                               bound.canonical_fixture_id)
-                    LEFT JOIN football.fixture_identity_resolutions q
-                      ON q.member_fixture_id=f.fixture_id AND q.active
-                     AND q.resolution_status IN ('AMBIGUOUS_QUARANTINED',
-                                                 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')
-                    WHERE f.identity_status='VERIFIED' AND q.member_fixture_id IS NULL)
+    SELECT 'fixture:'||latest.provider_code||':'||latest.provider_match_id AS case_key,
+           'fixture' AS kind,latest.provider_code AS provider,latest.provider_match_id AS name,
+           CASE WHEN disposition IN ('REVIEW_REQUIRED','CONTRADICTORY')
+                     AND settled.provider_code IS NOT NULL
                 THEN 'RESOLVED' ELSE disposition END AS status,
            disposition AS recorded_status,reason,candidate_fixture_id AS fixture_id,
            source_snapshot_id,decision_id,observed_at
-    FROM latest
+    FROM latest LEFT JOIN settled
+      ON settled.provider_code=latest.provider_code
+     AND settled.provider_match_id=latest.provider_match_id
 ), cases AS (
     SELECT * FROM native
     UNION ALL
@@ -386,6 +395,13 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "fixtures": "CASE status WHEN 'CONTRADICTORY' THEN 0 WHEN 'BLOCKED' THEN 1 "
         "WHEN 'REVIEW_REQUIRED' THEN 2 WHEN 'NEEDS_REVIEW' THEN 3 ELSE 4 END,provider,case_key",
     }.get(view, "provider,case_key")
+    # History is a 4.5M-row timeline: counting it all took 9-40 s a page, so its counts
+    # stop after HISTORY_COUNT_CAP rows and the page reports total_capped.
+    counted = (
+        f"(SELECT status FROM filtered LIMIT {HISTORY_COUNT_CAP + 1}) capped"
+        if view == "history"
+        else "filtered"
+    )
     # One statement evaluates the case query once for the page, counts and groups;
     # three separate statements repeated the expensive scan three times.
     row = connection.execute(
@@ -404,7 +420,9 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         + order
         + """),'[]') FROM page p),
                (SELECT coalesce(jsonb_object_agg(status,n),'{}') FROM (
-                    SELECT status,count(*) AS n FROM filtered GROUP BY status) c),
+                    SELECT status,count(*) AS n FROM """
+        + counted
+        + """ GROUP BY status) c),
                (SELECT coalesce(jsonb_agg(g ORDER BY ord),'[]') FROM groups g)""",
         params,
     ).fetchone()
@@ -419,6 +437,7 @@ def case_page(connection: Connection[Any], view: str, query: dict[str, Any]) -> 
         "page": page,
         "page_size": size,
         "total": sum(counts.values()),
+        "total_capped": view == "history" and sum(counts.values()) > HISTORY_COUNT_CAP,
         "counts": counts,
         "groups": [{k: v for k, v in g.items() if k != "ord"} for g in groups[:100]],
         "groups_has_more": len(groups) > 100,

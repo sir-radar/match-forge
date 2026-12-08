@@ -160,7 +160,17 @@ _WORKER_SOURCE_CONTRACTS = {
         "application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(",
         "application.syncRunner.Start(ctx, SyncRequest{Type: SyncResultRecovery})",
     ),
+    # The daily duplicate sweep and the Soccerway fixture schedule submit only
+    # through the sync runner, so each run opens its work item like any other start.
+    "go/api/internal/app/duplicate_resolution.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "application.syncRunner.Start(ctx, SyncRequest{",
+    ),
     # The watcher wakes existing schedules. Only those schedules submit work.
+    "go/api/internal/app/soccerway_fixtures.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures",
+    ),
     "go/api/internal/app/live_recovery_schedule.go": (
         "application.syncRunner.(*CommandSyncRunner)",
         "signalLiveRecovery(liveWake)",
@@ -601,6 +611,9 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/fixture_date_audit.py": 2,
     # Identity maintenance: the stored kickoff precision decides a kickoff correction.
     "python/football/src/football/product/fixture_kickoff_authority.py": 1,
+    # Governed deletion: a duplicate's stored history is moved to its survivor or
+    # proven redundant before the fixture is deleted.
+    "python/football/src/football/product/fixture_deletion.py": 3,
     "python/football/src/football/product/fixture_reconciliation.py": 2,
     "python/football/src/football/product/fixture_same_event.py": 1,
     "python/football/src/football/product/historical_backfill.py": 4,

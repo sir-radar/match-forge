@@ -227,7 +227,8 @@ ci-window:
 # verification): integrate main, renumber migrations after it, then verify only
 # what the change affects, reusing signed results whose inputs are unchanged.
 # BASE and HEAD verify explicit commits instead. FULL=1 with BASE=HEAD=<main>
-# records main's baseline for pre-existing failures.
+# records main's baseline for pre-existing failures. DETACH=1 starts it in its own
+# process session (log in .local/logs/), so it outlives an interrupted agent session.
 local-ci:
 	@set -e; base="$(BASE)"; head="$(HEAD)"; \
 	if [ -z "$$base$$head" ]; then \
@@ -235,7 +236,11 @@ local-ci:
 		base=$$(git rev-parse origin/main); head=$$(git rev-parse HEAD); \
 	fi; \
 	test -n "$$base" -a -n "$$head" || { echo 'Set both BASE and HEAD, or neither'; exit 2; }; \
-	$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"
+	$(TOOL_ENV); set -- uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"; \
+	if [ -n "$(DETACH)" ]; then \
+		mkdir -p .local/logs; log=".local/logs/local-ci-$$(printf %.12s "$$head").log"; \
+		uv run --locked python -m scripts.detach "$$log" "$$@"; \
+	else "$$@"; fi
 
 # Merge origin/main into this branch and renumber its migrations after main's newest.
 migration-reorder:

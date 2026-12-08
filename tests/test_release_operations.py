@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import threading
 from contextlib import nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +18,7 @@ from football.product import external_fixture_reconciliation as external_fixture
 from football.product import provider_integrity_holds as provider_holds
 
 from scripts import release_operations as operations
-from scripts.release_agent import Block, write_private
+from scripts.release_agent import Block, ResticBackups, Retry, write_private
 from scripts.release_operation_worker import Prerequisite, Worker, declaration_digest, retryable
 
 VERSION = "20261118231118"
@@ -197,6 +199,66 @@ def test_retained_backup_requires_isolated_restore_and_identity() -> None:
         )
 
 
+def test_operation_backup_runs_detached_and_survives_worker_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R08_ID, 6 December 2026: a 52 GB verified restore outlived the 3600 s worker
+    run, so the inline backup was stopped and restarted on every run."""
+    worker = stub_worker(tmp_path, {})
+    identity = {"name": "football", "oid": 1, "system_identifier": "x"}
+    point = {
+        "snapshot_id": "a",
+        "repository_id": "r",
+        "sha256": "s",
+        "verified_at": "2026-12-06T23:00:00Z",
+        "restore_rehearsal": {"status": "PASS"},
+    }
+    backups = ResticBackups.__new__(ResticBackups)
+    monkeypatch.setattr(backups, "catalog", lambda: {"points": [point]}, raising=False)
+    worker.agent.backups = backups  # type: ignore[attr-defined]
+    # The catalog check has its own test above.
+    monkeypatch.setattr(Worker, "retained_backup", staticmethod(lambda _b, kept, _i: kept))
+    launched: list[str] = []
+    alive = {"value": True}
+    exit_code = {"value": 0}
+
+    def launch(key: str, database: dict[str, Any]) -> dict[str, Any]:
+        directory = worker.job_directory(f"{key}.backup")
+        directory.mkdir(parents=True, exist_ok=True)
+        job = {"job_id": f"j{len(launched)}", "pid": 1, "started_at": "2026-12-06T22:00:00Z",
+               "exit_file": str(directory / "exit.json"), "log": "log",
+               "receipt": str(directory / "receipt.json"), "database": database}  # fmt: skip
+        write_private(directory / "job.json", job)
+        launched.append(job["job_id"])
+        return job
+
+    monkeypatch.setattr(worker, "launch_backup_job", launch)
+    monkeypatch.setattr(worker, "job_alive", lambda job: alive["value"])
+    monkeypatch.setattr(worker, "job_outcome", lambda job: {"exit_code": exit_code["value"]})
+    progress: dict[str, Any] = {}
+    # Started once; a later worker run finds it still running and starts nothing.
+    for _ in range(2):
+        with pytest.raises(Prerequisite):
+            worker.backup("op", identity, progress)
+    assert launched == ["j0"] and progress["backup_job"]["job_id"] == "j0"
+    # Ended without a verified receipt: retried, not adopted.
+    alive["value"], exit_code["value"] = False, 1
+    with pytest.raises(Retry, match="without a verified"):
+        worker.backup("op", identity, progress)
+    assert "backup_evidence" not in progress and "backup_job" not in progress
+    # The retry starts one new job, whose verified receipt becomes the evidence.
+    alive["value"], exit_code["value"] = True, 0
+    with pytest.raises(Prerequisite):
+        worker.backup("op", identity, progress)
+    write_private(Path(progress["backup_job"]["receipt"]), point)
+    alive["value"] = False
+    evidence = worker.backup("op", identity, progress)
+    assert launched == ["j0", "j1"] and evidence["snapshot_id"] == "a"
+    assert progress["backup_evidence"]["restore"] == "PASS"
+    # Kept evidence is reused: no further backup.
+    assert worker.backup("op", identity, progress)["snapshot_id"] == "a" and len(launched) == 2
+
+
 class StubAgent:
     """Just what Worker.run_next and execute read from the agent."""
 
@@ -276,6 +338,140 @@ def test_conflicting_cutover_reports_waiting_instead_of_a_silent_pending(
     assert operations.read_status(worker.directory, "started")["status"] == "RETRY_SCHEDULED"
 
 
+def test_a_running_step_sees_a_waiting_cutover_at_its_next_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    clock = [1000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    assert not worker.cutover_waiting()
+    blocked = {
+        "state": "BLOCKED",
+        "step": "MIGRATE",
+        "operation_conflict": True,
+        "fence_waiting_since": module.iso(NOW - timedelta(seconds=6)),
+    }
+    worker.agent.state["releases"].append(blocked)
+    assert not worker.cutover_waiting()  # state is reread at most every 30 s
+    clock[0] += module.CUTOVER_CHECK_SECONDS
+    assert worker.cutover_waiting()
+    # A yield is timed from when the release began to wait, detection delay included.
+    worker.now = lambda: NOW  # type: ignore[method-assign]
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["last_seconds"] == 6
+    assert "breaches" not in progress["cutover_yields"]
+    late = NOW + timedelta(seconds=operations.YIELD_LIMIT_SECONDS)
+    worker.now = lambda: late  # type: ignore[method-assign]
+    for _ in range(3):
+        worker.record_yield("op", progress)
+    assert progress["cutover_yields"]["breaches"] == 3
+    assert progress["cutover_yields"]["max_seconds"] > operations.YIELD_LIMIT_SECONDS
+    assert "late" not in progress.get("reason", "")
+    assert progress["failure"]["stage"] == "cutover"  # every third breach is a problem
+    blocked["state"] = "SUCCEEDED"
+    clock[0] += module.CUTOVER_CHECK_SECONDS
+    assert not worker.cutover_waiting()
+
+
+def test_only_handlers_with_unsettled_work_hold_a_release_back() -> None:
+    soccerway = ["python/football/src/football/product/soccerway_recovery.py"]
+    r08 = ["python/football/src/football/product/team_identity_reconciliation.py"]
+    # #922: the settled contextual backfill's python/football/ prefix no longer blocks.
+    assert operations.conflicts(soccerway, [])
+    assert not operations.conflicts(soccerway, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert operations.conflicts(r08, [], {operations.TEAM_IDENTITY_HANDLER})
+    assert not operations.conflicts(r08, [], set())
+    assert operations.conflicts([], [20261207000000], set())  # migrations always fence
+
+
+def test_every_handler_declares_how_it_yields_to_releases() -> None:
+    from dataclasses import replace
+
+    operations.check_handler_contract(operations.HANDLERS)
+    ledger = operations.HANDLERS[operations.LEDGER_HANDLER]
+    with pytest.raises(ValueError, match="must declare execution"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="")})
+    with pytest.raises(ValueError, match="DETACHED"):
+        operations.check_handler_contract({"new@1": replace(ledger, execution="DETACHED")})
+    oversized = replace(ledger, batch_limit=operations.MAX_BOUNDED_BATCH + 1)
+    with pytest.raises(ValueError, match="BOUNDED_STEP"):
+        operations.check_handler_contract({"new@1": oversized})
+
+
+def test_a_partial_plan_expires_with_its_original_age(tmp_path: Path) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    path = tmp_path / "team-identity-plan-partial.json"
+    started = NOW - module.TEAM_PLAN_MAX_AGE + timedelta(minutes=5)
+    path.write_text(json.dumps({"started_at": started.isoformat(), "done": {"k": []}}))
+    assert worker.partial_plan(path) == ({"k": []}, started.isoformat())  # resumes, age kept
+    worker.now = lambda: NOW + timedelta(minutes=10)  # type: ignore[method-assign]
+    done, fresh = worker.partial_plan(path)
+    assert done == {} and fresh == module.iso(NOW + timedelta(minutes=10))
+    assert not path.exists()  # expired: discarded, never resumed
+    path.write_text("{not json")
+    assert worker.partial_plan(path)[0] == {}  # unreadable: discarded
+
+
+def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    monkeypatch.setattr(module, "CUTOVER_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: True)
+    released = threading.Event()
+
+    class PlanConnection(FakeConnection):
+        def execute(self, *_: object) -> None:
+            return None
+
+        def cancel_safe(self) -> None:
+            released.set()
+
+        def rollback(self) -> None:
+            return None
+
+    def plan(db: object, step: Any, checkpoint: Any = None) -> dict[str, Any]:
+        assert released.wait(5)
+        raise psycopg.errors.QueryCanceled("canceling statement due to user request")
+
+    monkeypatch.setattr(worker, "connect", lambda **_: PlanConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module.team_identity, "plan", plan)
+    progress: dict[str, Any] = {"status": "RUNNING", "team_prepared_at": NOW.isoformat()}
+    for attempt in range(1, module.PLAN_YIELD_LIMIT + 1):
+        released.clear()
+        assert not worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+        assert progress["team_prepared_at"] == NOW.isoformat()  # preparation is not redone
+        assert progress["plan_yields"] == attempt
+
+    # Past the limit with no saved plan, the next plan is not cancelled: it completes.
+    def uncancelled(*_: object) -> dict[str, Any]:
+        assert not released.wait(0.1)
+        raise RuntimeError("ran to completion")
+
+    released.clear()
+    monkeypatch.setattr(module.team_identity, "plan", uncancelled)
+    with pytest.raises(RuntimeError, match="completion"):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+    progress["plan_yields"] = 0
+    # A read-only plan cancelled for any other reason still fails the step.
+    monkeypatch.setattr(worker, "cutover_waiting", lambda: False)
+    monkeypatch.setattr(
+        module.team_identity,
+        "plan",
+        lambda *_: (_ for _ in ()).throw(psycopg.errors.QueryCanceled()),
+    )
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
+
+
 class FakeConnection:
     def __enter__(self) -> FakeConnection:
         return self
@@ -328,6 +524,66 @@ def test_timeouts_retry_with_backoff_and_old_timeout_failures_recover(tmp_path: 
     integrity = {"status": "FAILED", "reason": "UniqueViolation (23505)"}
     worker.accept_retry("cases", integrity)
     assert integrity["status"] == "FAILED"
+
+
+def test_lock_contention_waits_without_spending_retries_and_stays_bounded(
+    tmp_path: Path,
+) -> None:
+    """7 December 2026: R08 spent its retries behind a governed deletion batch."""
+    from scripts.release_agent import Config
+    from scripts.release_operation_worker import LOCK_WAIT_LIMIT
+
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    progress: dict[str, Any] = {"status": "RUNNING"}
+    for wait in range(1, LOCK_WAIT_LIMIT + 1):
+        worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+        assert progress["status"] == "WAITING_FOR_RESOURCES" and progress["lock_waits"] == wait
+        assert "retry_attempts" not in progress and progress["next_attempt_at"]
+    # A lock never released stops looking like waiting: retries count again.
+    worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+    assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+    # Progress clears the wait count.
+    progress["status"] = "RUNNING"
+    worker.clear_recovered("r08", progress)
+    assert "lock_waits" not in progress and "retry_attempts" not in progress
+
+
+def test_r08_stages_show_the_running_step_and_survive_lock_waits(tmp_path: Path) -> None:
+    """Admin showed R08 as PENDING for hours while it prepared and planned (#900)."""
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    progress: dict[str, Any] = {"status": "PENDING"}
+
+    def statuses() -> list[str]:
+        return [
+            progress["stages"][name]["status"] for name in ("prepare", "plan", "backup", "batch")
+        ]
+
+    worker.team_stage("r08", progress, "prepare", "Preparing.")
+    assert statuses() == ["RUNNING", "PENDING", "PENDING", "PENDING"]
+    assert progress["status"] == "RUNNING"
+    worker.team_stage("r08", progress, "plan", "Planning.")
+    started = progress["stages"]["plan"]["started_at"]
+    assert statuses() == ["COMPLETED", "RUNNING", "PENDING", "PENDING"]
+    # A lock wait shows the stage waiting; resuming keeps its original start.
+    worker.record_failure("r08", progress, psycopg.errors.LockNotAvailable())
+    assert statuses()[1] == "WAITING"
+    worker.team_stage("r08", progress, "plan", "Planning.")
+    assert progress["stages"]["plan"] == {"status": "RUNNING", "started_at": started}
+    # A detached backup still running reports as a prerequisite and stays running.
+    worker.team_stage("r08", progress, "backup", "Backup.")
+    worker.record_failure("r08", progress, Prerequisite("Backup job running."))
+    assert statuses() == ["COMPLETED", "COMPLETED", "RUNNING", "PENDING"]
+    worker.team_stage("r08", progress, "batch", "Merging.")
+    worker.team_note("r08", progress, "Merged 5.", processed=371, remaining=1694)
+    saved = json.loads((worker.directory / "operation-status" / "r08.json").read_text())
+    assert (saved["reason"], saved["processed"], saved["remaining"]) == ("Merged 5.", 371, 1694)
+    worker.record_failure("r08", progress, Block("Stopped."))
+    assert statuses()[3] == "FAILED" and progress["failure"]["stage"] == "batch"
+    # A new cycle starts from prepare with later stages pending again.
+    worker.team_stage("r08", progress, "prepare", "Preparing.")
+    assert statuses() == ["RUNNING", "PENDING", "PENDING", "PENDING"]
 
 
 def test_new_declarations_cannot_use_ledger_only_for_manual_work() -> None:
@@ -446,7 +702,7 @@ def test_provider_holds_read_the_manifest_their_handler_names(
             writes.append("commit")
 
     def apply(
-        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float
+        db: HoldConnection, manifest: dict[str, Any], actor: str, *, deadline: float, **_: Any
     ) -> provider_holds.HoldRun:
         assert isinstance(db, HoldConnection)
         assert writes == ["commit"]
@@ -539,6 +795,9 @@ class FakeWritableConnection(FakeConnection):
     def commit(self) -> None:
         return None
 
+    def rollback(self) -> None:
+        return None
+
 
 def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -563,13 +822,19 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         progress["backup_evidence"] = {"snapshot_id": f"s{len(backups)}"}
 
     monkeypatch.setattr(worker, "backup", backup)
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: [])
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
+    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
+    monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", lambda db, teams: [])
     pairs = [team_identity.PairEvaluation((UUID(int=n), UUID(int=n + 100))) for n in range(12)]
     for pair in pairs:
         pair.status, pair.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
+        pair.survivor, pair.absorbed = pair.teams
 
     admission_stages: list[str] = []
 
-    def planned(db: object) -> dict[str, Any]:
+    def planned(db: object, *_: Any) -> dict[str, Any]:
         admission_stages.append("plan")
         return {
             "planned_at": NOW.isoformat(),
@@ -582,9 +847,14 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     limits: list[int] = []
 
-    def run_batch(db: object, eligible: list[Any], limit: int, budget: Any) -> dict[str, Any]:
+    def run_batch(
+        db: object, eligible: list[Any], limit: int, budget: Any, *_: Any, **__: Any
+    ) -> dict[str, Any]:
         limits.append(limit)
-        applied = [{"apply": {"applied": True}, "closed_contradictions": 2}] * min(limit, 2)
+        applied = [
+            item.record() | {"apply": {"applied": True}, "closed_contradictions": 2}
+            for item in eligible[:limit]
+        ]
         return {"applied": applied, "stopped": None}
 
     monkeypatch.setattr(team_identity, "plan", planned)
@@ -595,7 +865,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
         admission_stages.append("reopen")
         return {"reopened": 1, "refused": 0}
 
-    def assess_due(db: object, now: datetime, budget: timedelta) -> list[object]:
+    def assess_due(db: object, now: datetime, budget: timedelta, **_: Any) -> list[object]:
         assert now == NOW and timedelta(0) < budget <= module.ADMISSION_BUDGET
         admission_stages.append("assess")
         return [object()]
@@ -603,37 +873,44 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     monkeypatch.setattr(team_admission, "reopen_legacy_placeholders", reopen_placeholders)
     monkeypatch.setattr(team_admission, "assess_due", assess_due)
     monkeypatch.setattr(competition_redirects, "plan", lambda db: [])
-    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget: {"fixtures": 0})
+    monkeypatch.setattr(competition_rehoming, "run", lambda db, budget, **_: {"fixtures": 0})
     monkeypatch.setattr(competition_redirects, "record", lambda db, items: len(items))
     monkeypatch.setattr(
         team_admission, "record", lambda db, items: admitted.append(len(items)) or {"deferred": 1}
     )
     progress: dict[str, Any] = {}
 
-    def cycle() -> None:
-        # Four saved phases, one per worker run: prepare, plan, backup, batch.
+    def run() -> None:
         assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["team_prepared_at"] and "team_cycle" not in progress
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["team_cycle"]["eligible"] == len(pairs) and not backups[len(limits) :]
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert progress["backup_evidence"]
-        assert not worker.reconcile_team_identities(operation, progress, state["running"])
-        assert "team_cycle" not in progress and "backup_evidence" not in progress
 
-    cycle()
-    cycle()
-    assert admission_stages == ["reopen", "assess", "plan"] * 2
+    # Four saved phases, one per worker run: prepare, plan, backup, batch.
+    run()
+    assert progress["team_prepared_at"] and "team_cycle" not in progress
+    run()
+    assert progress["team_cycle"]["eligible"] == len(pairs) and not backups
+    run()
+    assert progress["backup_evidence"]
+    run()
+    # The plan is kept for the units the batch did not reach; only the backup is redone.
+    assert progress["team_cycle"]["attempted"] == sorted(str(p.absorbed) for p in pairs[:3])
+    assert "backup_evidence" not in progress and progress["remaining"] == 9
+    run()  # backup
+    run()  # batch over the 9 unattempted units exhausts the plan
+    assert "team_cycle" not in progress and "backup_evidence" not in progress
+    assert admission_stages == ["reopen", "assess", "plan"]
     assert progress["legacy_placeholders"] == {"reopened": 1, "refused": 0}
-    assert admitted == [1, 1] and progress["admission"]["deferred"] == 1
-    assert limits == [3, 12] and len(backups) == 2
-    assert progress["merged"] == 4 and progress["status"] == "RUNNING"
+    assert admitted == [1] and progress["admission"]["deferred"] == 1
+    assert limits == [3, 9] and len(backups) == 2
+    assert progress["merged"] == 12 and progress["status"] == "RUNNING"
     assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
 
     monkeypatch.setattr(
         team_identity,
         "run_batch",
-        lambda db, eligible, limit, budget: {"applied": [], "stopped": "after-merge check failed"},
+        lambda db, eligible, limit, budget, *_, **__: {
+            "applied": [],
+            "stopped": "after-merge check failed",
+        },
     )
     for _ in range(3):  # prepare, plan, backup
         worker.reconcile_team_identities(operation, progress, state["running"])
@@ -645,6 +922,90 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert not worker.reconcile_team_identities(operation, progress, state["running"])  # plan
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"]
+
+
+def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#900: the whole history once, then the days of the teams each batch merged."""
+    from football.product import team_identity_reconciliation as team_identity
+
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    days = [date(2026, 12, 6), date(2026, 12, 7), date(2020, 1, 1)]
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", lambda db: days)
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
+    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
+    resolved: list[tuple[date, bool]] = []
+
+    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
+        resolved.append((day, prerequisites))
+        if day.year == 2020:
+            raise ValueError("cluster vanished")
+        if day == date(2026, 12, 7) and resolved.count((day, False)) == 1:
+            raise psycopg.errors.LockNotAvailable("lock timeout")
+        remaining = [{"fixture_ids": ["f1", "f2"], "disposition": "AWAITING_EVIDENCE",
+                      "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
+        return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1},
+                "remaining": remaining if day.year == 2026 and day.day == 6 else []}  # fmt: skip
+
+    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
+    progress: dict[str, Any] = {}
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    # Team merges stay in the backup-gated batches: the sweep never merges teams.
+    # A lock timeout is retried after the other days; another error is recorded.
+    assert resolved == [(day, False) for day in [*days, date(2026, 12, 7)]]
+    sweep = progress["duplicate_sweep"]
+    assert sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
+    assert [item["date"] for item in sweep["failed"]] == ["2020-01-01"]
+    assert sweep["completed_at"] and "attempts" not in sweep
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    register = json.loads((directory / "duplicate-unresolved.json").read_text())
+    assert list(register) == ["2026-12-06"] and sweep["unresolved_days"] == 1
+    assert progress["duplicate_days"] == []
+
+    # A planned batch is never interrupted by the sweep; its merges queue their days.
+    merged = team_identity.PairEvaluation((UUID(int=1), UUID(int=2)))
+    merged.status, merged.contract = "ELIGIBLE", team_identity.CONTINUITY_CONTRACT
+    merged.survivor, merged.absorbed = UUID(int=1), UUID(int=2)
+    progress["team_cycle"] = {"planned_at": NOW.isoformat(), "eligible": 1,
+                              "identity": {"database": "football"}}  # fmt: skip
+    progress["backup_evidence"] = {"snapshot_id": "s1"}
+    (directory / "team-identity-plan.json").write_text(
+        json.dumps({"evaluations": [merged.record()]})
+    )
+    monkeypatch.setattr(
+        team_identity, "run_batch",
+        lambda db, eligible, limit, budget, *_, **__: {
+            "applied": [r.record() | {"apply": {"applied": True}} for r in eligible],
+            "stopped": None},
+    )  # fmt: skip
+    teams: list[set[UUID]] = []
+    monkeypatch.setattr(
+        module.matchday_duplicates, "days_for_teams",
+        lambda db, found: teams.append(set(found)) or [date(2026, 12, 6)],
+    )  # fmt: skip
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert teams == [{UUID(int=1), UUID(int=2)}]
+    assert progress["duplicate_days"] == ["2026-12-06"] and "team_cycle" not in progress
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert resolved[-1] == (date(2026, 12, 6), False) and progress["duplicate_days"] == []
+
+    # A day later the whole history is reassessed again (nightly), then nothing more.
+    monkeypatch.setattr(worker, "now", lambda: NOW + module.DUPLICATE_RESWEEP_AFTER * 2)
+    resolved.clear()
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert {day for day, _ in resolved} == set(days)
+    resolved.clear()
+    assert worker.reassess_duplicates(operation["id"], directory, progress) is False
+    assert resolved == []
 
 
 @pytest.mark.parametrize("prior_counted", [False, True])
@@ -671,7 +1032,7 @@ def test_team_identity_receipt_failure_keeps_replay_count_unsaved(
         "applied": [{"apply": {"status": "ALREADY_APPLIED", "applied": False}}] * 2,
         "stopped": None,
     }
-    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args: result)
+    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args, **_: result)
 
     def unwritable_receipt(path: Path, payload: object) -> None:
         raise OSError("cannot write batch receipt")
@@ -840,6 +1201,54 @@ def test_a_terminal_failure_always_offers_the_owner_a_retry(tmp_path: Path) -> N
     legacy: dict[str, Any] = {"status": "FAILED", "reason": "ValueError"}
     worker.accept_retry("any-failure", legacy)
     assert legacy["status"] == "FAILED" and legacy["retry_token"]
+
+
+def test_a_failed_standing_operation_recovers_once_per_release_with_bounded_retries(
+    tmp_path: Path,
+) -> None:
+    """7 December 2026: one refused commit left R08 FAILED until a manual Retry."""
+    from scripts.release_agent import Config
+    from scripts.release_operation_worker import AUTO_RECOVERY_LIMIT
+
+    operation = ledger_operation(id="r08", handler=operations.TEAM_IDENTITY_HANDLER)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    error = psycopg.errors.CheckViolation()
+    # A standing operation retries any error from its checkpoint with bounded backoff.
+    progress: dict[str, Any] = {"status": "RUNNING", "following_sha": "a" * 40}
+    worker.record_failure("r08", progress, error, standing=True)
+    assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+    progress["retry_attempts"] = Config.max_attempts - 1
+    worker.record_failure("r08", progress, error, standing=True)
+    assert progress["status"] == "FAILED" and progress["failure"]["sha"] == "a" * 40
+    # The same release never restarts it; each later release restarts it once.
+    worker.auto_recover(operation, progress, {"sha": "a" * 40})
+    assert progress["status"] == "FAILED"
+    for n in range(1, AUTO_RECOVERY_LIMIT + 1):
+        sha = str(n) * 40
+        worker.auto_recover(operation, progress, {"sha": sha})
+        assert progress["status"] == "PENDING" and "retry_token" not in progress
+        worker.auto_recover(operation, progress, {"sha": sha})  # no second restart
+        progress["following_sha"] = sha
+        # A transient failure after the restart is retried with backoff, not final.
+        worker.record_failure("r08", progress, subprocess.TimeoutExpired("sh", 15), standing=True)
+        assert progress["status"] == "RETRY_SCHEDULED" and progress["retry_attempts"] == 1
+        progress["retry_attempts"] = Config.max_attempts - 1
+        worker.record_failure("r08", progress, error, standing=True)
+        assert progress["status"] == "FAILED" and progress["retry_token"]
+    # The circuit breaker leaves it for the owner's Retry.
+    worker.auto_recover(operation, progress, {"sha": "f" * 40})
+    assert progress["status"] == "FAILED"
+    assert len(progress["auto_recoveries"]) == AUTO_RECOVERY_LIMIT
+    # One-time operations and owner pauses are never restarted.
+    one_time = ledger_operation(id="once")
+    failed = {"status": "FAILED", "following_sha": "a" * 40}
+    worker.auto_recover(one_time, failed, {"sha": "b" * 40})
+    assert failed["status"] == "FAILED"
+    paused = {"status": operations.PAUSED, "following_sha": "a" * 40}
+    worker.auto_recover(operation, paused, {"sha": "b" * 40})
+    assert paused["status"] == operations.PAUSED
 
 
 def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
