@@ -152,18 +152,37 @@ def _supersede_schedules(found: Sequence[Vote]) -> list[Vote]:
     ]
 
 
+def _denied_canonical_providers(connection: Connection[Any], providers: Sequence[str]) -> set[str]:
+    """Providers explicitly denied CANONICAL writes by the provider control ledger."""
+    unique = sorted(set(providers))
+    if not unique:
+        return set()
+    rows = connection.execute(
+        """SELECT DISTINCT d.provider_code
+           FROM football.provider_admission_decisions d
+           WHERE d.provider_code = ANY(%s::text[])
+             AND (SELECT p.level
+                  FROM football.provider_permission(d.provider_code, 'CANONICAL', NULL, '{}') p)
+                 = 'NONE'""",
+        (unique,),
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
 def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
     by_id = {member.fixture_id: member for member in members}
+    raw_rows = connection.execute(_VOTES, ([member.fixture_id for member in members],)).fetchall()
+    denied = _denied_canonical_providers(connection, [str(row[1]) for row in raw_rows])
     found: list[Vote] = []
-    for fixture, provider, native, kickoff, status, observed in connection.execute(
-        _VOTES, ([member.fixture_id for member in members],)
-    ):
+    for fixture, provider, native, kickoff, status, observed in raw_rows:
         member = by_id[fixture]
         source = "OBSERVATION" if kickoff is not None else "FIXTURE_ROW"
         when = kickoff if kickoff is not None else member.kickoff_at
         state = status if kickoff is not None else member.status
         exclusion = None
-        if placeholder(when) or (source == "FIXTURE_ROW" and member.kickoff_precision != "EXACT"):
+        if provider in denied:
+            exclusion = "PROVIDER_NOT_PERMITTED"
+        elif placeholder(when) or (source == "FIXTURE_ROW" and member.kickoff_precision != "EXACT"):
             exclusion = "PLACEHOLDER_TIME"
         elif state in NOT_PLAYED:
             exclusion = "SLOT_NOT_PLAYED"
@@ -338,8 +357,8 @@ def apply(
             raise ValueError("the survivor's kickoff changed since the preview; preview again")
         connection.execute(
             """UPDATE football.product_team_match_history SET kickoff_at=%s
-               WHERE fixture_id=%s AND kickoff_at=%s""",
-            (kickoff, survivor, prior),
+               WHERE fixture_id=%s AND kickoff_at IS DISTINCT FROM %s""",
+            (kickoff, survivor, kickoff),
         )
     connection.execute(
         """INSERT INTO football.fixture_kickoff_corrections
@@ -409,16 +428,98 @@ def rejects_kickoff(connection: Connection[Any], fixture: UUID, kickoff: datetim
     return bool(row and row[0])
 
 
+def record_unresolved(
+    connection: Connection[Any],
+    decision: dict[str, Any],
+    survivor: UUID,
+    request_id: str,
+    version: str,
+    actor: str,
+) -> bool:
+    """Idempotently record an unresolved kickoff case for automatic re-evaluation.
+
+    Returns True when a new UNRESOLVED ledger row was written, False when an identical
+    active UNRESOLVED row already tracks this fixture.
+    """
+    prior = datetime.fromisoformat(decision["survivor_kickoff_at"])
+    existing = connection.execute(
+        """SELECT status,prior_kickoff_at,authority
+           FROM football.fixture_kickoff_corrections
+           WHERE fixture_id=%s AND reversed_at IS NULL
+           ORDER BY created_at DESC,correction_id DESC LIMIT 1""",
+        (survivor,),
+    ).fetchone()
+    if (
+        existing is not None
+        and existing[0] == "UNRESOLVED"
+        and existing[1] == prior
+        and existing[2] == decision["authority"]
+    ):
+        return False
+    connection.execute(
+        """INSERT INTO football.fixture_kickoff_corrections
+               (fixture_id,request_id,resolution_version,status,prior_kickoff_at,kickoff_at,
+                rejected_kickoffs,authority,evidence,actor)
+           VALUES (%s,%s,%s,'UNRESOLVED',%s,NULL,%s::timestamptz[],%s,%s,%s)""",
+        (
+            survivor,
+            request_id,
+            version,
+            prior,
+            [],
+            decision["authority"],
+            Jsonb(decision),
+            actor,
+        ),
+    )
+    return True
+
+
+_DESTINATION_TWINS = """
+WITH subject AS (
+    SELECT f.fixture_id,
+           football.product_competition_root(f.competition_id) AS comp_root,
+           football.product_team_merge_at(f.home_team_id, statement_timestamp()) AS home_root,
+           football.product_team_merge_at(f.away_team_id, statement_timestamp()) AS away_root
+    FROM football.product_fixtures f
+    WHERE f.fixture_id = %(fixture)s
+)
+SELECT other.fixture_id
+FROM subject s
+JOIN football.product_serving_fixtures other
+  ON other.fixture_id <> s.fixture_id
+ AND other.kickoff_at BETWEEN %(target)s - %(window)s AND %(target)s + %(window)s
+WHERE football.product_competition_root(other.competition_id) = s.comp_root
+  AND football.product_team_merge_at(other.home_team_id, statement_timestamp()) = s.home_root
+  AND football.product_team_merge_at(other.away_team_id, statement_timestamp()) = s.away_root
+ORDER BY other.fixture_id
+"""
+
+
+def destination_twins(
+    connection: Connection[Any],
+    fixture_id: UUID,
+    target_kickoff: datetime,
+    *,
+    window: timedelta = timedelta(hours=36),
+) -> list[UUID]:
+    """Other served fixtures for the same canonical pairing near ``target_kickoff``."""
+    rows = connection.execute(
+        _DESTINATION_TWINS,
+        {"fixture": fixture_id, "target": target_kickoff, "window": window},
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
 REASSESSMENT_VERSION = "KickoffReassessmentV1"
 REASSESSMENT_ACTOR = "system:kickoff-reassessment"
 REASSESS_BATCH = 1000
 
 # Fixtures to weigh again: a survivor whose newest live correction left the kickoff
-# unresolved, and a served fixture whose in-play or final reports (its own natives' or
-# an absorbed copy's) name a kickoff other than the served one or disagree. A final freezes
-# provider kickoff writes (``sync_storage``), so a placeholder that held when the result
-# landed stays wrong until the evidence is weighed here (#910). The window bounds the
-# fixtures' kickoffs; a full census passes none.
+# unresolved, a served fixture whose in-play or final reports (its own natives' or
+# an absorbed copy's) name a kickoff other than the served one or disagree, and a
+# served SCHEDULED/POSTPONED fixture whose latest non-placeholder Soccerway or
+# corroborated provider observations disagree with the served kickoff.
 _CANDIDATES = """
 WITH unresolved AS (
     SELECT k.fixture_id
@@ -430,7 +531,7 @@ WITH unresolved AS (
     WHERE k.status='UNRESOLVED'
 ), latest AS (
     SELECT DISTINCT ON (o.provider_code,o.provider_match_id)
-           o.canonical_fixture_id,o.kickoff_at,o.canonical_status,o.observed_at
+           o.provider_code,o.canonical_fixture_id,o.kickoff_at,o.canonical_status,o.observed_at
     FROM football.product_provider_fixture_observations o
     WHERE o.canonical_fixture_id IS NOT NULL
       AND (%(start)s::timestamptz IS NULL OR o.kickoff_at>=%(start)s - interval '14 days')
@@ -453,6 +554,24 @@ WITH unresolved AS (
       AND (%(end)s::timestamptz IS NULL OR f.kickoff_at<%(end)s)
     GROUP BY w.fixture_id,f.kickoff_at
     HAVING count(DISTINCT w.kickoff_at)>1 OR min(w.kickoff_at)<>f.kickoff_at
+), scheduled_disagreement AS (
+    SELECT coalesce(r.representative_fixture_id,l.canonical_fixture_id) AS fixture_id
+    FROM latest l
+    LEFT JOIN football.fixture_identity_resolutions r
+      ON r.member_fixture_id=l.canonical_fixture_id AND r.active
+     AND r.resolution_status='DUPLICATE_RESOLVED'
+    JOIN football.product_serving_fixtures f
+      ON f.fixture_id=coalesce(r.representative_fixture_id,l.canonical_fixture_id)
+    WHERE f.status IN ('SCHEDULED','POSTPONED')
+      AND (%(start)s::timestamptz IS NULL OR f.kickoff_at>=%(start)s)
+      AND (%(end)s::timestamptz IS NULL OR f.kickoff_at<%(end)s)
+      AND l.kickoff_at<>f.kickoff_at
+      AND l.canonical_status<>ALL(%(not_played)s)
+      AND NOT (extract(hour FROM l.kickoff_at AT TIME ZONE 'UTC')=23
+               AND extract(minute FROM l.kickoff_at AT TIME ZONE 'UTC')=59
+               AND extract(second FROM l.kickoff_at AT TIME ZONE 'UTC')>=59)
+    GROUP BY 1,l.kickoff_at
+    HAVING bool_or(l.provider_code=%(primary)s) OR count(DISTINCT l.provider_code)>=2
 )
 SELECT c.fixture_id,
        ARRAY(SELECT r.member_fixture_id FROM football.fixture_identity_resolutions r
@@ -460,11 +579,108 @@ SELECT c.fixture_id,
                AND r.resolution_status='DUPLICATE_RESOLVED'
                AND r.member_fixture_id<>c.fixture_id
              ORDER BY r.member_fixture_id) AS absorbed
-FROM (SELECT fixture_id FROM unresolved UNION SELECT fixture_id FROM conflicting) c
+FROM (SELECT fixture_id FROM unresolved
+      UNION SELECT fixture_id FROM conflicting
+      UNION SELECT fixture_id FROM scheduled_disagreement) c
 JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
 ORDER BY c.fixture_id
 LIMIT %(limit)s
 """
+
+
+def _consolidate_with_destination_twin(
+    connection: Connection[Any],
+    survivor_id: UUID,
+    twins: Sequence[UUID],
+    actor: str,
+) -> tuple[bool, str | None]:
+    """Consolidate a relocating fixture into its destination-day twin instead of duplicating it."""
+    from football.product import fixture_duplicate_reports as reports
+    from football.product.fixture_matchday_duplicates import ACCEPTED_WARNINGS, DISTINCT
+
+    record = reports._automatic(
+        connection,
+        [survivor_id, *twins],
+        True,
+        ACCEPTED_WARNINGS,
+        actor,
+    )
+    if record.get("status") == "CONSOLIDATED":
+        return True, None
+    codes = {str(item).split(":")[0] for item in record.get("blockers", [])}
+    if codes & DISTINCT:
+        return False, "DISTINCT_MATCH"
+    return False, str(record.get("refusal") or ",".join(record.get("blockers", [])) or "TWIN_HELD")
+
+
+def _apply_reassessment_candidate(
+    connection: Connection[Any],
+    survivor_id: UUID,
+    absorbed: Sequence[UUID],
+    apply_changes: bool,
+) -> dict[str, Any]:
+    from psycopg.errors import CheckViolation
+
+    from football.storage.locks import (
+        FIXTURE_CROSSWALK_LOCK,
+        IDENTITY_ADMISSION_LOCK,
+        acquire_locks,
+    )
+
+    found = members(connection, [survivor_id, *absorbed])
+    survivor = next(m for m in found if m.fixture_id == survivor_id)
+    ruling = decide(connection, found, survivor)
+    outcome: dict[str, Any] = {
+        "fixture_id": str(survivor_id),
+        "status": ruling["status"],
+        "authority": ruling["authority"],
+        "prior_kickoff_at": ruling["survivor_kickoff_at"],
+        "kickoff_at": ruling["recommended_kickoff_at"],
+        "applied": False,
+    }
+    if ruling["status"] == ACCEPTED and _score_disagrees(
+        connection, [survivor_id, *absorbed], ruling["recommended_kickoff_at"]
+    ):
+        outcome["refusal"] = "WITNESS_FINAL_SCORE_DISAGREES"
+        return outcome
+    if (
+        ruling["status"] == INCONCLUSIVE
+        or not apply_changes
+        or not _needs_record(connection, survivor_id, ruling)
+    ):
+        return outcome
+    if ruling["status"] == ACCEPTED and ruling["recommended_kickoff_at"]:
+        target = datetime.fromisoformat(ruling["recommended_kickoff_at"])
+        twins = destination_twins(connection, survivor_id, target)
+        if twins:
+            consolidated, twin_refusal = _consolidate_with_destination_twin(
+                connection, survivor_id, twins, REASSESSMENT_ACTOR
+            )
+            if consolidated:
+                outcome["applied"] = True
+                outcome["consolidated"] = True
+                return outcome
+            if twin_refusal != "DISTINCT_MATCH":
+                outcome["refusal"] = f"DESTINATION_TWIN:{twin_refusal}"
+                return outcome
+    try:
+        with connection.transaction():
+            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
+            apply(
+                connection,
+                {**ruling, "differs": True},
+                survivor_id,
+                str(uuid4()),
+                REASSESSMENT_VERSION,
+                REASSESSMENT_ACTOR,
+            )
+            connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+        outcome["applied"] = True
+    except (CheckViolation, ValueError) as error:
+        connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+        outcome["refusal"] = str(error).splitlines()[0][:300]
+    return outcome
 
 
 def reassess_kickoffs(
@@ -481,22 +697,10 @@ def reassess_kickoffs(
     A conflict recorded when a stale schedule stood level with the report of the match
     being played (#910) is settled once the evidence decides; a still-inconclusive
     kickoff records nothing new, and an applied correction leaves the fixture agreeing
-    with its witnesses, so repeated runs stay idempotent. Each survivor is
-    written in its own savepoint: a refusal (the dependents backstop, a kickoff that
-    moved since it was read) is recorded and the others proceed.
+    with its witnesses, so repeated runs stay idempotent. Each survivor is written in
+    its own short transaction/savepoint so locks are never held across candidates.
     """
-    from psycopg.errors import CheckViolation
-
-    from football.storage.locks import (
-        FIXTURE_CROSSWALK_LOCK,
-        IDENTITY_ADMISSION_LOCK,
-        acquire_locks,
-    )
-
-    outcomes: list[dict[str, Any]] = []
     with connection.transaction():
-        if apply_changes:
-            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
         rows = connection.execute(
             _CANDIDATES,
             {
@@ -504,56 +708,15 @@ def reassess_kickoffs(
                 "start": start,
                 "end": end,
                 "played": sorted(PLAYED),
+                "not_played": sorted(NOT_PLAYED),
+                "primary": PRIMARY_AUTHORITY,
                 "limit": limit,
             },
         ).fetchall()
-        for survivor_id, absorbed in rows:
-            found = members(connection, [survivor_id, *absorbed])
-            survivor = next(m for m in found if m.fixture_id == survivor_id)
-            ruling = decide(connection, found, survivor)
-            outcome: dict[str, Any] = {
-                "fixture_id": str(survivor_id),
-                "status": ruling["status"],
-                "authority": ruling["authority"],
-                "prior_kickoff_at": ruling["survivor_kickoff_at"],
-                "kickoff_at": ruling["recommended_kickoff_at"],
-                "applied": False,
-            }
-            if ruling["status"] == ACCEPTED and _score_disagrees(
-                connection, [survivor_id, *absorbed], ruling["recommended_kickoff_at"]
-            ):
-                outcome["refusal"] = "WITNESS_FINAL_SCORE_DISAGREES"
-                outcomes.append(outcome)
-                continue
-            if (
-                ruling["status"] == INCONCLUSIVE
-                or not apply_changes
-                or not _needs_record(connection, survivor_id, ruling)
-            ):
-                outcomes.append(outcome)
-                continue
-            try:
-                with connection.transaction():
-                    connection.execute(
-                        "SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE"
-                    )
-                    apply(
-                        connection,
-                        {**ruling, "differs": True},
-                        survivor_id,
-                        str(uuid4()),
-                        REASSESSMENT_VERSION,
-                        REASSESSMENT_ACTOR,
-                    )
-                    connection.execute(
-                        "SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED"
-                    )
-                outcome["applied"] = True
-            except (CheckViolation, ValueError) as error:
-                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
-                outcome["refusal"] = str(error).splitlines()[0][:300]
-            outcomes.append(outcome)
-    return outcomes
+    return [
+        _apply_reassessment_candidate(connection, survivor_id, absorbed, apply_changes)
+        for survivor_id, absorbed in rows
+    ]
 
 
 def _score_disagrees(connection: Connection[Any], ids: Sequence[UUID], kickoff: str) -> bool:
