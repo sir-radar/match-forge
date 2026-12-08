@@ -499,13 +499,13 @@ SERVICES_TARGETS = (
             id="mixed-targets",
         ),
         pytest.param(
-            edit_makefile("codex-sol:\n", "# Cheapest model.\ncodex-sol:\n"),
+            edit_makefile("docs-check:\n", "# Documentation hygiene check.\ndocs-check:\n"),
             {"python"},
             False,
             id="comment-only",
         ),
         pytest.param(
-            edit_makefile(".PHONY: bootstrap ", ".PHONY: codex-sol bootstrap "),
+            edit_makefile(".PHONY: bootstrap ", ".PHONY: docs-check bootstrap "),
             {"python"},
             False,
             id="phony-known-target",
@@ -586,7 +586,7 @@ def test_pr_337_with_makefile_runs_full_ci(repository: Path) -> None:
 
 def test_added_makefile_runs_full_ci(repository: Path) -> None:
     base = commit(repository, {"README.md": "# Test\n"})
-    commit(repository, {"Makefile": "codex-sol:\n\tcodex\n"})
+    commit(repository, {"Makefile": "docs-check:\n\t@python3 scripts/check_docs.py\n"})
     result = classify(repository, base)
     assert set(json.loads(result["plan"])) == FULL
     assert result["reason"] == "makefile-shared"
@@ -613,7 +613,7 @@ def test_main_push_still_runs_full_ci(repository: Path, paths: tuple[str, ...]) 
     changes = {path: "fixture\n" for path in paths if path != "Makefile"}
     if "Makefile" in paths:
         changes["Makefile"] = MAKEFILE.replace(
-            "--model gpt-5.6-sol", "--model gpt-5.6-sol --dry-run"
+            "python3 scripts/check_docs.py", "python3 scripts/check_docs.py --verbose"
         )
     commit(repository, changes)
     result = classify(repository, base, "main")
