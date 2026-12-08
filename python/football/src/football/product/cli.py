@@ -1320,6 +1320,22 @@ def _refresh_scores(
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
     errors: dict[str, str] = {}
+    from football.product.fixture_requalification import reconcile_urgent_identities
+
+    identity_reconciliation: dict[str, object]
+    try:
+        identity_reconciliation = dict(
+            reconcile_urgent_identities(
+                connection,
+                window=window,
+                budget=timedelta(seconds=10),
+                max_fixtures=64,
+                max_merges=8,
+            )
+        )
+    except Exception as error:
+        connection.rollback()
+        identity_reconciliation = {"error": f"{type(error).__name__}: {error}"[:200]}
 
     def isolated(name: str, step: RecoveryStep) -> Callable[[], dict[str, object] | None]:
         def run() -> dict[str, object] | None:
@@ -1337,7 +1353,9 @@ def _refresh_scores(
     results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
-    return refresh_summary(connection, window, results, errors)
+    summary = refresh_summary(connection, window, results, errors)
+    summary["identity_reconciliation"] = identity_reconciliation
+    return summary
 
 
 def _resolve_duplicates(

@@ -93,15 +93,54 @@ class Assessment:
         }
 
 
-def due(connection: Connection[Any], now: datetime) -> list[tuple[UUID, datetime]]:
-    """Provisional teams whose next attempt is due, oldest first (no batch cap)."""
+def due(
+    connection: Connection[Any], now: datetime, *, team_ids: Sequence[UUID] | None = None
+) -> list[tuple[UUID, datetime]]:
+    """Provisional teams due for assessment, prioritizing live and imminent fixtures.
+
+    When ``team_ids`` is given, those provisional teams are returned immediately
+    regardless of ``next_attempt_at`` so urgent live/imminent reconciliation never
+    waits for backoff.
+    """
+    if team_ids is not None:
+        if not team_ids:
+            return []
+        return [
+            (row[0], row[1])
+            for row in connection.execute(
+                """SELECT team_id, admitted_at FROM football.team_identity_admissions
+                   WHERE state = 'PROVISIONAL' AND team_id = ANY(%s)
+                   ORDER BY next_attempt_at, team_id""",
+                (list(team_ids),),
+            )
+        ]
     return [
         (row[0], row[1])
         for row in connection.execute(
-            """SELECT team_id, admitted_at FROM football.team_identity_admissions
-               WHERE state = 'PROVISIONAL' AND next_attempt_at <= %s
-               ORDER BY next_attempt_at, team_id""",
-            (now,),
+            """SELECT a.team_id, a.admitted_at
+               FROM football.team_identity_admissions a
+               LEFT JOIN LATERAL (
+                   SELECT min(CASE
+                       WHEN f.status IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+                        AND f.kickoff_at BETWEEN %(now)s - interval '4 hours'
+                                             AND %(now)s + interval '15 minutes'
+                       THEN 1
+                       WHEN f.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+                        AND f.kickoff_at < %(now)s - interval '4 hours'
+                       THEN 2
+                       WHEN f.status = 'SCHEDULED'
+                        AND f.kickoff_at BETWEEN %(now)s - interval '4 hours'
+                                             AND %(now)s + interval '48 hours'
+                       THEN 3
+                       ELSE 4
+                   END) AS urgency
+                   FROM football.product_fixtures f
+                   WHERE f.identity_status = 'PROVISIONAL'
+                     AND a.team_id IN (f.home_team_id, f.away_team_id)
+               ) u ON true
+               WHERE a.state = 'PROVISIONAL' AND a.next_attempt_at <= %(now)s
+               ORDER BY coalesce(u.urgency, 5), a.next_attempt_at, a.team_id""",
+            {"now": now},
         )
     ]
 

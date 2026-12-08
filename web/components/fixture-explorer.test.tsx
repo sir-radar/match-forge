@@ -749,25 +749,34 @@ describe("FixtureExplorer", () => {
     expect(screen.getByText("5 matching fixtures of 5")).toBeInTheDocument();
   });
 
-  it("resets date, geography, team, status, availability and probability together", async () => {
-    render(<FixtureExplorer initialDate="2026-09-29" />);
+  it("resets geography, team, status, availability, rivalry and probability while preserving the selected matchday", async () => {
+    render(<FixtureExplorer initialDate="2026-12-08" />);
     await screen.findByText("1 matching fixture of 1");
-    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
-    await screen.findByText("1 matching fixture of 1");
-    fireEvent.change(screen.getByLabelText("Continent"), { target: { value: "Europe" } });
-    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "England" } });
-    fireEvent.change(screen.getByLabelText("Competition"), { target: { value: "league-1" } });
-    fireEvent.change(screen.getByLabelText("Team"), { target: { value: "missing" } });
-    fireEvent.change(screen.getByLabelText("Forecast"), { target: { value: "NOT_ENOUGH_HISTORY" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Finished/ }));
-    fireEvent.click(screen.getByRole("button", { name: "100%" }));
-    expect(screen.getByText("0 matching fixtures of 1")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Reset Filters" }));
-    await screen.findByText("1 matching fixture of 1");
-    expect(screen.getByLabelText("Selected date")).toHaveValue("2026-09-29");
-    for (const label of ["Continent", "Country", "Competition", "Team", "Forecast"]) expect(screen.getByLabelText(label)).toHaveValue("");
-    expect(screen.getByRole("button", { name: /^All / })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Any" })).toHaveAttribute("aria-pressed", "true");
+    for (const targetDate of ["2026-12-05", "2026-12-08", "2026-12-12"]) {
+      fireEvent.change(screen.getByLabelText("Selected date"), { target: { value: targetDate } });
+      await screen.findByText("1 matching fixture of 1");
+      const fixtureRequestsBefore = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
+      fireEvent.change(screen.getByLabelText("Continent"), { target: { value: "Europe" } });
+      fireEvent.change(screen.getByLabelText("Country"), { target: { value: "England" } });
+      fireEvent.change(screen.getByLabelText("Competition"), { target: { value: "league-1" } });
+      fireEvent.change(screen.getByLabelText("Team"), { target: { value: "missing" } });
+      fireEvent.change(screen.getByLabelText("Forecast"), { target: { value: "NOT_ENOUGH_HISTORY" } });
+      fireEvent.change(screen.getByLabelText("Derbies & rivalries"), { target: { value: "only" } });
+      fireEvent.click(screen.getByRole("button", { name: /^Awaiting result/ }));
+      fireEvent.click(screen.getByRole("button", { name: "100%" }));
+      expect(screen.getByText("0 matching fixtures of 1")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Reset Filters" }));
+      fireEvent.click(screen.getByRole("button", { name: "Reset Filters" }));
+      await screen.findByText("1 matching fixture of 1");
+      expect(screen.getByLabelText("Selected date")).toHaveValue(targetDate);
+      for (const label of ["Continent", "Country", "Competition", "Team", "Forecast", "Derbies & rivalries"]) {
+        expect(screen.getByLabelText(label)).toHaveValue("");
+      }
+      expect(screen.getByRole("button", { name: /^All / })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "Any" })).toHaveAttribute("aria-pressed", "true");
+      const fixtureRequestsAfter = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
+      expect(fixtureRequestsAfter).toBe(fixtureRequestsBefore);
+    }
   });
 
   it("executes Resolve Duplicates and Correct Fixture Dates in one click without credential prompts", async () => {
