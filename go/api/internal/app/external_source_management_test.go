@@ -36,7 +36,7 @@ func TestExternalSourceApprovalDatabase(t *testing.T) {
 	}
 	verifyExternalManagementReady(t, store, code, false)
 	verifyExternalApprovalEvidence(t, store, code, manage)
-	verifyExternalManagementReady(t, store, code, true)
+	verifyExternalManagementReady(t, store, code, false)
 	verifyExternalRetirement(t, store, code, manage)
 }
 
@@ -58,6 +58,7 @@ func verifyExternalApprovalEvidence(t *testing.T, store *PostgresProductStore, c
 	if err != nil {
 		t.Fatal(err)
 	}
+	verifyExternalManagementReady(t, store, code, true)
 	if err := manage(approve); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,17 @@ func verifyExternalRetirement(t *testing.T, store *PostgresProductStore, code st
 	}
 	if err := manage(externalSourceInput{Action: "resume"}); !errors.Is(err, errSourceTransition) {
 		t.Fatalf("retired source resumed: %v", err)
+	}
+	version := 1
+	for _, blocked := range []externalSourceInput{
+		{Action: "configure", Version: &version, Configuration: json.RawMessage(`{"engine":"html"}`)},
+		{Action: "review_access", Reason: "re-review"},
+		{Action: "activate", Version: &version, Reason: "reactivate"},
+		{Action: "restore", Version: &version, Reason: "restore"},
+	} {
+		if err := manage(blocked); !errors.Is(err, errSourceTransition) {
+			t.Fatalf("retired source allowed %s: %v", blocked.Action, err)
+		}
 	}
 	var reviews, versions int
 	err := store.pool.QueryRow(context.Background(), `SELECT
@@ -238,5 +250,31 @@ func verifyExternalActivatedOnce(t *testing.T, store *PostgresProductStore, code
 		FROM football.external_source_settings WHERE source_code=$1`, code).Scan(&lifecycle, &approved, &schedule, &activations)
 	if err != nil || lifecycle != "ACTIVE" || approved == nil || *approved != 1 || schedule == nil || *schedule != 9 || activations != 1 {
 		t.Fatalf("activation state %s approved=%v schedule=%v activations=%d err=%v", lifecycle, approved, schedule, activations, err)
+	}
+}
+
+func TestExternalLifecycleStateGuardsRetiredSources(t *testing.T) {
+	version := 1
+	retired := externalSourceSettings{Lifecycle: string(ExternalLifecycleRetired), Engine: "DECLARATIVE", Candidate: &version, Approved: &version}
+	if !ExternalLifecycle(retired.Lifecycle).IsRetired() {
+		t.Fatal("retired lifecycle not detected")
+	}
+	if externalApprovalAllowed(retired, &version) {
+		t.Fatal("retired source allowed approval")
+	}
+	if err := saveExternalConfiguration(context.Background(), nil, "x", retired, externalSourceInput{Version: &version, Configuration: json.RawMessage(`{"a":1}`)}); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("configure on retired = %v", err)
+	}
+	if err := reviewExternalAccess(context.Background(), nil, "x", retired, externalSourceInput{Reason: "r"}); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("review_access on retired = %v", err)
+	}
+	if err := approveExternalSource(context.Background(), nil, "x", retired, externalSourceInput{Version: &version}); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("activate on retired = %v", err)
+	}
+	if err := restoreExternalConfiguration(context.Background(), nil, "x", retired, externalSourceInput{Version: &version}); !errors.Is(err, errSourceTransition) {
+		t.Fatalf("restore on retired = %v", err)
+	}
+	if predicate := externalActivationReadySQL("s"); !strings.Contains(predicate, "s.lifecycle<>'ACTIVE' OR s.approved_version IS DISTINCT FROM s.candidate_version") || !strings.Contains(predicate, "s.lifecycle<>'RETIRED'") {
+		t.Fatalf("unexpected activation_ready predicate: %s", predicate)
 	}
 }

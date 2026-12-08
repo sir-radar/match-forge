@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +12,7 @@ import (
 // A completed active session returns the live lane to the scheduler promptly.
 // Empty automatic sessions and provider failures keep the normal cadence.
 func (runner *CommandSyncRunner) notifySoccerwayLiveHandoff(request SyncRequest, status, ended string) {
-	if request.Type != SyncSoccerwayLive || status != "SUCCEEDED" || (!request.SoccerwayManual && ended != "SESSION_LIMIT") {
+	if request.Type != SyncSoccerwayLive || status != string(SyncRunSucceeded) || (!request.SoccerwayManual && ended != "SESSION_LIMIT") {
 		return
 	}
 	select {
@@ -111,7 +112,11 @@ func (runner *CommandSyncRunner) reserveSoccerwayRun(ctx context.Context, tx pgx
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	runner.launch(run.ID, *run.LogPath, args, request)
+	logPath := filepath.Join(".local", "sync-runs", run.ID+".log")
+	if run.LogPath != nil && *run.LogPath != "" {
+		logPath = *run.LogPath
+	}
+	runner.launch(run.ID, logPath, args, request)
 	return nil
 }
 

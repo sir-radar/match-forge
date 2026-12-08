@@ -1,7 +1,3 @@
-# Default reasoning effort for Codex in this repository (MatchForge effort policy,
-# config/agent-effort-policy.json). Per task: make codex-task TASK="..." or -c model_reasoning_effort=<level>.
-model_reasoning_effort = "medium"
-
 [mcp_servers.matchforge_code]
 enabled = false
 command = "sh"

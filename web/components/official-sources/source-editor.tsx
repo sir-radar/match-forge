@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ActionButton } from "@/components/external-sources/owner-actions";
 import { Input } from "@/components/ui/input";
@@ -175,7 +175,7 @@ export function SourceEditor({ publisher, scope, workspace, prefill, tables, clo
     <section aria-label="Fixed identifiers" className="mf-muted text-sm">
       <strong>Not editable:</strong> {workspace.immutable_fields.join(", ")}. They identify this source in snapshots, runs and decisions.
     </section>
-    <label className="grid gap-1 text-sm">Why are you changing this? (kept in the history)<Input maxLength={1000} value={note} onChange={(event) => { setNote(event.target.value); setPlan(null); }} /></label>
+    <label className="grid gap-1 text-sm">Why are you changing this? (kept in the history)<Input maxLength={1000} value={note} onChange={(event) => { setNote(event.target.value); setPlan(null); setSaved(false); }} /></label>
 
     {error && <p role="alert" className="text-sm text-[var(--error)]">{error}</p>}
     {plan && <PlanReview plan={plan} blocking={blocking} warnings={warnings} />}
@@ -221,18 +221,33 @@ function CompetitionPicker({ value, onChange }: { value: string; onChange: (valu
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<Competition[]>([]);
   const [error, setError] = useState("");
+  const [searching, setSearching] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   async function search() {
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
     setError("");
-    const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store" });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || !Array.isArray(body.competitions)) { setError(typeof body.error === "string" ? body.error : "Search failed"); return; }
-    setOptions(body.competitions as Competition[]);
+    setSearching(true);
+    try {
+      const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store", signal: next.signal });
+      const body = await response.json().catch(() => ({}));
+      if (next.signal.aborted) return;
+      if (!response.ok || !Array.isArray(body.competitions)) { setError(typeof body.error === "string" ? body.error : "Search failed"); return; }
+      setOptions(body.competitions as Competition[]);
+    } catch (cause) {
+      if (next.signal.aborted) return;
+      setError(cause instanceof Error ? cause.message : "Search failed");
+    } finally {
+      if (!next.signal.aborted) setSearching(false);
+    }
   }
   return <div className="grid gap-2 sm:col-span-2">
     <div className="flex flex-wrap items-end gap-2">
       <label className="grid gap-1 text-sm">Find a MatchForge competition<Input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={100}
-        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (query.trim().length >= 2) void search(); } }} /></label>
-      <button type="button" className="mf-button" disabled={query.trim().length < 2} onClick={() => void search()}>Search</button>
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
+      <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
     </div>
     {error && <span role="alert" className="text-sm text-[var(--error)]">{error}</span>}
     <label className="grid gap-1 text-sm">Mapped competition

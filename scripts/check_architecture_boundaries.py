@@ -639,7 +639,7 @@ RAW_HISTORY_READS = {
     # Guard: a stale schedule move needs a fixture with no stored history at all.
     "python/football/src/football/product/schedule_corroboration.py": 1,
     "python/football/src/football/product/season_identity.py": 1,
-    "python/football/src/football/product/sync_history.py": 2,
+    "python/football/src/football/product/sync_history.py": 1,
     "python/football/src/football/product/sync_storage.py": 2,
     "python/football/src/football/product/team_merge.py": 1,
     # Merge guards: every stored row of both teams decides whether a re-pointed native merges.

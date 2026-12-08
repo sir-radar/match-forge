@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { failureFromException, type AdminFailure } from "@/lib/admin-errors";
 import type { SyncRun } from "@/lib/contracts";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { resolutionApi, type CaseItem } from "@/lib/resolution";
 import { plainLabel } from "@/lib/resolution-url";
 import { SectionFailure } from "@/components/resolution/section-state";
@@ -21,7 +22,7 @@ function providerOutcome(state: { outcome?: string; detail?: string; next_check_
   const outsideWindow = state.outcome === "PROVIDER_UNAVAILABLE" && state.detail?.startsWith("OUTSIDE_PROVIDER_DATE_WINDOW");
   const outcome = outsideWindow ? "Outside the provider’s date window" : OUTCOMES[state.outcome ?? ""] ?? plainLabel(state.outcome ?? "");
   const next = Date.parse(state.next_check_at ?? "");
-  return Number.isFinite(next) ? `${outcome} · next check ${new Date(next).toLocaleString("en-GB")}` : outcome;
+  return Number.isFinite(next) ? `${outcome} · next check ${new Date(next).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE })}` : outcome;
 }
 
 export function ResultRecovery({ item }: { item: CaseItem }) {

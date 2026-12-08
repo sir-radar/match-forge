@@ -53,3 +53,30 @@ it("confirms each proposed association once and reports every outcome", async ()
   await waitFor(() => expect(finished).toHaveBeenCalledTimes(1));
   expect(finished.mock.calls[0][0].map((item: { outcome: string }) => item.outcome)).toEqual(["APPROVED", "FAILED", "NEEDS_INDIVIDUAL_REVIEW"]);
 });
+
+it("traps Tab focus inside the modal and restores focus to the trigger on close", () => {
+  const trigger = document.createElement("button");
+  trigger.textContent = "Open";
+  document.body.appendChild(trigger);
+  trigger.focus();
+  try {
+    const { unmount } = render(<ExternalBulkApproval rows={[row("1", "CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")]} onClose={() => undefined} onFinished={() => undefined} />);
+    const dialog = screen.getByRole("dialog", { name: "Approve 1 fixture association" });
+    expect(document.activeElement).toBe(dialog);
+    const closeButton = screen.getByRole("button", { name: "Close" });
+    const checkButton = screen.getByRole("button", { name: "Check selected records" });
+    // Shift+Tab from dialog wraps to the last focusable control.
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(checkButton);
+    // Tab from last control wraps to the first focusable control.
+    fireEvent.keyDown(checkButton, { key: "Tab" });
+    expect(document.activeElement).toBe(closeButton);
+    // Shift+Tab from first control wraps back to last.
+    fireEvent.keyDown(closeButton, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(checkButton);
+    unmount();
+    expect(document.activeElement).toBe(trigger);
+  } finally {
+    trigger.remove();
+  }
+});

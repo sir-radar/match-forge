@@ -190,6 +190,20 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   }, [date, load, scheduleTargeted]);
   useEffect(() => { flushLater.current = flush; }, [flush]);
 
+  useEffect(() => {
+    const resume = () => {
+      if (pending.current.size > 0 && !document.hidden && navigator.onLine) {
+        scheduleTargeted(0);
+      }
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [scheduleTargeted]);
+
   const scope = fixtureDayScope(date);
   useLiveScope(state.date === date && state.checkpoint ? scope : null, state.checkpoint, {
     onChange: (event) => {

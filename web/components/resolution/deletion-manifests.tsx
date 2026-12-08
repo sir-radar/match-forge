@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { OwnerUnlock } from "@/components/fixture-duplicates";
 import { confirmDeletionManifest, DeletionConfirmationError, loadDeletionManifests, type DeletionManifest } from "@/lib/fixture-deletion";
 
@@ -12,15 +12,28 @@ export function DeletionManifests() {
   const [error, setError] = useState<string | null>(null);
   const [needsOwner, setNeedsOwner] = useState(false);
   const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | null>(null);
   const load = useCallback(() => {
-    const controller = new AbortController();
-    loadDeletionManifests(controller.signal).then(setItems, (failure: unknown) => {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Deletion manifests could not be loaded.");
-    });
-    return () => controller.abort();
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
+    loadDeletionManifests(next.signal).then(
+      (loaded) => {
+        if (!next.signal.aborted) { setItems(loaded); setError(null); }
+      },
+      (failure: unknown) => {
+        if (!next.signal.aborted) setError(failure instanceof Error ? failure.message : "Deletion manifests could not be loaded.");
+      },
+    );
+    return () => next.abort();
   }, []);
-  useEffect(load, [load]);
-  if (!items?.length) return error ? <p role="alert">{error}</p> : null;
+  useEffect(() => {
+    load();
+    return () => controller.current?.abort();
+  }, [load]);
+  if (!items?.length) {
+    return error ? <p role="alert">{error} <button type="button" className="mf-button ml-2" onClick={() => { setError(null); load(); }}>Retry</button></p> : null;
+  }
   const confirm = async (manifest: DeletionManifest) => {
     setBusy(true); setError(null);
     try {

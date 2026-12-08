@@ -317,6 +317,58 @@ describe("PredictionsPage", () => {
     expect(screen.queryByText("Comp:")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
   });
+
+  it("omits external anchor links when source_page is not http or https", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("external-prediction-sources")
+        ? { sources: [source] }
+        : predictionPage([{ ...prediction, source_page: "javascript:alert(1)" }], url);
+      return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("cell", { name: "TacticalQuant Lab" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /TacticalQuant Lab/ })).toBeNull();
+  });
+
+  it("keeps loaded consensus visible on chunk-2 failure and distinguishes refresh failure + retry", async () => {
+    const rows = manyPredictions(250);
+    const consensus = [{
+      id: "fixture-1:RESULT_1X2", fixture: "Arsenal vs Chelsea",
+      market: "RESULT_1X2", kickoff: prediction.kickoff_at, selection: "HOME_WIN",
+      count: 2, total: 3, agreement: "AGREES", conflicting_sources: 0,
+    }];
+    let failCursor = true;
+    let failRefresh = false;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("external-prediction-sources")) return new Response(JSON.stringify({ sources: [source] }), { status: 200 });
+      if (url.includes("cursor=") && failCursor) return new Response(JSON.stringify({ error: "chunk timeout" }), { status: 504 });
+      if (!url.includes("cursor=") && failRefresh) return new Response(JSON.stringify({ error: "refresh unavailable" }), { status: 503 });
+      const page = predictionPage(rows, url);
+      return new Response(JSON.stringify(!url.includes("cursor=") ? { ...page, consensus } : page), { status: 200 });
+    });
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("heading", { name: "Multi-Source External Consensus" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
+    expect(await screen.findByText(/Loading more selections failed: chunk timeout/)).toBeInTheDocument();
+    // Already-loaded consensus cards remain visible when chunk-2 fails.
+    expect(screen.getByRole("heading", { name: "Multi-Source External Consensus" })).toBeInTheDocument();
+
+    failCursor = false;
+    failRefresh = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh filtered data" }));
+    expect(await screen.findByText(/Refreshing selections failed: refresh unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Multi-Source External Consensus" })).toBeInTheDocument();
+
+    failRefresh = false;
+    const callsBeforeRetry = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/Refreshing selections failed/)).toBeNull());
+    // Retry re-ran the refresh (first chunk without cursor=), not loadMore.
+    const retryArchiveCall = vi.mocked(fetch).mock.calls.slice(callsBeforeRetry).find(([input]) => String(input).includes("/archive?"));
+    expect(String(retryArchiveCall?.[0])).not.toContain("cursor=");
+  }, 20_000);
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

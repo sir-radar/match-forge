@@ -35,8 +35,12 @@ func (application *App) runResolutionRecoverySchedule(ctx context.Context) {
 	}
 }
 
+var resolutionRecoveryDeadline = resolutionDeadline
+
 func (runner *CommandSyncRunner) RecoverResolution(ctx context.Context) (bool, error) {
-	owned, err := runner.resolutionOwnedWork(ctx)
+	stepCtx, cancel := context.WithTimeout(ctx, resolutionRecoveryDeadline)
+	defer cancel()
+	owned, err := runner.resolutionOwnedWork(stepCtx)
 	if err != nil {
 		return false, err
 	}
@@ -44,7 +48,7 @@ func (runner *CommandSyncRunner) RecoverResolution(ctx context.Context) (bool, e
 		return false, nil
 	}
 	var pending bool
-	if err := runner.pool.QueryRow(ctx, `SELECT EXISTS (
+	if err := runner.pool.QueryRow(stepCtx, `SELECT EXISTS (
   SELECT 1 FROM (`+owned+`) b
   JOIN football.work_items w USING(work_id)
   WHERE w.state IN ('PENDING','RETRY_WAIT') AND w.available_at<=clock_timestamp()
@@ -55,7 +59,7 @@ func (runner *CommandSyncRunner) RecoverResolution(ctx context.Context) (bool, e
 	if !pending {
 		return false, nil
 	}
-	result, err := runner.Resolution(ctx, resolutionRequest{Operation: "recover_work"})
+	result, err := runner.Resolution(stepCtx, resolutionRequest{Operation: "recover_work"})
 	if err != nil {
 		return false, err
 	}

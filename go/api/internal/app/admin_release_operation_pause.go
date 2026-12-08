@@ -52,19 +52,19 @@ func operationPauseRequested(root, id string) bool {
 
 // operationSettled operations have finished for good and offer no pause control.
 func operationSettled(status string) bool {
-	return status == "COMPLETED" || status == "CANCELLED" || status == "SUPERSEDED"
+	return ReleaseOpStatus(status).IsSettled()
 }
 
 // projectOperationPause sets the control Admin offers and any choice the worker
 // has not applied yet. A paused operation always offers Resume.
 func projectOperationPause(root string, operation *ReleaseOperation) {
 	operation.PauseAction, operation.PauseRequest = "", ""
-	if operationSettled(operation.Status) || operation.InvalidCheckpoint ||
+	if !ReleaseOpStatus(operation.Status).CanPause() || operation.InvalidCheckpoint ||
 		!releaseOperationID.MatchString(operation.ID) {
 		return
 	}
 	requested := operationPauseRequested(root, operation.ID)
-	paused := operation.Status == operationPausedStatus
+	paused := ReleaseOpStatus(operation.Status) == ReleaseOpPaused
 	switch {
 	case requested:
 		operation.PauseAction = operationResumeAction
@@ -84,7 +84,7 @@ func projectOperationPause(root string, operation *ReleaseOperation) {
 func liveOperation(root string, state *releaseState, id string) ReleaseOperation {
 	operation := state.operation(id)
 	var live ReleaseOperationProgress
-	if operation.Status != "COMPLETED" &&
+	if ReleaseOpStatus(operation.Status) != ReleaseOpCompleted &&
 		readOperationFile(filepath.Join(root, operationStatusDir, id+".json"), &live) && live.Status != "" {
 		operation.ReleaseOperationProgress = live
 	}
@@ -111,7 +111,7 @@ func (application *App) pauseReleaseOperation(response http.ResponseWriter, requ
 	}
 	operation := liveOperation(root, &state, form.OperationID)
 	if *form.Paused {
-		if operationSettled(operation.Status) {
+		if !ReleaseOpStatus(operation.Status).CanPause() {
 			application.publicError(response, http.StatusConflict, "This operation has already finished and cannot be paused.")
 			return
 		}

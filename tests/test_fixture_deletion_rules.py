@@ -67,3 +67,10 @@ def test_admin_lists_manifests_with_their_confirmation() -> None:
     [item] = deletion.pending_manifests(_Executor([row]))
     assert item["manifest_sha256"] == "a" * 64 and item["prepared_at"] == prepared.isoformat()
     assert item["confirmed"] is False and item["summary"] == {"fixtures": 2}
+
+
+def test_manifest_state_machine_keeps_terminal_states_closed() -> None:
+    transitions = deletion.ALLOWED_MANIFEST_TRANSITIONS
+    assert transitions["EXECUTED"] == frozenset()
+    assert transitions["FAILED"] == frozenset()
+    assert transitions["SUPERSEDED"] == frozenset({"READY", "AWAITING_OWNER"})

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActionButton, SourceActionError } from "@/components/external-sources/owner-actions";
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
+import { safeHttpUrl } from "@/lib/url";
 import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
@@ -97,8 +98,9 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
     {measurements && <><dt>Before → after</dt><dd><ul>{Object.entries(measurements).map(([name, value]) =>
       <li key={name}><code>{name}</code>: {value.before ?? "–"} → {value.after ?? "–"}</li>)}</ul></dd></>}
     {operation.issues && <><dt>Evidence</dt><dd>{operation.issues.map((issue) => {
-      const url = posted?.[String(issue)]?.url;
-      return <span key={issue}>{url ? <a href={url}>#{issue}</a> : `#${issue} (not posted yet)`} </span>;
+      const rawUrl = posted?.[String(issue)]?.url;
+      const url = safeHttpUrl(rawUrl);
+      return <span key={issue}>{url ? <a href={url}>#{issue}</a> : rawUrl ? `#${issue}` : `#${issue} (not posted yet)`} </span>;
     })}{operation.issue_report_error && ` · last post failed: ${operation.issue_report_error}`}</dd></>}
   </>;
 }
@@ -286,7 +288,9 @@ function agentLabel({ agent, queue }: ReleaseView) {
 
 function releaseLabel(record: ReleaseRecord) {
   const pull = record.pull_request;
-  return pull ? <a href={pull.url}>PR #{pull.number}</a> : <code>{shortSha(record.sha)}</code>;
+  if (!pull) return <code>{shortSha(record.sha)}</code>;
+  const href = safeHttpUrl(pull.url);
+  return href ? <a href={href}>PR #{pull.number}</a> : <>PR #{pull.number}</>;
 }
 
 function ageSince(start: string | undefined, end: string | undefined) {
@@ -447,8 +451,10 @@ function ReleaseMembership({ record }: { record: ReleaseRecord }) {
     {record.superseded_by && <p>Superseded by <code>{shortSha(record.superseded_by)}</code>.</p>}
     {record.included_merges && <div>
       <h3>Included pull requests</h3>
-      <ul>{record.included_merges.map(({ sha, pull_request: pull }) =>
-        <li key={sha}><a href={pull.url}>PR #{pull.number}</a> · <code>{shortSha(sha)}</code></li>)}</ul>
+      <ul>{record.included_merges.map(({ sha, pull_request: pull }) => {
+        const href = safeHttpUrl(pull.url);
+        return <li key={sha}>{href ? <a href={href}>PR #{pull.number}</a> : <>PR #{pull.number}</>} · <code>{shortSha(sha)}</code></li>;
+      })}</ul>
     </div>}
   </>;
 }
@@ -643,8 +649,10 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
     {releases.length === 0 ? <p>No releases recorded yet.</p> : <TableScroll label="Release history table"><table>
       <caption className="sr-only">Merged commits, newest first, with gate results and the reason for each outcome</caption>
       <thead><tr><th scope="col">Commit</th><th scope="col">State</th><th scope="col">Gates</th><th scope="col">Backup</th><th scope="col">Outcome</th></tr></thead>
-      <tbody>{releases.map((record) => <tr key={record.release_id}>
-        <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p><a href={record.pull_request.url}>PR #{record.pull_request.number}</a></p>}<p>{date(record.discovered_at)}</p></th>
+      <tbody>{releases.map((record) => {
+        const pullHref = record.pull_request ? safeHttpUrl(record.pull_request.url) : null;
+        return <tr key={record.release_id}>
+        <th scope="row"><code>{shortSha(record.sha)}</code>{record.pull_request && <p>{pullHref ? <a href={pullHref}>PR #{record.pull_request.number}</a> : <>PR #{record.pull_request.number}</>}</p>}<p>{date(record.discovered_at)}</p></th>
         <td>{statusLabel(record)}<ReleaseMilestones record={record} />{record.risk && <p>Risk {record.risk.toLowerCase()}</p>}</td>
         <td><GateList record={record} /></td>
         <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
@@ -652,7 +660,8 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
             {record.backup_point.restore_rehearsal && <p><RehearsalTiming rehearsal={record.backup_point.restore_rehearsal} /></p>}
             <RestoreComparison comparison={record.restore_comparison} /></> : gateLabel(record.gates.backup)}</td>
         <td><HistoryOutcome record={record} showDetails={record.release_id !== latestId} /></td>
-      </tr>)}</tbody>
+      </tr>;
+      })}</tbody>
     </table></TableScroll>}
     {totalPages > 1 && <nav className="resolution-pagination flex-wrap" aria-label="Release history pages">
       {page > 1 && <Link href={href(page - 1)} prefetch={false} className="mf-button">Previous</Link>}

@@ -148,3 +148,58 @@ def test_full_sync_refreshes_after_operational_history(monkeypatch: pytest.Monke
     product_cli._sync_all(MagicMock(), args)
     assert calls.index("forecasts") > calls.index("pitchapi")
     assert calls.index("forecasts") > calls.index("fotmob")
+
+
+def test_fixture_transition_table_supports_live_interruptions_and_cancellation_revisions() -> None:
+    from football.product.operational_support import (
+        CANCELLATION_REVISIONS,
+        TERMINAL_FIXTURE_STATUSES,
+        _valid_transition,
+    )
+
+    assert _valid_transition("SCHEDULED", "SUSPENDED")
+    assert _valid_transition("SCHEDULED", "INTERRUPTED")
+    assert _valid_transition("POSTPONED", "HALF_TIME")
+    assert _valid_transition("POSTPONED", "SUSPENDED")
+    assert _valid_transition("POSTPONED", "INTERRUPTED")
+    assert {"LIVE", "HALF_TIME"} <= CANCELLATION_REVISIONS
+    for terminal in TERMINAL_FIXTURE_STATUSES:
+        assert _valid_transition(terminal, terminal)
+        assert not _valid_transition(terminal, "SCHEDULED")
+
+
+def test_fixture_bundle_rejects_naive_cutoffs() -> None:
+    from uuid import UUID
+
+    from football.forecasting.fixture_bundle import BundleError, assemble
+
+    aware = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    naive = datetime(2026, 12, 1, 12, 0)
+    with pytest.raises(BundleError, match="timezone-aware"):
+        assemble(UUID(int=1), naive, aware, champion={}, shadows={}, unsupported={})
+    with pytest.raises(BundleError, match="timezone-aware"):
+        assemble(UUID(int=1), aware, naive, champion={}, shadows={}, unsupported={})
+
+
+def test_product_event_schema_allows_provider_control_and_settlement_verification() -> None:
+    import jsonschema
+
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "schemas/contracts/product-event-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    event = {
+        "schema_version": 1,
+        "change_id": "00000000-0000-0000-0000-000000000001",
+        "scope": "admin:providers",
+        "offset": 1,
+        "entity_type": "provider",
+        "entity_id": "00000000-0000-0000-0000-000000000002",
+        "version": 1,
+        "previous_version": None,
+        "changes": ["control", "settlement_verification"],
+        "invalidates": ["provider"],
+        "payload": {},
+        "published_at": "2026-12-08T09:00:00Z",
+    }
+    jsonschema.validate(instance=event, schema=schema)

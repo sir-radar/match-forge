@@ -61,6 +61,7 @@ DELIVERY = frozenset(
     for name in (
         "install_pr_delivery",
         "pr_assessment",
+        "pr_ci_settings",
         "pr_controller",
         "pr_delivery",
         "pr_follow_ups",

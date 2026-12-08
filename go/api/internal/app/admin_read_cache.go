@@ -87,11 +87,17 @@ func newReadCache(address string, logger *slog.Logger) *readCache {
 	cache := &readCache{logger: logger, local: map[string]cacheEntry{}}
 	if address != "" {
 		cache.client = redis.NewClient(&redis.Options{
-			Addr: address, DialTimeout: redisCommandBudget, ReadTimeout: redisCommandBudget,
-			WriteTimeout: redisCommandBudget, PoolSize: 4, MaxRetries: -1,
+			Addr: address, DialTimeout: redisCommandBudget, ReadTimeout: redisWriteBudget,
+			WriteTimeout: redisWriteBudget, PoolSize: 4, MaxRetries: -1,
 		})
 	}
 	return cache
+}
+
+func (cache *readCache) Close() {
+	if cache != nil && cache.client != nil {
+		_ = cache.client.Close()
+	}
 }
 
 func (policy cachePolicy) key(parts ...string) string {

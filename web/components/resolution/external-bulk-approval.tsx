@@ -45,7 +45,14 @@ export function ExternalBulkApproval({ rows, onClose, onFinished }: { rows: Bulk
   const [failure, setFailure] = useState<AdminFailure>(), [outcomes, setOutcomes] = useState<BatchOutcome[]>();
   const controller = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  useEffect(() => { dialog.current?.focus(); return () => controller.current?.abort(); }, []);
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.current?.focus();
+    return () => {
+      controller.current?.abort();
+      if (previous?.isConnected) previous.focus();
+    };
+  }, []);
   const byKey = new Map(rows.map((row) => [row.case_key, row]));
   const ready = prepared.filter((item) => item.allowed);
   const reset = () => { controller.current?.abort(); setPrepared([]); setExcluded([]); setChecked(false); setApproved(false); setFailure(undefined); };
@@ -77,7 +84,40 @@ export function ExternalBulkApproval({ rows, onClose, onFinished }: { rows: Bulk
   };
   const categories = (["CONTEXTUAL_MATCH", "NEEDS_REVIEW"] as const).map((category) => ({ category, rows: rows.filter((row) => row.proposal.category === category) })).filter((group) => group.rows.length);
 
-  return <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}>
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      if (!busy) { event.preventDefault(); onClose(); }
+      return;
+    }
+    if (event.key !== "Tab" || !dialog.current) return;
+    const focusables = [...dialog.current.querySelectorAll<HTMLElement>(
+      'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
+    )].filter((element) => {
+      if ("disabled" in element && Boolean((element as HTMLButtonElement).disabled)) return false;
+      if (element.closest("[hidden]") || element.closest("fieldset[disabled]")) return false;
+      const details = element.closest("details");
+      return !details || details.open || element.tagName === "SUMMARY";
+    });
+    if (focusables.length === 0) {
+      event.preventDefault();
+      dialog.current.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || active === dialog.current || !dialog.current.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !dialog.current.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  return <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onKeyDown={onKeyDown}>
     <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="bulk-approval-title" className="grid max-h-[90vh] w-full max-w-3xl gap-3 overflow-y-auto bg-[var(--surface,var(--container))] p-4 shadow-lg">
       <div className="flex items-center justify-between gap-2">
         <h3 id="bulk-approval-title" className="font-semibold">Approve {rows.length} fixture association{rows.length === 1 ? "" : "s"}</h3>

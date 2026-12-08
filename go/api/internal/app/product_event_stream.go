@@ -184,12 +184,13 @@ func (application *App) productEvents(admin bool) http.HandlerFunc {
 		if token == "" {
 			token = request.URL.Query().Get("checkpoint")
 		}
-		stream := &eventStream{hub: hub, response: response, controller: http.NewResponseController(response), scopes: scopes}
+		stream := &eventStream{app: application, hub: hub, response: response, controller: http.NewResponseController(response), scopes: scopes}
 		stream.run(request.Context(), token)
 	}
 }
 
 type eventStream struct {
+	app        *App
 	hub        *eventHub
 	response   http.ResponseWriter
 	controller *http.ResponseController
@@ -202,7 +203,7 @@ func (stream *eventStream) run(ctx context.Context, token string) {
 	resets, err := stream.start(ctx, token)
 	if err != nil {
 		stream.response.Header().Set("Retry-After", "5")
-		http.Error(stream.response, `{"error":"live updates are unavailable"}`, http.StatusServiceUnavailable)
+		stream.app.writeJSON(stream.response, http.StatusServiceUnavailable, map[string]string{"error": "live updates are unavailable"})
 		return
 	}
 	header := stream.response.Header()

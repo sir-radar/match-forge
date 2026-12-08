@@ -5,7 +5,7 @@ import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 const router = { refresh: vi.fn() };
 vi.stubGlobal("EventSource", FakeEventSource);
-const { JobProgress, OwnerSessionProvider } = await import("./owner-actions");
+const { ActionButton, JobProgress, OwnerSessionProvider, SourceActionError } = await import("./owner-actions");
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -49,4 +49,28 @@ it("keeps the latest source status and retries the failed run by ID without poll
   expect(fetch).toHaveBeenNthCalledWith(3, "/admin/api/external-sources/runs/first/retry",
     expect.objectContaining({ method: "POST" }));
   expect(fetch).toHaveBeenNthCalledWith(4, "/admin/api/sync-runs/second", { cache: "no-store" });
+});
+
+it("unlocks inside an outer form without nesting forms or retaining plaintext credentials on failure", async () => {
+  const outerSubmit = vi.fn((event: React.FormEvent) => event.preventDefault());
+  const perform = vi.fn().mockRejectedValueOnce(new SourceActionError("Validation rejected", "owner_locked"));
+  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 }));
+  vi.stubGlobal("fetch", fetchMock);
+  const { container } = render(
+    <OwnerSessionProvider initialExpiry={null}>
+      <form onSubmit={outerSubmit}>
+        <ActionButton label="Save" owner perform={perform} />
+      </form>
+    </OwnerSessionProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  // Only the outer <form> exists; ActionButton never mounts a nested <form>.
+  expect(container.querySelectorAll("form")).toHaveLength(1);
+  const input = screen.getByLabelText("Owner credential");
+  fireEvent.change(input, { target: { value: "top-secret" } });
+  await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+  expect(outerSubmit).not.toHaveBeenCalled();
+  expect(perform).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Validation rejected");
+  expect(screen.getByLabelText("Owner credential")).toHaveValue("");
 });

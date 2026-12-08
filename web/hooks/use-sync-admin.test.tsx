@@ -200,10 +200,10 @@ describe("admin sync status", () => {
     const backfill = vi.spyOn(api, "startSoccerwayBackfill").mockResolvedValue(queued);
     const fotmob = vi.fn(async () => ({ ...active, sync_type: "FOTMOB_SYNC" as const }));
     const scope = { from_date: "2023-07-01", date: "2026-01-31" };
+    vi.spyOn(api, "syncRun").mockResolvedValue({ ...active, sync_type: "FOTMOB_SYNC" });
     await act(async () => { await state.result.current.start("FOTMOB_SYNC", fotmob); });
     expect(fotmob).toHaveBeenCalledOnce();
     status.mockResolvedValue({ ...snapshot, runs: [queued, background, { ...active, sync_type: "FOTMOB_SYNC" }] });
-    vi.spyOn(api, "syncRun").mockResolvedValue({ ...active, sync_type: "FOTMOB_SYNC" });
     await act(async () => { await state.result.current.startSoccerway("SOCCERWAY_BACKFILL", scope); });
     expect(backfill).toHaveBeenCalledExactlyOnceWith(scope);
     expect(state.result.current.active.find((run) => run.run_id === "manual")?.queue_position).toBe(1);
@@ -241,5 +241,17 @@ describe("admin sync status", () => {
     await act(async () => { await state.result.current.reload(); });
     expect(state.result.current.coverage).toEqual(response.coverage);
     expect(state.result.current.error).toBeNull();
+  });
+  it("preserves valid syncRuns when fetching a missing active run fails", async () => {
+    const newer = { ...active, run_id: "newer", status: "SUCCEEDED" as const, finished_at: "2026-10-13T10:02:00Z" };
+    const status = vi.spyOn(api, "syncRuns").mockResolvedValueOnce(response).mockResolvedValueOnce({ ...response, runs: [newer] });
+    vi.spyOn(api, "syncRun").mockRejectedValueOnce(new ApiError("gone", 404));
+    const state = renderHook(() => useSyncAdminState("2026-10-13"));
+    await act(async () => { await Promise.resolve(); });
+    expect(state.result.current.active).toHaveLength(1);
+    await act(async () => { await state.result.current.reload(); });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(state.result.current.error).toBeNull();
+    expect(state.result.current.runs.some((run) => run.run_id === "newer")).toBe(true);
   });
 });

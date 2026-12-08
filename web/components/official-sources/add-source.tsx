@@ -66,8 +66,8 @@ export function AddOfficialSource({ publishers }: { publishers: Array<{ code: st
     <form className="grid max-w-3xl gap-3" onSubmit={(event) => void submit(event, plan === null)}>
       <fieldset className="flex flex-wrap gap-4">
         <legend className="text-sm">Publisher</legend>
-        <label className="flex items-center gap-2"><input type="radio" checked={mode === "new"} onChange={() => { setMode("new"); setPlan(null); }} />New publisher</label>
-        <label className="flex items-center gap-2"><input type="radio" checked={mode === "existing"} onChange={() => { setMode("existing"); setPlan(null); }} />Add coverage to an existing publisher</label>
+        <label className="flex items-center gap-2"><input type="radio" name="publisher-mode" checked={mode === "new"} onChange={() => { setMode("new"); setPlan(null); }} />New publisher</label>
+        <label className="flex items-center gap-2"><input type="radio" name="publisher-mode" checked={mode === "existing"} onChange={() => { setMode("existing"); setPlan(null); }} />Add coverage to an existing publisher</label>
       </fieldset>
       {mode === "existing" ? <label className="grid gap-1 text-sm">Existing publisher
         <select required {...field("publisher_code")}><option value="">Choose…</option>

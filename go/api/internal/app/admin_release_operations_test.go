@@ -138,3 +138,14 @@ func TestReleaseOperationProjectsCommandEvidence(t *testing.T) {
 		t.Errorf("projection exposes internal evidence: %s", body)
 	}
 }
+
+func TestReleaseOpStatusHelpers(t *testing.T) {
+	for _, status := range []ReleaseOpStatus{ReleaseOpCompleted, ReleaseOpCancelled, ReleaseOpSuperseded} {
+		if !status.IsSettled() || status.CanPause() || status.CanRetry() {
+			t.Fatalf("settled status %s misclassified", status)
+		}
+	}
+	if !ReleaseOpFailed.CanRetry() || !ReleaseOpFailed.CanPause() || ReleaseOpRunning.CanRetry() || !ReleaseOpPending.CanPause() {
+		t.Fatal("open/failed status helpers misclassified")
+	}
+}

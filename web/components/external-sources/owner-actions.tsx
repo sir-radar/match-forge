@@ -1,10 +1,11 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { parseSyncRun } from "@/lib/contracts";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 
 // Shared client behaviour for External Sources actions: one owner unlock per
 // session, one click per action, duplicate-click protection, plain-language
@@ -51,7 +52,7 @@ export function useOwnerSession(): OwnerSession {
   return value;
 }
 
-const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: DISPLAY_TIME_ZONE });
 
 export function OwnerSessionStatus() {
   const { expiresAt, lock } = useOwnerSession();
@@ -115,13 +116,16 @@ export function useOwnerAction(owner: boolean) {
     return () => window.clearTimeout(timer);
   }, [retryAt]);
 
-  const run = useCallback(async (perform: Perform, credential?: string) => {
+  const run = useCallback(async (perform: Perform, credential?: string, onUnlocked?: () => void) => {
     if (busy.current) return undefined;
     busy.current = true;
     setPending(true);
     setError("");
     try {
-      if (credential) await session.unlock(credential);
+      if (credential) {
+        await session.unlock(credential);
+        onUnlocked?.();
+      }
       const result = await perform();
       setNeedsUnlock(false);
       router.refresh();
@@ -166,27 +170,33 @@ export function ActionButton({ label, owner, perform, confirm, primary, onResult
 
   async function execute(secret?: string) {
     if (confirm && !window.confirm(confirm)) return;
-    const result = await action.run(perform, secret);
-    if (!result) return;
-    setUnlocking(false);
-    setCredential("");
-    if (result.run_id) setJob(result.run_id);
-    onResult?.(result);
+    try {
+      const result = await action.run(perform, secret, () => setCredential(""));
+      if (!result) return;
+      setUnlocking(false);
+      if (result.run_id) setJob(result.run_id);
+      onResult?.(result);
+    } finally {
+      if (secret !== undefined) setCredential("");
+    }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submit() {
+    if (action.pending || !credential || disabled) return;
     void execute(credential);
   }
 
   return <span className="inline-flex flex-col gap-1">
-    {unlocking && action.needsUnlock ? <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
+    {unlocking && action.needsUnlock ? <div className="flex flex-wrap items-end gap-2">
       <label className="grid gap-1 text-sm">Owner credential
-        <Input type="password" autoComplete="current-password" required value={credential} onChange={(event) => setCredential(event.target.value)} className="w-48" autoFocus />
+        <Input type="password" autoComplete="current-password" required value={credential}
+          onChange={(event) => setCredential(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); submit(); } }}
+          className="w-48" autoFocus />
       </label>
-      <button className={className} disabled={action.pending || !credential || disabled}>{action.pending ? pendingLabel ?? "Working…" : `Unlock & ${label}`}</button>
-      <button type="button" className="underline" onClick={() => setUnlocking(false)}>Cancel</button>
-    </form> : <button type="button" className={className} disabled={action.pending || !!allowedAt || disabled}
+      <button type="button" className={className} disabled={action.pending || !credential || disabled} onClick={submit}>{action.pending ? pendingLabel ?? "Working…" : `Unlock & ${label}`}</button>
+      <button type="button" className="underline" onClick={() => { setUnlocking(false); setCredential(""); }}>Cancel</button>
+    </div> : <button type="button" className={className} disabled={action.pending || !!allowedAt || disabled}
       aria-busy={action.pending || undefined}
       onClick={() => action.needsUnlock ? setUnlocking(true) : void execute()}>
       {action.pending ? pendingLabel ?? "Working…" : allowedAt ? `Retry after ${clock.format(new Date(allowedAt))}` : label}

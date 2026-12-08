@@ -630,6 +630,8 @@ func (stream *releaseStream) wait(request *http.Request, lifetime <-chan time.Ti
 		return true
 	case <-lifetime:
 		return false
+	case <-stream.application.shutdownChannel():
+		return false
 	case <-request.Context().Done():
 		return false
 	}

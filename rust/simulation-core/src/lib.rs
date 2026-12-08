@@ -1,4 +1,4 @@
-//! Deterministic categorical simulation for the frozen PitchAPI V2 and V3 policies.
+//! Deterministic categorical simulation for the frozen PitchAPI V2, V3, and V4 policies.
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ pub const SIMULATION_COUNT: u64 = 112_460;
 pub const BATCH_COUNT: u32 = 4;
 pub const DRAWS_PER_BATCH: u64 = 28_115;
 const EVENT_COUNT: usize = 62;
+const UNRESOLVED_TAIL_EVENT_INDEX: usize = EVENT_COUNT - 1;
 const EVENTS_PER_SCORE: usize = 11;
 const NORMALIZATION_TOLERANCE: f64 = 1e-12;
 const STABILITY_LIMIT: f64 = 0.019_974_384_468_264_498;
@@ -292,8 +293,8 @@ fn parse_canonical_input_for(
     }
     let value: Value =
         serde_json::from_slice(payload).map_err(|e| err("MALFORMED_INPUT", e.to_string()))?;
-    let canonical = serde_json::to_vec(&sort_json(value.clone()))
-        .map_err(|e| err("MALFORMED_INPUT", e.to_string()))?;
+    let canonical =
+        serde_json::to_vec(&sort_json(value)).map_err(|e| err("MALFORMED_INPUT", e.to_string()))?;
     if canonical != payload {
         return Err(err(
             "NON_CANONICAL_INPUT",
@@ -345,6 +346,7 @@ pub fn run_v4(
     input_sha256: &str,
     workers: usize,
 ) -> Result<V4SimulationOutputV1, SimulationError> {
+    validate_hash(input_sha256)?;
     validate_input_for(input, V4_PROTOCOL_ID, V4_POLICY_SHA256, V4_SEED_SCHEDULE_ID)?;
     if input.algorithm_version != V4_ALGORITHM_VERSION {
         return Err(err(
@@ -421,6 +423,7 @@ pub fn diagnose_v3(
     workers: usize,
     draws_per_batch: u64,
 ) -> Result<DiagnosticOutputV1, SimulationError> {
+    validate_hash(input_sha256)?;
     validate_input_for(input, V3_PROTOCOL_ID, V3_POLICY_SHA256, V3_SEED_SCHEDULE_ID)?;
     if draws_per_batch == 0 {
         return Err(err(
@@ -428,6 +431,9 @@ pub fn diagnose_v3(
             "draws per batch must be positive",
         ));
     }
+    let simulation_count = draws_per_batch
+        .checked_mul(u64::from(BATCH_COUNT))
+        .ok_or_else(|| err("ARITHMETIC_OVERFLOW", "simulation count overflow"))?;
     let base = base_seed_commitment_for(
         V3_PROTOCOL_ID,
         V3_POLICY_SHA256,
@@ -437,23 +443,7 @@ pub fn diagnose_v3(
         .map(|index| batch_seed(&base, &input.canonical_match_id, index))
         .collect();
     let (batches, tails) = sample_batches(&input.atoms, &seeds, workers, draws_per_batch)?;
-    let simulation_count = draws_per_batch
-        .checked_mul(u64::from(BATCH_COUNT))
-        .ok_or_else(|| err("ARITHMETIC_OVERFLOW", "simulation count overflow"))?;
-    let events = event_ids()
-        .into_iter()
-        .enumerate()
-        .map(|(index, event_id)| {
-            let batch_counts: Vec<u64> = batches.iter().map(|batch| batch[index]).collect();
-            let count = batch_counts.iter().sum();
-            DiagnosticEventV1 {
-                batch_counts,
-                count,
-                event_id,
-                simulated_probability: count as f64 / simulation_count as f64,
-            }
-        })
-        .collect();
+    let events = diagnostic_events(&batches, &tails, simulation_count);
     Ok(DiagnosticOutputV1 {
         base_seed_commitment: hex_bytes(&base),
         batch_seed_ids: seeds.iter().map(|seed| hex_bytes(seed)).collect(),
@@ -468,6 +458,31 @@ pub fn diagnose_v3(
     })
 }
 
+fn diagnostic_events(
+    batches: &[Vec<u64>],
+    tails: &[u64],
+    simulation_count: u64,
+) -> Vec<DiagnosticEventV1> {
+    event_ids()
+        .into_iter()
+        .enumerate()
+        .map(|(index, event_id)| {
+            let batch_counts: Vec<u64> = if index == UNRESOLVED_TAIL_EVENT_INDEX {
+                tails.to_vec()
+            } else {
+                batches.iter().map(|batch| batch[index]).collect()
+            };
+            let count = batch_counts.iter().sum();
+            DiagnosticEventV1 {
+                batch_counts,
+                count,
+                event_id,
+                simulated_probability: count as f64 / simulation_count as f64,
+            }
+        })
+        .collect()
+}
+
 fn run_for(
     input: &SimulationInputV1,
     input_sha256: &str,
@@ -476,6 +491,7 @@ fn run_for(
     policy_sha256: &str,
     seed_schedule_id: &str,
 ) -> Result<SimulationOutputV1, SimulationError> {
+    validate_hash(input_sha256)?;
     validate_input_for(input, protocol_id, policy_sha256, seed_schedule_id)?;
     let ids = event_ids();
     let analytic: BTreeMap<&str, f64> = input
@@ -555,7 +571,7 @@ pub fn analytic_probabilities(atoms: &[ScoreAtomV1]) -> Vec<AnalyticProbabilityV
     let mut totals = vec![0.0; EVENT_COUNT];
     for atom in atoms {
         if atom.kind == AtomKindV1::UnresolvedTail {
-            totals[61] += atom.probability;
+            totals[UNRESOLVED_TAIL_EVENT_INDEX] += atom.probability;
         } else if let Some((home, away)) = atom.home_goals.zip(atom.away_goals) {
             for i in event_indexes(home, away) {
                 totals[i] += atom.probability;
@@ -998,6 +1014,12 @@ fn validate_stability(id: &str, counts: &[u64]) -> Result<(), SimulationError> {
     Ok(())
 }
 fn clopper_pearson(k: u64, n: u64, alpha: f64) -> Result<IntervalV1, SimulationError> {
+    if n == 0 || k > n || !alpha.is_finite() || alpha <= 0.0 || alpha >= 1.0 {
+        return Err(err(
+            "INTERVAL_FAILURE",
+            "clopper-pearson requires n > 0, k <= n, and 0 < alpha < 1",
+        ));
+    }
     let lower = if k == 0 {
         0.0
     } else {

@@ -565,41 +565,49 @@ def alert(directory: Path, message: str) -> None:
     )
 
 
-def classify(directory: Path) -> tuple[str, list[str]]:
+def classify(
+    directory: Path, *, effective_rules: list[dict[str, Any]] | None = None
+) -> tuple[str, list[str]]:
     """One of the six documented states, plus any drift between desired and live."""
     with (directory / "settings.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return "TRANSITIONING", []
-    pending = directory / "restore-required.json"
-    try:
-        window = read_window(directory)
-    except (ValueError, KeyError, TypeError) as error:
-        return "ERROR_FAIL_CLOSED", [f"unsafe activation record: {error}"]
-    if pending.exists():
-        due = datetime.fromisoformat(json.loads(pending.read_text())["restore_after"])
-        if utcnow() >= due:
-            failed = (directory / "restore-failure.json").exists()
-            return ("ERROR_FAIL_CLOSED" if failed else "EXPIRED_RESTORE_PENDING"), []
-    drift = live_drift(directory, window)
-    state = f"LOCAL_CI_ONLY_UNTIL {window.until.isoformat()}" if window else "HOSTED_CI_ON"
-    try:
-        nonblocking = read_nonblocking(directory, window)
-    except (ValueError, KeyError, TypeError) as error:
-        return "ERROR_FAIL_CLOSED", [f"unsafe CI_NONBLOCKING record: {error}"]
-    if nonblocking is not None and utcnow() < nonblocking.until:
-        state = f"CI_NONBLOCKING_UNTIL {nonblocking.until.isoformat()}"
-    return ("DRIFT_DETECTED" if drift else state), drift
+        pending = directory / "restore-required.json"
+        try:
+            window = read_window(directory)
+        except (ValueError, KeyError, TypeError) as error:
+            return "ERROR_FAIL_CLOSED", [f"unsafe activation record: {error}"]
+        if pending.exists():
+            due = datetime.fromisoformat(json.loads(pending.read_text())["restore_after"])
+            if utcnow() >= due:
+                failed = (directory / "restore-failure.json").exists()
+                return ("ERROR_FAIL_CLOSED" if failed else "EXPIRED_RESTORE_PENDING"), []
+        drift = live_drift(directory, window, effective_rules=effective_rules)
+        state = f"LOCAL_CI_ONLY_UNTIL {window.until.isoformat()}" if window else "HOSTED_CI_ON"
+        try:
+            nonblocking = read_nonblocking(directory, window)
+        except (ValueError, KeyError, TypeError) as error:
+            return "ERROR_FAIL_CLOSED", [f"unsafe CI_NONBLOCKING record: {error}"]
+        if nonblocking is not None and utcnow() < nonblocking.until:
+            state = f"CI_NONBLOCKING_UNTIL {nonblocking.until.isoformat()}"
+        return ("DRIFT_DETECTED" if drift else state), drift
 
 
-def live_drift(directory: Path, window: Window | None) -> list[str]:
+def live_drift(
+    directory: Path,
+    window: Window | None,
+    *,
+    effective_rules: list[dict[str, Any]] | None = None,
+) -> list[str]:
     """Differences between the live GitHub settings and the desired mode."""
     drift = []
     actions = github(ACTIONS)["enabled"]
+    rules = github(EFFECTIVE) if effective_rules is None else effective_rules
     hosted = any(
         entry == HOSTED
-        for rule in github(EFFECTIVE)
+        for rule in rules
         if rule["type"] == "required_status_checks"
         for entry in rule["parameters"]["required_status_checks"]
     )
@@ -620,7 +628,8 @@ def live_drift(directory: Path, window: Window | None) -> list[str]:
 
 
 def status(directory: Path) -> dict[str, Any]:
-    state, drift = classify(directory)
+    effective_rules = github(EFFECTIVE)
+    state, drift = classify(directory, effective_rules=effective_rules)
     window = None
     with contextlib.suppress(ValueError, KeyError, TypeError):
         window = read_window(directory)
@@ -631,6 +640,7 @@ def status(directory: Path) -> dict[str, Any]:
         return json.loads(path.read_text()) if path.exists() else None
 
     services = {}
+    launchctl_outputs: dict[str, str] = {}
     for label in (LABEL, "com.matchforge.pr-delivery", "com.matchforge.release-agent"):
         job = subprocess.run(
             ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
@@ -639,6 +649,7 @@ def status(directory: Path) -> dict[str, Any]:
             timeout=10,
             check=False,
         )
+        launchctl_outputs[label] = str(job.stdout)
         lines = [line.strip() for line in job.stdout.splitlines() if "state =" in line]
         services[label] = lines[0].removeprefix("state = ") if lines else "not loaded"
     remaining = (window.until - utcnow()) if window else None
@@ -654,12 +665,18 @@ def status(directory: Path) -> dict[str, Any]:
         "ci_nonblocking": nonblocking_status(directory, window),
         "required_checks": sorted(
             entry["context"]
-            for rule in github(EFFECTIVE)
+            for rule in effective_rules
             if rule["type"] == "required_status_checks"
             for entry in rule["parameters"]["required_status_checks"]
         ),
-        "controller_revision": installed_revision("com.matchforge.pr-delivery"),
-        "release_revision": installed_revision("com.matchforge.release-agent"),
+        "controller_revision": installed_revision(
+            "com.matchforge.pr-delivery",
+            launchctl_output=launchctl_outputs.get("com.matchforge.pr-delivery"),
+        ),
+        "release_revision": installed_revision(
+            "com.matchforge.release-agent",
+            launchctl_output=launchctl_outputs.get("com.matchforge.release-agent"),
+        ),
         "local_ci": local_ci_health(directory) or "ready",
         "services": services,
         "controller_paused": (
@@ -693,15 +710,17 @@ def nonblocking_status(directory: Path, window: Window | None) -> dict[str, Any]
     }
 
 
-def installed_revision(label: str) -> str:
-    job = subprocess.run(
-        ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    found = re.search(r"[0-9a-f]{40}", str(job.stdout))
+def installed_revision(label: str, *, launchctl_output: str | None = None) -> str:
+    if launchctl_output is None:
+        job = subprocess.run(
+            ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        launchctl_output = str(job.stdout)
+    found = re.search(r"[0-9a-f]{40}", launchctl_output)
     if found:
         return found.group(0)
     current = Path.home() / ".local/share/matchforge/releases/current"

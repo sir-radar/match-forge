@@ -54,13 +54,21 @@ func (m *Manager) RunLifecycleCleanup(ctx context.Context) (LifecycleRun, error)
 	if err != nil {
 		return run, err
 	}
-	defer conn.Release()
 	var locked bool
 	if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, lifecycleLockKey).Scan(&locked); err != nil || !locked {
+		conn.Release()
 		run.Skipped = "another cleanup worker holds the lifecycle lock"
 		return run, err
 	}
-	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, lifecycleLockKey)
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, unlockErr := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, lifecycleLockKey); unlockErr != nil {
+			_ = conn.Hijack().Close(unlockCtx)
+			return
+		}
+		conn.Release()
+	}()
 	err = m.lifecycleOnce(ctx, &run)
 	m.recordRun(run, err)
 	return run, err
@@ -326,11 +334,12 @@ func (m *Manager) reject(ctx context.Context, rec LifecycleRecord, token string,
 
 func (m *Manager) settle(ctx context.Context, rec LifecycleRecord, run *LifecycleRun, now time.Time) {
 	state, reclaimed, err := settleDeletion(ctx, m.Pool, rec, now)
+	opState := OperationState(state)
 	switch {
 	case err != nil:
 		m.logError("lifecycle deletion outcome not recorded", err)
-	case state == "" || state == "PENDING" || state == "RUNNING":
-	case state == "SUCCEEDED":
+	case opState == "" || opState.IsOpen():
+	case opState == OperationSucceeded:
 		run.Deleted++
 		run.ReclaimedBytes += valueOr(reclaimed)
 	default:

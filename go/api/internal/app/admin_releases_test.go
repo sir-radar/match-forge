@@ -399,3 +399,13 @@ func TestReleaseAgentHeartbeatExpiresAfterInterruptedCycle(t *testing.T) {
 		t.Fatal("stale heartbeat was treated as active")
 	}
 }
+
+func TestReleaseStreamWaitExitsOnAppShutdown(t *testing.T) {
+	application := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{})
+	application.closeShutdown()
+	stream := releaseStream{application: application}
+	request := httptest.NewRequest(http.MethodGet, releaseStreamPath, nil)
+	if stream.wait(request, make(chan time.Time)) {
+		t.Fatal("release stream wait did not end on shutdown")
+	}
+}

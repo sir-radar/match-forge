@@ -39,12 +39,10 @@ export function useCoalesced(action: () => void, delay: number): () => void {
   }, [delay]);
 }
 
+const subscribeLiveStatus = (listener: () => void) => liveEvents().subscribeStatus(listener);
+const getLiveStatus = (): LiveStatus => liveEvents().getStatus();
 const serverStatus = (): LiveStatus => "idle";
 
 export function useLiveStatus(): LiveStatus {
-  return useSyncExternalStore(
-    (listener) => liveEvents().subscribeStatus(listener),
-    () => liveEvents().getStatus(),
-    serverStatus,
-  );
+  return useSyncExternalStore(subscribeLiveStatus, getLiveStatus, serverStatus);
 }

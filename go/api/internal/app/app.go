@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"football-forecasting/go/api/internal/storage"
@@ -15,16 +16,24 @@ import (
 
 // App owns the operational HTTP surface and lifecycle.
 type App struct {
-	config     Config
-	logger     *slog.Logger
-	readiness  ReadinessChecker
-	product    ProductStore
-	syncRunner SyncRunner
-	handler    http.Handler
-	storage    *storage.Manager
-	events     *eventHub
-	eventPool  *pgxpool.Pool
-	cache      *readCache
+	config          Config
+	logger          *slog.Logger
+	readiness       ReadinessChecker
+	product         ProductStore
+	syncRunner      SyncRunner
+	handler         http.Handler
+	storage         *storage.Manager
+	storagePool     *pgxpool.Pool
+	events          *eventHub
+	eventPool       *pgxpool.Pool
+	cache           *readCache
+	shutdown        chan struct{}
+	shutdownOnce    sync.Once
+	externalStreams chan struct{}
+	scoreRefreshMu  sync.Mutex
+	scoreRefreshAt  time.Time
+	scoreRefreshDay string
+	scoreRefreshTZ  string
 }
 
 // New constructs the operational API without starting network listeners.
@@ -48,9 +57,11 @@ func NewWithSyncRunner(
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
-		cache: newReadCache(config.RedisAddress, logger),
+		cache:           newReadCache(config.RedisAddress, logger),
+		shutdown:        make(chan struct{}),
+		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 	}
-	application.storage = storageManagerFor(syncRunner, logger)
+	application.storage, application.storagePool = storageManagerFor(syncRunner, logger)
 	if store, ok := product.(*PostgresProductStore); ok {
 		store.aggregates = application.externalSourceAggregates
 	}
@@ -196,6 +207,7 @@ func (application *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	defer application.closeResources()
 	if _, port, _ := net.SplitHostPort(server.Addr); port == "0" {
 		application.config.Address = listener.Addr().String()
 	}
@@ -226,6 +238,7 @@ func (application *App) Run(ctx context.Context) error {
 	go application.resumeInterruptedRuns(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
+	server.RegisterOnShutdown(application.closeShutdown)
 	if application.events != nil {
 		go application.events.listen(ctx, application.eventPool, application.logger)
 		// Open streams never go idle; end them so Shutdown can finish.
@@ -259,6 +272,29 @@ func (application *App) serve(ctx context.Context, server *http.Server, listener
 		}
 		return server.Shutdown(shutdownContext)
 	}
+}
+
+func (application *App) shutdownChannel() <-chan struct{} {
+	if application == nil {
+		return nil
+	}
+	return application.shutdown
+}
+
+func (application *App) closeShutdown() {
+	application.shutdownOnce.Do(func() {
+		if application.shutdown != nil {
+			close(application.shutdown)
+		}
+	})
+}
+
+func (application *App) closeResources() {
+	application.closeShutdown()
+	if application.storagePool != nil {
+		application.storagePool.Close()
+	}
+	application.cache.Close()
 }
 
 func operationalProviderTypes(config Config) []SyncType {

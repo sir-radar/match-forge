@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestRespondProductErrors(t *testing.T) {
@@ -343,7 +345,9 @@ func TestForecastInterpretationAPI(t *testing.T) {
 			&interpretationStoreStub{item: ForecastInterpretation{Status: "PENDING"}},
 			http.StatusOK, `"status":"PENDING","interpretation":null`},
 		{"unknown forecast", "/v1/fixtures/" + fixture + "/forecasts/" + forecast + "/interpretation",
-			&interpretationStoreStub{err: errProductUnavailable}, http.StatusNotFound, `forecast not found`},
+			&interpretationStoreStub{err: errProductNotFound}, http.StatusNotFound, `forecast not found`},
+		{"store unavailable", "/v1/fixtures/" + fixture + "/forecasts/" + forecast + "/interpretation",
+			&interpretationStoreStub{err: errProductUnavailable}, http.StatusServiceUnavailable, `product data unavailable`},
 		{"invalid id", "/v1/fixtures/not-a-uuid/forecasts/" + forecast + "/interpretation",
 			&interpretationStoreStub{}, http.StatusBadRequest, `invalid fixture_id`},
 	}
@@ -476,5 +480,17 @@ func TestFixturePresentationCombinesLifecycleAndScoreAvailability(t *testing.T) 
 		if available != "" && state != lifecycleLive && state != lifecycleAwaitingResult {
 			t.Errorf("%s: score_availability %q beside lifecycle %q", item.name, available, state)
 		}
+	}
+}
+
+func TestFixtureListAPIRejectsLocalTimezoneAndProductQueryNotFound(t *testing.T) {
+	application := New(Config{}, slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, &fixtureStoreStub{})
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/fixtures?date=2026-09-30&timezone=Local", nil))
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("Local timezone response = %d %s", response.Code, response.Body.String())
+	}
+	if err := productQueryError(pgx.ErrNoRows); !errors.Is(err, errProductNotFound) {
+		t.Fatalf("productQueryError(ErrNoRows) = %v, want errProductNotFound", err)
 	}
 }

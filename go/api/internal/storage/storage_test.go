@@ -302,3 +302,46 @@ func TestArchiveRejectsInvalidGzipFooterEvenWithMatchingPayloadDigest(t *testing
 		t.Fatal("gzip checksum failure was hidden by tar EOF")
 	}
 }
+
+func TestPruneCompareQueuePreservesActiveJobsAndOperationStates(t *testing.T) {
+	queue := []CompareStatus{
+		{ResourceID: "done-1", State: "SUCCEEDED"},
+		{ResourceID: "active-1", State: "RUNNING"},
+		{ResourceID: "done-2", State: "FAILED"},
+		{ResourceID: "queued-1", State: "QUEUED"},
+		{ResourceID: "queued-2", State: "QUEUED"},
+	}
+	pruned := pruneCompareQueue(queue, 3)
+	if len(pruned) != 3 || pruned[0].ResourceID != "active-1" || pruned[1].ResourceID != "queued-1" || pruned[2].ResourceID != "queued-2" {
+		t.Fatalf("pruned = %+v, expected only terminal jobs evicted", pruned)
+	}
+	// If active jobs alone exceed limit, none of them are dropped.
+	activeOnly := []CompareStatus{
+		{ResourceID: "a", State: "RUNNING"},
+		{ResourceID: "b", State: "QUEUED"},
+		{ResourceID: "c", State: "QUEUED"},
+	}
+	if got := pruneCompareQueue(activeOnly, 2); len(got) != 3 {
+		t.Fatalf("active jobs evicted: %+v", got)
+	}
+}
+
+func TestOperationStateHelpers(t *testing.T) {
+	cases := []struct {
+		state    OperationState
+		open     bool
+		terminal bool
+	}{
+		{OperationPending, true, false},
+		{OperationRunning, true, false},
+		{OperationSucceeded, false, true},
+		{OperationFailed, false, true},
+		{OperationBlocked, false, true},
+		{OperationCancelled, false, true},
+	}
+	for _, tc := range cases {
+		if tc.state.IsOpen() != tc.open || tc.state.IsTerminal() != tc.terminal {
+			t.Fatalf("OperationState(%q) mismatch: open=%v terminal=%v", tc.state, tc.state.IsOpen(), tc.state.IsTerminal())
+		}
+	}
+}
