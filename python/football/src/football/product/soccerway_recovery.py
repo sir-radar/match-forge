@@ -697,9 +697,7 @@ def _archived_seasons(
         return []
     if target.route not in run.archives:
         try:
-            run.counts.attempted_requests += 1
             run.archives[target.route] = run.client.archive_routes(target.route)
-            run.counts.successful_requests += 1
         except HistoryDeferred:
             raise
         except (ProviderFetchError, OSError, ValueError) as failure:

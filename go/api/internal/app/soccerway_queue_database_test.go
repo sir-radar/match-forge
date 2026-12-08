@@ -142,8 +142,14 @@ func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRun
 	ctx, pool := t.Context(), runner.pool
 	// A recent HTTP 429 stop holds dispatch until its cooldown window expires.
 	throttled := insertTestSyncRun(t, pool, string(SyncSoccerwayBackfill), "RUNNING", "")
-	mustExec(t, pool, `UPDATE football.product_sync_runs SET status='FAILED',started_at=clock_timestamp()-interval '1 minute',
-		finished_at=clock_timestamp(),summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}' WHERE run_id=$1`, throttled)
+	t.Cleanup(func() { runner.cancelled(throttled) })
+	mustExec(t, pool, `UPDATE football.product_sync_runs
+		SET status='FAILED',
+		    requested_at=clock_timestamp()-interval '2 minutes',
+		    started_at=clock_timestamp()-interval '1 minute',
+		    finished_at=clock_timestamp(),
+		    summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}'
+		WHERE run_id=$1`, throttled)
 	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayBackfill); err != nil {
 		t.Fatal(err)
 	}
