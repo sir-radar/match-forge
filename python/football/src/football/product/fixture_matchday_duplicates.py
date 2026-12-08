@@ -41,7 +41,7 @@ import time as clock
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from typing import Any
 from uuid import UUID
@@ -56,6 +56,7 @@ from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import normalize_team_name, similar_names
 from football.product.fixture_lineage import canonical_pairing
+from football.product.fixture_requalification import priority_tier
 from football.product.fixture_same_day import SERVED
 from football.product.fixture_same_event import clusters
 from football.product.resolution_errors import ResolutionError
@@ -82,6 +83,7 @@ MAX_CLUSTERS = 400
 
 _FIXTURES = """
 SELECT f.fixture_id,f.kickoff_at,f.competition_id,m.season_id,
+       f.status,f.identity_status,f.home_score,f.away_score,
        football.product_competition_root(f.competition_id) AS root,
        {home} AS home,{away} AS away,f.home_team_id,f.away_team_id,
        home.name AS home_name,away.name AS away_name,
@@ -391,7 +393,32 @@ def resolve_matchday(
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(_FIXTURES, {"start": scan[0], "end": scan[1]}).fetchall()
         anchors = {r[0] for r in connection.execute(_IN_DAY, {"start": start, "end": end})}
-    groups = [sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))]
+    row_by_id = {row["fixture_id"]: row for row in rows}
+    now = datetime.now(UTC)
+
+    def _cluster_priority(group: list[UUID]) -> tuple[int, datetime, str]:
+        members = [row_by_id[fid] for fid in group if fid in row_by_id]
+        if not members:
+            return (6, now, str(group[0]))
+        best_tier = min(
+            priority_tier(
+                str(m["status"]),
+                str(m["identity_status"]),
+                m["kickoff_at"],
+                m["home_score"],
+                m["away_score"],
+                now,
+                has_conflict=True,
+            )
+            for m in members
+        )
+        earliest = min(m["kickoff_at"] for m in members)
+        return (best_tier, earliest, str(group[0]))
+
+    groups = sorted(
+        (sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))),
+        key=_cluster_priority,
+    )
     covered = {fixture for group in groups[:MAX_CLUSTERS] for fixture in group}
     carried = [ids for ids in unsettled if not set(ids) <= covered]
     for ids in groups[:MAX_CLUSTERS] + carried:
