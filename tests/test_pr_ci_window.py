@@ -1258,3 +1258,29 @@ def test_nightly_records_mains_full_baseline_and_its_failures(
         {"job": "integration-core", "failures": ["test_a"]}
     ]
     assert json.loads((tmp_path / pr_local_ci.NIGHTLY).read_text()) == summary
+
+
+def test_cleanup_removes_only_stacks_left_by_killed_verification_runs(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    (work / "abc123").mkdir(parents=True)
+    calls = tmp_path / "calls"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = ps ]; then\n'
+        f"  printf 'mf-wt-abc-1\\t{work}/abc123\\n'\n"
+        f"  printf 'mf-wt-gone-2\\t{work}/gone\\n'\n"
+        f"  printf 'mf-wt-dev-3\\t{tmp_path}/worktrees/dev\\n'\n"
+        "  printf 'football-forecasting\\t/srv/operating\\n'\n"
+        f'else echo "$@" >> {calls}; fi\n'
+    )
+    docker.chmod(0o755)
+    assert pr_local_ci.reap_stacks(work, docker=str(docker)) == [
+        "stack:mf-wt-abc-1",
+        "stack:mf-wt-gone-2",
+    ]
+    assert calls.read_text().splitlines() == [
+        "compose --project-name mf-wt-abc-1 down --volumes --remove-orphans",
+        "compose --project-name mf-wt-gone-2 down --volumes --remove-orphans",
+    ]
+    assert pr_local_ci.reap_stacks(work, docker=str(tmp_path / "missing")) == []

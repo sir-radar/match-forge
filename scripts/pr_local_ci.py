@@ -1096,7 +1096,48 @@ def clean(state: Path) -> list[str]:
             ["git", f"--git-dir={state / 'mirror.git'}", "worktree", "prune"], check=False
         )
         shutil.rmtree(state / "tmp", ignore_errors=True)
+        removed += reap_stacks(state / "work")
     return removed
+
+
+def reap_stacks(work_root: Path, docker: str = "docker") -> list[str]:
+    """Remove Compose stacks of verification checkouts; call only under runner.lock.
+
+    Every run removes its own stack, and no run is active while the runner lock is held,
+    so a stack still rooted in ``work_root`` belongs to a killed or crashed run. Its
+    containers, network and volumes would otherwise stay on the host for good.
+    """
+    try:
+        listing = subprocess.run(
+            [
+                docker,
+                "ps",
+                "--all",
+                "--format",
+                '{{.Label "com.docker.compose.project"}}\t'
+                '{{.Label "com.docker.compose.project.working_dir"}}',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []  # Docker is optional for runs that need no database.
+    root = str(work_root.resolve())
+    projects = set()
+    for line in listing.splitlines():
+        project, _, directory = line.partition("\t")
+        if project.startswith("mf-wt-") and str(Path(directory).resolve()).startswith(root + "/"):
+            projects.add(project)
+    for project in sorted(projects):
+        subprocess.run(
+            [docker, "compose", "--project-name", project, "down", "--volumes", "--remove-orphans"],
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+    return [f"stack:{project}" for project in sorted(projects)]
 
 
 def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -> int:

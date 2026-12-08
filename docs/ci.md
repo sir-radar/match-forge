@@ -317,7 +317,8 @@ the same runner, sandbox and configuration (`make local-ci BASE=<main>
 HEAD=<main> JOBS=<job,...>`), with their build prerequisites, and adds the
 verdicts to that baseline. Concurrent requests for the same reproduction wait
 for one run. A failure with no named test or finding still blocks. Crashed checkouts are removed after five hours
-and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
+and logs after seven days. Before each run, the runner removes any Compose stack (containers,
+network, volumes) still rooted in a verification checkout, since only a killed run leaves one. A failing job is `CI_FAILED`; an infrastructure
 error is `LOCAL_CI_ERROR` and retries after ten minutes.
 
 Browser jobs (`browser`, `integration-live`) may reach the internet, as hosted
