@@ -83,7 +83,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     </div>
     {error && <div className="sync-error" role="alert"><strong>Provider status unavailable</strong><span>{error} Showing the last loaded status.</span></div>}
     <div className="grid gap-[14px] lg:grid-cols-3">
-      {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} />)}
+      {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} configuration={view.configuration} />)}
     </div>
     {view.delivery && <EventDelivery delivery={view.delivery} />}
     {sync.active.length > 0 && <section className="sync-status" role="status" aria-live="polite">
@@ -141,7 +141,7 @@ function enabled(view: LiveSyncProviders, provider: LiveProvider["provider"]): b
   return null;
 }
 
-function ProviderCard({ provider, enabled: on, livePolling }: { provider: LiveProvider; enabled: boolean | null; livePolling: boolean | null }) {
+function ProviderCard({ provider, enabled: on, livePolling, configuration }: { provider: LiveProvider; enabled: boolean | null; livePolling: boolean | null; configuration: LiveSyncProviders["configuration"] }) {
   const name = PROVIDER_LABELS[provider.provider];
   const associations = provider.associations;
   const verified = associations ? (associations.AUTO_ACCEPTED ?? 0) + (associations.MANUAL_ACCEPTED ?? 0) : null;
@@ -164,7 +164,12 @@ function ProviderCard({ provider, enabled: on, livePolling }: { provider: LivePr
       <Metric term="Requests today" value={quota(provider)} />
       {livePolling !== null && <Metric term="Live snapshot polling" value={livePolling ? "On" : "Off"} />}
       {livePolling !== null && <Metric term="Live snapshots accepted · refused" value={liveSnapshots(provider)} />}
-      {provider.provider === "soccerway" && <Metric term="Live sessions" value={liveSessions(provider)} />}
+      {provider.provider === "soccerway" && <>
+        <Metric term="Live score synchronization" value={configuration.soccerway_live_enabled ? "Enabled" : "Disabled"} />
+        <Metric term="Automatic historical backfill" value={configuration.soccerway_automatic_backfill_enabled ? "Enabled" : "Disabled"} />
+        <Metric term="Manual historical backfill" value={configuration.soccerway_manual_backfill_enabled === false ? "Disabled" : "Enabled"} />
+        <Metric term="Live sessions" value={liveSessions(provider)} />
+      </>}
       {provider.live_reliability && <SoccerwayReliability metrics={provider.live_reliability} />}
       {provider.discrepancies && <Metric term="Live states held for review" value={discrepancies(provider)} />}
     </dl>

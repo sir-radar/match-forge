@@ -192,12 +192,16 @@ func (application *App) liveSyncProviders(response http.ResponseWriter, request 
 		Window: name, ObservedAt: time.Now().UTC(), Checkpoint: checkpoint,
 		Providers: snapshot.providers, Delivery: snapshot.delivery,
 		Configuration: map[string]interface{}{
-			"fotmob_enabled":              application.config.FotMobEnabled,
-			"pitchapi_enabled":            application.config.PitchAPIEnabled,
-			"pitchapi_live_enabled":       application.config.PitchAPILiveEnabled,
-			"soccerway_live_enabled":      application.config.SoccerwayLiveEnabled,
-			"soccerway_backfill_interval": application.config.SoccerwayBackfillInterval.String(),
-			"operational_sync_interval":   application.config.OperationalSyncInterval.String(),
+			"fotmob_enabled":                       application.config.FotMobEnabled,
+			"pitchapi_enabled":                     application.config.PitchAPIEnabled,
+			"pitchapi_live_enabled":                application.config.PitchAPILiveEnabled,
+			"soccerway_enabled":                    application.config.SoccerwayEnabled,
+			"soccerway_live_enabled":               application.config.SoccerwayLiveEnabled,
+			"soccerway_automatic_backfill_enabled": false,
+			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
+			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
+			"soccerway_backfill_interval":          "0s",
+			"operational_sync_interval":            application.config.OperationalSyncInterval.String(),
 		},
 	})
 }

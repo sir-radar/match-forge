@@ -140,16 +140,34 @@ describe("DataSyncAdmin", () => {
   });
 
   it("shows the latest scheduled Soccerway enrichment alongside a manual run", async () => {
-    serve({ runs: [
-      run("manual", "SOCCERWAY_BACKFILL", "FAILED", { requested_date: "2026-09-30", parameters: { soccerway_manual: true } }),
-      run("background", "SOCCERWAY_BACKFILL", "SUCCEEDED", { summary: {
-        rich_details: { requests: 5, fixtures_checked: 0, resources: { statistics: 1 },
-          errors: { "RICH_FEED:player_statistics: Source feed request failed": 1 }, findings: { MF_NORM_STATISTIC_UNSUPPORTED: 3 } },
-      } }),
-    ] });
+    serve({
+      provider_configuration: {
+        fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s",
+        soccerway_enabled: true, soccerway_live_enabled: true,
+        soccerway_automatic_backfill_enabled: false, soccerway_manual_backfill_enabled: true,
+      },
+      runs: [
+        run("queued", "SOCCERWAY_BACKFILL", "QUEUED", {
+          requested_date: "2026-09-30",
+          parameters: { soccerway_manual: true },
+          queue_position: 1,
+          queue_duration_seconds: 12,
+          blocking_reason: "Waiting for SOCCERWAY_BACKFILL (prev1234, RUNNING) to release lane SOCCERWAY_BACKFILL.",
+        }),
+        run("manual", "SOCCERWAY_BACKFILL", "FAILED", { requested_date: "2026-09-30", parameters: { soccerway_manual: true } }),
+        run("background", "SOCCERWAY_BACKFILL", "SUCCEEDED", { summary: {
+          rich_details: { requests: 5, fixtures_checked: 0, resources: { statistics: 1 },
+            errors: { "RICH_FEED:player_statistics: Source feed request failed": 1 }, findings: { MF_NORM_STATISTIC_UNSUPPORTED: 3 } },
+        } }),
+      ],
+    });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
     fireEvent.click(screen.getByText("Advanced operations", { exact: true }));
-    expect((await screen.findByText("Enrichment requests")).nextElementSibling).toHaveTextContent("5");
+    expect((await screen.findByText("Automatic Soccerway backfill")).nextElementSibling).toHaveTextContent("Disabled");
+    expect(screen.getByText("Manual Soccerway backfill").nextElementSibling).toHaveTextContent("Enabled");
+    expect(screen.getByText("Live score synchronization").nextElementSibling).toHaveTextContent("Enabled");
+    expect(screen.getByText(/Blocking reason: Waiting for SOCCERWAY_BACKFILL/)).toBeInTheDocument();
+    expect(screen.getByText("Enrichment requests").nextElementSibling).toHaveTextContent("5");
     expect(screen.getByText("Completed fixture checks").nextElementSibling).toHaveTextContent("0");
     expect(screen.getByText("Match statistics published").nextElementSibling).toHaveTextContent("1");
     expect(screen.getByText(/^Succeeded · Full History$/)).toBeInTheDocument();

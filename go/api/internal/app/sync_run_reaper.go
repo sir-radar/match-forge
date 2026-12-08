@@ -18,8 +18,11 @@ const syncRunReapBatch = 100
 // which releases the run's lane claims. The staleness test is repeated here
 // so a run that heartbeats between the sweep's read and this write survives.
 const expireStaleSyncRun = `UPDATE football.product_sync_runs
-	SET status = 'FAILED', finished_at = clock_timestamp(),
-	    error_message = 'worker lease expired; safe to retry'
+	SET worker_id = CASE WHEN status = 'QUEUED' AND parameters->>'soccerway_manual' = 'true' THEN NULL ELSE worker_id END,
+	    heartbeat_at = CASE WHEN status = 'QUEUED' AND parameters->>'soccerway_manual' = 'true' THEN NULL ELSE heartbeat_at END,
+	    status = CASE WHEN status = 'QUEUED' AND parameters->>'soccerway_manual' = 'true' THEN 'QUEUED' ELSE 'FAILED' END,
+	    finished_at = CASE WHEN status = 'QUEUED' AND parameters->>'soccerway_manual' = 'true' THEN NULL ELSE clock_timestamp() END,
+	    error_message = CASE WHEN status = 'QUEUED' AND parameters->>'soccerway_manual' = 'true' THEN NULL ELSE 'worker lease expired; safe to retry' END
 	WHERE run_id = $1 AND status IN ('QUEUED', 'RUNNING')
 	  AND NOT (` + manualSoccerwayWaiting + `)
 	  AND COALESCE(heartbeat_at, requested_at) <
@@ -38,24 +41,8 @@ type staleSyncRunReaper interface {
 // run with a live heartbeat is never selected.
 func (runner *CommandSyncRunner) ReapStaleSyncRuns(ctx context.Context) (int, error) {
 	leaseSeconds := int64(syncRunLease / time.Second)
-	rows, err := runner.pool.Query(ctx, `SELECT run_id::text FROM football.product_sync_runs
-		WHERE status IN ('QUEUED', 'RUNNING') AND NOT (`+manualSoccerwayWaiting+`)
-		  AND COALESCE(heartbeat_at, requested_at) < clock_timestamp() - $1 * interval '1 second'
-		ORDER BY requested_at, run_id LIMIT $2`, leaseSeconds, syncRunReapBatch)
+	candidates, err := runner.staleSyncRunCandidates(ctx, leaseSeconds)
 	if err != nil {
-		return 0, err
-	}
-	var candidates []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		candidates = append(candidates, id)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
 		return 0, err
 	}
 	reaped := 0
@@ -79,7 +66,30 @@ func (runner *CommandSyncRunner) ReapStaleSyncRuns(ctx context.Context) (int, er
 			runner.logger.Warn("reaped sync run whose worker lease expired", "run_id", id)
 		}
 	}
+	if reaped > 0 {
+		runner.wakeSoccerwayDispatch()
+	}
 	return reaped, firstErr
+}
+
+func (runner *CommandSyncRunner) staleSyncRunCandidates(ctx context.Context, leaseSeconds int64) ([]string, error) {
+	rows, err := runner.pool.Query(ctx, `SELECT run_id::text FROM football.product_sync_runs
+		WHERE status IN ('QUEUED', 'RUNNING') AND NOT (`+manualSoccerwayWaiting+`)
+		  AND COALESCE(heartbeat_at, requested_at) < clock_timestamp() - $1 * interval '1 second'
+		ORDER BY requested_at, run_id LIMIT $2`, leaseSeconds, syncRunReapBatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var candidates []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, id)
+	}
+	return candidates, rows.Err()
 }
 
 // runSyncRunReaper sweeps at startup and then on a ticker. A runner without

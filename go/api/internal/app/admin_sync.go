@@ -168,20 +168,25 @@ type SyncRequest struct {
 }
 
 type SyncRun struct {
-	Lanes         []string               `json:"lanes,omitempty"`
-	QueuePosition *int                   `json:"queue_position,omitempty"`
-	ID            string                 `json:"run_id"`
-	Type          SyncType               `json:"sync_type"`
-	Status        string                 `json:"status"`
-	RequestedAt   time.Time              `json:"requested_at"`
-	StartedAt     *time.Time             `json:"started_at"`
-	FinishedAt    *time.Time             `json:"finished_at"`
-	RequestedDate *string                `json:"requested_date"`
-	Parameters    map[string]interface{} `json:"parameters"`
-	Summary       map[string]interface{} `json:"summary"`
-	ErrorMessage  *string                `json:"error_message"`
-	LogPath       *string                `json:"log_path"`
-	HistoryQueue  *HistoryQueueProgress  `json:"history_queue,omitempty"`
+	Lanes                    []string               `json:"lanes,omitempty"`
+	QueuePosition            *int                   `json:"queue_position,omitempty"`
+	QueueDurationSeconds     *float64               `json:"queue_duration_seconds,omitempty"`
+	ExecutionDurationSeconds *float64               `json:"execution_duration_seconds,omitempty"`
+	BlockingReason           string                 `json:"blocking_reason,omitempty"`
+	BlockingRunID            *string                `json:"blocking_run_id,omitempty"`
+	RecoveryState            string                 `json:"recovery_state,omitempty"`
+	ID                       string                 `json:"run_id"`
+	Type                     SyncType               `json:"sync_type"`
+	Status                   string                 `json:"status"`
+	RequestedAt              time.Time              `json:"requested_at"`
+	StartedAt                *time.Time             `json:"started_at"`
+	FinishedAt               *time.Time             `json:"finished_at"`
+	RequestedDate            *string                `json:"requested_date"`
+	Parameters               map[string]interface{} `json:"parameters"`
+	Summary                  map[string]interface{} `json:"summary"`
+	ErrorMessage             *string                `json:"error_message"`
+	LogPath                  *string                `json:"log_path"`
+	HistoryQueue             *HistoryQueueProgress  `json:"history_queue,omitempty"`
 }
 
 type HistoryQueueProgress struct {
@@ -294,8 +299,9 @@ type CommandSyncRunner struct {
 	logger               *slog.Logger
 	mu                   sync.Mutex
 	active               map[string]*syncRunControl
-	resolutionWake       chan struct{}
-	soccerwayLiveHandoff chan struct{}
+	resolutionWake        chan struct{}
+	soccerwayLiveHandoff  chan struct{}
+	soccerwayDispatchWake chan struct{}
 	// Long-lived Python workers answer Resolution Center requests (guarded by mu).
 	resolutionWorkers *resolutionWorkers
 	// LiveRunDeadline bounds one FotMob or PitchAPI run. Zero disables it.
@@ -358,9 +364,10 @@ func NewCommandSyncRunner(
 ) *CommandSyncRunner {
 	return &CommandSyncRunner{
 		ctx: ctx, pool: pool, repoRoot: repoRoot, logger: logger,
-		active:               make(map[string]*syncRunControl),
-		resolutionWake:       make(chan struct{}, 1),
-		soccerwayLiveHandoff: make(chan struct{}, 1),
+		active:                make(map[string]*syncRunControl),
+		resolutionWake:        make(chan struct{}, 1),
+		soccerwayLiveHandoff:  make(chan struct{}, 1),
+		soccerwayDispatchWake: make(chan struct{}, 1),
 	}
 }
 
@@ -726,6 +733,9 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 	if result.RowsAffected() == 1 {
 		ended, _ := summary["ended"].(string)
 		runner.notifySoccerwayLiveHandoff(request, status, ended)
+		if isSoccerwaySync(request.Type) {
+			runner.wakeSoccerwayDispatch()
+		}
 	}
 }
 
@@ -1040,6 +1050,8 @@ func (runner *CommandSyncRunner) cancelled(runID string) {
 		errRunStoppedByOperator.Error(),
 	); err != nil {
 		runner.logger.Error("cancel sync run", "run_id", runID, "error", err)
+	} else {
+		runner.wakeSoccerwayDispatch()
 	}
 }
 
@@ -1056,6 +1068,8 @@ func (runner *CommandSyncRunner) interrupted(runID string, cause error) {
 		cause.Error(),
 	); err != nil {
 		runner.logger.Error("record sync run interruption", "run_id", runID, "error", err)
+	} else {
+		runner.wakeSoccerwayDispatch()
 	}
 }
 
@@ -1114,6 +1128,9 @@ func (runner *CommandSyncRunner) Retry(ctx context.Context, id string) (SyncRun,
 	}
 	if run.Type == SyncManualBackup {
 		return SyncRun{}, errSyncRunNotRetryable
+	}
+	if run.Type == SyncSoccerwayBackfill && !isManualSoccerwayRun(run.Parameters) {
+		return SyncRun{}, errSoccerwayBackfillManualOnly
 	}
 	return runner.Start(ctx, retryRequest(run))
 }
@@ -1334,6 +1351,8 @@ func (runner *CommandSyncRunner) fail(runID string, cause error) {
 		message,
 	); err != nil {
 		runner.logger.Error("fail sync run", "run_id", runID, "error", err)
+	} else {
+		runner.wakeSoccerwayDispatch()
 	}
 }
 
@@ -1762,11 +1781,11 @@ func duplicateResolutionArgs(request SyncRequest) ([]string, bool) {
 }
 
 func appendSoccerwayBackfillArgs(args []string, request SyncRequest) []string {
+	if request.SoccerwayManual {
+		args = append(args, "--manual")
+	}
 	if request.FullHistory {
 		args = append(args, "--full-history")
-	}
-	if !request.SoccerwayManual && request.Date == "" && request.FromDate == "" {
-		args = append(args, "--yield-to-manual")
 	}
 	return args
 }
@@ -1872,11 +1891,16 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 	body := map[string]interface{}{
 		"runs": runs, "coverage": coverage.Coverage, "checkpoint": checkpoint,
 		"provider_configuration": map[string]interface{}{
-			"fotmob_enabled":            application.config.FotMobEnabled,
-			"pitchapi_enabled":          application.config.PitchAPIEnabled,
-			"operational_sync_interval": application.config.OperationalSyncInterval.String(),
-			"history_sync_enabled":      application.config.HistorySyncEnabled,
-			"history_sync_interval":     application.config.HistorySyncInterval.String(),
+			"fotmob_enabled":                       application.config.FotMobEnabled,
+			"pitchapi_enabled":                     application.config.PitchAPIEnabled,
+			"operational_sync_interval":            application.config.OperationalSyncInterval.String(),
+			"history_sync_enabled":                 application.config.HistorySyncEnabled,
+			"history_sync_interval":                application.config.HistorySyncInterval.String(),
+			"soccerway_enabled":                    application.config.SoccerwayEnabled,
+			"soccerway_live_enabled":               application.config.SoccerwayLiveEnabled,
+			"soccerway_automatic_backfill_enabled": false,
+			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
+			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
 		},
 	}
 	if coverage.Status != "" {
@@ -1890,14 +1914,18 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 		}
 		body["operations_24h"] = counts
 	}
+	var eligibilityPtr *syncEligibility
 	if reader, ok := application.syncRunner.(syncEligibilityReader); ok {
 		eligibility, err := reader.Eligibility(request.Context())
 		if err != nil {
 			application.writeSyncError(response, err)
 			return
 		}
+		eligibilityPtr = &eligibility
 		body["eligibility"] = eligibility
 	}
+	annotateSyncRuns(runs, eligibilityPtr, time.Now().UTC())
+	body["runs"] = runs
 	application.writeJSON(response, http.StatusOK, body)
 }
 
@@ -1907,6 +1935,15 @@ func (application *App) getSyncRun(response http.ResponseWriter, request *http.R
 		application.writeSyncError(response, err)
 		return
 	}
+	var eligibilityPtr *syncEligibility
+	if run.Status == string(SyncRunQueued) && isSoccerwaySync(run.Type) {
+		if reader, ok := application.syncRunner.(syncEligibilityReader); ok {
+			if eligibility, eligErr := reader.Eligibility(request.Context()); eligErr == nil {
+				eligibilityPtr = &eligibility
+			}
+		}
+	}
+	annotateSyncRun(&run, eligibilityPtr, time.Now().UTC())
 	application.writeJSON(response, http.StatusOK, run)
 }
 
@@ -2099,6 +2136,7 @@ func syncErrorResponse(err error) (int, string) {
 	switch {
 	case errors.Is(err, errSyncAlreadyRunning),
 		errors.Is(err, errProviderNotPermitted),
+		errors.Is(err, errSoccerwayBackfillManualOnly),
 		errors.Is(err, errSyncRunNotActive),
 		errors.Is(err, errSyncRunNotRetryable):
 		return http.StatusConflict, err.Error()

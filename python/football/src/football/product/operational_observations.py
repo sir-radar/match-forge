@@ -26,6 +26,7 @@ from football.product.operational_support import (
     IDENTITY_CONFLICT_BLOCKED,
     FixtureObservation,
     SyncCounts,
+    _fixture_observation_digests,
     _fotmob_season_rows,
 )
 from football.providers.fotmob import (
@@ -84,7 +85,13 @@ class OperationalObservationMixin(OperationalIdentityMixin):
     ) -> list[tuple[FixtureObservation, UUID | None]]:
         resolved: list[tuple[FixtureObservation, UUID | None]] = []
         self._load_geographic_scopes()
-        for row in rows:
+        unchanged = self._refresh_unchanged_mapped_observations(rows) if len(rows) > 1 else {}
+        for index, row in enumerate(rows):
+            if index in unchanged:
+                resolved.append((row, unchanged[index]))
+                counts.skipped += 1
+                counts.matched += 1
+                continue
             self._release_row_transaction()
             try:
                 created = inserted = matched = updated = history_inserted = 0
@@ -140,6 +147,120 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                     counts.failed += 1
                     counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
         return resolved
+
+    def _refresh_unchanged_mapped_observations(
+        self, rows: Sequence[FixtureObservation]
+    ) -> dict[int, UUID]:
+        """Fast-path unchanged mapped observations without taking the global identity lock."""
+        match_ids = sorted({row.provider_match_id for row in rows})
+        mapped_rows = self.connection.execute(
+            """SELECT m.provider_match_id, f.fixture_id, f.kickoff_at, f.status,
+                      f.home_score, f.away_score,
+                      EXISTS (
+                          SELECT 1 FROM football.product_team_match_history h
+                          WHERE h.fixture_id = f.fixture_id
+                      ) AS has_history
+               FROM football.match_provider_mappings m
+               JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+               JOIN football.product_fixtures f ON f.fixture_id = m.match_id
+               WHERE m.valid_to IS NULL AND m.provider_match_id = ANY(%s)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id = f.fixture_id AND r.active
+                       AND r.representative_fixture_id <> f.fixture_id
+                 )
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.product_provider_fixture_observations u
+                     WHERE u.provider_code = %s AND u.provider_match_id = m.provider_match_id
+                       AND u.canonical_fixture_id IS NULL
+                 )""",
+            (self.provider_code, match_ids, self.provider_code),
+        ).fetchall()
+        mapped: dict[str, tuple[UUID, Any, str, int | None, int | None, bool]] = {
+            row[0]: (row[1], row[2], row[3], row[4], row[5], bool(row[6])) for row in mapped_rows
+        }
+        if not mapped:
+            return {}
+        candidates = self._unchanged_digest_candidates(rows, mapped)
+        if not candidates:
+            return {}
+        digests = list({digest for _, _, pair in candidates for digest in pair})
+        existing = {
+            (row[0], row[1], row[2])
+            for row in self.connection.execute(
+                """SELECT semantic_sha256, canonical_fixture_id, kickoff_at
+                   FROM football.product_provider_fixture_observations
+                   WHERE semantic_sha256 = ANY(%s)
+                     AND provider_competition_name IS NOT NULL
+                     AND provider_home_team_name IS NOT NULL
+                     AND provider_away_team_name IS NOT NULL""",
+                (digests,),
+            ).fetchall()
+        }
+        matched: dict[int, UUID] = {}
+        refreshes: dict[str, tuple[Any, Any]] = {}
+        for index, fixture_id, (legacy, semantic) in candidates:
+            row = rows[index]
+            hit = next(
+                (d for d in (legacy, semantic) if (d, fixture_id, row.kickoff_at) in existing),
+                None,
+            )
+            if hit is None:
+                continue
+            matched[index] = fixture_id
+            cache_expires = getattr(row, "cache_expires_at", None)
+            stale_after = max(
+                row.observed_at + self.stale_after, cache_expires or row.observed_at
+            )
+            prev = refreshes.get(hit)
+            if prev is None:
+                refreshes[hit] = (row.observed_at, stale_after)
+            else:
+                refreshes[hit] = (max(prev[0], row.observed_at), max(prev[1], stale_after))
+        if refreshes:
+            refresh_digests = list(refreshes)
+            refresh_times = [refreshes[d][0] for d in refresh_digests]
+            refresh_stale = [refreshes[d][1] for d in refresh_digests]
+            self.connection.execute(
+                """UPDATE football.product_provider_fixture_observations AS o
+                   SET last_fetched_at = GREATEST(o.last_fetched_at, u.observed_at),
+                       stale_after = GREATEST(o.stale_after, u.stale_after)
+                   FROM unnest(%s::text[], %s::timestamptz[], %s::timestamptz[])
+                     AS u(semantic_sha256, observed_at, stale_after)
+                   WHERE o.semantic_sha256 = u.semantic_sha256""",
+                (refresh_digests, refresh_times, refresh_stale),
+            )
+            self._release_row_transaction()
+        return matched
+
+    def _unchanged_digest_candidates(
+        self,
+        rows: Sequence[FixtureObservation],
+        mapped: dict[str, tuple[UUID, Any, str, int | None, int | None, bool]],
+    ) -> list[tuple[int, UUID, tuple[str, str]]]:
+        candidates: list[tuple[int, UUID, tuple[str, str]]] = []
+        for index, row in enumerate(rows):
+            state = mapped.get(row.provider_match_id)
+            if state is None:
+                continue
+            fixture_id, kickoff_at, status, home_score, away_score, has_history = state
+            if (kickoff_at, status, home_score, away_score) != (
+                row.kickoff_at,
+                row.status,
+                row.home_score,
+                row.away_score,
+            ):
+                continue
+            if (
+                row.status == "FINISHED"
+                and row.home_score is not None
+                and row.away_score is not None
+                and not has_history
+            ):
+                continue
+            digests = _fixture_observation_digests(self.provider_code, row, fixture_id)
+            candidates.append((index, fixture_id, digests))
+        return candidates
 
     def _admit_history(
         self, row: FixtureObservation, fixture_id: UUID, snapshot_id: UUID

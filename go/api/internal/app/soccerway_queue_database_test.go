@@ -17,6 +17,8 @@ func TestDatabaseSoccerwayQueueKeepsIndependentWorkExecutable(t *testing.T) {
 	pool := servingDatabasePool(t)
 	ctx := t.Context()
 	runner := soccerwayTestRunner(t, pool)
+	// Legacy automatic backfill still running before deployment is safely cancelled
+	// on dispatch so queued manual backfills never wait behind automatic runs.
 	background := insertTestSyncRun(t, pool, string(SyncSoccerwayBackfill), "RUNNING", "")
 	t.Cleanup(func() { runner.cancelled(background) })
 	request := SyncRequest{Type: SyncSoccerwayBackfill, SoccerwayManual: true, FromDate: "2020-08-01", Date: "2024-02-29"}
@@ -29,20 +31,15 @@ func TestDatabaseSoccerwayQueueKeepsIndependentWorkExecutable(t *testing.T) {
 	}
 	t.Cleanup(func() { runner.cancelled(second.ID) })
 	requireIndependentSoccerwayRuns(t, runner, background)
-	if got, _ := runner.Get(ctx, background); got.Status != "RUNNING" {
-		t.Fatalf("background was interrupted: %s", got.Status)
+
+	// Automatic backfill cannot be started or retried under the manual-only policy.
+	if _, err := runner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill, FullHistory: true}); !errors.Is(err, errSoccerwayBackfillManualOnly) {
+		t.Fatalf("automatic backfill start = %v, want manual-only refusal", err)
 	}
 	restarted := restartAfterSoccerwayCheckpoint(t, runner, background, first)
-
-	due, err := restarted.soccerwayBackfillResumeDue(ctx)
-	if err != nil || !due {
-		t.Fatalf("background resumption due = %v, %v", due, err)
+	if _, err := restarted.Retry(ctx, background); !errors.Is(err, errSoccerwayBackfillManualOnly) {
+		t.Fatalf("retry of cancelled automatic backfill = %v, want manual-only refusal", err)
 	}
-	resumed, err := restarted.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForSoccerwayTestRun(t, restarted, resumed.ID)
 	if err := restarted.dispatchSoccerwayManual(ctx, SyncSoccerwayBackfill); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +75,8 @@ func TestDatabaseSoccerwaySharedCooldownDefersBothLanes(t *testing.T) {
 	waitForSoccerwayTestRun(t, runner, manual.ID)
 }
 
-// requireSoccerwayCooldownDefers: both lanes queue and refuse to start while the provider cools down.
+// requireSoccerwayCooldownDefers: both lanes queue while the provider cools down;
+// automatic live waits for cooldown while automatic backfill is always refused.
 func requireSoccerwayCooldownDefers(t *testing.T, runner *CommandSyncRunner) {
 	t.Helper()
 	ctx := t.Context()
@@ -90,9 +88,12 @@ func requireSoccerwayCooldownDefers(t *testing.T, runner *CommandSyncRunner) {
 		if operation := eligibility.Operations[kind]; !operation.Queues || !strings.Contains(operation.Reason, "deferred") {
 			t.Fatalf("%s eligibility = %+v", kind, operation)
 		}
-		if _, err := runner.Start(ctx, SyncRequest{Type: kind}); !errors.Is(err, errSyncAlreadyRunning) {
-			t.Fatalf("%s started during provider cooldown: %v", kind, err)
-		}
+	}
+	if _, err := runner.Start(ctx, SyncRequest{Type: SyncSoccerwayLive}); !errors.Is(err, errSyncAlreadyRunning) {
+		t.Fatalf("SOCCERWAY_LIVE started during provider cooldown: %v", err)
+	}
+	if _, err := runner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill}); !errors.Is(err, errSoccerwayBackfillManualOnly) {
+		t.Fatalf("automatic SOCCERWAY_BACKFILL = %v, want manual-only refusal", err)
 	}
 }
 
@@ -136,22 +137,36 @@ func requireIndependentSoccerwayRuns(t *testing.T, runner *CommandSyncRunner, ba
 	}
 }
 
-func restartAfterSoccerwayCheckpoint(t *testing.T, runner *CommandSyncRunner, background string, first SyncRun) *CommandSyncRunner {
+func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRunner, background string, first SyncRun) {
 	t.Helper()
 	ctx, pool := t.Context(), runner.pool
-	mustExec(t, pool, `UPDATE football.product_sync_runs SET status='SUCCEEDED',finished_at=clock_timestamp(),
-		summary='{"ended":"MANUAL_QUEUED","pacing":{"spacing_seconds":60}}' WHERE run_id=$1`, background)
+	mustExec(t, pool, `UPDATE football.product_sync_runs SET status='FAILED',started_at=clock_timestamp()-interval '1 minute',
+		finished_at=clock_timestamp(),summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}' WHERE run_id=$1`, background)
 	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayBackfill); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := runner.Get(ctx, first.ID)
 	if err != nil || waiting.QueuePosition == nil || *waiting.QueuePosition != 1 {
-		t.Fatalf("cooldown must keep the request queued: %+v, %v", waiting, err)
+		t.Fatalf("HTTP 429 cooldown must keep the request queued: %+v, %v", waiting, err)
 	}
 	mustExec(t, pool, `UPDATE football.product_sync_runs
-		SET requested_at=clock_timestamp()-interval '4 minutes',
-		    started_at=clock_timestamp()-interval '3 minutes',
-		    finished_at=clock_timestamp()-interval '2 minutes' WHERE run_id=$1`, background)
+		SET status='CANCELLED', summary='{}'::jsonb,
+		    requested_at=clock_timestamp()-interval '20 minutes',
+		    started_at=clock_timestamp()-interval '19 minutes',
+		    finished_at=clock_timestamp()-interval '15 minutes' WHERE run_id=$1`, background)
+}
+
+func restartAfterSoccerwayCheckpoint(t *testing.T, runner *CommandSyncRunner, background string, first SyncRun) *CommandSyncRunner {
+	t.Helper()
+	ctx, pool := t.Context(), runner.pool
+	cancelled, err := runner.cancelAutomaticSoccerwayBackfills(ctx)
+	if err != nil || cancelled != 1 {
+		t.Fatalf("cancel automatic backfills = %d, %v", cancelled, err)
+	}
+	if got, _ := runner.Get(ctx, background); got.Status != "CANCELLED" {
+		t.Fatalf("legacy automatic backfill status = %s, want CANCELLED", got.Status)
+	}
+	requireSoccerwayCooldownHoldsManualRun(t, runner, background, first)
 	// A process died after reserving the job and before marking it RUNNING.
 	mustExec(t, pool, `UPDATE football.product_sync_runs
 		SET worker_id=run_id::text, heartbeat_at=clock_timestamp()-interval '3 minutes'
@@ -162,10 +177,9 @@ func restartAfterSoccerwayCheckpoint(t *testing.T, runner *CommandSyncRunner, ba
 	}
 	finished := waitForSoccerwayTestRun(t, restarted, first.ID)
 	log, err := os.ReadFile(filepath.Join(runner.repoRoot, *finished.LogPath))
-	if err != nil || !strings.Contains(string(log), "--date 2024-02-29 --from-date 2020-08-01") {
+	if err != nil || !strings.Contains(string(log), "--date 2024-02-29 --from-date 2020-08-01 --manual") {
 		t.Fatalf("recovered run did not execute its original scope: %q, %v", log, err)
 	}
-
 	return restarted
 }
 
