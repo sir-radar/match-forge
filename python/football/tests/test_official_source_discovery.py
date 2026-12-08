@@ -9,6 +9,7 @@ The database-backed nomination is covered by tests/integration/test_official_sou
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -85,7 +86,9 @@ RELATED = {
 }
 
 
-def fake_action_api(entities: dict[str, Any], related: dict[str, Any]):
+def fake_action_api(
+    entities: dict[str, Any], related: dict[str, Any]
+) -> tuple[Callable[[dict[str, str]], bytes], list[dict[str, str]]]:
     calls: list[dict[str, str]] = []
 
     def fetch(params: dict[str, str]) -> bytes:

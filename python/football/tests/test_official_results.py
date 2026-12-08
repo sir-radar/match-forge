@@ -7,13 +7,14 @@ pin the decision rules that run on values already read.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from football.product import official_results as module
 from football.product.official_results import Decision, OfficialResult
 from football.product.official_sources import ADAPTERS, ParseOptions
+from psycopg import Connection
 
 NOW = datetime(2030, 3, 10, 12, tzinfo=UTC)
 FIXTURE = UUID(int=7)
@@ -93,7 +94,7 @@ def test_only_finished_fixtures_with_both_named_teams_become_official_results() 
 
 def _decide(row: tuple[Any, ...] | None, result: OfficialResult | None = None) -> Decision:
     connection = _Connection([row] if row else [])
-    return module.decide(connection, FIXTURE, result or _result(), NOW)
+    return module.decide(cast(Connection[Any], connection), FIXTURE, result or _result(), NOW)
 
 
 KICKED_OFF = NOW - timedelta(days=1)
@@ -139,7 +140,7 @@ def test_a_fixture_without_a_known_kickoff_is_never_recovered() -> None:
 
 
 def _identify(names: dict[str, set[UUID]], *answers: list[tuple[Any, ...]]) -> Decision | UUID:
-    return module.identify(_Connection(*answers), uuid4(), _result(), names)
+    return module.identify(cast(Connection[Any], _Connection(*answers)), uuid4(), _result(), names)
 
 
 def test_identity_needs_both_team_names_before_searching_fixtures() -> None:

@@ -417,7 +417,7 @@ def test_a_copy_storing_local_times_as_utc_takes_the_root_kickoff_in_that_zone()
 
     home, away = UUID(int=1), UUID(int=2)
     root = datetime(2030, 3, 1, 14, 0, tzinfo=UTC)  # 15:00 in Paris
-    canonical = [
+    canonical: list[tuple[Any, ...]] = [
         (None, None, root + timedelta(days=d), home, away, "Alpha", "Beta", set(), set())
         for d in (0, 7, 14)
     ]

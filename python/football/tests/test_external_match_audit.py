@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from football.product import external_match_audit as audit
+import football.product.external_match_audit as audit
 
 KICKOFF = datetime(2030, 3, 1, 15, tzinfo=UTC)
 FIXTURE = "00000000-0000-0000-0000-000000000001"
