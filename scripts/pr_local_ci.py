@@ -295,6 +295,11 @@ def merge_tree(gitdir: Path, base: str, head: str) -> str:
     return result.stdout.split()[0]
 
 
+# Selections this large start pytest-xdist workers (as `make test-coverage` does).
+PARALLEL_FROM = 8
+PYTEST_WORKERS = 6
+
+
 class Runner:
     def __init__(
         self,
@@ -749,7 +754,14 @@ class Runner:
             return []
         if tests != "all":
             marker = "" if numerical else "-m 'not numerical' "
-            return [f"{uv} pytest -q {marker}{tests}"]
+            if len(tests.split()) < PARALLEL_FROM:
+                return [f"{uv} pytest -q {marker}{tests}"]
+            # A large selection runs like the full suite: workers, paced by the slot gate.
+            gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
+            return [
+                f"PYTEST_XDIST_AUTO_NUM_WORKERS={PYTEST_WORKERS} {gate} --label test-python"
+                f" -- {uv} pytest -q -n auto {marker}{tests}"
+            ]
         if numerical:
             return [f'PYTEST_ADDOPTS="{ignore.strip()}" {unit}' if ignore else unit]
         return [f"PYTEST_ADDOPTS=\"-m 'not numerical'{ignore}\" {unit}"]

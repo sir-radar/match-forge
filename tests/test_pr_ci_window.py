@@ -570,6 +570,10 @@ def test_targeted_python_tests_and_reproduction_plan(tmp_path: Path) -> None:
     commands = dict(targeted[0])["python"]
     assert commands[-1].endswith("pytest -q -m 'not numerical' tests/test_a.py tests/test_b.py")
     assert not any("test-coverage" in command for command in commands)
+    many = " ".join(f"tests/test_{n}.py" for n in range(pr_local_ci.PARALLEL_FROM))
+    wide = dict(runner.jobs(plan | {"python_tests": many})[0])["python"][-1]
+    assert "host_resources.py gate --label test-python" in wide
+    assert wide.endswith(f"pytest -q -n auto -m 'not numerical' {many}")
     assert dict(runner.jobs(plan | {"python_tests": "none"})[0])["python"][-1] == (
         "make build-python"
     )
