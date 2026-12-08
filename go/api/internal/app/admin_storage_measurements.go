@@ -24,7 +24,7 @@ func (application *App) storageMeasurementEvents(response http.ResponseWriter, r
 	if !application.requireStorage(response, request) {
 		return
 	}
-	streamStorageMeasurements(response, request)
+	streamStorageMeasurementsWithShutdown(response, request, application.shutdownChannel())
 }
 
 // measurementStream writes Server-Sent Events with a bounded write deadline.
@@ -47,6 +47,10 @@ func (stream measurementStream) send(event string, pending int) bool {
 }
 
 func streamStorageMeasurements(response http.ResponseWriter, request *http.Request) {
+	streamStorageMeasurementsWithShutdown(response, request, nil)
+}
+
+func streamStorageMeasurementsWithShutdown(response http.ResponseWriter, request *http.Request, shutdown <-chan struct{}) {
 	header := response.Header()
 	header.Set("Content-Type", "text/event-stream")
 	header.Set("Cache-Control", "private, no-store")
@@ -71,7 +75,7 @@ func streamStorageMeasurements(response http.ResponseWriter, request *http.Reque
 			return
 		}
 		last = pending
-		if !stream.wait(request, wake, lifetime.C) {
+		if !stream.wait(request, wake, lifetime.C, shutdown) {
 			return
 		}
 	}
@@ -80,7 +84,7 @@ func streamStorageMeasurements(response http.ResponseWriter, request *http.Reque
 // wait blocks until progress may have changed; false ends the stream. A quiet
 // interval sends a keep-alive comment (a per-wait timer: this is a response
 // heartbeat, not a background schedule).
-func (stream measurementStream) wait(request *http.Request, wake <-chan struct{}, lifetime <-chan time.Time) bool {
+func (stream measurementStream) wait(request *http.Request, wake <-chan struct{}, lifetime <-chan time.Time, shutdown <-chan struct{}) bool {
 	heartbeat := time.NewTimer(storageMeasurementHeartbeat)
 	defer heartbeat.Stop()
 	select {
@@ -89,6 +93,8 @@ func (stream measurementStream) wait(request *http.Request, wake <-chan struct{}
 	case <-heartbeat.C:
 		return stream.write(": keep-alive\n\n")
 	case <-lifetime:
+		return false
+	case <-shutdown:
 		return false
 	case <-request.Context().Done():
 		return false

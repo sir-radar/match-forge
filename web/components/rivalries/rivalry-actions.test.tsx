@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OwnerSessionProvider } from "@/components/external-sources/owner-actions";
-import { BulkApprove, CorrectType, LinkButtons, ReviewButtons } from "@/components/rivalries/rivalry-actions";
+import { BulkApprove, CorrectType, FindTeam, LinkButtons, ReviewButtons } from "@/components/rivalries/rivalry-actions";
 
 const refresh = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
@@ -61,5 +61,21 @@ describe("rivalry one-click actions", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(url()).toBe("/admin/api/rivalries/bulk");
     expect(body()).toEqual({ action: "approve", rivalry_ids: ["a", "b"], confirmed: true });
+  });
+
+  it("searches teams directly without triggering router.refresh and surfaces network errors", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ teams: [{ team_id: "t1", name: "Arsenal", country: "England", bound_club: null }] }), { status: 200 }))
+      .mockRejectedValueOnce(new TypeError("Search unreachable")));
+    render(<OwnerSessionProvider initialExpiry={unlocked}><FindTeam clubKey="wikidata:Q9617" clubName="Arsenal" /></OwnerSessionProvider>);
+    const input = screen.getByLabelText("Find the team in MatchForge");
+    fireEvent.change(input, { target: { value: "Arsenal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByText(/Arsenal · England/)).toBeInTheDocument();
+    expect(refresh).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "Chelsea" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search unreachable");
   });
 });

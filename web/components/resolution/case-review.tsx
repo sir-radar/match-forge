@@ -5,7 +5,9 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { failureFromException, type AdminFailure, type AdminResult } from "@/lib/admin-errors";
 import { resolutionApi, type CaseDetail, type Decision, type GuidedAction, type Preview } from "@/lib/resolution";
 import { parseExternalAssociationCandidate } from "@/lib/contracts";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
+import { safeHttpUrl } from "@/lib/url";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { associationExplanation, associationRefresh, associationTime, CandidateChecks } from "@/components/external-association";
 
@@ -77,7 +79,7 @@ function Facts({ detail }: { detail: CaseDetail }) {
       {typeof decision?.policy_version === "string" && <><dt className="mf-muted">Policy</dt><dd className="break-all">{decision.policy_version}</dd></>}
       {typeof detail.last_evaluated_at === "string" && <><dt className="mf-muted">Last evaluation</dt><dd>{associationTime(detail.last_evaluated_at)}</dd></>}
     </>}
-    {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB")})</dd></>}
+    {review && <><dt className="mf-muted">Last decision</dt><dd>{plainLabel(String(review.action))} — {String(review.reason)} ({new Date(String(review.recorded_at)).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE })})</dd></>}
     {!!candidates.length && <><dt className="mf-muted">Candidates</dt><dd><ul className="space-y-2">{(external ? candidates : candidates.slice(0, 10)).map((item, index) => <li key={index}>{external ? <ExternalCaseCandidate item={item} /> : candidateLabel(item)}</li>)}</ul></dd></>}
     {!!work.length && <><dt className="mf-muted">Recovery work</dt><dd>{work.slice(0, 5).map((item) => plainLabel(String(item.state))).join(", ")}</dd></>}
     {downstream.status !== undefined && <><dt className="mf-muted">Downstream</dt><dd>{plainLabel(String(downstream.status))}</dd></>}
@@ -85,7 +87,7 @@ function Facts({ detail }: { detail: CaseDetail }) {
     {Array.isArray(detail.claims) && <><dt className="mf-muted">Claims</dt><dd><ResultClaims claims={detail.claims as Record<string, unknown>[]} /></dd></>}
     {typeof detail.current_route === "string" && <><dt className="mf-muted">Production route</dt><dd>{plainLabel(detail.current_route)}</dd></>}
     {typeof detail.rehearsal_status === "string" && <><dt className="mf-muted">Latest rehearsal</dt><dd>{plainLabel(detail.rehearsal_status)}</dd></>}
-    {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB")}` : ""}</li>)}</ul></dd></>}
+    {Array.isArray(detail.verification_history) && !!detail.verification_history.length && <><dt className="mf-muted">Rechecks</dt><dd><ul>{(detail.verification_history as Record<string, unknown>[]).slice(0, 5).map((item, index) => <li key={index}>{plainLabel(String(item.state))}{item.verified_at ? ` · ${new Date(String(item.verified_at)).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE })}` : ""}</li>)}</ul></dd></>}
   </dl>;
 }
 
@@ -112,7 +114,11 @@ function ResultClaims({ claims }: { claims: Record<string, unknown>[] }) {
       <strong>{String(claim.source)}</strong> · {plainLabel(String(claim.authority))} · {score}
       {claim.score_basis ? ` · ${plainLabel(String(claim.score_basis))}` : ""}{claim.finality ? ` · ${plainLabel(String(claim.finality))}` : ""}
       {typeof claim.note === "string" && <p className="mf-muted text-sm">{claim.note}</p>}
-      {!!citations.length && <ul className="pl-5 text-sm">{citations.map((citation) => <li key={String(citation.url)}><a href={String(citation.url)} target="_blank" rel="noreferrer noopener">{String(citation.title ?? citation.url)}</a>{citation.sha256 ? " · checksum retained" : " · no retained checksum"}</li>)}</ul>}
+      {!!citations.length && <ul className="pl-5 text-sm">{citations.map((citation, index) => {
+        const href = safeHttpUrl(citation.url);
+        const label = String(citation.title ?? citation.url ?? "");
+        return <li key={`${String(citation.url ?? "")}-${index}`}>{href ? <a href={href} target="_blank" rel="noreferrer noopener">{label}</a> : label}{citation.sha256 ? " · checksum retained" : " · no retained checksum"}</li>;
+      })}</ul>}
     </li>;
   })}</ul>;
 }
@@ -148,7 +154,7 @@ function distinctCandidates(items: Record<string, unknown>[]) {
 }
 function candidateLabel(item: Record<string, unknown>) {
   if (item.home_team !== undefined) {
-    const when = typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : "";
+    const when = typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }) : "";
     return [`${String(item.home_team)} vs ${String(item.away_team)}`, item.competition, when, item.identity_status ? plainLabel(String(item.identity_status)) : ""].filter(Boolean).join(" · ");
   }
   return `${String(item.name ?? "Candidate")}${item.provider ? ` (${String(item.provider)})` : ""}${item.reason ? ` — ${plainLabel(String(item.reason))}` : ""}`;

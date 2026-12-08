@@ -1042,11 +1042,17 @@ def verify(
         tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
         if only:
-            done = {job["name"] for job in (existing or {}).get("jobs", ())}
+            existing_finished = bool(existing and existing.get("status") in FINISHED)
+            done = (
+                {job["name"] for job in (existing or {}).get("jobs", ())}
+                if existing_finished
+                else set()
+            )
             missing = frozenset(only - done) if not rerun else only
-            if existing and existing.get("status") in FINISHED and not missing:
+            if existing_finished and not missing:
+                assert existing is not None
                 return existing
-            runner.only = missing
+            runner.only = missing or only
             record = merged_baseline(existing, runner.run())
             write_evidence(state, record)
             return record

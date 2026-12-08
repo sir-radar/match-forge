@@ -133,11 +133,14 @@ func TestDuplicateResolutionStartsOneMatchdayRun(t *testing.T) {
 
 // Correct Fixture Dates dispatches correct-fixture-dates on the DUPLICATE_RESOLUTION lane
 // and round-trips through syncRequestFromRun for interruption recovery.
-func TestFixtureDateCorrectionStartsReusesAndJoinsMatchdayRun(t *testing.T) {
+func TestFixtureDateCorrectionStartsAndRoundTripsMatchdayRun(t *testing.T) {
 	application, runner := newDuplicateResolutionApp()
 	code, payload := postAdminMatchdayRoute(application, "/v1/admin/fixture-date-correction", futureMatchday, nil)
-	if code != http.StatusAccepted || len(runner.started) != 1 || payload["reused"] != false {
+	if code != http.StatusAccepted || len(runner.started) != 1 {
 		t.Fatalf("start: %d %v", code, payload)
+	}
+	if payload["reused"] != false {
+		t.Fatalf("expected fresh run: %v", payload)
 	}
 	request := runner.started[0]
 	args, err := syncCommandArgs(request)
@@ -145,30 +148,33 @@ func TestFixtureDateCorrectionStartsReusesAndJoinsMatchdayRun(t *testing.T) {
 		t.Fatalf("command %v %v", args, err)
 	}
 	params := syncParameters(request)
-	if params["date_correction_matchday"] != "2030-01-05" || params["date_correction_timezone"] != "Africa/Lagos" || params["duplicate_resolution_matchday"] != "2030-01-05" {
+	got := [3]interface{}{params["date_correction_matchday"], params["date_correction_timezone"], params["duplicate_resolution_matchday"]}
+	if got != [3]interface{}{"2030-01-05", "Africa/Lagos", "2030-01-05"} {
 		t.Fatalf("parameters %v", params)
 	}
 	rebuilt := syncRequestFromRun(SyncRun{ID: "run-1", Type: SyncResultRecovery, Parameters: params})
-	if rebuilt.DateCorrectionMatchday != "2030-01-05" || rebuilt.DateCorrectionTimezone != "Africa/Lagos" || rebuilt.DuplicateResolutionMatchday != "" {
+	if [3]string{rebuilt.DateCorrectionMatchday, rebuilt.DateCorrectionTimezone, rebuilt.DuplicateResolutionMatchday} != [3]string{"2030-01-05", "Africa/Lagos", ""} {
 		t.Fatalf("syncRequestFromRun %+v", rebuilt)
 	}
+}
 
-	// Reuses a recent finished run without leaking raw diagnostics.
+// Repeated clicks reuse a recent finished run or join an active one; another day gets 409.
+func TestFixtureDateCorrectionReusesJoinsAndConflicts(t *testing.T) {
+	application, runner := newDuplicateResolutionApp()
 	runner.recentDateCorr = &SyncRun{
 		ID: "30000000-0000-4000-8000-000000000003", Type: SyncResultRecovery, Status: "SUCCEEDED",
 		Parameters: map[string]interface{}{"date_correction_matchday": "2030-01-05", "date_correction_timezone": "Africa/Lagos", "duplicate_resolution_matchday": "2030-01-05"},
 		Summary:    map[string]interface{}{"policy_version": "FixtureDateCorrectionV1", "fixtures_examined": float64(12), "relocated": float64(2), "log": "hidden"},
 	}
-	code, payload = postAdminMatchdayRoute(application, "/v1/admin/fixture-date-correction", futureMatchday, nil)
+	code, payload := postAdminMatchdayRoute(application, "/v1/admin/fixture-date-correction", futureMatchday, nil)
 	result, _ := payload["result"].(map[string]interface{})
-	if code != http.StatusOK || payload["reused"] != true || result["relocated"] != float64(2) || len(runner.started) != 1 {
+	if code != http.StatusOK || payload["reused"] != true || result["relocated"] != float64(2) || len(runner.started) != 0 {
 		t.Fatalf("reuse: %d %v", code, payload)
 	}
 	if _, leaked := result["log"]; leaked {
 		t.Fatalf("diagnostics leaked: %v", result)
 	}
 
-	// Joins an in-progress run for the same matchday; returns 409 for another matchday.
 	runner.recentDateCorr = nil
 	runner.conflictRun = &SyncRun{
 		ID: "40000000-0000-4000-8000-000000000004", Type: SyncResultRecovery, Status: "RUNNING",

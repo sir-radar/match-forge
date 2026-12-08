@@ -1007,7 +1007,7 @@ func performanceLess(left, right Performance) bool {
 
 func productQueryError(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errProductUnavailable
+		return errProductNotFound
 	}
 	return err
 }

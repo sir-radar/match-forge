@@ -47,11 +47,25 @@ function FixturePicker({ date, disabled, onRecheck }: { date: string; disabled: 
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState("");
   const [unresolvedOnly, setUnresolvedOnly] = useState(true);
+  const [prevDate, setPrevDate] = useState(date);
+  if (date !== prevDate) {
+    setPrevDate(date);
+    if (!date) {
+      setOptions(null);
+      setSelected("");
+      setError(null);
+    }
+  }
   useEffect(() => {
     if (!date) return;
     const controller = new AbortController();
     api.fixtureDay(new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE }), controller.signal)
-      .then((day) => { setOptions(day.groups.flatMap((group) => group.fixtures.map((fixture) => option(fixture, group.competition.name)))); setError(null); setSelected(""); })
+      .then((day) => {
+        if (controller.signal.aborted) return;
+        setOptions(day.groups.flatMap((group) => group.fixtures.map((fixture) => option(fixture, group.competition.name))));
+        setError(null);
+        setSelected("");
+      })
       .catch(() => { if (!controller.signal.aborted) { setOptions(null); setError("Fixtures for this date could not be loaded."); } });
     return () => controller.abort();
   }, [date]);
@@ -59,6 +73,7 @@ function FixturePicker({ date, disabled, onRecheck }: { date: string; disabled: 
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
     return (options ?? []).filter((item) => (!unresolvedOnly || UNRESOLVED.has(item.status)) && words.every((word) => item.search.includes(word))).slice(0, 50);
   }, [options, search, unresolvedOnly]);
+  const selectedVisible = Boolean(selected && matches.some((item) => item.id === selected));
   return <fieldset className="mx-3 mb-3 grid gap-2 border p-3">
     <legend className="px-1 text-sm font-semibold">Recheck one fixture</legend>
     <div className="flex flex-wrap items-end gap-3">
@@ -73,7 +88,7 @@ function FixturePicker({ date, disabled, onRecheck }: { date: string; disabled: 
       {matches.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.competition} · {item.kickoff} · {item.statusText}</option>)}
     </select>}
     {options && matches.length === 0 && <p className="text-sm">No fixtures match.</p>}
-    <button type="button" className="w-fit min-h-9 border px-4 font-semibold disabled:opacity-40" disabled={disabled || !selected} onClick={() => onRecheck(selected)}>Recheck result</button>
+    <button type="button" className="w-fit min-h-9 border px-4 font-semibold disabled:opacity-40" disabled={disabled || !selectedVisible} onClick={() => onRecheck(selected)}>Recheck result</button>
   </fieldset>;
 }
 

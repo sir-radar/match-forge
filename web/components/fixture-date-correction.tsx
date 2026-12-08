@@ -12,7 +12,14 @@ const POLL_MS = 1000;
 const WATCH_MS = 10 * 60_000;
 const STORAGE_KEY = "mf-fixture-date-correction";
 
-type Watch = { date: string; run: FixtureDateCorrection | null; error: string | null; timedOut: boolean };
+type WatchState =
+  | { kind: "starting" }
+  | { kind: "watching"; run: FixtureDateCorrection }
+  | { kind: "finished"; run: FixtureDateCorrection }
+  | { kind: "watch_timeout"; run: FixtureDateCorrection }
+  | { kind: "error"; message: string };
+
+type Watch = { date: string; state: WatchState };
 
 export type FixtureDateCorrectionControl = {
   date: string; running: boolean; message: string; watch: Watch | null;
@@ -43,47 +50,63 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
-    const update = (next: Omit<Watch, "date">) => { if (!current.signal.aborted) setWatch({ date, ...next }); };
-    update({ run: null, error: null, timedOut: false });
+    const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
+    update({ kind: "starting" });
     void (async () => {
       try {
         let run = await begin(current.signal);
         remember(date, run.run_id);
-        update({ run, error: null, timedOut: false });
+        if (fixtureDateCorrectionFinished(run)) {
+          update({ kind: "finished", run });
+          if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
+          return;
+        }
+        update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!fixtureDateCorrectionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
           await wait(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           run = await fixtureDateCorrection(run.run_id, current.signal);
-          update({ run, error: null, timedOut: false });
+          if (fixtureDateCorrectionFinished(run)) {
+            update({ kind: "finished", run });
+            if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
+            return;
+          }
+          update({ kind: "watching", run });
         }
-        if (current.signal.aborted) return;
-        if (fixtureDateCorrectionFinished(run)) {
-          finished.current(run.result?.affected_dates ?? [date]);
-        } else {
-          update({ run, error: null, timedOut: true });
+        if (!current.signal.aborted && !fixtureDateCorrectionFinished(run)) {
+          update({ kind: "watch_timeout", run });
         }
       } catch (error) {
         if (current.signal.aborted) return;
-        update({ run: null, error: error instanceof Error ? error.message : "Fixture date correction failed.", timedOut: false });
+        update({ kind: "error", message: error instanceof Error ? error.message : "Fixture date correction failed." });
       }
     })();
   }, [date]);
 
   useEffect(() => {
     const runId = stored(date);
-    queueMicrotask(() => { if (runId) follow((signal) => fixtureDateCorrection(runId, signal)); else setWatch(null); });
-    return () => controller.current?.abort();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (runId) follow((signal) => fixtureDateCorrection(runId, signal));
+      else setWatch(null);
+    });
+    return () => {
+      cancelled = true;
+      controller.current?.abort();
+    };
   }, [date, follow]);
 
   const start = useCallback(() => follow((signal) => startFixtureDateCorrection(date, signal)), [date, follow]);
   const shown = watch?.date === date ? watch : null;
-  const running = shown !== null && shown.error === null && !shown.timedOut && (shown.run === null || !fixtureDateCorrectionFinished(shown.run));
-  const message = shown === null ? ""
-    : shown.error ? shown.error
-    : shown.timedOut ? "Fixture date correction is still running on the server. Click Correct Fixture Dates again to check status."
-    : shown.run ? fixtureDateCorrectionMessage(shown.run)
-    : "Correcting fixture dates…";
+  const state = shown?.state ?? null;
+  const running = state !== null && (state.kind === "starting" || state.kind === "watching");
+  const message = state === null ? ""
+    : state.kind === "starting" ? "Correcting fixture dates…"
+    : state.kind === "error" ? state.message
+    : state.kind === "watch_timeout" ? "Fixture date correction is still running in the background. Click Correct Fixture Dates to check progress."
+    : fixtureDateCorrectionMessage(state.run);
   return { date, running, message, watch: shown, start };
 }
 
@@ -99,7 +122,8 @@ const when = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", 
 export function CorrectFixtureDatesStatus({ control }: { control: FixtureDateCorrectionControl }) {
   const watch = control.watch;
   if (!watch) return null;
-  const result = watch.run?.result;
+  const run = watch.state.kind === "watching" || watch.state.kind === "finished" || watch.state.kind === "watch_timeout" ? watch.state.run : null;
+  const result = run?.result;
   const relocations = result?.relocations ?? [];
   const unresolved = result?.unresolved_cases ?? [];
   const providerErrors = Object.entries(result?.provider_errors ?? {});

@@ -15,7 +15,14 @@ const WATCH_MS = 10 * 60_000;
 // The run of each day survives navigation and reloads, so a return rejoins it.
 const STORAGE_KEY = "mf-duplicate-resolution";
 
-type Watch = { date: string; run: DuplicateResolution | null; error: string | null; timedOut: boolean };
+type WatchState =
+  | { kind: "starting" }
+  | { kind: "watching"; run: DuplicateResolution }
+  | { kind: "finished"; run: DuplicateResolution }
+  | { kind: "watch_timeout"; run: DuplicateResolution }
+  | { kind: "error"; message: string };
+
+type Watch = { date: string; state: WatchState };
 
 export type DuplicateResolutionControl = {
   date: string; running: boolean; message: string; watch: Watch | null;
@@ -46,29 +53,36 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
-    const update = (next: Omit<Watch, "date">) => { if (!current.signal.aborted) setWatch({ date, ...next }); };
-    update({ run: null, error: null, timedOut: false });
+    const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
+    update({ kind: "starting" });
     void (async () => {
       try {
         let run = await begin(current.signal);
         remember(date, run.run_id);
-        update({ run, error: null, timedOut: false });
+        if (duplicateResolutionFinished(run)) {
+          update({ kind: "finished", run });
+          if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
+          return;
+        }
+        update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!duplicateResolutionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
           await wait(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           run = await duplicateResolution(run.run_id, current.signal);
-          update({ run, error: null, timedOut: false });
+          if (duplicateResolutionFinished(run)) {
+            update({ kind: "finished", run });
+            if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
+            return;
+          }
+          update({ kind: "watching", run });
         }
-        if (current.signal.aborted) return;
-        if (duplicateResolutionFinished(run)) {
-          finished.current(run.result?.affected_dates ?? [date]);
-        } else {
-          update({ run, error: null, timedOut: true });
+        if (!current.signal.aborted && !duplicateResolutionFinished(run)) {
+          update({ kind: "watch_timeout", run });
         }
       } catch (error) {
         if (current.signal.aborted) return;
-        update({ run: null, error: error instanceof Error ? error.message : "Duplicate resolution failed.", timedOut: false });
+        update({ kind: "error", message: error instanceof Error ? error.message : "Duplicate resolution failed." });
       }
     })();
   }, [date]);
@@ -76,18 +90,27 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
   useEffect(() => {
     // Rejoin this day's run after navigation, reload or reconnection.
     const runId = stored(date);
-    queueMicrotask(() => { if (runId) follow((signal) => duplicateResolution(runId, signal)); else setWatch(null); });
-    return () => controller.current?.abort();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (runId) follow((signal) => duplicateResolution(runId, signal));
+      else setWatch(null);
+    });
+    return () => {
+      cancelled = true;
+      controller.current?.abort();
+    };
   }, [date, follow]);
 
   const start = useCallback(() => follow((signal) => startDuplicateResolution(date, signal)), [date, follow]);
   const shown = watch?.date === date ? watch : null;
-  const running = shown !== null && shown.error === null && !shown.timedOut && (shown.run === null || !duplicateResolutionFinished(shown.run));
-  const message = shown === null ? ""
-    : shown.error ? shown.error
-    : shown.timedOut ? "Duplicate resolution is still running on the server. Click Resolve Duplicates again to check status."
-    : shown.run ? duplicateResolutionMessage(shown.run)
-    : "Resolving duplicates…";
+  const state = shown?.state ?? null;
+  const running = state !== null && (state.kind === "starting" || state.kind === "watching");
+  const message = state === null ? ""
+    : state.kind === "starting" ? "Resolving duplicates…"
+    : state.kind === "error" ? state.message
+    : state.kind === "watch_timeout" ? "Duplicate resolution is still running in the background. Click Resolve Duplicates to check progress."
+    : duplicateResolutionMessage(state.run);
   return { date, running, message, watch: shown, start };
 }
 
@@ -105,7 +128,8 @@ export function DuplicateResolutionStatus({ control }: { control: DuplicateResol
   const selection = useDuplicateSelection();
   const watch = control.watch;
   if (!watch) return null;
-  const remaining = watch.run?.result?.remaining ?? [];
+  const run = watch.state.kind === "watching" || watch.state.kind === "finished" || watch.state.kind === "watch_timeout" ? watch.state.run : null;
+  const remaining = run?.result?.remaining ?? [];
   return <div className="score-refresh-status" data-testid="duplicate-resolution-status">
     <p role="status" aria-live="polite">{control.message}</p>
     {remaining.length > 0 && <details open={remaining.length <= 5}>

@@ -83,7 +83,7 @@ func pendingResumeReview(root string, state *releaseState, form operationResumeA
 	}
 	operation := liveOperation(root, state, form.OperationID)
 	review := operation.ResumeReview
-	return !operation.InvalidCheckpoint && operation.Status == "BLOCKED" && review != nil &&
+	return !operation.InvalidCheckpoint && ReleaseOpStatus(operation.Status) == ReleaseOpBlocked && review != nil &&
 		review.State == "REVIEW_REQUIRED" && review.ReviewID == form.ReviewID &&
 		review.ServingSHA == state.Running.SHA
 }

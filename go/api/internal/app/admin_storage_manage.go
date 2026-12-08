@@ -23,26 +23,28 @@ var storageResourceID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // Without a valid policy it still manages databases and worktrees.
 func storageManagerFor(runner SyncRunner, logger interface {
 	Error(string, ...any)
-}) *storage.Manager {
+}) (*storage.Manager, *pgxpool.Pool) {
 	command, ok := runner.(*CommandSyncRunner)
 	if !ok || command.pool == nil {
-		return nil
+		return nil, nil
 	}
 	pool := command.pool
+	var ownedPool *pgxpool.Pool
 	// Database lifecycle management needs CREATEDB, pg_monitor and file reads that
 	// the scoped API role does not hold; it gets its own small pool when configured.
 	if url := os.Getenv(adminDatabaseURLEnv); url != "" {
 		config, err := pgxpool.ParseConfig(url)
 		if err != nil {
 			logger.Error("admin database URL invalid; storage management disabled", "error", err)
-			return nil
+			return nil, nil
 		}
-		config.MaxConns = 2
+		config.MaxConns = 4
 		config.ConnConfig.RuntimeParams["application_name"] = "matchforge-storage"
 		if pool, err = pgxpool.NewWithConfig(context.Background(), config); err != nil {
 			logger.Error("admin database pool unavailable; storage management disabled", "error", err)
-			return nil
+			return nil, nil
 		}
+		ownedPool = pool
 	}
 	manager := &storage.Manager{Pool: pool, Repository: command.storageWorkspace(), Logger: command.logger}
 	if path := os.Getenv("MATCHFORGE_STORAGE_POLICY"); path != "" {
@@ -53,7 +55,7 @@ func storageManagerFor(runner SyncRunner, logger interface {
 			manager.Policy = &policy
 		}
 	}
-	return manager
+	return manager, ownedPool
 }
 
 func (application *App) storageReady(ctx context.Context) bool {
@@ -147,7 +149,11 @@ func (application *App) previewStorageAction(response http.ResponseWriter, reque
 	}
 	plan, _, err := application.storage.Preview(storage.DeferMeasurements(request.Context()), body.Action, body.ResourceIDs)
 	if err != nil {
-		application.publicError(response, http.StatusBadRequest, err.Error())
+		if errors.Is(err, storage.ErrInvalidAction) || errors.Is(err, storage.ErrInvalidSelection) {
+			application.publicError(response, http.StatusBadRequest, err.Error())
+			return
+		}
+		application.respondOperation(response, nil, err)
 		return
 	}
 	application.writeJSON(response, http.StatusOK, plan)
@@ -242,6 +248,8 @@ func (application *App) storageLifecycleDryRun(response http.ResponseWriter, req
 		}
 	case <-timer.C:
 		application.writeJSON(response, http.StatusAccepted, map[string]any{"state": "RUNNING"})
+	case <-request.Context().Done():
+		return
 	}
 }
 
@@ -284,7 +292,14 @@ func (application *App) compareStorageDatabases(response http.ResponseWriter, re
 	}
 	queued, err := application.storage.StartCompare(storage.DeferMeasurements(request.Context()), body.ResourceIDs)
 	if err != nil {
-		application.publicError(response, http.StatusConflict, err.Error())
+		switch {
+		case errors.Is(err, storage.ErrInvalidSelection):
+			application.publicError(response, http.StatusBadRequest, err.Error())
+		case errors.Is(err, storage.ErrAuthorityUnverified):
+			application.publicError(response, http.StatusConflict, err.Error())
+		default:
+			application.respondOperation(response, nil, err)
+		}
 		return
 	}
 	application.writeJSON(response, http.StatusAccepted, map[string]any{"queued": queued})

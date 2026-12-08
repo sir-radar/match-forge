@@ -41,7 +41,7 @@ describe("forecast history", () => {
   });
   it("encodes an untrusted fixture segment without changing the API origin", async () => {
     const fixture = "https://untrusted.example/a?redirect=/other#fragment";
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response('{"forecasts":[]}', { status: 200 }));
+    const fetchMock = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async () => new Response('{"forecasts":[]}', { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     await api.forecastHistory(fixture);
     const url = new URL(fetchMock.mock.calls[0][0] as string);

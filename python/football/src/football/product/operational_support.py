@@ -177,24 +177,38 @@ def _fotmob_resources(payload: Mapping[str, Any] | list[Any]) -> dict[str, Any]:
 
 
 # A provider's own cancellation is revised when the same provider match later reports
-# the fixture postponed, rescheduled or played: FotMob reported postponements and
+# the fixture postponed, rescheduled, live, or played: FotMob reported postponements and
 # abandonments as cancelled (#521). FINISHED, ABANDONED and AWARDED stay terminal.
-CANCELLATION_REVISIONS = frozenset({"POSTPONED", "SCHEDULED", "FINISHED"})
+CANCELLATION_REVISIONS = frozenset({"POSTPONED", "SCHEDULED", "LIVE", "HALF_TIME", "FINISHED"})
+TERMINAL_FIXTURE_STATUSES = frozenset({"FINISHED", "CANCELLED", "ABANDONED", "AWARDED"})
+ALLOWED_FIXTURE_TRANSITIONS: dict[str, frozenset[str]] = {
+    "SCHEDULED": frozenset(
+        {"SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED", "POSTPONED"}
+        | TERMINAL_FIXTURE_STATUSES
+    ),
+    "POSTPONED": frozenset(
+        {"POSTPONED", "SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED"}
+        | TERMINAL_FIXTURE_STATUSES
+    ),
+    "LIVE": frozenset(
+        {"LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED"} | TERMINAL_FIXTURE_STATUSES
+    ),
+    "HALF_TIME": frozenset(
+        {"HALF_TIME", "LIVE", "SUSPENDED", "INTERRUPTED"} | TERMINAL_FIXTURE_STATUSES
+    ),
+    "SUSPENDED": frozenset(
+        {"SUSPENDED", "INTERRUPTED", "LIVE", "HALF_TIME"} | TERMINAL_FIXTURE_STATUSES
+    ),
+    "INTERRUPTED": frozenset(
+        {"INTERRUPTED", "SUSPENDED", "LIVE", "HALF_TIME"} | TERMINAL_FIXTURE_STATUSES
+    ),
+}
 
 
 def _valid_transition(current: str, incoming: str) -> bool:
-    terminal = {"FINISHED", "CANCELLED", "ABANDONED", "AWARDED"}
-    if current in terminal:
+    if current in TERMINAL_FIXTURE_STATUSES:
         return current == incoming
-    allowed = {
-        "SCHEDULED": {"SCHEDULED", "LIVE", "HALF_TIME", "POSTPONED", *terminal},
-        "POSTPONED": {"POSTPONED", "SCHEDULED", "LIVE", *terminal},
-        "LIVE": {"LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED", *terminal},
-        "HALF_TIME": {"HALF_TIME", "LIVE", "SUSPENDED", "INTERRUPTED", *terminal},
-        "SUSPENDED": {"SUSPENDED", "INTERRUPTED", "LIVE", "HALF_TIME", *terminal},
-        "INTERRUPTED": {"INTERRUPTED", "SUSPENDED", "LIVE", "HALF_TIME", *terminal},
-    }
-    return incoming in allowed.get(current, set())
+    return incoming in ALLOWED_FIXTURE_TRANSITIONS.get(current, frozenset())
 
 
 def _cache_fresh_until(response: FotmobResponse | PitchApiResponse) -> datetime | None:

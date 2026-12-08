@@ -125,7 +125,9 @@ test("keeps the last good results visible when a refresh fails", async ({ page }
   }
   await search.fill("__busy");
   await expect(page).toHaveURL(/q=__busy/);
-  await expect(page.getByRole("main").getByRole("alert")).toContainText("Showing the last loaded results");
+  // The deletions panel raises its own alert for the same failure; check the cases one.
+  const alert = page.getByRole("main").getByRole("alert").filter({ hasText: "Showing the last loaded results" });
+  await expect(alert).toHaveCount(1);
   await expect(row(page, "Club 2")).toBeVisible();
   await expect(page.getByText("These results may be out of date.")).toBeVisible();
 });

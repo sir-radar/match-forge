@@ -123,3 +123,47 @@ func TestScoreRefreshStatusOnlyServesScoreRefreshRuns(t *testing.T) {
 		t.Fatalf("view %+v", view)
 	}
 }
+
+func TestScoreRefreshValidatesOriginContentTypeAndCrossMatchdayCooldown(t *testing.T) {
+	runner := &scoreRefreshRunnerStub{}
+	application := newAdminTestApp(runner)
+
+	// Disallowed Origin is rejected with 403.
+	badOrigin := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-29","timezone":"UTC"}`))
+	badOrigin.Header.Set("Origin", "https://evil.example")
+	badOrigin.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, badOrigin)
+	if response.Code != http.StatusForbidden || len(runner.started) != 0 {
+		t.Fatalf("bad origin: %d started=%d", response.Code, len(runner.started))
+	}
+
+	// Non-JSON Content-Type is rejected with 415.
+	badType := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-29","timezone":"UTC"}`))
+	badType.Header.Set("Origin", "http://127.0.0.1:3000")
+	badType.Header.Set("Content-Type", "text/plain")
+	response = httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, badType)
+	if response.Code != http.StatusUnsupportedMediaType || len(runner.started) != 0 {
+		t.Fatalf("bad content-type: %d started=%d", response.Code, len(runner.started))
+	}
+
+	// Valid request starts a refresh; an immediate request for a different matchday hits cooldown (429).
+	first := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-29","timezone":"UTC"}`))
+	first.Header.Set("Origin", "http://127.0.0.1:3000")
+	first.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, first)
+	if response.Code != http.StatusAccepted || len(runner.started) != 1 {
+		t.Fatalf("first valid refresh: %d started=%d", response.Code, len(runner.started))
+	}
+
+	second := httptest.NewRequest(http.MethodPost, "/v1/score-refresh", strings.NewReader(`{"date":"2026-11-28","timezone":"UTC"}`))
+	second.Header.Set("Origin", "http://127.0.0.1:3000")
+	second.Header.Set("Content-Type", "application/json")
+	response = httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, second)
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" || len(runner.started) != 1 {
+		t.Fatalf("cross-matchday cooldown: %d retry-after=%q started=%d", response.Code, response.Header().Get("Retry-After"), len(runner.started))
+	}
+}

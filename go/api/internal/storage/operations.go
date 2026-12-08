@@ -22,10 +22,34 @@ import (
 // MaxBatch bounds one approval so progress, cancellation and retries stay simple.
 const MaxBatch = 50
 
+// OperationState names the persisted lifecycle states of a storage operation.
+type OperationState string
+
+const (
+	OperationPending   OperationState = "PENDING"
+	OperationRunning   OperationState = "RUNNING"
+	OperationSucceeded OperationState = "SUCCEEDED"
+	OperationFailed    OperationState = "FAILED"
+	OperationBlocked   OperationState = "BLOCKED"
+	OperationCancelled OperationState = "CANCELLED"
+)
+
+func (state OperationState) IsOpen() bool {
+	return state == OperationPending || state == OperationRunning
+}
+
+func (state OperationState) IsTerminal() bool {
+	return state == OperationSucceeded || state == OperationFailed ||
+		state == OperationBlocked || state == OperationCancelled
+}
+
 var (
-	ErrStalePlan    = errors.New("the plan changed since preview; preview again")
-	ErrConfirmation = errors.New("typed confirmation does not match")
-	ErrBusy         = errors.New("another operation is open for one of these resources")
+	ErrStalePlan           = errors.New("the plan changed since preview; preview again")
+	ErrConfirmation        = errors.New("typed confirmation does not match")
+	ErrBusy                = errors.New("another operation is open for one of these resources")
+	ErrInvalidAction       = errors.New("unsupported action")
+	ErrInvalidSelection    = errors.New("invalid resource selection")
+	ErrAuthorityUnverified = errors.New("authoritative identity unverified; comparison refused")
 	// ErrMeasurementPending refuses a decision bound to a size not measured yet.
 	ErrMeasurementPending = errors.New("size measurement in progress; reload the inventory and try again")
 )
@@ -343,10 +367,10 @@ func validAction(action string) bool {
 func (m *Manager) Preview(ctx context.Context, action string, ids []string) (Plan, map[string]ManagedResource, error) {
 	plan := Plan{Action: action, Items: []PlanItem{}, Blocked: []PlanItem{}, Consequences: []string{}}
 	if !validAction(action) {
-		return plan, nil, errors.New("unsupported action")
+		return plan, nil, ErrInvalidAction
 	}
 	if len(ids) == 0 || len(ids) > MaxBatch {
-		return plan, nil, fmt.Errorf("select between 1 and %d resources", MaxBatch)
+		return plan, nil, fmt.Errorf("%w: select between 1 and %d resources", ErrInvalidSelection, MaxBatch)
 	}
 	inv, err := m.Inventory(ctx)
 	if err != nil {
@@ -567,7 +591,7 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 	tag, err := m.Pool.Exec(ctx, `UPDATE football.storage_operations SET state='RUNNING',started_at=clock_timestamp()
  WHERE operation_id=$1 AND state='PENDING'`, op.ID)
 	if err != nil {
-		m.finish(ctx, op.ID, "BLOCKED", nil, nil, "protection check rejected execution: "+err.Error())
+		m.finish(ctx, op.ID, OperationBlocked, nil, nil, "protection check rejected execution: "+err.Error())
 		return
 	}
 	if tag.RowsAffected() != 1 {
@@ -575,7 +599,7 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 	}
 	r, reason := m.revalidate(ctx, op)
 	if reason != "" {
-		m.finish(ctx, op.ID, "BLOCKED", nil, nil, reason)
+		m.finish(ctx, op.ID, OperationBlocked, nil, nil, reason)
 		return
 	}
 	measurement, quarantine, err := m.dispatch(ctx, op, r)
@@ -588,10 +612,10 @@ func (m *Manager) executeOne(ctx context.Context, op operationRow) {
 		invalidateMeasurementsAt(r.Quarantine.QuarantineLocation)
 	}
 	if err != nil {
-		m.finish(ctx, op.ID, "FAILED", &measurement, nil, err.Error())
+		m.finish(ctx, op.ID, OperationFailed, &measurement, nil, err.Error())
 		return
 	}
-	m.finish(ctx, op.ID, "SUCCEEDED", &measurement, quarantine, "")
+	m.finish(ctx, op.ID, OperationSucceeded, &measurement, quarantine, "")
 }
 
 // revalidate re-assesses the exact resource immediately before execution.
@@ -693,12 +717,12 @@ func (m *Manager) dispatch(ctx context.Context, op operationRow, r ManagedResour
 	return Measurement{}, nil, fmt.Errorf("%s is not supported for %s", op.Action, op.Backend)
 }
 
-func (m *Manager) finish(ctx context.Context, id, state string, measurement *Measurement, quarantine *string, message string) {
+func (m *Manager) finish(ctx context.Context, id string, state OperationState, measurement *Measurement, quarantine *string, message string) {
 	payload := []byte("{}")
 	var reclaimed *int64
 	if measurement != nil {
 		payload, _ = json.Marshal(measurement)
-		if state == "SUCCEEDED" {
+		if state == OperationSucceeded {
 			reclaimed = measurement.ReclaimedBytes
 		}
 	}
@@ -708,7 +732,7 @@ func (m *Manager) finish(ctx context.Context, id, state string, measurement *Mea
 	}
 	_, err := m.Pool.Exec(ctx, `UPDATE football.storage_operations SET state=$2,finished_at=clock_timestamp(),
  measurement=$3,reclaimed_bytes=$4,quarantine_location=$5,error=$6 WHERE operation_id=$1 AND state IN ('PENDING','RUNNING')`,
-		id, state, payload, reclaimed, quarantine, errorText)
+		id, string(state), payload, reclaimed, quarantine, errorText)
 	if err != nil {
 		m.logError("storage operation outcome not recorded", err)
 	}
@@ -746,11 +770,11 @@ func (m *Manager) Recover(ctx context.Context) error {
 	for _, op := range ops {
 		absent := m.absent(ctx, op)
 		if (op.Action == ActionDelete || op.Action == ActionPurge) && absent {
-			m.finish(ctx, op.ID, "SUCCEEDED", &Measurement{Method: "interrupted; absence verified on restart", VerifiedAbsent: true,
+			m.finish(ctx, op.ID, OperationSucceeded, &Measurement{Method: "interrupted; absence verified on restart", VerifiedAbsent: true,
 				Note: "reclaimed bytes were not measured because the operation was interrupted"}, nil, "")
 			continue
 		}
-		m.finish(ctx, op.ID, "FAILED", nil, nil, "interrupted by restart; inspect the resource and preview again")
+		m.finish(ctx, op.ID, OperationFailed, nil, nil, "interrupted by restart; inspect the resource and preview again")
 	}
 	return nil
 }

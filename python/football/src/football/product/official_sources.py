@@ -735,15 +735,22 @@ def inspect_scope(
     scheduled automatically. Canonical writes stay behind the G2 checks.
     """
     summary: dict[str, Any] = {"operation": "inspect", "publisher": publisher, "scope": scope_code}
+    # Read scope metadata in a short read transaction so HTTP crawling and headless
+    # browser rendering in _survey() never hold an open PostgreSQL transaction.
     with connection.transaction():
         scope = _scope(connection, publisher, scope_code)
         if scope["status"] in {"RETIRED", "REJECTED"}:
             raise ValueError(f"{publisher}/{scope_code} is {scope['status']}; reopen it first")
-        now = datetime.now(UTC)
-        previous = scope.get("inspection") or {}
-        inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
         _with_siblings(connection, scope)
-        survey = _survey(scope, reader, inspection, browser)
+    now = datetime.now(UTC)
+    inspection: dict[str, Any] = {"checked_at": now.isoformat(), "url": scope["url"]}
+    survey = _survey(scope, reader, inspection, browser)
+    with connection.transaction():
+        scope = _scope(connection, publisher, scope_code)
+        if scope["status"] in {"RETIRED", "REJECTED"}:
+            raise ValueError(f"{publisher}/{scope_code} is {scope['status']}; reopen it first")
+        _with_siblings(connection, scope)
+        previous = scope.get("inspection") or {}
         if survey.best is not None:
             best = _choose(connection, scope, survey, inspection)
             status, reason_code, reason = _page_outcome(

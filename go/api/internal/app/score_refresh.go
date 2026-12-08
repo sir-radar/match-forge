@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"time"
 
@@ -25,6 +26,9 @@ const (
 )
 
 var errScoreRefreshBusy = errors.New("another matchday's score refresh is running; try again shortly")
+
+// scoreRefreshCooldown limits how rapidly one API instance starts distinct matchday refreshes.
+var scoreRefreshCooldown = 5 * time.Second
 
 type scoreRefreshInput struct {
 	Date     string `json:"date"`
@@ -95,7 +99,25 @@ func readScoreRefreshInput(request *http.Request, now time.Time) (scoreRefreshIn
 	return input, nil
 }
 
+func (application *App) validateScoreRefreshHeaders(response http.ResponseWriter, request *http.Request) bool {
+	if origin := request.Header.Get("Origin"); origin != "" && origin != application.config.AllowedOrigin {
+		application.publicError(response, http.StatusForbidden, "origin not allowed")
+		return false
+	}
+	if contentType := request.Header.Get("Content-Type"); contentType != "" {
+		mediaType, _, err := mime.ParseMediaType(contentType)
+		if err != nil || mediaType != "application/json" {
+			application.publicError(response, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return false
+		}
+	}
+	return true
+}
+
 func (application *App) startScoreRefresh(response http.ResponseWriter, request *http.Request) {
+	if !application.validateScoreRefreshHeaders(response, request) {
+		return
+	}
 	input, err := readScoreRefreshInput(request, time.Now())
 	if err != nil {
 		application.publicError(response, http.StatusBadRequest, err.Error())
@@ -111,6 +133,12 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 			application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
 			return
 		}
+	}
+	now := time.Now()
+	if !application.allowScoreRefreshStart(input, now) {
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusTooManyRequests, "score refresh is cooling down; try again shortly")
+		return
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncResultRecovery, Initiator: scoreRefreshInitiator,
@@ -131,7 +159,29 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 		application.writeSyncError(response, err)
 		return
 	}
+	application.recordScoreRefreshStart(input, now)
 	application.writeJSON(response, http.StatusAccepted, scoreRefreshView(run, false))
+}
+
+func (application *App) allowScoreRefreshStart(input scoreRefreshInput, now time.Time) bool {
+	if scoreRefreshCooldown <= 0 {
+		return true
+	}
+	application.scoreRefreshMu.Lock()
+	defer application.scoreRefreshMu.Unlock()
+	if application.scoreRefreshAt.IsZero() || now.Sub(application.scoreRefreshAt) >= scoreRefreshCooldown {
+		return true
+	}
+	// Requests for the same matchday still fall through to join the active run.
+	return application.scoreRefreshDay == input.Date && application.scoreRefreshTZ == input.Timezone
+}
+
+func (application *App) recordScoreRefreshStart(input scoreRefreshInput, now time.Time) {
+	application.scoreRefreshMu.Lock()
+	application.scoreRefreshAt = now
+	application.scoreRefreshDay = input.Date
+	application.scoreRefreshTZ = input.Timezone
+	application.scoreRefreshMu.Unlock()
 }
 
 func (application *App) scoreRefreshStatus(response http.ResponseWriter, request *http.Request) {

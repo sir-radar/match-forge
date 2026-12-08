@@ -104,4 +104,15 @@ describe("MarketReadinessAdmin", () => {
     expect(screen.getByText("No markets returned")).toBeInTheDocument();
     expect(screen.queryByText("More data required", { selector: "b" })).not.toBeInTheDocument();
   });
+
+  it("disables Check readiness when a search narrows out the selected competition", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ competitions: [], matched: 0, has_more: false }))));
+    render(<MarketReadinessAdmin initialScopes={scopes} />);
+    fireEvent.change(screen.getByLabelText("Competition"), { target: { value: fixture.competition_id } });
+    fireEvent.change(screen.getByLabelText("Season"), { target: { value: fixture.season_id } });
+    expect(screen.getByRole("button", { name: "Check readiness" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Find competition"), { target: { value: "nonexistent" } });
+    await waitFor(() => expect(screen.getByText("No competitions with seasons match this search.")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Check readiness" })).toBeDisabled();
+  });
 });

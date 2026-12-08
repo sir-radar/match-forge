@@ -13,6 +13,7 @@ import { usePredictionChunks } from "@/hooks/use-prediction-chunks";
 import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api } from "@/lib/api";
+import { safeHttpUrl } from "@/lib/url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import type { ExternalPrediction, ExternalSource, ExternalConsensus, ExternalPredictionChunk } from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
@@ -123,7 +124,7 @@ export function PredictionsPage({ initialDate, initialArchive }: { initialDate: 
         />
 
         <SourceFailure error={sources.error} retry={sources.retry} />
-        <ConsensusResource loading={predictions.loading} error={predictions.error} rows={consensus} />
+        <ConsensusResource loading={predictions.loading} rows={consensus} />
 
         <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
 
@@ -138,12 +139,11 @@ function SourceFailure({ error, retry }: { error: string | null; retry: () => vo
   return <div className="px-4 pt-3"><ErrorState label="Source registry unavailable" message={error} retry={retry} /></div>;
 }
 
-function ConsensusResource({ loading, error, rows }: {
+function ConsensusResource({ loading, rows }: {
   loading: boolean;
-  error: string | null;
   rows: ExternalConsensus[];
 }) {
-  if (loading || error || rows.length === 0) return null;
+  if (loading || rows.length === 0) return null;
   return <Consensus rows={rows} />;
 }
 
@@ -388,10 +388,14 @@ function Results({ predictions }: { predictions: Predictions }) {
           <thead><tr className="h-10 border-b border-[#262a34] bg-[#181b25] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH></tr></thead>
           <tbody ref={body}>
             {rows.before > 0 && <tr aria-hidden="true" style={{ height: rows.before }}><td colSpan={11} /></tr>}
-            {items.slice(rows.start, rows.end).map((item, offset) => ({ item, index: rows.start + offset })).map(({ item, index }) => (
+            {items.slice(rows.start, rows.end).map((item, offset) => ({ item, index: rows.start + offset })).map(({ item, index }) => {
+              const sourceHref = safeHttpUrl(item.source_page);
+              return (
               <tr key={item.id} data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
                 <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
-                <TD><a href={item.source_page} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a></TD>
+                <TD>{sourceHref
+                  ? <a href={sourceHref} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a>
+                  : <span className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold">{item.source}</span>}</TD>
                 <TD className="text-[#bbcabf]">{item.competition || "Not provided"}</TD>
                 <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-[15px] font-semibold">{item.home_team} <span className="font-normal text-[#86948a]">vs</span> {item.away_team}</strong>{item.rivalry && <> <RivalryBadge rivalry={item.rivalry} /></>}{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
                   ? <p className="text-[#bbcabf]">Verified provider fixture</p>
@@ -405,14 +409,15 @@ function Results({ predictions }: { predictions: Predictions }) {
                 <TD className={`text-right font-bold ${tone(item.agreement)}`}>{probability(item.matchforge_probability)}</TD>
                 <TD className="text-center"><span title={item.comparison_reason?.replaceAll("_", " ").toLowerCase()}><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></span></TD>
               </tr>
-            ))}
+              );
+            })}
             {rows.after > 0 && <tr aria-hidden="true" style={{ height: rows.after }}><td colSpan={11} /></tr>}
           </tbody>
         </table>
       </div>
       <div className={`flex flex-col items-center justify-between gap-2 border-t border-[#262a34] bg-[#181b25] px-4 py-1.5 text-[9px] text-[#86948a] sm:flex-row ${mono}`}>
         <span role="status"><strong className="text-[#dfe2ef]">{fmt(count)}</strong> matching selections{complete ? "" : ` · ${fmt(items.length)} loaded${loadingMore ? ", loading more…" : ""}`}</span>
-        {error && <span role="alert" className="text-[#ffb4ab]">Loading more selections failed: {error} <button type="button" onClick={predictions.retry} className="underline">Retry</button></span>}
+        {error && <span role="alert" className="text-[#ffb4ab]">{predictions.failedOperation === "refresh" ? "Refreshing selections failed" : "Loading more selections failed"}: {error} <button type="button" onClick={predictions.retry} className="underline">Retry</button></span>}
         {hasMore && !loadingMore && !error && <button type="button" onClick={() => void predictions.loadMore()} className="underline">Load more now</button>}
         {(rows.windowed || showAll) && <label className="flex items-center gap-1"><input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} /> Show every loaded row (for screen readers and printing)</label>}
       </div>

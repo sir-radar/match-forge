@@ -32,9 +32,41 @@ var (
 	errSyncRunNotFound     = errors.New("sync run not found")
 	errSyncRunNotActive    = errors.New("sync run is not active")
 	errSyncRunNotRetryable = errors.New("only failed or cancelled sync runs can be retried")
+	errSyncDateRange       = errors.New("invalid sync date range")
 	// errSyncSchemaPending marks a sync type whose database migration is not applied.
 	errSyncSchemaPending = fmt.Errorf("%w: database migration required", errProductUnavailable)
 )
+
+type syncDateError struct {
+	message string
+}
+
+func (err syncDateError) Error() string { return err.message }
+func (err syncDateError) Unwrap() error { return errSyncDateRange }
+
+type SyncRunStatus string
+
+const (
+	SyncRunQueued    SyncRunStatus = "QUEUED"
+	SyncRunRunning   SyncRunStatus = "RUNNING"
+	SyncRunSucceeded SyncRunStatus = "SUCCEEDED"
+	SyncRunFailed    SyncRunStatus = "FAILED"
+	SyncRunCancelled SyncRunStatus = "CANCELLED"
+)
+
+func (status SyncRunStatus) IsActive() bool {
+	return status == SyncRunQueued || status == SyncRunRunning
+}
+
+func (status SyncRunStatus) IsTerminal() bool {
+	return status == SyncRunSucceeded || status == SyncRunFailed || status == SyncRunCancelled
+}
+
+func (status SyncRunStatus) CanRetry() bool {
+	return status == SyncRunFailed || status == SyncRunCancelled
+}
+
+var syncRunIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 type syncConflictError struct {
 	ActiveRun SyncRun
@@ -264,8 +296,7 @@ type CommandSyncRunner struct {
 	active               map[string]*syncRunControl
 	resolutionWake       chan struct{}
 	soccerwayLiveHandoff chan struct{}
-	// Long-lived Python workers answer Resolution Center requests.
-	resolutionOnce    sync.Once
+	// Long-lived Python workers answer Resolution Center requests (guarded by mu).
 	resolutionWorkers *resolutionWorkers
 	// LiveRunDeadline bounds one FotMob or PitchAPI run. Zero disables it.
 	// A live run that holds its lane longer is stopped as FAILED so the next
@@ -305,9 +336,9 @@ func syncRunInterruption(ctx context.Context) error {
 // CANCELLED and records lease loss and deadline overruns as FAILED.
 func syncRunInterruptionStatus(cause error) string {
 	if errors.Is(cause, errRunLeaseLost) || errors.Is(cause, errRunLiveDeadlineExceeded) {
-		return "FAILED"
+		return string(SyncRunFailed)
 	}
-	return "CANCELLED"
+	return string(SyncRunCancelled)
 }
 
 func liveSyncLane(syncType SyncType) bool {
@@ -555,8 +586,9 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"fixture_id":            request.FixtureID,
 		"competition":           request.Competition, "country": request.Country,
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
-		"initiator": request.Initiator,
-		"scope":     request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
+		"assessment_kind": request.AssessmentKind,
+		"initiator":       request.Initiator,
+		"scope":           request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
 		"governed_sha256":               request.BackupGovernedSHA256,
 		"source":                        request.ExternalSource,
 		"source_operation":              request.ExternalOperation,
@@ -584,7 +616,7 @@ func parseSyncDate(value string) (*time.Time, error) {
 	}
 	parsed, err := time.Parse("2006-01-02", value)
 	if err != nil || parsed.Year() < 1 {
-		return nil, fmt.Errorf("date must use YYYY-MM-DD")
+		return nil, syncDateError{message: "date must use YYYY-MM-DD"}
 	}
 	return &parsed, nil
 }
@@ -599,7 +631,7 @@ func validateSyncDateRange(dateValue string, fromDateValue string) (*time.Time, 
 		return nil, fmt.Errorf("from_date %w", err)
 	}
 	if requestedDate != nil && fromDate != nil && fromDate.After(*requestedDate) {
-		return nil, fmt.Errorf("from_date must not be after date")
+		return nil, syncDateError{message: "from_date must not be after date"}
 	}
 	return requestedDate, nil
 }
@@ -679,14 +711,14 @@ func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summa
 	if runner.cancelIfRequested(ctx, runID) {
 		return
 	}
-	if status == "SUCCEEDED" && request.ExternalOperation == "qualify" {
-		if err = runner.finishExternalQualification(ctx, runID, request, encoded); err != nil &&
+	if status == string(SyncRunSucceeded) && request.ExternalOperation == "qualify" {
+		if err = runner.finishExternalQualification(context.WithoutCancel(runner.ctx), runID, request, encoded); err != nil &&
 			!runner.cancelIfRequested(ctx, runID) {
 			runner.fail(runID, err)
 		}
 		return
 	}
-	result, err := runner.pool.Exec(runner.ctx, completeSyncRun, runID, status, encoded, errorMessage)
+	result, err := runner.pool.Exec(context.WithoutCancel(runner.ctx), completeSyncRun, runID, status, encoded, errorMessage)
 	if err != nil {
 		runner.logger.Error("finish sync run", "run_id", runID, "error", err)
 		return
@@ -729,6 +761,8 @@ func (runner *CommandSyncRunner) executeAction(ctx context.Context, runID string
 	return runner.runCommand(ctx, runID, args, logFile, request.Type == SyncManualBackup)
 }
 
+const maxExternalCollectionTimeout = 2 * time.Hour
+
 func externalCollectionTimeout(request SyncRequest) time.Duration {
 	const dayBudget = 3 * time.Minute
 	from, fromErr := time.Parse(time.DateOnly, request.FromDate)
@@ -737,6 +771,10 @@ func externalCollectionTimeout(request SyncRequest) time.Duration {
 		return dayBudget
 	}
 	days := (to.Unix()-from.Unix())/86400 + 1
+	maxDays := int64(maxExternalCollectionTimeout / dayBudget)
+	if days >= maxDays {
+		return maxExternalCollectionTimeout
+	}
 	return time.Duration(days) * dayBudget
 }
 
@@ -846,13 +884,13 @@ func (runner *CommandSyncRunner) cancelIfRequested(ctx context.Context, runID st
 func syncCompletion(summary map[string]interface{}, request SyncRequest) (string, *string) {
 	if summary["status"] == "FAILED" && request.Type == SyncManualBackup {
 		message := "Backup did not finish. Review preflight and retry manually."
-		return "FAILED", &message
+		return string(SyncRunFailed), &message
 	}
 	if request.Type == SyncManualBackup {
 		payload, err := json.Marshal(summary)
 		if err != nil || !validBackupSummary(payload, request.BackupScope, request.BackupUnavailableSHA256, request.BackupGovernedSHA256) {
 			message := "backup verification evidence is incomplete; check the repository and retry manually"
-			return "FAILED", &message
+			return string(SyncRunFailed), &message
 		}
 	}
 	if summary["status"] == "COMPLETED_UNRESOLVED" {
@@ -862,13 +900,13 @@ func syncCompletion(summary map[string]interface{}, request SyncRequest) (string
 		if outcome, _ := summary["request_outcome"].(string); outcome != "" {
 			message += ": " + outcome
 		}
-		return "FAILED", &message
+		return string(SyncRunFailed), &message
 	}
 	if !syncSummaryFailed(summary, request) {
-		return "SUCCEEDED", nil
+		return string(SyncRunSucceeded), nil
 	}
 	message := syncFailureMessage(summary, request)
-	return "FAILED", &message
+	return string(SyncRunFailed), &message
 }
 
 // The recorded status keeps the existing run-state contract. The source summary
@@ -1026,7 +1064,7 @@ func (runner *CommandSyncRunner) Stop(ctx context.Context, id string) (SyncRun, 
 	if err != nil {
 		return SyncRun{}, err
 	}
-	if run.Status != "QUEUED" && run.Status != "RUNNING" {
+	if !SyncRunStatus(run.Status).IsActive() {
 		return SyncRun{}, errSyncRunNotActive
 	}
 	// Revoke publication before cancelling local execution. Remote execution
@@ -1054,7 +1092,9 @@ func (runner *CommandSyncRunner) Shutdown(ctx context.Context) {
 		controls = append(controls, control)
 		control.cancel(errRunInterruptedBySystem)
 	}
+	workers := runner.resolutionWorkers
 	runner.mu.Unlock()
+	defer workers.Close()
 	for _, control := range controls {
 		select {
 		case <-control.done:
@@ -1069,7 +1109,7 @@ func (runner *CommandSyncRunner) Retry(ctx context.Context, id string) (SyncRun,
 	if err != nil {
 		return SyncRun{}, err
 	}
-	if run.Status != "FAILED" && run.Status != "CANCELLED" {
+	if !SyncRunStatus(run.Status).CanRetry() {
 		return SyncRun{}, errSyncRunNotRetryable
 	}
 	if run.Type == SyncManualBackup {
@@ -1101,6 +1141,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.FixtureID = stringParameter(run.Parameters, "fixture_id")
 	request.Season = stringParameter(run.Parameters, "season")
 	request.HistoryProvider = stringParameter(run.Parameters, "provider")
+	request.AssessmentKind = stringParameter(run.Parameters, "assessment_kind")
 	request.Competition = stringParameter(run.Parameters, "competition")
 	request.Country = stringParameter(run.Parameters, "country")
 	request.ScheduledHistory, _ = run.Parameters["scheduled_history"].(bool)
@@ -1120,7 +1161,11 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	if request.DateCorrectionMatchday == "" {
 		request.DuplicateResolutionMatchday = stringParameter(run.Parameters, "duplicate_resolution_matchday")
 		request.DuplicateResolutionTimezone = stringParameter(run.Parameters, "duplicate_resolution_timezone")
-		request.DuplicateResolutionDeletion = stringParameter(run.Parameters, "duplicate_resolution_deletion") == "true"
+		if enabled, ok := run.Parameters["duplicate_resolution_deletion"].(bool); ok {
+			request.DuplicateResolutionDeletion = enabled
+		} else {
+			request.DuplicateResolutionDeletion = stringParameter(run.Parameters, "duplicate_resolution_deletion") == "true"
+		}
 	}
 	return request
 }
@@ -1328,7 +1373,7 @@ func (runner *CommandSyncRunner) List(ctx context.Context) ([]SyncRun, error) {
 }
 
 func (runner *CommandSyncRunner) Get(ctx context.Context, id string) (SyncRun, error) {
-	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+	if !syncRunIDPattern.MatchString(id) {
 		return SyncRun{}, errSyncRunNotFound
 	}
 	run, err := scanSyncRun(runner.pool.QueryRow(ctx, syncRunSelect+" WHERE run_id = $1", id))
@@ -1915,19 +1960,30 @@ func (input *syncInput) validate(syncType SyncType) error {
 	if err := input.validateSoccerway(syncType); err != nil {
 		return err
 	}
+	if _, err := validateSyncDateRange(input.Date, input.FromDate); err != nil {
+		return err
+	}
 	if input.Refresh && syncType != SyncHistoryBackfill {
 		return errors.New("refresh is only supported for historical backfill")
 	}
-	if input.FixtureID != "" {
-		var fixture pgtype.UUID
-		if syncType != SyncResultRecovery || fixture.Scan(input.FixtureID) != nil || !fixture.Valid {
-			return errors.New("fixture_id must be a UUID and is only supported for result recovery")
-		}
-		input.FixtureID = fixture.String()
+	if err := input.validateFixtureID(syncType); err != nil {
+		return err
 	}
 	if input.Provider != "" && !supportsHistoryProvider(syncType, input.Provider) {
 		return errors.New("provider must be fotmob or pitchapi and is only supported for historical backfill")
 	}
+	return nil
+}
+
+func (input *syncInput) validateFixtureID(syncType SyncType) error {
+	if input.FixtureID == "" {
+		return nil
+	}
+	var fixture pgtype.UUID
+	if syncType != SyncResultRecovery || fixture.Scan(input.FixtureID) != nil || !fixture.Valid {
+		return errors.New("fixture_id must be a UUID and is only supported for result recovery")
+	}
+	input.FixtureID = fixture.String()
 	return nil
 }
 
@@ -2039,38 +2095,36 @@ func unavailableSyncMessage(err error) string {
 	return "data synchronization is unavailable"
 }
 
+func syncErrorResponse(err error) (int, string) {
+	switch {
+	case errors.Is(err, errSyncAlreadyRunning),
+		errors.Is(err, errProviderNotPermitted),
+		errors.Is(err, errSyncRunNotActive),
+		errors.Is(err, errSyncRunNotRetryable):
+		return http.StatusConflict, err.Error()
+	case errors.Is(err, errSoccerwayScope), errors.Is(err, errSyncDateRange):
+		return http.StatusBadRequest, err.Error()
+	case errors.Is(err, errSyncRunNotFound):
+		return http.StatusNotFound, err.Error()
+	case errors.Is(err, errProductUnavailable):
+		return http.StatusServiceUnavailable, unavailableSyncMessage(err)
+	default:
+		return http.StatusInternalServerError, "data synchronization failed"
+	}
+}
+
 func (application *App) writeSyncError(response http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		application.publicError(response, http.StatusGatewayTimeout, "request timed out")
 		return
 	}
-	status := http.StatusInternalServerError
-	message := "data synchronization failed"
-	if errors.Is(err, errSyncAlreadyRunning) {
-		status = http.StatusConflict
-		message = err.Error()
-		var conflict syncConflictError
-		if errors.As(err, &conflict) {
-			application.writeJSON(response, status, map[string]interface{}{
-				"error": message, "active_run": conflict.ActiveRun,
-			})
-			return
-		}
-	} else if errors.Is(err, errProviderNotPermitted) {
-		status = http.StatusConflict
-		message = err.Error()
-	} else if errors.Is(err, errSoccerwayScope) {
-		status = http.StatusBadRequest
-		message = err.Error()
-	} else if errors.Is(err, errSyncRunNotFound) {
-		status = http.StatusNotFound
-		message = err.Error()
-	} else if errors.Is(err, errSyncRunNotActive) || errors.Is(err, errSyncRunNotRetryable) {
-		status = http.StatusConflict
-		message = err.Error()
-	} else if errors.Is(err, errProductUnavailable) {
-		status = http.StatusServiceUnavailable
-		message = unavailableSyncMessage(err)
+	var conflict syncConflictError
+	if errors.Is(err, errSyncAlreadyRunning) && errors.As(err, &conflict) {
+		application.writeJSON(response, http.StatusConflict, map[string]interface{}{
+			"error": err.Error(), "active_run": conflict.ActiveRun,
+		})
+		return
 	}
+	status, message := syncErrorResponse(err)
 	application.writeJSON(response, status, map[string]string{"error": message})
 }

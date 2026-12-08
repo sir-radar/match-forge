@@ -445,48 +445,26 @@ def claim_scope(sync: OperationalProviderSync, competition: str | None, season: 
     return result[:2] if result else None
 
 
-def run_scopes(
+def _clear_history_claim_token(connection: Any) -> None:
+    try:
+        connection.execute("SELECT set_config('matchforge.history_claim_token', '', false)")
+        connection.commit()
+    except Error:
+        pass
+
+
+def _execute_claimed_scope(
     sync: OperationalProviderSync,
     client: PitchApiClient | FotmobClient,
+    league_id: str,
+    selected_season: str,
     *,
-    budget: int,
-    competition: str | None = None,
-    season: str | None = None,
-    refresh: bool = False,
-) -> list[dict[str, object]]:
-    if budget < 0:
-        raise ValueError("provider scope budget must be nonnegative")
-    require_idle_connection(sync.connection, "provider scope execution")
-    if refresh:
-        sync.connection.execute("SELECT football.authorize_worker_publication()")
-        sync.connection.execute(
-            """WITH eligible AS MATERIALIZED (
-               SELECT provider_code,provider_competition_id,season_label
-               FROM football.product_provider_history_scopes
-               WHERE provider_code = %s AND status <> 'RUNNING'
-                 AND (status = 'SUCCEEDED' OR next_attempt_at <= now())
-                 AND (%s::text IS NULL OR provider_competition_id = %s)
-                 AND (%s::text IS NULL OR season_label = %s)
-               ORDER BY provider_code COLLATE "C",provider_competition_id COLLATE "C",
-                        season_label COLLATE "C"
-               FOR UPDATE
-            ) UPDATE football.product_provider_history_scopes scope SET status='PENDING',
-                  next_attempt_at=LEAST(scope.next_attempt_at, clock_timestamp())
-              FROM eligible WHERE scope.provider_code=eligible.provider_code
-                AND scope.provider_competition_id=eligible.provider_competition_id
-                AND scope.season_label=eligible.season_label""",
-            (sync.provider_code, competition, competition, season, season),
-        )
-        sync.connection.commit()
-    results = []
-    for _ in range(budget):
-        scope = claim_scope(sync, competition, season)
-        if scope is None:
-            break
-        league_id, selected_season = scope
-        error = None
-        status = "SUCCEEDED"
-        next_attempt = datetime.now(UTC)
+    refresh: bool,
+) -> tuple[str, dict[str, object]]:
+    error = None
+    status = "SUCCEEDED"
+    next_attempt = datetime.now(UTC)
+    try:
         try:
             response, acquired = _scope_response(
                 sync, client, league_id, selected_season, refresh=refresh
@@ -531,7 +509,8 @@ def run_scopes(
                    WHERE provider_code = %s AND provider_competition_id = %s
                      AND season_label = %s AND status = 'RUNNING'
                      AND claimed_at >= clock_timestamp() - interval '30 minutes'
-                     AND claim_token = current_setting('matchforge.history_claim_token')::uuid""",
+                     AND claim_token =
+                         current_setting('matchforge.history_claim_token')::uuid""",
                 (
                     status,
                     error,
@@ -546,8 +525,54 @@ def run_scopes(
             if cursor.rowcount != 1:
                 sync.connection.rollback()
                 raise RuntimeError("history scope ownership lost")
-        sync.connection.execute("SELECT set_config('matchforge.history_claim_token', '', false)")
         sync.connection.commit()
+    finally:
+        _clear_history_claim_token(sync.connection)
+    return status, result
+
+
+def run_scopes(
+    sync: OperationalProviderSync,
+    client: PitchApiClient | FotmobClient,
+    *,
+    budget: int,
+    competition: str | None = None,
+    season: str | None = None,
+    refresh: bool = False,
+) -> list[dict[str, object]]:
+    if budget < 0:
+        raise ValueError("provider scope budget must be nonnegative")
+    require_idle_connection(sync.connection, "provider scope execution")
+    if refresh:
+        sync.connection.execute("SELECT football.authorize_worker_publication()")
+        sync.connection.execute(
+            """WITH eligible AS MATERIALIZED (
+               SELECT provider_code,provider_competition_id,season_label
+               FROM football.product_provider_history_scopes
+               WHERE provider_code = %s AND status <> 'RUNNING'
+                 AND (status = 'SUCCEEDED' OR next_attempt_at <= now())
+                 AND (%s::text IS NULL OR provider_competition_id = %s)
+                 AND (%s::text IS NULL OR season_label = %s)
+               ORDER BY provider_code COLLATE "C",provider_competition_id COLLATE "C",
+                        season_label COLLATE "C"
+               FOR UPDATE
+            ) UPDATE football.product_provider_history_scopes scope SET status='PENDING',
+                  next_attempt_at=LEAST(scope.next_attempt_at, clock_timestamp())
+              FROM eligible WHERE scope.provider_code=eligible.provider_code
+                AND scope.provider_competition_id=eligible.provider_competition_id
+                AND scope.season_label=eligible.season_label""",
+            (sync.provider_code, competition, competition, season, season),
+        )
+        sync.connection.commit()
+    results = []
+    for _ in range(budget):
+        scope = claim_scope(sync, competition, season)
+        if scope is None:
+            break
+        league_id, selected_season = scope
+        status, result = _execute_claimed_scope(
+            sync, client, league_id, selected_season, refresh=refresh
+        )
         results.append(result)
         if status == "DEFERRED":
             break

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
@@ -42,6 +43,7 @@ __all__ = [
 
 # Fixtures written per identity-lock transaction on the dated fixture path.
 FIXTURE_COMMIT_CHUNK = 25
+logger = logging.getLogger(__name__)
 
 
 class ProductSync(ProductHistoryMixin, ProductForecastMixin):
@@ -215,7 +217,16 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
                                 ),
                             )
                 continue
-            except ValueError:
+            except ValueError as error:
+                self.connection.rollback()
+                logger.warning(
+                    "Skipping invalid context payload for fixture %s "
+                    "(provider_fixture_id=%s, resource=%s): %s",
+                    fixture_id,
+                    request.provider_fixture_id,
+                    request.resource.value,
+                    error,
+                )
                 continue
         fixtures = tuple((row[0], row[2], row[8], row[9]) for row in rows)
         count += store.persist_predicted_lineups(fixtures, now)
