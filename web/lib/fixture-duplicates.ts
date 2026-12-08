@@ -38,7 +38,7 @@ export type KickoffCorrection = {
 
 export type DuplicateAssessment = {
   case_key: string; fixture_ids: string[]; status: "QUALIFIED" | "BLOCKED" | "ALREADY_RESOLVED";
-  recommended_survivor_id: string; survivor_id: string; preferred_survivor_id: string | null;
+  recommended_survivor_id: string; recommendation_reasons?: string[]; survivor_id: string; preferred_survivor_id: string | null;
   blockers: string[]; warnings: string[]; members: DuplicateMember[]; evidence_version: string;
   // Fixtures the backend added because they are tied to the selection.
   added_fixtures?: { fixture_id: string; reason: string }[];
@@ -47,7 +47,9 @@ export type DuplicateAssessment = {
 };
 
 export type DuplicateOutcome = {
-  status: "CONSOLIDATED" | "BLOCKED" | "ALREADY_RESOLVED" | "REVERSED"; survivor_id?: string;
+  status: "CONSOLIDATED" | "BLOCKED" | "ALREADY_RESOLVED" | "REVERSED" | "QUEUED";
+  operation_state?: string; run_id?: string; blocking_reason?: string; retryable?: boolean;
+  survivor_id?: string;
   hidden_fixture_ids?: string[]; blockers?: string[]; replayed?: boolean;
   preserved?: { forecasts: number; external_predictions: number; provider_mappings: number };
   aliases?: { team_id: string; alias_of: string; name: string }[];
@@ -106,6 +108,13 @@ export function reverseDuplicates(submissionRequestId: string, reason: string, r
 export function duplicateSubmissions(filter: { request_id?: string; fixture_id?: string } = {}, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(filter).filter(([, value]) => value));
   return call<{ items: DuplicateSubmission[] }>(`submissions?${params}`, { signal });
+}
+
+export async function getDuplicateSyncRun(runId: string, signal?: AbortSignal): Promise<{ status: string; error_message?: string | null; blocking_reason?: string | null }> {
+  const response = await fetch(`/admin/api/sync-runs/${encodeURIComponent(runId)}`, { cache: "no-store", signal });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new DuplicateRequestError(typeof body.error === "string" ? body.error : "Could not check merge operation status.", body.code, response.status);
+  return body as { status: string; error_message?: string | null; blocking_reason?: string | null };
 }
 
 // Plain-language explanations of the server's stable reason codes.
@@ -169,6 +178,15 @@ const REASONS: Record<string, string> = {
   EXISTING_QUARANTINE: "A fixture is in an identity quarantine; this decision replaces it.",
   PREVIOUSLY_REVERSED_DECISION: "An earlier automatic decision for a fixture was reversed.",
   NO_VERIFIED_MEMBER: "No fixture has a verified identity.",
+  VERIFIED_IDENTITY: "verified identity",
+  SOCCERWAY_AUTHORITY: "Soccerway (primary mapping authority)",
+  FINAL_RESULT: "verified final score",
+  EXISTING_HISTORY: "existing match history",
+  HOLDS_PREDICTIONS: "existing forecasts or external predictions",
+  MORE_PROVIDER_MAPPINGS: "more valid provider mappings",
+  COMPLETE_ROUND: "complete round metadata",
+  EXISTING_CANONICAL_SURVIVOR: "existing canonical survivor",
+  CANONICAL_STABILITY: "canonical identity stability",
 };
 
 export function explainReason(code: string): string {

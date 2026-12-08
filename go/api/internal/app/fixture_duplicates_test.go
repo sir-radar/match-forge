@@ -15,8 +15,9 @@ type duplicateRouteCase struct {
 	operation                string
 }
 
-// Mark as Duplicate stays routed: search and preview need Admin access only,
-// submissions and reversals need the owner credential or an owner session.
+// Mark as Duplicate stays routed: authenticated Admin sessions can submit and
+// reverse without a manual CLI token prompt, while invalid explicit credentials
+// are still rejected and lock_busy responses fall back to a queued operation.
 func TestFixtureDuplicateRoutesAndOwnerGate(t *testing.T) {
 	runner := &resolutionStub{}
 	application := newAdminTestApp(runner)
@@ -32,9 +33,9 @@ func TestFixtureDuplicateRoutesAndOwnerGate(t *testing.T) {
 		{"search", "GET", "/v1/admin/fixture-duplicates/search?q=barcelona&from=2026-12-01", "", nil, 200, "duplicate_search"},
 		{"bad status filter", "GET", "/v1/admin/fixture-duplicates/submissions?request_id=nope", "", nil, http.StatusBadRequest, ""},
 		{"preview", "POST", "/v1/admin/fixture-duplicates/preview", selection, nil, 200, "duplicate_preview"},
-		{"submit without owner", "POST", "/v1/admin/fixture-duplicates/submit", selection, nil, http.StatusForbidden, ""},
+		{"submit via admin session", "POST", "/v1/admin/fixture-duplicates/submit", selection, nil, 200, "duplicate_submit"},
 		{"submit wrong credential", "POST", "/v1/admin/fixture-duplicates/submit", selection, wrong, http.StatusForbidden, ""},
-		{"reverse without owner", "POST", "/v1/admin/fixture-duplicates/reverse", selection, nil, http.StatusForbidden, ""},
+		{"reverse via admin session", "POST", "/v1/admin/fixture-duplicates/reverse", `{}`, nil, 200, "duplicate_reverse"},
 		{"reverse wrong credential", "POST", "/v1/admin/fixture-duplicates/reverse", selection, wrong, http.StatusForbidden, ""},
 		{"owner submit", "POST", "/v1/admin/fixture-duplicates/submit", selection, owner, 200, "duplicate_submit"},
 		{"owner session reverse", "POST", "/v1/admin/fixture-duplicates/reverse", `{}`, map[string]string{ownerSessionHeader: session.Token}, 200, "duplicate_reverse"},
@@ -57,6 +58,23 @@ func TestFixtureDuplicateRoutesAndOwnerGate(t *testing.T) {
 		t.Fatalf("reverse body not forwarded: %s", runner.input.Body)
 	}
 	assertOwnerActor(t, application, runner, selection)
+	assertDuplicateLockBusyQueues(t, application, runner, selection)
+}
+
+func assertDuplicateLockBusyQueues(t *testing.T, application *App, runner *resolutionStub, selection string) {
+	t.Helper()
+	prev := runner.result
+	busy := resolutionResult{StatusCode: http.StatusServiceUnavailable, Code: "lock_busy", Error: "Waiting for active background operation (matchforge-worker, running 2m 5s).", Retryable: true}
+	runner.result = &busy
+	defer func() { runner.result = prev }()
+	response := serveDuplicateRoute(application, duplicateRouteCase{method: "POST", path: "/v1/admin/fixture-duplicates/submit", body: selection})
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("lock_busy expected 202 queued, got %d %s", response.Code, response.Body.String())
+	}
+	body := response.Body.String()
+	if !strings.Contains(body, `"status":"QUEUED"`) || !strings.Contains(body, `"operation_state":"QUEUED"`) || !strings.Contains(body, "matchforge-worker") {
+		t.Fatalf("unexpected queued response: %s", body)
+	}
 }
 
 func serveDuplicateRoute(application *App, item duplicateRouteCase) *httptest.ResponseRecorder {
