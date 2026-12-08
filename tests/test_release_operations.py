@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -1054,6 +1054,85 @@ def test_team_identity_receipt_failure_keeps_replay_count_unsaved(
     assert progress["merged"] == 2
     batch = progress["batches"][-1]
     assert (batch["applied"], batch["replayed"], batch["refused"]) == (0, 2, 0)
+
+
+def test_a_batch_whose_day_lookup_failed_is_finished_from_its_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """8 December 2026: the post-batch day lookup timed out after the batch counts were
+    saved, and every retry blocked R08 on the guard for older workers."""
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity", handler=operations.TEAM_IDENTITY_HANDLER)
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    identity = {"database": "football"}
+    monkeypatch.setattr(worker, "connect", lambda **_: FakeWritableConnection())
+    monkeypatch.setattr(module, "operating_identity", lambda db: identity)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    directory = worker.directory / "operation-evidence" / operation["id"]
+    directory.mkdir(parents=True)
+    module.write_private(directory / "team-identity-plan.json", {"evaluations": []})
+    survivor, absorbed = str(uuid4()), str(uuid4())
+    result = {
+        "applied": [
+            {
+                "apply": {"status": "APPLIED", "applied": True},
+                "survivor_team_id": survivor,
+                "absorbed_team_id": absorbed,
+            }
+        ],
+        "stopped": None,
+    }
+    monkeypatch.setattr(module.team_identity, "run_batch", lambda *args, **_: result)
+    progress: dict[str, Any] = {
+        "status": "RUNNING",
+        "team_cycle": {"planned_at": NOW.isoformat(), "eligible": 2, "identity": identity},
+        "backup_evidence": {"snapshot_id": "s1"},
+    }
+    lookups: list[set[str]] = []
+
+    def timed_out(db: object, teams: list[Any]) -> list[date]:
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", timed_out)
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        worker.reconcile_team_identities(operation, progress, state["running"])
+    # The batch is recorded and closed before the lookup; its teams wait for it.
+    saved = json.loads((worker.directory / "operation-status" / "team-identity.json").read_text())
+    assert saved["merged"] == 1 and "backup_evidence" not in saved
+    assert set(saved["duplicate_teams"]) == {survivor, absorbed}
+
+    # A worker that stopped before that bookkeeping left the backup on the counted batch.
+    stranded = saved | {
+        "backup_evidence": {"snapshot_id": "s1"},
+        "team_cycle": {"planned_at": NOW.isoformat(), "eligible": 2, "identity": identity},
+    }
+    stranded.pop("duplicate_teams")
+
+    def found(db: object, teams: list[Any]) -> list[date]:
+        lookups.append({str(team) for team in teams})
+        return [NOW.date()]
+
+    monkeypatch.setattr(module.matchday_duplicates, "days_for_teams", found)
+    monkeypatch.setattr(worker, "backup", lambda *args: None)
+    assert not worker.reconcile_team_identities(operation, stranded, state["running"])
+    assert lookups == [{survivor, absorbed}]
+    assert stranded["duplicate_days"] == [NOW.date().isoformat()]
+    assert "duplicate_teams" not in stranded and stranded["merged"] == 1
+    assert stranded["team_cycle"]["attempted"] == [absorbed]
+
+    # An operation that blocked on that guard is restarted by the next release.
+    blocked = {
+        "status": "BLOCKED",
+        "following_sha": "a" * 40,
+        "failure": {"error": module.RELEASE_HEALED_BLOCKS[0] + " Reconcile it.", "sha": "a" * 40},
+    }
+    worker.auto_recover(operation, blocked, {"sha": "b" * 40})
+    assert blocked["status"] == "PENDING"
+    other = {"status": "BLOCKED", "following_sha": "a" * 40, "reason": "Needs review."}
+    worker.auto_recover(operation, other, {"sha": "b" * 40})
+    assert other["status"] == "BLOCKED"
 
 
 @pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])
