@@ -18,6 +18,7 @@ import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateButton } from "@/components/fixture-duplicates";
 import { DuplicateResolutionButton, DuplicateResolutionStatus, type DuplicateResolutionControl, useDuplicateResolution } from "@/components/duplicate-resolution";
+import { CorrectFixtureDatesButton, CorrectFixtureDatesStatus, type FixtureDateCorrectionControl, useFixtureDateCorrection } from "@/components/fixture-date-correction";
 import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
 
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
@@ -44,6 +45,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const scoreRefresh = useScoreRefresh(date, fixtures.retry);
   // Other affected days reload from the server when selected; this one reloads now.
   const duplicateResolution = useDuplicateResolution(date, fixtures.retry);
+  const dateCorrection = useFixtureDateCorrection(date, fixtures.retry);
   const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
   const statusGroups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], { ...filters, status: "ALL" }), [fixtures.data, filters]);
@@ -61,9 +63,10 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
       <h1 className="sr-only">MatchForge fixtures</h1>
       <section className="fixture-workbench" aria-label="Football fixtures">
         <div className="environment-strip"><span>Environment: <b>Production pre-match</b></span><i /> <span>Forecasts: immutable published records</span></div>
-        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} duplicateResolution={duplicateResolution} />
+        <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
         <ScoreRefreshStatus control={scoreRefresh} />
         <DuplicateResolutionStatus control={duplicateResolution} />
+        <CorrectFixtureDatesStatus control={dateCorrection} />
         {dateError && <p role="alert">{dateError}</p>}
         <StatusFilters groups={statusGroups} value={filters.status} onChange={(status) => setFilters({ ...filters, status })} />
         <FixtureFilters filters={filters} setFilters={setFilters} competitions={competitions.data ?? []} reset={reset} />
@@ -105,7 +108,7 @@ function FixtureCount({ groups, state }: { groups: FixtureGroup[]; state: Fixtur
   return <p className="fixture-count"><span role="status">{label}{state.refreshing && " · Refreshing…"}</span>{state.data !== null && <LiveUpdateStatus available={state.live} onRefresh={state.retry} />}</p>;
 }
 
-function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicateResolution }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; duplicateResolution: DuplicateResolutionControl }) {
+function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicateResolution, dateCorrection }: { date: string; count: number | string; moveDate: (days: number) => void; setDate: (value: string) => void; scoreRefresh: ScoreRefreshControl; duplicateResolution: DuplicateResolutionControl; dateCorrection: FixtureDateCorrectionControl }) {
   return <div className="fixture-toolbar">
     <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{count} matching fixtures · {dayLabel(date)}</small></div></div>
     <div className="date-bar">
@@ -114,6 +117,7 @@ function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicat
       <button aria-label="Next day" onClick={() => moveDate(1)}><span>Next Day</span><Icon name="chevron-right" /></button>
       <ScoreRefreshButton control={scoreRefresh} />
       <DuplicateResolutionButton control={duplicateResolution} />
+      <CorrectFixtureDatesButton control={dateCorrection} />
     </div>
   </div>;
 }

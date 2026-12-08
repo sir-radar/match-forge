@@ -119,8 +119,8 @@ test("fixture expands inline", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await page.goto("/");
-  // Toolbar icons include the matchday score refresh and duplicate resolution (refresh icons).
-  await expect(page.locator("svg[data-icon]")).toHaveCount(13);
+  // Toolbar icons include score refresh, duplicate resolution (refresh icons), and fixture date correction (calendar icon).
+  await expect(page.locator("svg[data-icon]")).toHaveCount(14);
   await expect(page.locator('svg[data-icon="refresh"]')).toHaveCount(2);
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("width", "16px");
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("height", "16px");

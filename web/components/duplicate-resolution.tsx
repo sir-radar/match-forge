@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
-import { OwnerUnlock, useDuplicateSelection } from "@/components/fixture-duplicates";
+import { useDuplicateSelection } from "@/components/fixture-duplicates";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { explainReason } from "@/lib/fixture-duplicates";
 import {
-  type DuplicateResolution, DuplicateResolutionError, duplicateResolution, duplicateResolutionFinished,
+  type DuplicateResolution, duplicateResolution, duplicateResolutionFinished,
   duplicateResolutionMessage, startDuplicateResolution,
 } from "@/lib/duplicate-resolution";
 
@@ -20,14 +20,13 @@ type WatchState =
   | { kind: "watching"; run: DuplicateResolution }
   | { kind: "finished"; run: DuplicateResolution }
   | { kind: "watch_timeout"; run: DuplicateResolution }
-  | { kind: "needs_owner" }
   | { kind: "error"; message: string };
 
 type Watch = { date: string; state: WatchState };
 
 export type DuplicateResolutionControl = {
   date: string; running: boolean; message: string; watch: Watch | null;
-  start: () => void; unlocked: () => void;
+  start: () => void;
 };
 
 function stored(date: string): string | null {
@@ -41,9 +40,9 @@ function remember(date: string, runId: string) {
   } catch { /* Storage is optional. */ }
 }
 
-// Resolves every safely identifiable duplicate of the selected matchday. Corrected
-// fixtures arrive through the fixture-day events; when the run ends the page reloads
-// the day (and any day a kickoff correction moved a fixture to or from).
+// Resolves every safely identifiable duplicate of the selected matchday in one click
+// using the authenticated Admin session. Corrected fixtures arrive through the
+// fixture-day events; when the run ends the page reloads the day.
 export function useDuplicateResolution(date: string, onFinished: (dates: string[]) => void): DuplicateResolutionControl {
   const [watch, setWatch] = useState<Watch | null>(null);
   const controller = useRef<AbortController | null>(null);
@@ -83,10 +82,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
         }
       } catch (error) {
         if (current.signal.aborted) return;
-        const owner = error instanceof DuplicateResolutionError && error.code === "owner_approval_required";
-        update(owner
-          ? { kind: "needs_owner" }
-          : { kind: "error", message: error instanceof Error ? error.message : "Duplicate resolution failed." });
+        update({ kind: "error", message: error instanceof Error ? error.message : "Duplicate resolution failed." });
       }
     })();
   }, [date]);
@@ -112,11 +108,10 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
   const running = state !== null && (state.kind === "starting" || state.kind === "watching");
   const message = state === null ? ""
     : state.kind === "starting" ? "Resolving duplicates…"
-    : state.kind === "needs_owner" ? "Unlock owner actions to resolve duplicates."
     : state.kind === "error" ? state.message
     : state.kind === "watch_timeout" ? "Duplicate resolution is still running in the background. Click Resolve Duplicates to check progress."
     : duplicateResolutionMessage(state.run);
-  return { date, running, message, watch: shown, start, unlocked: start };
+  return { date, running, message, watch: shown, start };
 }
 
 export function DuplicateResolutionButton({ control }: { control: DuplicateResolutionControl }) {
@@ -137,7 +132,6 @@ export function DuplicateResolutionStatus({ control }: { control: DuplicateResol
   const remaining = run?.result?.remaining ?? [];
   return <div className="score-refresh-status" data-testid="duplicate-resolution-status">
     <p role="status" aria-live="polite">{control.message}</p>
-    {watch.state.kind === "needs_owner" && <OwnerUnlock onUnlocked={control.unlocked} />}
     {remaining.length > 0 && <details open={remaining.length <= 5}>
       <summary>{remaining.length} {remaining.length === 1 ? "conflict" : "conflicts"} left: {remaining.filter((c) => c.disposition === "OWNER_DECISION").length} need your decision, the rest await evidence and are rechecked automatically</summary>
       <ul className="text-xs">

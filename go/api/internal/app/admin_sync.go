@@ -160,6 +160,9 @@ type SyncRequest struct {
 	// The nightly sweep's last run also runs governed duplicate deletion (#883) under
 	// the owner's standing authorization, within duplicateResolutionDeletionMinutes.
 	DuplicateResolutionDeletion bool `json:"-"`
+	// Fixtures Correct Fixture Dates: governed kickoff correction for one local matchday.
+	DateCorrectionMatchday string `json:"-"`
+	DateCorrectionTimezone string `json:"-"`
 
 	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
@@ -594,9 +597,11 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"official_scope":                request.OfficialScope,
 		"score_refresh_matchday":        request.ScoreRefreshMatchday,
 		"score_refresh_timezone":        request.ScoreRefreshTimezone,
-		"duplicate_resolution_matchday": request.DuplicateResolutionMatchday,
+		"duplicate_resolution_matchday": valueOrDefault(request.DuplicateResolutionMatchday, request.DateCorrectionMatchday),
 		"duplicate_resolution_timezone": request.DuplicateResolutionTimezone,
 		"duplicate_resolution_deletion": map[bool]string{true: "true"}[request.DuplicateResolutionDeletion],
+		"date_correction_matchday":      request.DateCorrectionMatchday,
+		"date_correction_timezone":      request.DateCorrectionTimezone,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -1151,12 +1156,16 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.FullHistory, _ = run.Parameters["full_history"].(bool)
 	request.ScoreRefreshMatchday = stringParameter(run.Parameters, "score_refresh_matchday")
 	request.ScoreRefreshTimezone = stringParameter(run.Parameters, "score_refresh_timezone")
-	request.DuplicateResolutionMatchday = stringParameter(run.Parameters, "duplicate_resolution_matchday")
-	request.DuplicateResolutionTimezone = stringParameter(run.Parameters, "duplicate_resolution_timezone")
-	if enabled, ok := run.Parameters["duplicate_resolution_deletion"].(bool); ok {
-		request.DuplicateResolutionDeletion = enabled
-	} else {
-		request.DuplicateResolutionDeletion = stringParameter(run.Parameters, "duplicate_resolution_deletion") == "true"
+	request.DateCorrectionMatchday = stringParameter(run.Parameters, "date_correction_matchday")
+	request.DateCorrectionTimezone = stringParameter(run.Parameters, "date_correction_timezone")
+	if request.DateCorrectionMatchday == "" {
+		request.DuplicateResolutionMatchday = stringParameter(run.Parameters, "duplicate_resolution_matchday")
+		request.DuplicateResolutionTimezone = stringParameter(run.Parameters, "duplicate_resolution_timezone")
+		if enabled, ok := run.Parameters["duplicate_resolution_deletion"].(bool); ok {
+			request.DuplicateResolutionDeletion = enabled
+		} else {
+			request.DuplicateResolutionDeletion = stringParameter(run.Parameters, "duplicate_resolution_deletion") == "true"
+		}
 	}
 	return request
 }
@@ -1633,6 +1642,9 @@ func scanSyncRun(row rowScanner) (SyncRun, error) {
 }
 
 func syncCommandArgs(request SyncRequest) ([]string, error) {
+	if args, ok := dateCorrectionArgs(request); ok {
+		return args, nil
+	}
 	if args, ok := duplicateResolutionArgs(request); ok {
 		return args, nil
 	}
@@ -1722,6 +1734,17 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		}
 	}
 	return args, nil
+}
+
+// dateCorrectionArgs runs Correct Fixture Dates for a result recovery run that
+// carries date_correction_matchday on the DUPLICATE_RESOLUTION lane.
+func dateCorrectionArgs(request SyncRequest) ([]string, bool) {
+	if request.Type != SyncResultRecovery || request.DateCorrectionMatchday == "" {
+		return nil, false
+	}
+	tz := valueOrDefault(request.DateCorrectionTimezone, "UTC")
+	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "correct-fixture-dates",
+		"--matchday", request.DateCorrectionMatchday, "--timezone", tz}, true
 }
 
 // duplicateResolutionArgs runs Resolve Duplicates for a result recovery run that
