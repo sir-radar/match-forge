@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStorageMeasurementStreamCompletesWhenNothingIsPending(t *testing.T) {
@@ -28,5 +29,15 @@ func TestStorageMeasurementStreamIsAdminOnlyAndNeedsStorage(t *testing.T) {
 		if w.Code != expected {
 			t.Fatalf("%s: %d %s", origin, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestStorageMeasurementWaitExitsOnShutdown(t *testing.T) {
+	shutdown := make(chan struct{})
+	close(shutdown)
+	stream := measurementStream{response: httptest.NewRecorder()}
+	request := httptest.NewRequest(http.MethodGet, storageMeasurementStreamPath, nil)
+	if stream.wait(request, make(chan struct{}), make(chan time.Time), shutdown) {
+		t.Fatal("wait did not end on shutdown")
 	}
 }

@@ -3,15 +3,20 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
+const errAutoBackfillCancelled = "cancelled: automatic Soccerway historical backfill is disabled (manual-only policy)"
+
 // A completed active session returns the live lane to the scheduler promptly.
 // Empty automatic sessions and provider failures keep the normal cadence.
 func (runner *CommandSyncRunner) notifySoccerwayLiveHandoff(request SyncRequest, status, ended string) {
-	if request.Type != SyncSoccerwayLive || status != "SUCCEEDED" || (!request.SoccerwayManual && ended != "SESSION_LIMIT") {
+	if request.Type != SyncSoccerwayLive || status != string(SyncRunSucceeded) || (!request.SoccerwayManual && ended != "SESSION_LIMIT") {
 		return
 	}
 	select {
@@ -20,7 +25,22 @@ func (runner *CommandSyncRunner) notifySoccerwayLiveHandoff(request SyncRequest,
 	}
 }
 
+func (runner *CommandSyncRunner) wakeSoccerwayDispatch() {
+	if runner == nil || runner.soccerwayDispatchWake == nil {
+		return
+	}
+	select {
+	case runner.soccerwayDispatchWake <- struct{}{}:
+	default:
+	}
+}
+
 const manualSoccerwayWaiting = `status='QUEUED' AND worker_id IS NULL AND parameters->>'soccerway_manual'='true'`
+
+func isManualSoccerwayRun(parameters map[string]interface{}) bool {
+	manual, _ := parameters["soccerway_manual"].(bool)
+	return manual
+}
 
 func lockSoccerwayDispatch(ctx context.Context, tx pgx.Tx, kind SyncType) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('matchforge/soccerway/' || $1, 0))`, kind)
@@ -62,14 +82,58 @@ func (runner *CommandSyncRunner) enqueueSoccerwayManual(
 	if err = tx.Commit(ctx); err != nil {
 		return SyncRun{}, err
 	}
+	runner.wakeSoccerwayDispatch()
 	return runner.Get(ctx, id)
 }
 
-func (runner *CommandSyncRunner) dispatchSoccerwayManual(ctx context.Context, kind SyncType) error {
+// cancelAutomaticSoccerwayBackfills cancels any legacy queued or running
+// automatic SOCCERWAY_BACKFILL runs without discarding committed data.
+func (runner *CommandSyncRunner) cancelAutomaticSoccerwayBackfills(ctx context.Context) (int, error) {
+	if err := requireSoccerwayQueueSchema(ctx, runner.pool); err != nil {
+		return 0, err
+	}
+	rows, err := runner.pool.Query(ctx, `
+		UPDATE football.product_sync_runs
+		SET status = 'CANCELLED', finished_at = clock_timestamp(), error_message = $1
+		WHERE sync_type = 'SOCCERWAY_BACKFILL'
+		  AND status IN ('QUEUED', 'RUNNING')
+		  AND coalesce(parameters->>'soccerway_manual', 'false') <> 'true'
+		RETURNING run_id::text`, errAutoBackfillCancelled)
+	if err != nil {
+		return 0, err
+	}
+	cancelledIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range cancelledIDs {
+		runner.mu.Lock()
+		control := runner.active[id]
+		runner.mu.Unlock()
+		if control != nil {
+			control.cancel(errRunStoppedByOperator)
+		}
+	}
+	if len(cancelledIDs) > 0 {
+		runner.wakeSoccerwayDispatch()
+	}
+	return len(cancelledIDs), nil
+}
+
+func (runner *CommandSyncRunner) prepareSoccerwayLane(ctx context.Context, kind SyncType) error {
 	if err := requireSoccerwayQueueSchema(ctx, runner.pool); err != nil {
 		return err
 	}
-	if err := runner.expireSoccerwayLease(ctx, kind); err != nil {
+	if kind == SyncSoccerwayBackfill {
+		if _, err := runner.cancelAutomaticSoccerwayBackfills(ctx); err != nil {
+			return err
+		}
+	}
+	return runner.expireSoccerwayLease(ctx, kind)
+}
+
+func (runner *CommandSyncRunner) dispatchSoccerwayManual(ctx context.Context, kind SyncType) error {
+	if err := runner.prepareSoccerwayLane(ctx, kind); err != nil {
 		return err
 	}
 	tx, err := runner.pool.Begin(ctx)
@@ -111,7 +175,11 @@ func (runner *CommandSyncRunner) reserveSoccerwayRun(ctx context.Context, tx pgx
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	runner.launch(run.ID, *run.LogPath, args, request)
+	logPath := filepath.Join(".local", "sync-runs", run.ID+".log")
+	if run.LogPath != nil && *run.LogPath != "" {
+		logPath = *run.LogPath
+	}
+	runner.launch(run.ID, logPath, args, request)
 	return nil
 }
 
@@ -140,17 +208,16 @@ func (runner *CommandSyncRunner) expireSoccerwayLease(ctx context.Context, kind 
 }
 
 func allowSoccerwaySchedule(ctx context.Context, tx pgx.Tx, kind SyncType) error {
+	if kind == SyncSoccerwayBackfill {
+		return errSoccerwayBackfillManualOnly
+	}
 	if err := lockSoccerwayDispatch(ctx, tx, kind); err != nil {
 		return err
 	}
 	var manualPriority bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM football.product_sync_runs WHERE sync_type=$1 AND `+manualSoccerwayWaiting+`
-	) AND ($1<>'SOCCERWAY_BACKFILL' OR NOT coalesce((
-		SELECT parameters->>'soccerway_manual'='true'
-		FROM football.product_sync_runs WHERE sync_type=$1 AND started_at IS NOT NULL
-		ORDER BY started_at DESC LIMIT 1
-	),false))`, kind).Scan(&manualPriority)
+	)`, kind).Scan(&manualPriority)
 	if err != nil {
 		return err
 	}
@@ -160,15 +227,13 @@ func allowSoccerwaySchedule(ctx context.Context, tx pgx.Tx, kind SyncType) error
 	return soccerwayCoolingDown(ctx, tx, kind)
 }
 
-// Carry the last checkpoint's spacing across process boundaries and leave the
-// normal automatic scheduling interval after a provider-wide throttling stop.
+// Only a provider-wide HTTP 403/429 stop imposes a backfill cooldown; normal
+// pacing from prior runs never delays manually authorized backfills.
 const soccerwayBackfillRetryAt = `
-	SELECT finished_at + CASE
-	    WHEN summary->>'ended' IN ('SOCCERWAY_HTTP_403','SOCCERWAY_HTTP_429') THEN $1 * interval '1 second'
-	    ELSE coalesce((summary->'pacing'->>'spacing_seconds')::double precision,0) * interval '1 second'
-	END AS retry_at
+	SELECT finished_at + ($1 * interval '1 second') AS retry_at
 	FROM football.product_sync_runs
 	WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL AND finished_at IS NOT NULL
+	  AND summary->>'ended' IN ('SOCCERWAY_HTTP_403','SOCCERWAY_HTTP_429')
 	ORDER BY finished_at DESC LIMIT 1`
 
 const soccerwayProviderRetryAt = `
@@ -179,36 +244,102 @@ func soccerwayCoolingDown(ctx context.Context, tx pgx.Tx, kind SyncType) error {
 	var cooling bool
 	err := tx.QueryRow(ctx, `SELECT coalesce(GREATEST((`+soccerwayProviderRetryAt+`),
         CASE WHEN $2='SOCCERWAY_BACKFILL' THEN (`+soccerwayBackfillRetryAt+`) END
-    ) > clock_timestamp(),false)`, int64(soccerwayBackfillInterval/time.Second), kind).Scan(&cooling)
+    ) > clock_timestamp(),false)`, int64(soccerwayBackfillCooldown/time.Second), kind).Scan(&cooling)
 	if err == nil && cooling {
 		return errSyncAlreadyRunning
 	}
 	return err
 }
 
-func (runner *CommandSyncRunner) soccerwayBackfillResumeDue(ctx context.Context) (bool, error) {
-	var due bool
-	err := runner.pool.QueryRow(ctx, `SELECT coalesce((
-		SELECT finished_at IS NOT NULL AND parameters->>'soccerway_manual'='true'
-		       AND EXISTS (
-		            SELECT 1 FROM (
-		                SELECT summary FROM football.product_sync_runs
-		                WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL
-		                  AND parameters->>'soccerway_manual' IS DISTINCT FROM 'true'
-		                ORDER BY started_at DESC LIMIT 1
-		            ) last_background WHERE summary->>'ended'='MANUAL_QUEUED'
-		       )
-		FROM football.product_sync_runs WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL
-		ORDER BY started_at DESC LIMIT 1
-	),false)`).Scan(&due)
-	return due, err
-}
-
-// soccerwayDispatchWaits keeps a queued request waiting through a cooldown and
-// while Soccerway may not fetch; it is dispatched once fetching is permitted again.
+// soccerwayDispatchWaits keeps a queued request waiting through a provider
+// deferral or HTTP 403/429 cooldown and while Soccerway may not fetch.
 func soccerwayDispatchWaits(ctx context.Context, tx pgx.Tx, kind SyncType) error {
 	if err := soccerwayCoolingDown(ctx, tx, kind); err != nil {
 		return err
 	}
 	return requireProviderFetch(ctx, tx, "soccerway")
+}
+
+func annotateSyncRuns(runs []SyncRun, eligibility *syncEligibility, now time.Time) {
+	for index := range runs {
+		annotateSyncRun(&runs[index], eligibility, now)
+	}
+}
+
+func annotateSyncRun(run *SyncRun, eligibility *syncEligibility, now time.Time) {
+	queueEnd := now
+	if run.StartedAt != nil {
+		queueEnd = *run.StartedAt
+	} else if run.FinishedAt != nil {
+		queueEnd = *run.FinishedAt
+	}
+	if queueSec := roundDurationSeconds(queueEnd.Sub(run.RequestedAt)); queueSec >= 0 {
+		run.QueueDurationSeconds = &queueSec
+	}
+	if run.StartedAt != nil {
+		execEnd := now
+		if run.FinishedAt != nil {
+			execEnd = *run.FinishedAt
+		}
+		if execSec := roundDurationSeconds(execEnd.Sub(*run.StartedAt)); execSec >= 0 {
+			run.ExecutionDurationSeconds = &execSec
+		}
+	}
+	run.RecoveryState = syncRunRecoveryState(*run)
+	if run.Status == string(SyncRunQueued) && isSoccerwaySync(run.Type) {
+		annotateQueuedSoccerwayRun(run, eligibility)
+	}
+}
+
+func roundDurationSeconds(d time.Duration) float64 {
+	if d < 0 {
+		return 0
+	}
+	return math.Round(d.Seconds()*10) / 10
+}
+
+func syncRunRecoveryState(run SyncRun) string {
+	if resumed, _ := run.Parameters["resumed_after_shutdown"].(bool); resumed {
+		return "AUTO_RESUMED"
+	}
+	if stringParameter(run.Parameters, "retry_of_run_id") != "" {
+		return "MANUAL_RETRY"
+	}
+	return ""
+}
+
+func annotateQueuedSoccerwayRun(run *SyncRun, eligibility *syncEligibility) {
+	if eligibility == nil {
+		run.BlockingReason = "Waiting for next worker dispatch cycle."
+		return
+	}
+	operation, ok := eligibility.Operations[run.Type]
+	if !ok {
+		run.BlockingReason = "Waiting for next worker dispatch cycle."
+		return
+	}
+	for _, claim := range operation.Conflicts {
+		if claim.RunID != run.ID {
+			run.BlockingRunID = &claim.RunID
+			run.BlockingReason = fmt.Sprintf("Waiting for %s (%s, %s) to release lane %s.",
+				claim.Type, shortRunID(claim.RunID), claim.Status, claim.Lane)
+			return
+		}
+	}
+	if operation.Reason != "" {
+		run.BlockingReason = operation.Reason
+		return
+	}
+	if run.QueuePosition != nil && *run.QueuePosition > 1 {
+		run.BlockingReason = fmt.Sprintf("Queued behind %d earlier manual request(s) on this lane.", *run.QueuePosition-1)
+		return
+	}
+	run.BlockingReason = "Lane is clear; starting worker dispatch."
+}
+
+func shortRunID(runID string) string {
+	if len(runID) > 8 {
+		return runID[:8]
+	}
+	return runID
 }

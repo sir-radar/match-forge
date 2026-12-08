@@ -70,6 +70,15 @@ candidate as evidence, including members of accepted fixture merges.
 
 ### Owner Mark as Duplicate
 
+The Resolution Center lists governed duplicate deletion manifests from
+`/v1/admin/resolution/deletions` (#883): rows per table, `manifest_sha256`, backup ID,
+rehearsal result and the retained duplicates with their reasons. A `READY` manifest runs
+automatically under the owner's standing authorization; a `FAILED` one shows its error
+as an alert. Without the standing authorization a manifest is `AWAITING_OWNER`, and
+**Confirm permanent deletion** posts `/v1/admin/owner-confirmations` with that
+`manifest_sha256` and what was shown; it needs the owner session, and a 403
+`owner_session_required` shows the owner unlock.
+
 The Fixtures page, each fixture's detail panel and the Resolution Center offer
 **Mark as duplicate**. The selection (2 to 12 fixtures) persists in the tab across
 dates, filters and pages. The client uses `/v1/admin/fixture-duplicates/search`,
@@ -115,8 +124,10 @@ through the Admin bridge and follows `GET /v1/admin/duplicate-resolution/{run_id
 run ID is kept per day in session storage, so navigation and reloads rejoin it.
 Corrected fixtures arrive through the fixture-day events; at the end the day reloads and
 the report lists resolved conflicts, corrected and unresolved kickoffs, reconciled
-aliases, duration and every remaining conflict with a "Review in Mark as Duplicate"
-action that preselects its fixtures.
+aliases, merged split teams, dismissed candidates proven to be separate matches,
+duration and every remaining conflict, labelled "Awaiting evidence" (rechecked by the
+daily run) or "Needs your decision", with a "Review in Mark as Duplicate" action that
+preselects its fixtures.
 
 ### Implemented live match extension
 

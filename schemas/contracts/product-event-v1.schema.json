@@ -12,13 +12,13 @@
   "$defs": {
     "scope": {
       "type": "string",
-      "pattern": "^(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync)$",
-      "description": "fixtures:<Africa/Lagos kickoff day>, reports (competition reports), predictions (external predictions), admin:sync (Admin only)."
+      "pattern": "^(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync|admin:providers)$",
+      "description": "fixtures:<Africa/Lagos kickoff day>, reports (competition reports), predictions (external predictions), admin:sync and admin:providers (Admin only)."
     },
     "checkpoint": {
       "type": "string",
       "maxLength": 512,
-      "pattern": "^v1(;(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync)=[0-9]{1,18})*$",
+      "pattern": "^v1(;(fixtures:[0-9]{4}-[0-9]{2}-[0-9]{2}|reports|predictions|admin:sync|admin:providers)=[0-9]{1,18})*$",
       "description": "Opaque to clients. Committed offset per subscribed scope, sorted by scope."
     },
     "change": {
@@ -30,7 +30,7 @@
         "change_id": { "type": "string", "format": "uuid" },
         "scope": { "$ref": "#/$defs/scope" },
         "offset": { "type": "integer", "minimum": 1 },
-        "entity_type": { "enum": ["fixture", "sync_run", "report", "prediction"] },
+        "entity_type": { "enum": ["fixture", "sync_run", "report", "prediction", "provider"] },
         "entity_id": { "type": "string", "format": "uuid" },
         "version": { "type": "integer", "minimum": 1, "description": "Entity version assigned at commit; shared by every scope the change appears in." },
         "previous_version": { "type": ["integer", "null"], "minimum": 1 },
@@ -38,12 +38,12 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "enum": ["created", "kickoff", "status", "score", "identity", "details", "live", "events", "statistics", "lineups", "resource", "freshness", "forecast", "recovery", "context", "interpretation", "performance", "market_reliability", "comparison", "settlement", "captured", "run_status", "progress"] }
+          "items": { "enum": ["created", "kickoff", "status", "score", "identity", "details", "live", "events", "statistics", "lineups", "resource", "freshness", "forecast", "recovery", "context", "interpretation", "performance", "market_reliability", "comparison", "settlement", "settlement_verification", "control", "captured", "run_status", "progress"] }
         },
         "invalidates": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] }
+          "items": { "enum": ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run", "provider"] }
         },
         "payload": {
           "type": "object",

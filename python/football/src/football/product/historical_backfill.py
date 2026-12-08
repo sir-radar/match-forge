@@ -14,6 +14,7 @@ from psycopg import Connection
 
 from football.product.competition_geography import canonical_geographic_scope
 from football.product.domain import normalize_team_name, sha256_json, stable_id
+from football.product.fixture_deletion import deleted_fixture
 from football.product.historical_manifest import verify_manifest
 from football.product.identity_admission import verify_source_identifier
 from football.product.identity_crosswalks import (
@@ -355,6 +356,12 @@ class HistoricalBackfillStore:
             away_id,
         )
         with self.connection.cursor() as cursor:
+            # A copy removed by governed deletion lives on its survivor.
+            if survivor := deleted_fixture(cursor, fixture_id):
+                self._ensure_match_mapping(
+                    survivor, match.provider_match_id, snapshot_id, observed_at, cursor=cursor
+                )
+                return "existing"
             cursor.execute(
                 "INSERT INTO football.seasons (id, competition_id) VALUES (%s, %s) "
                 "ON CONFLICT DO NOTHING",

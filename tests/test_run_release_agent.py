@@ -217,7 +217,11 @@ def test_the_service_hands_over_to_the_serving_release_copy(supervisor: Supervis
 
 def test_a_running_worker_finishes_before_the_service_hands_over(supervisor: Supervisor) -> None:
     supervisor.start(FAKE_WORKER_SECONDS="2")
-    time.sleep(0.6)
+    # Cut over only once the worker runs; a fixed sleep raced the start on a loaded host.
+    deadline = time.monotonic() + 10
+    while not supervisor.lines("worker") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert supervisor.lines("worker"), "the worker never started"
     supervisor.cut_over()
     assert supervisor.process is not None
     assert supervisor.process.wait(timeout=20) == 0

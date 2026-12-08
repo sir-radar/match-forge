@@ -150,12 +150,14 @@ def record_disposition(
 
 
 def fixture_reconstruction(connection: Connection[Any], fixture_id: UUID) -> dict[str, Any]:
-    """A receipt for a product fixture: its rows, provider observations and resolutions."""
+    """A receipt for a fixture (or a bare match row): its rows, observations and resolutions."""
     row = connection.execute(
         """SELECT jsonb_build_object(
                'subjects',jsonb_build_array(jsonb_build_object(
-                   'kind','product_fixture','fixture_id',f.fixture_id,
-                   'competition_id',f.competition_id,'season_id',m.season_id,
+                   'kind',CASE WHEN f.fixture_id IS NULL THEN 'match'
+                       ELSE 'product_fixture' END,'fixture_id',m.id,
+                   'competition_id',coalesce(f.competition_id,m.competition_id),
+                   'season_id',m.season_id,
                    'home_team_id',f.home_team_id,'away_team_id',f.away_team_id,
                    'kickoff_at',f.kickoff_at,'status',f.status,
                    'home_score',f.home_score,'away_score',f.away_score,
@@ -167,7 +169,7 @@ def fixture_reconstruction(connection: Connection[Any], fixture_id: UUID) -> dic
                        'source_snapshot_id',o.source_snapshot_id,'observed_at',o.observed_at)
                        ORDER BY o.observed_at,o.observation_id)
                    FROM football.product_provider_fixture_observations o
-                   WHERE o.canonical_fixture_id=f.fixture_id),'[]'),
+                   WHERE o.canonical_fixture_id=m.id),'[]'),
                'resolutions',coalesce((
                    SELECT jsonb_agg(jsonb_build_object(
                        'resolution_status',r.resolution_status,
@@ -176,9 +178,9 @@ def fixture_reconstruction(connection: Connection[Any], fixture_id: UUID) -> dic
                        'evidence_sha256',r.evidence_sha256)
                        ORDER BY r.created_at,r.resolution_version)
                    FROM football.fixture_identity_resolutions r
-                   WHERE r.member_fixture_id=f.fixture_id),'[]'))
-           FROM football.product_fixtures f JOIN football.matches m ON m.id=f.fixture_id
-           WHERE f.fixture_id=%s""",
+                   WHERE r.member_fixture_id=m.id),'[]'))
+           FROM football.matches m LEFT JOIN football.product_fixtures f ON f.fixture_id=m.id
+           WHERE m.id=%s""",
         (fixture_id,),
     ).fetchone()
     if row is None:

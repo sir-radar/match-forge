@@ -72,3 +72,10 @@ def test_no_batch_starts_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert run == holds.HoldRun(8, 2, False, 0, 4)
     assert sizes == [4, 4]
+
+
+def test_a_waiting_cutover_stops_after_a_committed_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes = _record(monkeypatch, [], limit=10)
+    run = holds.apply(None, MANIFEST, "test", batch=4, stop=lambda: True)  # type: ignore[arg-type]
+    assert run == holds.HoldRun(4, 1, False, 0, 4)
+    assert sizes == [4]

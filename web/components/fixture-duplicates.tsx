@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import {
   DuplicateRequestError, duplicateSubmissions, explainReason, previewDuplicates, reverseDuplicates, searchDuplicateCandidates, submitDuplicates,
@@ -123,10 +123,22 @@ function CandidateSearch() {
   const [state, setState] = useState<{ items: DuplicateListing[]; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   const run = async (event: FormEvent) => {
     event.preventDefault();
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
     setBusy(true); setError(null);
-    try { setState(await searchDuplicateCandidates(query)); } catch (failure) { setError(failure instanceof Error ? failure.message : "Search failed"); } finally { setBusy(false); }
+    try {
+      const found = await searchDuplicateCandidates(query, next.signal);
+      if (!next.signal.aborted) setState(found);
+    } catch (failure) {
+      if (!next.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed");
+    } finally {
+      if (!next.signal.aborted) setBusy(false);
+    }
   };
   const field = (key: keyof typeof query, label: string, type = "text") => <label className="flex flex-col text-xs">{label}
     <Input type={type} value={query[key]} onChange={(event) => setQuery({ ...query, [key]: event.target.value })} /></label>;
@@ -256,21 +268,28 @@ function retainedCount(outcome: DuplicateOutcome) {
   return (outcome.cleanup ?? []).filter((entry) => entry.retention?.startsWith("RETAINED")).length;
 }
 
-export function OwnerUnlock({ onUnlocked }: { onUnlocked: () => void }) {
+export function OwnerUnlock({ onUnlocked, label = "Unlock and merge" }: { onUnlocked: () => void; label?: string }) {
   const [credential, setCredential] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const unlock = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || !credential) return;
+    setBusy(true);
     setError(null);
-    const response = await fetch("/admin/api/owner-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }) }).catch(() => null);
-    const body = await response?.json().catch(() => ({}));
-    if (!response?.ok) { setError(typeof body?.error === "string" ? body.error : "Owner actions could not be unlocked"); return; }
-    setCredential("");
-    onUnlocked();
+    try {
+      const response = await fetch("/admin/api/owner-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }) }).catch(() => null);
+      const body = await response?.json().catch(() => ({}));
+      if (!response?.ok) { setError(typeof body?.error === "string" ? body.error : "Owner actions could not be unlocked"); return; }
+      setCredential("");
+      onUnlocked();
+    } finally {
+      setBusy(false);
+    }
   };
   return <form onSubmit={(event) => void unlock(event)} className="flex flex-wrap items-end gap-2 text-sm" aria-label="Unlock owner actions">
-    <label className="flex flex-col">Owner credential<Input type="password" autoComplete="current-password" value={credential} onChange={(event) => setCredential(event.target.value)} /></label>
-    <button type="submit" disabled={!credential}>Unlock and merge</button>
+    <label className="flex flex-col">Owner credential<Input type="password" autoComplete="current-password" value={credential} disabled={busy} onChange={(event) => setCredential(event.target.value)} /></label>
+    <button type="submit" disabled={busy || !credential}>{busy ? "Unlocking…" : label}</button>
     {error && <p role="alert">{error}</p>}
   </form>;
 }
@@ -279,13 +298,24 @@ function RecentSubmissions() {
   const selection = useDuplicateSelection();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<DuplicateOutcome | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const list = useCallback((signal: AbortSignal) => duplicateSubmissions({}, signal), []);
   const recent = useResource(`duplicate-reports:${selection.changed}`, list);
   const items: DuplicateSubmission[] | null = recent.data?.items ?? null;
   const reverse = async (item: DuplicateSubmission) => {
+    if (busyId !== null) return;
     const reason = window.prompt("Why should this merge be reversed?");
     if (!reason?.trim()) return;
-    try { setNotice(await reverseDuplicates(item.request_id, reason.trim(), crypto.randomUUID())); selection.notifyChanged(); } catch (failure) { setError(failure instanceof Error ? failure.message : "Reversal failed"); }
+    setBusyId(item.request_id);
+    setError(null);
+    try {
+      setNotice(await reverseDuplicates(item.request_id, reason.trim(), crypto.randomUUID()));
+      selection.notifyChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Reversal failed");
+    } finally {
+      setBusyId(null);
+    }
   };
   return <div>
     <h3 className="text-sm font-semibold">Recent duplicate reports</h3>
@@ -296,7 +326,7 @@ function RecentSubmissions() {
       <b>{item.status}</b> · {formatWhen(item.recorded_at)} · {item.reason}
       {item.survivor_id && <> · kept <code>{item.survivor_id}</code></>}
       {item.blockers && item.blockers.length > 0 && <> · {item.blockers.map(explainReason).join("; ")}</>}
-      {item.status === "CONSOLIDATED" && item.action === "RESOLVE_DUPLICATE" && <button type="button" className="underline ml-2" onClick={() => void reverse(item)}>Reverse</button>}
+      {item.status === "CONSOLIDATED" && item.action === "RESOLVE_DUPLICATE" && <button type="button" className="underline ml-2" disabled={busyId !== null} onClick={() => void reverse(item)}>{busyId === item.request_id ? "Reversing…" : "Reverse"}</button>}
     </li>)}</ul>}
   </div>;
 }

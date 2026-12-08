@@ -580,6 +580,22 @@ def test_a_third_ids_representative_settles_the_pair_only_with_its_history(
     assert team_merge._blocking_resolutions(connection, evidence["pairs"])[0] == []
 
 
+def test_both_copies_served_as_a_third_ids_copy_settle_the_pair(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """SHARED_REPRESENTATIVE_SETTLES_PAIR_V1: a club split over three IDs whose two
+    copies of a match already resolve into the third ID's copy is not held."""
+    third = UUID(int=9352)
+    _bare_fixture(
+        connection, third, THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF + timedelta(days=7), (2, 1)
+    )
+    _duplicate(connection, _fixture_id("operational", 1), third)
+    _duplicate(connection, _fixture_id("historical", 1), third)
+    connection.commit()
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    assert team_merge._blocking_resolutions(connection, evidence["pairs"])[0] == []
+
+
 def test_seasons_ask_for_pairs_only_where_both_ids_play(
     connection: psycopg.Connection[Any],
 ) -> None:
@@ -762,6 +778,46 @@ def test_an_unverified_survivor_copy_swaps_or_holds(
     }
     outcome = team_merge._classify_pair(pair)
     assert outcome.failures == (f"FORECASTS_ON_ABSORBED_COPY:{held}",)
+
+
+def test_a_served_copy_is_never_resolved_into_a_history_only_copy() -> None:
+    """Cottbus–Nürnberg (16 Oct 2026): the survivor's copy was an archive row with no
+    product fixture; hiding the served copy behind it stranded its final (#900)."""
+    served, archive = uuid4(), uuid4()
+    pair = {
+        "absorbed_fixture": served,
+        "survivor_fixture": archive,
+        "competition_id": COMPETITION,
+        "kickoff_at": KICKOFF,
+        "absorbed_status": "FINISHED",
+        "survivor_status": "FINISHED",
+        "absorbed_home": 1,
+        "absorbed_away": 1,
+        "survivor_home": 1,
+        "survivor_away": 1,
+        "same_side": True,
+        "same_kickoff": True,
+        "absorbed_in_history": False,
+        "survivor_in_history": True,
+        "absorbed_forecasts": False,
+        "survivor_forecasts": False,
+        "absorbed_lineage": (SEASON, True, False),
+        "survivor_lineage": (SEASON, False, False),
+    }
+    # The archive row keeps the eligible history; nothing hides the served copy.
+    outcome = team_merge._classify_pair(pair)
+    assert outcome.failures == () and outcome.ineligible is None
+    assert outcome.record["member_fixture_id"] is None
+    assert outcome.record["representative_fixture_id"] == str(archive)
+    # When the served copy is eligible history it represents; the archive row retires.
+    pair["absorbed_in_history"] = True
+    outcome = team_merge._classify_pair(pair)
+    assert outcome.record["representative_fixture_id"] == str(served)
+    assert outcome.record["member_fixture_id"] == str(archive)
+    assert outcome.ineligible == {
+        "fixture_id": str(archive),
+        "representative_fixture_id": str(served),
+    }
 
 
 def test_an_applied_merge_leaves_every_forecast_served(

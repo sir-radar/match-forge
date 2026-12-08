@@ -111,7 +111,9 @@ SELECT s.fixture_id,s.competition_id,s.competition_type,s.kickoff_at,s.status,s.
        coalesce(json_agg(json_build_object(
            'fixture_id',n.fixture_id,'kickoff_at',n.kickoff_at,'status',n.status,
            'round_name',n.round_name,'home_score',n.home_score,'away_score',n.away_score,
-           'same_season',n.season_id=s.season_id) ORDER BY n.kickoff_at,n.fixture_id)
+           'same_season',
+           football.product_season_root(n.season_id)
+           =football.product_season_root(s.season_id)) ORDER BY n.kickoff_at,n.fixture_id)
          FILTER (WHERE n.fixture_id IS NOT NULL),'[]') AS same_orientation
 FROM stale s
 JOIN roots sh ON sh.team_id=s.home_team_id
@@ -135,7 +137,8 @@ JOIN football.product_fixtures b
  AND b.home_team_id=a.home_team_id AND b.away_team_id=a.away_team_id
  AND abs(extract(epoch FROM b.kickoff_at-a.kickoff_at))>%(scheduled)s
  AND b.status IN ('FINISHED','AWARDED')
-JOIN football.matches mb ON mb.id=b.fixture_id AND mb.season_id=ma.season_id
+JOIN football.matches mb ON mb.id=b.fixture_id
+ AND football.product_season_root(mb.season_id)=football.product_season_root(ma.season_id)
 WHERE a.competition_id=ANY(%(competitions)s::uuid[])
   AND a.status IN ('FINISHED','AWARDED')
   AND a.kickoff_at>statement_timestamp()-%(lookback)s-%(span)s

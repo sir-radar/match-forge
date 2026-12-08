@@ -249,3 +249,21 @@ def test_transport_does_not_retry_a_certificate_failure(monkeypatch: pytest.Monk
         UrllibHttpTransport().get("https://example.test/data.json", timeout_seconds=1, max_bytes=4)
     assert attempts == 1
     assert delays == []
+
+
+def test_gzip_is_requested_only_when_opted_in_and_bounded_after_decompression() -> None:
+    import gzip
+
+    from football.providers.base import _decoded_body
+
+    assert "Accept-Encoding" not in UrllibHttpTransport()._headers()
+    assert UrllibHttpTransport(compressed=True)._headers()["Accept-Encoding"] == "gzip"
+    body = gzip.compress(b"x" * 100)
+    assert _decoded_body(body, "gzip", 100, "u") == b"x" * 100
+    assert _decoded_body(b"plain", None, 100, "u") == b"plain"
+    with pytest.raises(ProviderFetchError, match="exceeds 99 bytes"):
+        _decoded_body(body, "gzip", 99, "u")  # a small body may not expand past the bound
+    with pytest.raises(ProviderIncompleteBodyError, match="ended early"):
+        _decoded_body(body[:-8], "gzip", 100, "u")
+    with pytest.raises(ProviderFetchError, match="invalid"):
+        _decoded_body(b"not gzip", "gzip", 100, "u")

@@ -94,7 +94,9 @@ def reconcile_product_fixtures(
                     OR away.source_team <> away.target_team
                     OR source.fixture_id::text < target.fixture_id::text)
               JOIN football.matches sm ON sm.id = source.fixture_id
-              JOIN football.matches tm ON tm.id = target.fixture_id AND tm.season_id = sm.season_id
+              JOIN football.matches tm ON tm.id = target.fixture_id
+               AND football.product_season_root(tm.season_id)
+                   = football.product_season_root(sm.season_id)
              WHERE (%s::uuid[] IS NULL OR source.fixture_id=ANY(%s::uuid[])
                     OR target.fixture_id=ANY(%s::uuid[]))
                AND NOT EXISTS (
@@ -201,8 +203,6 @@ def reconcile_product_fixtures(
             ).fetchone()
             if claimed is not None and claimed[0]:
                 same_event += resolve_same_event_fixtures(connection, fixture_ids=claimed[0])
-            # Derived standings whose history changed (merges, repairs, requalification).
-            refresh_pending_standings(connection)
         # A copy absorbed before its result arrived must not keep the only final.
         consolidated: int = sum(
             bool(item["applied"])
@@ -270,6 +270,7 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     Returns (claimed, same-event written, reschedules and same-match copies written).
     """
     from football.product.fixture_duplicate_reports import resolve_cross_kickoff
+    from football.product.fixture_kickoff_authority import settle_doubtful_kickoffs
     from football.product.fixture_reschedule import resolve_reschedules
     from football.product.fixture_same_day import settle_same_day
 
@@ -277,6 +278,10 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
     if connection.info.transaction_status != TransactionStatus.IDLE:
         return claimed, written, 0
     rescheduled = resolve_reschedules(connection)
+    # Before any same-day work reads bindings: one active native per provider and fixture.
+    from football.product.operational_identity import settle_reissued_natives
+
+    settle_reissued_natives(connection)
     same_day = settle_same_day(connection)
     if connection.info.transaction_status != TransactionStatus.IDLE:
         connection.commit()
@@ -285,7 +290,17 @@ def settle_fixture_identity(connection: Connection[Any]) -> tuple[int, int, int]
         report.get("status") == "CONSOLIDATED"
         for report in resolve_cross_kickoff(connection, start=start, end=end)
     )
-    return claimed, written, rescheduled + same_day + consolidated
+    # Kickoffs the evidence now decides: unresolved survivors and served fixtures their
+    # in-play or final reports place elsewhere (#910).
+    corrected = settle_doubtful_kickoffs(connection, datetime.now(UTC))
+    # Derived standings whose history changed (merges, repairs, requalification), in
+    # their own transaction: recalculated inside reconciliation they held the
+    # identity-admission fence for minutes of season reads (7 December 2026).
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        connection.commit()
+    with connection.transaction():
+        refresh_pending_standings(connection)
+    return claimed, written, rescheduled + same_day + consolidated + corrected
 
 
 def fixture_neighborhood(

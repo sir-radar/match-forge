@@ -26,7 +26,7 @@ database).
 | Score-matrix representations | 6×6 grid per forecast: goals 0–4 exact and a `5+` bucket per side. `compact-buckets-v2` stores labels and bucket kinds; `legacy-compact-index-v1` implies `5` = `5+` for champion algorithms only (`public_analytics.score_cells`). No exact unbounded grid is stored. |
 | Published scalar probabilities | `home`, `draw`, `away` (Skellam, exact), `btts_yes`, `home_clean_sheet`, `away_clean_sheet`, `total_over_1_5`, `total_over_2_5`, `total_under_2_5`, `total_under_3_5` (the last two missing on 39 early rows). |
 | Calculated but not exposed | `forecasting.products.score_products` already computes double chance, draw no bet, winning margin, result+BTTS, Asian and European handicaps, totals and ranges, but only for exact grids. It refuses censored grids (`UNSUPPORTED_CENSORED_SUPPORT`), which is every production forecast. |
-| Research/diagnostic only | `score_products` is called only by `forecasting/multimodel_cli.py`. `forecasting/explanation.py` (`build_forecast_explanation`) has no production caller; its `LEAGUE_H2H_*_EDGE` driver codes would contradict the MVP decision `h2h_model_weight: 0` if they were ever shown for this model. Corner count models (`forecasting/corner.py`) are research only. |
+| Research/diagnostic only | `score_products` is called only by `forecasting/multimodel_cli.py`. The unused `forecasting/explanation.py`, whose `LEAGUE_H2H_*_EDGE` driver codes contradicted the MVP decision `h2h_model_weight: 0`, was retired on 8 December 2026 (FI-14). Corner count models (`forecasting/corner.py`) are research only. |
 | Market eligibility | `market_capabilities.assess_market` is diagnostic (`authoritative: false`). Project status records 0 qualified market labels (53 `DATA_COLLECTION_REQUIRED`, 14 `INSUFFICIENT_PLAYER_DATA`). Public probabilities are published under the MVP owner decision (`MVP_OWNER_AUTHORIZED`), not under per-market qualification. |
 | Frontend-hardcoded interpretation | `expanded-fixture.tsx` built its own prose in React (`MatchInterpretation`, `edgeLabel`, `goalTotalReading`), computed `BTTS No = 1 − yes`, and showed a fixed "unsupported" sentence. |
 | Explanation reason codes | None reach production. For the champion the real inputs are only goal-for and goal-against rates; rest, rating, H2H and form-quality codes in `explanation.py` describe research snapshots, not this model. |
@@ -41,7 +41,6 @@ database).
 | 1X2, BTTS, clean sheets, O/U 1.5/2.5/3.5 | `product/sync_forecasts.py` | Running | Champion forecast | Yes | Single model | Keep; reuse as published values |
 | Score grid | `product/domain.py` | Running | Champion forecast | Yes | `5+` buckets | Keep; derive with bounds |
 | Derived goal products | `forecasting/products.py` | Research CLI only | Exact grids | No | Rejects censored grids | Reuse its settlement rules in a censored-aware projector |
-| Forecast explanation | `forecasting/explanation.py` | Unused | Research snapshots | No | H2H/rest codes not model inputs | Do not expose; replaced by verified evidence |
 | Market catalogue | `forecasting/market_catalogue.py` | Used by readiness report | Static | Admin | Statistical targets only | Extend with new score markets |
 | Market readiness | `product/market_capabilities.py`, Admin Market Readiness | Running on demand | Coverage + registrations | Admin | Diagnostic | Keep as the blocker owner |
 | Performance | `product/public_analytics.py` | Running (read reports) | Settled forecasts | Yes | 1X2/BTTS/O2.5 only | Extend with per-market calibration (Phase 4) |
@@ -324,7 +323,7 @@ Each item needs its own authorization; none is started here.
 | FI-11 | Pooled, governed market evaluation | Per-competition samples are all under 50 today; a pooled walk-forward evaluation under the evaluation policy |
 | FI-12 | Bookmaker equivalence checks | Rule-by-rule comparison per market; SportyBet publishes no per-market rules as text |
 | FI-13 | Optional licensed price comparison | Separate owner decision; licensed data; push-aware expected value |
-| FI-14 | Retire or rewrite `forecasting/explanation.py` | Its H2H and rest codes do not describe the champion |
+| FI-14 | Retire or rewrite `forecasting/explanation.py` | Done 8 December 2026: retired unused (#949) |
 
 Phase 6 (continuous improvement): new families enter through the extension path
 in section 3. Reliability reports refresh with performance reports, so drift is

@@ -1469,16 +1469,17 @@ def test_every_merge_after_the_serving_release_has_a_declaration_or_exemption() 
         ["git", "-C", str(root), "cat-file", "-e", f"{serving}^{{commit}}"]
     ).returncode:
         pytest.skip("The serving release commit is unavailable in this clone.")
-    for sha in run("rev-list", "--first-parent", f"{serving}..HEAD").split():
-        if len(run("rev-list", "--parents", "-n", "1", sha).split()) < 3:
-            continue  # the branch's own commits; its PR adds a declaration
+    # Merges only: the branch's own commits are covered by its PR's declaration.
+    for sha in run("rev-list", "--first-parent", "--merges", f"{serving}..HEAD").split():
         if sha in release_operations.UNDECLARED_MERGES:
             continue
-        base = run("rev-parse", f"{sha}^1")
-        for path in release_operations.changed_manifests(run, base, sha):
-            release_operations.parse_manifest(
-                run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
-            )
+        for path in release_operations.changed_manifests(run, f"{sha}^1", sha):
+            raw = run("show", f"{sha}:{path}")
+            # Only declared operations name migrations; reading the tree for every
+            # merge made this test grow with history (63 s at 359 merges).
+            listed = json.loads(raw).get("operations") if raw.lstrip().startswith("{") else 1
+            migrations = release_operations.git_migrations(run, sha) if listed else set()
+            release_operations.parse_manifest(raw, migrations)
 
 
 # -- environment validation ---------------------------------------------------------
@@ -1926,8 +1927,63 @@ def test_active_operation_checkpoint_does_not_delay_compatible_deployment(harnes
     assert not worker.is_alive()
     harness.cycle()
     assert harness.state()["running"]["sha"] == migration
+    assert "fence_waiting_since" not in harness.record(migration)
+    assert "OPERATION_FENCE_ACQUIRED" in (harness.config.state_dir / "ledger.jsonl").read_text()
     assert harness.record(first)["rollout_state"] == "ROLLOUT_COMPLETE"
     assert harness.state()["operations"][operation["id"]]["merge_sha"] == first
+
+
+def test_the_conflict_is_judged_again_when_operations_change(harness: Harness) -> None:
+    agent = harness.agent()
+    soccerway = "python/football/src/football/product/soccerway_recovery.py"
+    record: dict[str, Any] = {"operation_paths": [soccerway], "operation_conflict": True}
+    backfill = {"id": "contextual", "handler": "external-contextual-backfill@1"}
+    agent.state = {"operations": {"contextual": backfill}, "operation_progress": {}}
+    agent.refresh_conflict(record)
+    assert record["operation_conflict"]  # the backfill is open and claims python/football/
+    agent.state["operation_progress"] = {"contextual": {"status": "COMPLETED"}}
+    agent.refresh_conflict(record)
+    assert not record["operation_conflict"]  # settled after assessment: no longer waits
+    record["added_migrations"] = [20261207000000]
+    agent.refresh_conflict(record)
+    assert record["operation_conflict"]  # migrations always fence
+
+
+def test_a_fenced_release_is_saved_as_waiting_before_it_polls(harness: Harness) -> None:
+    """The worker reads the waiting release from the state file while the agent polls."""
+    import contextlib
+
+    from scripts import release_agent
+    from scripts.release_agent import resource_lock
+    from scripts.release_operation_worker import Worker
+
+    agent = harness.agent()
+    agent.state = {"schema_version": 3, "running": None, "releases": []}
+    record = {
+        "sha": "c" * 40,
+        "state": "MIGRATING",
+        "step": "MIGRATE",
+        "kind": "MERGE",
+        "operation_conflict": True,
+    }
+    agent.state["releases"].append(record)
+    seen: list[bool] = []
+
+    def poll(_: float) -> None:
+        saved = agent.load()["releases"][0]
+        seen.append(Worker.defer_to_cutover(agent.load()) and saved["state"] == "BLOCKED")
+
+    agent.sleep = poll
+    agent.retry_action = lambda _record: {}  # type: ignore[method-assign]
+    with resource_lock(harness.config.state_dir, "operating-operation") as held:
+        assert held
+        with contextlib.ExitStack() as resources:
+            assert not agent.wait_for_fence(record, resources)
+    assert seen and all(seen)
+    assert len(seen) == release_agent.FENCE_WAIT_SECONDS
+    assert "fence_waiting_since" in record
+    with contextlib.ExitStack() as resources:
+        assert agent.wait_for_fence(record, resources)
 
 
 def test_backup_gate_records_each_measured_phase(harness: Harness) -> None:

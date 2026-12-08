@@ -61,9 +61,9 @@ from psycopg.errors import DeadlockDetected
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from football.product.competition_identity import competition_markers, fold
+from football.product.competition_identity import competition_markers
 from football.product.competition_structure import RoundStructure, normalize_round
-from football.product.domain import sha256_json
+from football.product.domain import fold, sha256_json
 from football.product.external_match_context import match_name, name_form
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -156,7 +156,8 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
                  FROM football.match_provider_mappings mm
                  JOIN football.providers p ON p.id=mm.provider_id
                  WHERE mm.match_id=e.fixture_id AND mm.valid_to IS NULL),'{}') AS providers,
-       e.round_name,m.season_id,m.competition_id AS anchor_competition_id,
+       e.round_name,football.product_season_root(m.season_id) AS season_id,
+       m.competition_id AS anchor_competition_id,
        EXISTS (SELECT 1 FROM football.product_forecasts pf
                WHERE pf.fixture_id=e.fixture_id) AS has_forecasts,
        season.start_date AS season_start,season.end_date AS season_end,
@@ -219,7 +220,8 @@ WHERE e.fixture_id=ANY(%s::uuid[])
 # The newest exact observation for each active native binding. An unbound final
 # must carry the same native identity tuple already observed on this member.
 _OCCURRENCE_FINALS = """
-SELECT m.match_id AS fixture_id,m.id AS mapping_id,p.code AS provider,match.season_id,
+SELECT m.match_id AS fixture_id,m.id AS mapping_id,p.code AS provider,
+       football.product_season_root(match.season_id) AS season_id,
        o.provider_match_id,o.observation_id,o.source_snapshot_id,o.semantic_sha256,
        o.canonical_status,o.result_score_basis,o.home_score,o.away_score,
        o.provider_home_team_name,o.provider_away_team_name,
@@ -337,8 +339,13 @@ _COMPARE = """compared AS MATERIALIZED (
     SELECT least(a.team,b.team) AS x,greatest(a.team,b.team) AS y,a.kickoff_at,
            a.side=b.side AND a.home IS NOT NULL AND b.home IS NOT NULL
                AND (a.home,a.away)=(b.home,b.away) AS agree,
-           a.side<>b.side OR (a.home IS NOT NULL AND b.home IS NOT NULL
-               AND (a.home,a.away)<>(b.home,b.away))
+           -- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: provider errors on one match are
+           -- not two clubs. A side swap against the same opponent with the mirrored
+           -- score, and an awarded result against the score on the field, are neutral.
+           (a.side<>b.side AND NOT (a.opponent=b.opponent AND a.home IS NOT NULL
+               AND b.home IS NOT NULL AND (a.home,a.away)=(b.away,b.home)))
+           OR (a.home IS NOT NULL AND b.home IS NOT NULL
+               AND (a.home,a.away)<>(b.home,b.away) AND NOT (a.awarded OR b.awarded))
            OR (a.opponent<>b.opponent AND coalesce(
                ox.providers && oy.providers AND NOT ox.ids && oy.ids, false)) AS disagree
     FROM played a
@@ -358,7 +365,8 @@ GROUP BY c.x,c.y,kx.providers,kx.ids,ky.providers,ky.ids
 """
 
 _SCORES = """CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.home_score END AS home,
-           CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END AS away"""
+           CASE WHEN f.status IN ('FINISHED','AWARDED') THEN f.away_score END AS away,
+           f.status='AWARDED' AS awarded"""
 
 _NAMED_PAIRS = "WHERE (least(a.team,b.team),greatest(a.team,b.team)) IN (SELECT x,y FROM pairs)"
 
@@ -481,6 +489,32 @@ def linked(pair: tuple[str, str]) -> bool:
 def markers(member: Member, side: str) -> frozenset[str]:
     """Women's, youth and reserve markers of a side's team, competition included."""
     return name_form(getattr(member, side)).markers | competition_markers(member.competition)
+
+
+def markers_disagree(members: Sequence[Member], facts: Facts, side: str) -> bool:
+    """Women's, youth or reserve markers differ on ``side``, so the copies name
+    different teams.
+
+    RESERVE_ALIAS_V1: a reserve side is also listed under its own name with no marker
+    (Celta Fortuna and Celta de Vigo II in Segunda Division, 6 December 2026). Only a
+    reserve-marker difference is waived, and only when every two differing IDs on the
+    side are the same team or share a corroborated schedule (``corroborated``: the same
+    opponents at other kickoffs, never met, no contradiction), which a senior side and
+    its reserve side, playing different matches, never do.
+    """
+    if len({markers(member, side) for member in members}) <= 1:
+        return False
+    differing = [
+        (left, right)
+        for left, right in combinations(members, 2)
+        if markers(left, side) != markers(right, side)
+    ]
+    if any(markers(left, side) ^ markers(right, side) != {"RESERVE"} for left, right in differing):
+        return True
+    return not all(
+        side_link(facts, left, right, side) in (IDENTICAL, CORROBORATED)
+        for left, right in differing
+    )
 
 
 def round_number(value: str | None) -> str | None:
@@ -607,7 +641,7 @@ def _self_contradicting(
 def _conflicts(members: Sequence[Member], facts: Facts) -> list[str]:
     reasons = _season_conflicts(members)
     for side in ("home", "away"):
-        if len({markers(member, side) for member in members}) > 1:
+        if markers_disagree(members, facts, side):
             reasons.append("TEAM_CATEGORY_MARKERS_DISAGREE")
         teams = _side_teams(members, side)
         for left, right in combinations(sorted(teams, key=str), 2):

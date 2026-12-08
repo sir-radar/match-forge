@@ -3,6 +3,7 @@ import { JobProgress } from "@/components/external-sources/owner-actions";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
 import { STATUS_TEXT, parseOfficialDetail, type OfficialDetail, type OfficialScope, type OfficialWorkspace } from "@/lib/official-sources";
+import { safeHttpUrl } from "@/lib/url";
 import { OFFICIAL_PATH, WORKSPACE_TABS, href, strict, when, type OfficialQuery } from "./shared";
 import { RestoreRevision } from "./restore-revision";
 import { ScopeActions } from "./scope-actions";
@@ -106,11 +107,14 @@ function Suggestions({ workspace, link }: { workspace: OfficialWorkspace; link: 
   return <section aria-labelledby="suggestions" className="grid gap-2">
     <h3 id="suggestions" className="font-semibold">Suggested resources (unverified)</h3>
     <p className="mf-muted text-sm">Found on the publisher&apos;s own pages. Nothing is admitted from a suggestion: it is inspected after you save it.</p>
-    <ul className="grid gap-2 text-sm">{workspace.suggestions.map((item) => <li key={item.url} className="grid gap-1">
-      <a href={item.url} rel="noreferrer" className="break-all underline">{item.url}</a>
-      <span className="mf-muted">{item.label && `“${item.label}” · `}{item.reason} · {item.source}</span>
-      <Link prefetch={false} className="mf-button w-fit" href={link({ tab: "configuration", edit: "1", prefill: item.url, prefill_role: item.role })}>
-        Use as primary resource<span className="sr-only"> {item.url}</span></Link></li>)}</ul>
+    <ul className="grid gap-2 text-sm">{workspace.suggestions.map((item) => {
+      const itemHref = safeHttpUrl(item.url);
+      return <li key={item.url} className="grid gap-1">
+        {itemHref ? <a href={itemHref} rel="noreferrer" className="break-all underline">{item.url}</a> : <span className="break-all">{item.url}</span>}
+        <span className="mf-muted">{item.label && `“${item.label}” · `}{item.reason} · {item.source}</span>
+        <Link prefetch={false} className="mf-button w-fit" href={link({ tab: "configuration", edit: "1", prefill: item.url, prefill_role: item.role })}>
+          Use as primary resource<span className="sr-only"> {item.url}</span></Link></li>;
+    })}</ul>
   </section>;
 }
 
@@ -124,10 +128,15 @@ function Configuration({ detail, query, link }: { detail: OfficialDetail; query:
   if (query.edit === "1") return <SourceEditor publisher={scope.publisher_code} scope={scope.scope_code} workspace={workspace}
     prefill={prefill} tables={detectedTables(history.inspection)} closeHref={link({ tab: "configuration" })} />;
   const row = (label: string, value: React.ReactNode) => <div className="grid gap-0.5 sm:grid-cols-[14rem_1fr]"><dt className="font-semibold">{label}</dt><dd className="break-words">{value || "—"}</dd></div>;
+  const websiteHref = safeHttpUrl(state.website);
+  const termsHref = safeHttpUrl(state.terms_url);
   return <div className="grid gap-4">
     <dl className="grid gap-2 text-sm">
-      {row("Resources", <ul className="grid gap-1">{state.resources.map((item) => <li key={item.url}>
-        {item.primary && <strong>Primary · </strong>}{roles[item.role] ?? item.role}: <a className="break-all underline" href={item.url} rel="noreferrer">{item.url}</a></li>)}</ul>)}
+      {row("Resources", <ul className="grid gap-1">{state.resources.map((item) => {
+        const itemHref = safeHttpUrl(item.url);
+        return <li key={item.url}>
+          {item.primary && <strong>Primary · </strong>}{roles[item.role] ?? item.role}: {itemHref ? <a className="break-all underline" href={itemHref} rel="noreferrer">{item.url}</a> : <span className="break-all">{item.url}</span>}</li>;
+      })}</ul>)}
       {row("Competition or scope", `${state.name}${state.season_label ? ` · ${state.season_label}` : ""}`)}
       {row("Gender, type, age", [state.gender, state.competition_type, state.age_category].filter(Boolean).join(" · "))}
       {row("Mapped competition", scope.competition_name ?? "Not mapped")}
@@ -137,10 +146,12 @@ function Configuration({ detail, query, link }: { detail: OfficialDetail; query:
       {row("Adapter", scope.adapter ?? "Detected by inspection")}
       {row("Kickoff timezone", state.kickoff_timezone ? `${state.kickoff_timezone} · ${state.timezone_authority}` : "Not verified; kickoffs stay date-only")}
       {row("Publisher", `${state.publisher_name} · ${state.region}${state.country_code ? ` · ${state.country_code}` : ""}`)}
-      {row("Publisher website", <a className="underline" href={state.website} rel="noreferrer">{workspace.canonical_domain}</a>)}
-      {row("Terms of use", state.terms_url ? <a className="underline" href={state.terms_url} rel="noreferrer">{state.terms_url}</a> : "Not recorded")}
-      {row("Evidence", state.evidence_urls.length + state.ownership_evidence_urls.length ? <ul>{[...state.evidence_urls, ...state.ownership_evidence_urls].map((url) =>
-        <li key={url}><a className="break-all underline" href={url} rel="noreferrer">{url}</a></li>)}</ul> : "")}
+      {row("Publisher website", websiteHref ? <a className="underline" href={websiteHref} rel="noreferrer">{workspace.canonical_domain}</a> : workspace.canonical_domain)}
+      {row("Terms of use", state.terms_url ? (termsHref ? <a className="underline" href={termsHref} rel="noreferrer">{state.terms_url}</a> : state.terms_url) : "Not recorded")}
+      {row("Evidence", state.evidence_urls.length + state.ownership_evidence_urls.length ? <ul>{[...state.evidence_urls, ...state.ownership_evidence_urls].map((url) => {
+        const evidenceHref = safeHttpUrl(url);
+        return <li key={url}>{evidenceHref ? <a className="break-all underline" href={evidenceHref} rel="noreferrer">{url}</a> : <span className="break-all">{url}</span>}</li>;
+      })}</ul> : "")}
       {row("Fixed identifiers", workspace.immutable_fields.join(", "))}
     </dl>
     <Link prefetch={false} className="mf-button mf-button-primary w-fit" href={link({ tab: "configuration", edit: "1" })}>Edit source</Link>

@@ -25,6 +25,71 @@ const (
 	duplicateResolutionReuseWindow = 15 * time.Second
 )
 
+// The daily incremental run (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1): yesterday to
+// two days ahead, so new copies, late results and evidence that arrived since the
+// last run are settled without a click. One day at a time on the same lane.
+const (
+	duplicateResolutionScheduleInitiator = "scheduled-duplicate-resolution"
+	duplicateResolutionScheduleTimezone  = "UTC"
+	duplicateResolutionScheduleRetry     = time.Minute
+	duplicateResolutionScheduleAttempts  = 120
+	// Governed duplicate deletion after the last day's run: a bounded nightly cycle
+	// that resumes where the previous one stopped (AUTHORIZE_AUTOMATED_GOVERNED_DUPLICATE_DELETION_V1).
+	duplicateResolutionDeletionMinutes = 45
+)
+
+var duplicateResolutionScheduleDays = []int{-1, 0, 1, 2}
+
+func (application *App) runDuplicateResolutionSchedule(ctx context.Context) {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); !durable {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	swept := ""
+	for {
+		if today := time.Now().UTC().Format("2006-01-02"); today != swept {
+			application.sweepRecentDuplicates(ctx)
+			swept = today
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// sweepRecentDuplicates starts each day's run once the lane is free; a day still
+// busy after the bounded retries waits for tomorrow's sweep or a click.
+func (application *App) sweepRecentDuplicates(ctx context.Context) {
+	now := time.Now().UTC()
+	for index, offset := range duplicateResolutionScheduleDays {
+		day := now.AddDate(0, 0, offset).Format("2006-01-02")
+		last := index == len(duplicateResolutionScheduleDays)-1
+		for attempt := 0; attempt < duplicateResolutionScheduleAttempts && ctx.Err() == nil; attempt++ {
+			_, err := application.syncRunner.Start(ctx, SyncRequest{
+				Type: SyncResultRecovery, Initiator: duplicateResolutionScheduleInitiator,
+				DuplicateResolutionMatchday: day, DuplicateResolutionTimezone: duplicateResolutionScheduleTimezone,
+				DuplicateResolutionDeletion: last,
+			})
+			if err == nil {
+				break
+			}
+			var conflict syncConflictError
+			if !errors.As(err, &conflict) && !errors.Is(err, errSyncAlreadyRunning) {
+				application.logger.Warn("scheduled duplicate resolution failed to start", "date", day, "error", err)
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(duplicateResolutionScheduleRetry):
+			}
+		}
+	}
+}
+
 var errDuplicateResolutionBusy = errors.New("another matchday's duplicates are being resolved; try again shortly")
 
 type duplicateResolutionStatus struct {
@@ -48,6 +113,7 @@ func (runner *CommandSyncRunner) RecentDuplicateResolution(ctx context.Context, 
 		WHERE sync_type = 'RESULT_RECOVERY' AND status = 'SUCCEEDED'
 		  AND parameters->>'duplicate_resolution_matchday' = $1
 		  AND parameters->>'duplicate_resolution_timezone' = $2
+		  AND COALESCE(parameters->>'date_correction_matchday', '') = ''
 		  AND finished_at > clock_timestamp() - $3::interval
 		ORDER BY finished_at DESC LIMIT 1`, day, timezone, within.String()))
 	if err != nil {
@@ -87,10 +153,6 @@ func readMatchdayInput(request *http.Request) (scoreRefreshInput, error) {
 }
 
 func (application *App) startDuplicateResolution(response http.ResponseWriter, request *http.Request) {
-	if !application.ownerApproved(request) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Only the owner can resolve duplicates. Unlock owner actions and try again.", false, "")
-		return
-	}
 	input, err := readMatchdayInput(request)
 	if err != nil {
 		application.publicError(response, http.StatusBadRequest, err.Error())
@@ -131,7 +193,7 @@ func (application *App) startDuplicateResolution(response http.ResponseWriter, r
 func (application *App) duplicateResolutionStatus(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
 	run, err := application.syncRunner.Get(request.Context(), request.PathValue("run_id"))
-	if err == nil && (run.Type != SyncResultRecovery || parameterString(run.Parameters, "duplicate_resolution_matchday") == "") {
+	if err == nil && (run.Type != SyncResultRecovery || parameterString(run.Parameters, "duplicate_resolution_matchday") == "" || parameterString(run.Parameters, "date_correction_matchday") != "") {
 		err = errSyncRunNotFound
 	}
 	if err != nil {
@@ -143,6 +205,7 @@ func (application *App) duplicateResolutionStatus(response http.ResponseWriter, 
 
 func isDuplicateResolutionOf(run SyncRun, input scoreRefreshInput) bool {
 	return run.Type == SyncResultRecovery &&
+		parameterString(run.Parameters, "date_correction_matchday") == "" &&
 		parameterString(run.Parameters, "duplicate_resolution_matchday") == input.Date &&
 		parameterString(run.Parameters, "duplicate_resolution_timezone") == input.Timezone
 }
@@ -158,7 +221,8 @@ func duplicateResolutionView(run SyncRun, reused bool) duplicateResolutionStatus
 	if _, ok := run.Summary["policy_version"]; ok {
 		view.Result = map[string]interface{}{}
 		for _, key := range []string{"status", "resolved", "outcomes", "kickoff_corrections", "aliases",
-			"remaining", "unexamined_clusters", "cluster_errors", "duration_ms", "affected_dates", "window"} {
+			"remaining", "dismissed", "dispositions", "team_identity", "unexamined_clusters",
+			"cluster_errors", "duration_ms", "affected_dates", "window"} {
 			if value, ok := run.Summary[key]; ok {
 				view.Result[key] = value
 			}

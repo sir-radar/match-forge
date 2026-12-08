@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import type { AdminResult } from "@/lib/admin-errors";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { bulkProposal, type BatchOutcome, type CaseDetail, type CaseItem, type ResolutionPage, type ResolutionView } from "@/lib/resolution";
 import { hiddenCount, useBulkSelection, type BulkSelection } from "@/lib/bulk-selection";
 import { CLOSED_STATUSES, KIND_OPTIONS, PROVIDER_FILTER, STATUS_OPTIONS, hasFilters, hrefFor, plainLabel, type ResolutionQuery } from "@/lib/resolution-url";
@@ -69,7 +70,7 @@ export function CaseWorkspace({ view, query, cases, detail }: { view: Resolution
       <Link prefetch={false} className="mf-chip" aria-current={query.section === "files" ? "page" : undefined} href={hrefFor({ tab: "missing", section: "files" })}>Unavailable files and datasets</Link>
     </nav>}
     {VIEW_NOTES[view] && <p className="mf-muted text-sm">{VIEW_NOTES[view]}</p>}
-    <Filters key={`${view}:${query.q}`} view={view} query={query} go={go} pending={pending} />
+    <Filters key={view} view={view} query={query} go={go} pending={pending} />
     {!cases.ok && <SectionFailure failure={cases.error} what={shown ? "Showing the last loaded results" : "Cases"} />}
     {review && !listed && <section aria-label="Linked case" className="mf-notice">
       <div className="flex justify-end"><button type="button" className="mf-button" onClick={() => go({ open: "" })}>Close</button></div>
@@ -86,26 +87,78 @@ function Filters({ view, query, go, pending }: { view: ResolutionView; query: Re
   // Search needs its client handler before it can accept input.
   const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [search, setSearch] = useState(query.q);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const [prevQueryQ, setPrevQueryQ] = useState(query.q);
+  const [lastSubmittedQ, setLastSubmittedQ] = useState(query.q);
+  if (query.q !== prevQueryQ) {
+    setPrevQueryQ(query.q);
+    if (query.q !== lastSubmittedQ) {
+      setSearch(query.q);
+      setLastSubmittedQ(query.q);
+    }
+  }
+  const [provider, setProvider] = useState(query.provider);
+  const [prevQueryProvider, setPrevQueryProvider] = useState(query.provider);
+  const [lastSubmittedProvider, setLastSubmittedProvider] = useState(query.provider);
+  if (query.provider !== prevQueryProvider) {
+    setPrevQueryProvider(query.provider);
+    if (query.provider !== lastSubmittedProvider) {
+      setProvider(query.provider);
+      setLastSubmittedProvider(query.provider);
+    }
+  }
+  const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const providerTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => { clearTimeout(searchTimer.current); clearTimeout(providerTimer.current); }, []);
+  useEffect(() => { if (search === query.q) clearTimeout(searchTimer.current); }, [search, query.q]);
+  useEffect(() => { if (provider === query.provider) clearTimeout(providerTimer.current); }, [provider, query.provider]);
   const typed = (value: string) => {
     setSearch(value);
-    clearTimeout(timer.current);
+    clearTimeout(searchTimer.current);
     // Debounced: one server render per pause in typing, not per keystroke.
-    timer.current = setTimeout(() => go({ q: value.trim(), page: 1, open: "" }, true), SEARCH_DELAY);
+    searchTimer.current = setTimeout(() => {
+      const next = value.trim();
+      setLastSubmittedQ(next);
+      go({ q: next, page: 1, open: "" }, true);
+    }, SEARCH_DELAY);
+  };
+  const providerTyped = (value: string) => {
+    setProvider(value);
+    clearTimeout(providerTimer.current);
+    providerTimer.current = setTimeout(() => {
+      const next = value.trim();
+      setLastSubmittedProvider(next);
+      go({ provider: next, page: 1, open: "" }, true);
+    }, SEARCH_DELAY);
   };
   const kinds = KIND_OPTIONS[view];
-  return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => { event.preventDefault(); clearTimeout(timer.current); go({ q: search.trim(), page: 1, open: "" }); }}>
+  return <form role="search" aria-label="Filter cases" className="sync-controls flex-wrap" onSubmit={(event) => {
+    event.preventDefault();
+    clearTimeout(searchTimer.current);
+    clearTimeout(providerTimer.current);
+    const nextQ = search.trim();
+    const nextProvider = provider.trim();
+    setLastSubmittedQ(nextQ);
+    setLastSubmittedProvider(nextProvider);
+    go({ q: nextQ, ...(PROVIDER_FILTER[view] ? { provider: nextProvider } : {}), page: 1, open: "" });
+  }}>
     <label>Search<input type="search" value={search} disabled={!hydrated} placeholder={view === "history" ? "Case, action or reason" : "Team, fixture, provider or reason"} onChange={(event) => typed(event.target.value)} /></label>
     <label>Status<select value={query.status} onChange={(event) => go({ status: event.target.value, page: 1, open: "" })}>
       <option value="">{view === "history" ? "All statuses" : "Open cases"}</option>
       {STATUS_OPTIONS[view].map((status) => <option key={status} value={status}>{plainLabel(status)}{view !== "history" && CLOSED_STATUSES.has(status) ? " (closed)" : ""}</option>)}
     </select></label>
-    {PROVIDER_FILTER[view] && <label>Provider<input value={query.provider} placeholder="e.g. fotmob" onChange={(event) => go({ provider: event.target.value.trim(), page: 1, open: "" })} /></label>}
+    {PROVIDER_FILTER[view] && <label>Provider<input value={provider} disabled={!hydrated} placeholder="e.g. fotmob" onChange={(event) => providerTyped(event.target.value)} /></label>}
     {kinds && <label>Type<select value={query.kind} onChange={(event) => go({ kind: event.target.value, page: 1, open: "" })}>
       <option value="">All types</option>{kinds.map((kind) => <option key={kind.value} value={kind.value}>{kind.label}</option>)}
     </select></label>}
-    {hasFilters(query) && <button type="button" className="mf-button" onClick={() => { setSearch(""); go({ q: "", status: "", provider: "", kind: "", key: "", page: 1, open: "" }); }}>Clear filters</button>}
+    {hasFilters(query) && <button type="button" className="mf-button" onClick={() => {
+      clearTimeout(searchTimer.current);
+      clearTimeout(providerTimer.current);
+      setSearch("");
+      setLastSubmittedQ("");
+      setProvider("");
+      setLastSubmittedProvider("");
+      go({ q: "", status: "", provider: "", kind: "", key: "", page: 1, open: "" });
+    }}>Clear filters</button>}
     <span role="status" aria-live="polite" className="mf-muted text-xs">{pending ? "Updating…" : ""}</span>
   </form>;
 }
@@ -186,7 +239,7 @@ function RootCauses({ groups, go }: { groups: Record<string, unknown>[]; go: (ne
 
 function HistoryEntry({ item }: { item: CaseItem }) {
   const detail = (item.detail ?? {}) as Record<string, unknown>;
-  const recorded = typeof item.recorded_at === "string" ? new Date(item.recorded_at).toLocaleString("en-GB") : "—";
+  const recorded = typeof item.recorded_at === "string" ? new Date(item.recorded_at).toLocaleString("en-GB", { timeZone: DISPLAY_TIME_ZONE }) : "—";
   return <div className="grid gap-2 py-2">
     <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">
       <dt className="mf-muted">Recorded</dt><dd>{recorded}</dd>
@@ -203,7 +256,7 @@ function title(item: CaseItem): string {
   return typeof item.name === "string" && item.name ? item.name : plainLabel(item.case_key.split(":")[0]);
 }
 function subtitle(item: CaseItem): string {
-  return [item.provider, item.competition, item.country, typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleDateString("en-GB") : null]
+  return [item.provider, item.competition, item.country, typeof item.kickoff_at === "string" ? new Date(item.kickoff_at).toLocaleDateString("en-GB", { timeZone: DISPLAY_TIME_ZONE }) : null]
     .filter((value): value is string => typeof value === "string" && value.length > 0).join(" · ");
 }
 function cssId(key: string) { return key.replace(/[^a-zA-Z0-9_-]/g, "-"); }

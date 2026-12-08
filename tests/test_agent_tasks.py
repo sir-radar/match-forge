@@ -378,6 +378,15 @@ def test_inconsistent_list_is_retried_never_demoted(world: dict[str, Any]) -> No
     assert side_effects(world)[1:] == (0, "")
 
 
+def test_a_different_task_never_adopts_the_checkouts_registration(world: dict[str, Any]) -> None:
+    worker = agent(world, 0)
+    first = worker.start("api")
+    assert worker.start(" api ").number == first.number  # a resumed session
+    with pytest.raises(at.Blocked, match=f"already holds task #{first.number}"):
+        agent(world, 0).start("odds")  # another session in the same checkout
+    assert side_effects(world)[0] == 1
+
+
 def test_simultaneous_startup_with_flaky_reads_elects_one_primary(world: dict[str, Any]) -> None:
     barrier = threading.Barrier(6)
     views = [Flaky(world["github"]) for _ in range(6)]
@@ -871,3 +880,20 @@ def test_git_reads_give_up_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(at.Unavailable):
         at.git("fetch", "--quiet", "origin", "main")
     assert len(calls) == at.ATTEMPTS
+
+
+def test_post_merge_cleanup_removes_the_worktree_with_its_compose_stack(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    clone, calls = world["clones"][1], tmp_path / "compose-calls"
+    tree = tmp_path / "merged-tree"
+    git(clone, "worktree", "add", "-q", "-b", "fix/merged", str(tree))
+    script = tree / "scripts" / "compose.sh"
+    script.parent.mkdir()
+    script.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    script.chmod(0o755)
+    git(tree, "add", "scripts")
+    git(tree, "commit", "-q", "-m", "compose")
+    report = agent(world, 1).clean("fix/merged")
+    assert calls.read_text() == "down --volumes --remove-orphans\n"
+    assert not tree.exists() and any("Compose stack" in line for line in report)

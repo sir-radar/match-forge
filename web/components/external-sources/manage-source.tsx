@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Input } from "@/components/ui/input";
+import { safeHttpUrl } from "@/lib/url";
 import { ActionButton, JobProgress, postSourceAction } from "./owner-actions";
 import type { ManagedSourceData, SourceReview } from "./source-management";
 
@@ -129,11 +130,13 @@ export function ManageExternalSource({ source, day, initialRun }: { source: Mana
   const act = (action: string, extras: object = {}) => () => postSourceAction(source.code, { action, version: source.candidate_version, ...extras });
   const close = () => router.push(`/admin/external-sources?date=${day}`);
 
+  const sourceHref = safeHttpUrl(source.url);
+
   return <section id="manage-source" className="space-y-4 rounded border border-[var(--line)] p-4" aria-labelledby="source-management-title">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 id="source-management-title">{source.name}</h2>
-        <p className="mf-muted text-sm"><a className="underline" href={source.url} rel="noreferrer">{hostname(source.url)}</a> · {readable(source.lifecycle)}</p>
+        <p className="mf-muted text-sm">{sourceHref ? <a className="underline" href={sourceHref} rel="noreferrer">{hostname(source.url)}</a> : hostname(source.url)} · {readable(source.lifecycle)}</p>
       </div>
       <button type="button" className="inline-flex min-h-11 items-center underline" onClick={close}>Close<span className="sr-only"> {source.name}</span></button>
     </div>
@@ -299,7 +302,10 @@ function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: str
           {["rows", "section", "date_prefix", "page_path", "next_page", "empty"].map((name) => <label key={name} className={field}>{name.replaceAll("_", " ")}
             <Input value={String(configuration[name] ?? "")} onChange={(event) => update(name, event.target.value)} className="w-40" />
           </label>)}
-          <label className={field}>Page limit<Input type="number" min={1} max={5} value={Number(configuration.max_pages)} onChange={(event) => update("max_pages", Number(event.target.value))} className="w-20" /></label>
+          <label className={field}>Page limit<Input type="number" min={1} max={5} value={Number.isFinite(Number(configuration.max_pages)) ? Number(configuration.max_pages) : 1} onChange={(event) => {
+            const parsed = Number.parseInt(event.target.value, 10);
+            if (!Number.isNaN(parsed)) update("max_pages", Math.min(5, Math.max(1, parsed)));
+          }} className="w-20" /></label>
           <label className={field}>Date format<select className={select} value={String(configuration.date_format)} onChange={(event) => update("date_format", event.target.value)}>
             <option value="iso">YYYY-MM-DD</option><option value="day_month_year">DD.MM.YYYY</option><option value="day_month_short_year">DD.MM.YY</option>
           </select></label>

@@ -171,7 +171,8 @@ def _scheduled_member(
     compatible = connection.execute(
         """SELECT 1 FROM football.matches m
            JOIN football.matches n ON n.id=%(target)s AND n.competition_id=m.competition_id
-                                   AND n.season_id=m.season_id
+                                   AND football.product_season_root(n.season_id)
+                                       =football.product_season_root(m.season_id)
            JOIN football.product_effective_fixtures a ON a.fixture_id=m.id
            JOIN football.product_effective_fixtures b ON b.fixture_id=n.id
            WHERE m.id=%(member)s AND a.competition_id=b.competition_id

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -29,6 +29,7 @@ from tests.integration.test_fixture_same_event import (
     BODO,
     IPSWICH_A,
     IPSWICH_B,
+    LEAGUE,
     LUDOGORETS,
     PROVIDER_A,
     PROVIDER_B,
@@ -176,8 +177,9 @@ def test_cross_date_split_copy_consolidates_keeps_predictions_and_reverses(
     assert result["preserved"]["forecasts"] == 1
     assert result["alias_candidates"] == []
     assert [entry["status"] for entry in result["cleanup"]] == ["TERMINAL_REJECTED"]
-    # A published forecast refers to the copy, so cleanup keeps the record.
-    assert result["cleanup"][0]["retention"] == "RETAINED_EVIDENCE"
+    # A published forecast on the copy no longer pins it: since 20261206150002 it resolves
+    # through the deletion tombstone to the survivor (#883), so the copy may be deleted.
+    assert result["cleanup"][0]["retention"] == "DELETION_ELIGIBLE"
     c.commit()
     assert _cleanup(c, copy) == [("TERMINAL_REJECTED", "CONSOLIDATED_DUPLICATE_V1")]
 
@@ -810,3 +812,112 @@ def test_the_sweep_consolidates_eligible_copies_and_respects_reversals(
     again = duplicates.resolve_cross_kickoff(c)
     assert [r["refusal"] for r in again] == ["PREVIOUSLY_REVERSED_DECISION"]
     assert _served(c, final, copy) == {final, copy}
+
+
+def test_an_international_spelling_split_consolidates_into_the_forecast_copy(
+    connection: Connection[Any],
+) -> None:
+    """Viborg v Sønderjyske / Viborg v Sonderjyske, one slot (UNIVERSAL_NAME_FOLD_V1):
+    the copies merge onto the forecast holder; the split opponent stays for R08, and a
+    stored alias the old fold wrote ("s nderjyske") is rewritten once."""
+    from football.product.team_identity_reconciliation import refold_aliases
+
+    c = connection
+    c.execute("UPDATE football.product_teams SET name='Sønderjyske' WHERE team_id=%s", (IPSWICH_A,))
+    c.execute("UPDATE football.product_teams SET name='Sonderjyske' WHERE team_id=%s", (IPSWICH_B,))
+    c.execute(
+        """INSERT INTO football.product_team_aliases
+               (provider_code,provider_team_id,normalized_name,team_id)
+           VALUES ('same_event_a','8487','s nderjyske',%s),
+                  ('owner_review','kept','s nderjyske x',%s)""",
+        (IPSWICH_A, IPSWICH_A),
+    )
+    copy = _fixture(c, 61, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True,
+                    provider=PROVIDER_A)  # fmt: skip
+    kept = _fixture(c, 62, SPURS_A, IPSWICH_B, SATURDAY, score=None, verified=True,
+                    provider=PROVIDER_B)  # fmt: skip
+    forecast(c, kept, SATURDAY - timedelta(days=1))
+    c.commit()
+    assert refold_aliases(c, apply=False)["aliases"] == 1
+    assert refold_aliases(c)["aliases"] == 1
+    assert refold_aliases(c)["aliases"] == 0  # idempotent; the unrelated alias stays
+    assert {row[0] for row in c.execute(
+        "SELECT normalized_name FROM football.product_team_aliases WHERE team_id=%s",
+        (IPSWICH_A,))} == {"sonderjyske", "s nderjyske x"}  # fmt: skip
+    c.commit()
+    preview = _bridge(c, "duplicate_preview", {"fixture_ids": [str(copy), str(kept)]})
+    assert preview["status"] == "QUALIFIED", preview["blockers"]
+    assert preview["kickoff_proof"] == ["SHARED_TEAM_SAME_DAY"]
+    assert preview["recommended_survivor_id"] == str(kept)
+    result = _submit(c, [copy, kept])["result"]
+    assert result["status"] == "CONSOLIDATED", result
+    c.commit()
+    assert _served(c, copy, kept) == {kept}
+    assert c.execute(
+        "SELECT count(*) FROM football.product_forecasts WHERE fixture_id=%s", (kept,)
+    ).fetchone() == (1,)
+
+
+def test_parallel_season_rows_become_one_season_and_settle_the_copy(
+    connection: Connection[Any],
+) -> None:
+    """Kayserispor v Kasımpaşa, 2 November 2025 (CanonicalSeasonIdentityV1): providers
+    stored one season under "2026" and "2026-2027", so a copy an hour apart was never
+    proven one occurrence. The reconciler redirects the rows to one canonical season; the
+    copies then settle, and an Apertura row is never merged."""
+    from football.product.domain import stable_id
+    from football.product.season_identity import reconcile_season_rows
+
+    c = connection
+    seasons = {label: stable_id("season", LEAGUE, label)
+               for label in ("2026", "2026-2027", "2026 - Apertura", "2027")}  # fmt: skip
+    for season in seasons.values():
+        c.execute("INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
+                  (season, LEAGUE))  # fmt: skip
+
+    def placed(number: int, home: UUID, away: UUID, kickoff: datetime, label: str) -> UUID:
+        fixture = _fixture(c, number, home, away, kickoff, score=None, verified=True,
+                           provider=PROVIDER_A if number % 2 else PROVIDER_B)  # fmt: skip
+        c.execute("UPDATE football.matches SET season_id=%s WHERE id=%s",
+                  (seasons[label], fixture))  # fmt: skip
+        return fixture
+
+    early = placed(71, SPURS_A, IPSWICH_A, SATURDAY, "2026")
+    late = placed(72, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=1), "2026-2027")
+    placed(73, BODO, LUDOGORETS, datetime(2027, 3, 6, 15, tzinfo=UTC), "2026")
+    placed(81, LUDOGORETS, SPURS_A, datetime(2027, 2, 6, 15, tzinfo=UTC), "2026")
+    placed(75, BODO, LUDOGORETS, datetime(2026, 8, 1, 15, tzinfo=UTC), "2026 - Apertura")
+    # "2027" spans 2026-27 here: an end-year label of the same season, also merged.
+    placed(77, LUDOGORETS, BODO, datetime(2027, 4, 3, 15, tzinfo=UTC), "2027")
+    placed(79, BODO, SPURS_A, datetime(2026, 9, 5, 15, tzinfo=UTC), "2027")
+    forecast(c, early, SATURDAY - timedelta(days=1))
+    c.commit()
+    body = {"fixture_ids": [str(early), str(late)]}
+    # Same day and teams already count as one season (as fixture lineage does), but the
+    # cross-kickoff proof needs one season row: the copies stay unproven.
+    before = _bridge(c, "duplicate_preview", body)
+    assert before["status"] == "BLOCKED" and "OCCURRENCE_UNPROVEN" in before["blockers"]
+
+    first = reconcile_season_rows(c)
+    c.commit()
+    assert first["redirects"] == 2 and first["changed"] == 2, first
+    redirects = dict(c.execute(
+        "SELECT source_season_id,target_season_id FROM football.season_redirects"))  # fmt: skip
+    target = redirects[seasons["2026-2027"]]
+    assert redirects[seasons["2027"]] == target and target == seasons["2026"]
+    assert seasons["2026 - Apertura"] not in redirects
+    assert reconcile_season_rows(c)["changed"] == 0  # idempotent
+    c.commit()
+
+    preview = _bridge(c, "duplicate_preview", body)
+    assert preview["status"] == "QUALIFIED", preview["blockers"]
+    assert "CROSS_KICKOFF_OCCURRENCE" in preview["kickoff_proof"]
+    result = _submit(c, [early, late])["result"]
+    assert result["status"] == "CONSOLIDATED", result
+    c.commit()
+    survivor = UUID(preview["survivor_id"])
+    member = late if survivor == early else early
+    assert c.execute(
+        "SELECT successor_fixture_id FROM football.product_fixture_successor_chain(%s)",
+        (member,),
+    ).fetchone() == (survivor,)

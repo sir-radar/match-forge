@@ -40,6 +40,7 @@ from psycopg.errors import (
     ObjectNotInPrerequisiteState,
     UniqueViolation,
 )
+from psycopg.types.json import Jsonb
 
 from tests.integration.historical_source_fixture import test_snapshot as _test_snapshot
 
@@ -2851,6 +2852,8 @@ def test_reconcile_opens_quarantines_for_disputes_recorded_before_detection(
         "repeated_meeting",
         "corroborated_final",
         "final_score_disagrees",
+        "alignment_group",
+        "foreign_alignment_group",
     ],
 )
 def test_soccerway_corroborated_kickoff_revision(
@@ -2921,7 +2924,27 @@ def test_soccerway_corroborated_kickoff_revision(
         provider_code="soccerway",
     )  # fmt: skip
     final = case in {"corroborated_final", "final_score_disagrees"}
+    if case in {"alignment_group", "foreign_alignment_group"}:
+        # Soccerway's Barcelona carries another name and no mapping; the competition's
+        # schedule alignment records it as a split team voting for the canonical team
+        # (#910). A group naming another team proves nothing.
+        group = [str(home)] if case == "alignment_group" else [str(uuid4())]
+        connection.execute(
+            """INSERT INTO football.product_provider_competition_alignments
+                   (provider_code,provider_competition_id,candidate_competition_id,status,
+                    reason,evidence)
+               VALUES ('soccerway','QVmLl54o',%s,'UNRESOLVED','TOO_FEW_ALIGNED_FIXTURES',%s)""",
+            (competition, Jsonb({"canonical_competition_id": str(competition),
+                                 "canonical_duplicate_team_groups": {"SKbpVP5K": group}})),
+        )  # fmt: skip
+    sw_names = (
+        ("FC Barcelona Catalunya", "Celta Vigo")
+        if case in {"alignment_group", "foreign_alignment_group"}
+        else ("Barcelona", "Celta Vigo")
+    )
     reports = {
+        "alignment_group": [revised],
+        "foreign_alignment_group": [revised],
         "corroborated_final": [revised],
         "final_score_disagrees": [revised],
         "corroborated": [revised],
@@ -2934,7 +2957,7 @@ def test_soccerway_corroborated_kickoff_revision(
         # The match was played before the rule saw it: Soccerway reports the final.
         sw_score = (4, 0) if case == "final_score_disagrees" else (4, 1)
         report = row(f"YNxo{index}", "QVmLl54o", ("SKbpVP5K", "8pvUZFhf"), at, reported,
-                     score=sw_score if final else None)  # fmt: skip
+                     names=sw_names, score=sw_score if final else None)  # fmt: skip
         soccerway._store_observation(report, sw_snapshot, None)
 
     pitchapi = OperationalProviderSync(connection, tmp_path, provider_code="pitchapi")
@@ -2960,7 +2983,7 @@ def test_soccerway_corroborated_kickoff_revision(
     (current,) = connection.execute(
         "SELECT kickoff_at FROM football.product_fixtures WHERE fixture_id=%s", (fixture,)
     ).fetchone()
-    if case in {"corroborated", "corroborated_final"}:
+    if case in {"corroborated", "corroborated_final", "alignment_group"}:
         assert resolved == fixture
         assert reason == ("soccerway_corroborated_kickoff_revision_v1",)
         assert current == revised

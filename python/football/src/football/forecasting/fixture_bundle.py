@@ -102,6 +102,13 @@ def assemble(
     """``champion``: market -> (family, payload, artifact); ``shadows``: market ->
     (family, callable returning payload, readiness, artifact); ``unsupported``:
     market -> (family, qualification reason)."""
+    if (
+        football_cutoff.tzinfo is None
+        or football_cutoff.utcoffset() is None
+        or knowledge_cutoff.tzinfo is None
+        or knowledge_cutoff.utcoffset() is None
+    ):
+        raise BundleError("football_cutoff and knowledge_cutoff must be timezone-aware")
     if football_cutoff > knowledge_cutoff:
         raise BundleError("the football cutoff must not follow the knowledge cutoff")
     overlap = set(unsupported) & (set(champion) | set(shadows))

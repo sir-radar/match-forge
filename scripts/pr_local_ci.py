@@ -10,6 +10,7 @@ The signed evidence names the base, merge tree, plan, job results and runner.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import hmac
@@ -294,6 +295,11 @@ def merge_tree(gitdir: Path, base: str, head: str) -> str:
     return result.stdout.split()[0]
 
 
+# Selections this large start pytest-xdist workers (as `make test-coverage` does).
+PARALLEL_FROM = 8
+PYTEST_WORKERS = 6
+
+
 class Runner:
     def __init__(
         self,
@@ -383,12 +389,15 @@ class Runner:
         subprocess.run(["git", f"--git-dir={self.mirror}", "worktree", "prune"], check=False)
 
     # -- execution ---------------------------------------------------------
-    def environment(self) -> dict[str, str]:
+    def environment(self, tmp: Path | None = None) -> dict[str, str]:
         return {
             "PATH": self.path,
             "HOME": str(Path.home()),
             "LANG": "en_US.UTF-8",
-            "TMPDIR": str(self.tmp),
+            # Concurrent jobs each need their own TMPDIR: pytest keeps only the three
+            # newest pytest-of-<user>/pytest-<n> trees, so a shared one lets a shard
+            # delete the temporary files of a job that is still running.
+            "TMPDIR": str(tmp or self.tmp),
             "CI": "true",
             "MATCHFORGE_CACHE_ROOT": str(self.cache),
             "UV_COMPILE_BYTECODE": "false",
@@ -443,6 +452,7 @@ class Runner:
         sandbox: bool = True,
         internet: bool = False,
         log: Any = None,
+        tmp: Path | None = None,
     ) -> None:
         script = f"set -eu; FOOTBALL_PROJECT_ROOT='{work}'; . ./scripts/toolchain.sh; {command}"
         argv = ["/bin/sh", "-c", script]
@@ -451,7 +461,7 @@ class Runner:
         process = subprocess.run(
             argv,
             cwd=work,
-            env=self.environment(),
+            env=self.environment(tmp),
             stdout=log or subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
             timeout=JOB_TIMEOUT,
@@ -468,12 +478,15 @@ class Runner:
             self.record(name, "reused", 0.0, self.reused[name])
             return
         started = time.monotonic()
+        tmp = self.tmp / f"{log.stem}.{name}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(mode=0o700, parents=True)
         try:
             with (log.parent / f"{log.stem}.{name}.log").open("w") as handle:
                 for command in commands:
                     handle.write(f"$ {command}\n")
                     handle.flush()
-                    self.shell(work, command, internet=name in INTERNET_JOBS, log=handle)
+                    self.shell(work, command, internet=name in INTERNET_JOBS, log=handle, tmp=tmp)
         except (JobFailed, subprocess.TimeoutExpired) as error:
             # Other jobs still run, so every applicable check has a verdict and a
             # pre-existing failure cannot hide a new regression elsewhere.
@@ -482,7 +495,32 @@ class Runner:
             failures = setup_failures(name, text) + failure_signatures(text)
             self.record(name, "failure", seconds, str(error), failures)
             return
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         self.record(name, "success", time.monotonic() - started)
+
+    def run_lane(self, work: Path, lane: list[tuple[str, list[str]]], log: Path) -> None:
+        first, shards = split_shards(lane)
+        for name, commands in first:
+            self.job(work, name, commands, log)
+        if len(shards) < 2:
+            for name, commands in shards:
+                self.job(work, name, commands, log)
+            return
+        # Shards use their own PID-suffixed databases, temporary directories and API
+        # ports; the heavy-job gate bounds how many run at once. Start the shared
+        # Compose stack once so they do not race to create it.
+        stack = log.parent / f"{log.stem}.integration-stack.log"
+        with stack.open("w") as handle, contextlib.suppress(JobFailed, subprocess.TimeoutExpired):
+            self.shell(work, "./scripts/compose.sh up -d --wait", log=handle)
+        # The core shard's Go storage suites size and delete every database on the
+        # server, so they run while no sibling shard creates or drops its own.
+        alone = [job for job in shards if job[0] in SERVER_WIDE_SHARDS]
+        together = [job for job in shards if job[0] not in SERVER_WIDE_SHARDS]
+        for name, commands in alone:
+            self.job(work, name, commands, log)
+        with ThreadPoolExecutor(max_workers=max(1, len(together))) as pool:
+            list(pool.map(lambda job: self.job(work, job[0], job[1], log), together))
 
     def record(
         self,
@@ -708,6 +746,33 @@ class Runner:
         self.record("release-safety", "success", time.monotonic() - started)
 
     @staticmethod
+    def unit_commands(plan: dict[str, Any], selected: set[str], numerical: bool) -> list[str]:
+        uv = "uv run --locked --no-sync"
+        unit = "make test-coverage"
+        tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
+        # The policy job runs the policy suites; they test scripts/, outside the
+        # coverage source, so the unit job need not run them a second time.
+        policy = POLICY_TESTS.split() if "policy" in selected else []
+        if tests not in ("all", "none"):
+            tests = " ".join(test for test in tests.split() if test not in policy) or "none"
+        ignore = "".join(f" --ignore={test}" for test in policy)
+        if tests == "none":
+            return []
+        if tests != "all":
+            marker = "" if numerical else "-m 'not numerical' "
+            if len(tests.split()) < PARALLEL_FROM:
+                return [f"{uv} pytest -q {marker}{tests}"]
+            # A large selection runs like the full suite: workers, paced by the slot gate.
+            gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
+            return [
+                f"PYTEST_XDIST_AUTO_NUM_WORKERS={PYTEST_WORKERS} {gate} --label test-python"
+                f" -- {uv} pytest -q -n auto {marker}{tests}"
+            ]
+        if numerical:
+            return [f'PYTEST_ADDOPTS="{ignore.strip()}" {unit}' if ignore else unit]
+        return [f"PYTEST_ADDOPTS=\"-m 'not numerical'{ignore}\" {unit}"]
+
+    @staticmethod
     def jobs(plan: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], ...]:
         """Mirror .github/workflows/ci.yml: two parallel lanes, then a serial tail."""
         selected = set(plan["plan"])
@@ -718,17 +783,7 @@ class Runner:
             baseline.append("make lint-shell")
         if selected and "python" not in selected:
             baseline.append(f"{uv} python -m scripts.check_architecture_boundaries")
-        unit = "make test-coverage"
-        tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
-        if tests == "none":
-            unit_commands: list[str] = []
-        elif tests != "all":
-            marker = "" if flag["numerical"] else "-m 'not numerical' "
-            unit_commands = [f"{uv} pytest -q {marker}{tests}"]
-        elif flag["numerical"]:
-            unit_commands = [unit]
-        else:
-            unit_commands = [f"PYTEST_ADDOPTS=\"-m 'not numerical'\" {unit}"]
+        unit_commands = Runner.unit_commands(plan, selected, flag["numerical"])
         commands = {
             "baseline": baseline,
             "policy": [
@@ -887,8 +942,7 @@ class Runner:
                 lanes = [lane for lane in (python, native) if lane]
 
                 def lane_runner(lane: list[tuple[str, list[str]]]) -> None:
-                    for name, commands in lane:
-                        self.job(work, name, commands, log)
+                    self.run_lane(work, lane, log)
 
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(lane_runner, lanes))
@@ -906,6 +960,21 @@ class Runner:
             log=str(log),
         )
         return record
+
+
+# Shards whose suites read or delete every database on the shared server.
+SERVER_WIDE_SHARDS = frozenset({"integration-core"})
+
+
+def split_shards(
+    lane: list[tuple[str, list[str]]],
+) -> tuple[list[tuple[str, list[str]]], list[tuple[str, list[str]]]]:
+    """A lane's leading jobs, then its integration shards, longest first (measured
+    medians: identity, core, recovery), so the slot queue starts the longest."""
+    order = ["integration-identity", "integration-core", "integration-recovery"]
+    shards = [job for job in lane if job[0].startswith("integration-")]
+    shards.sort(key=lambda job: order.index(job[0]) if job[0] in order else len(order))
+    return [job for job in lane if not job[0].startswith("integration-")], shards
 
 
 def locked(path: Path, *, wait: bool) -> Any:
@@ -973,11 +1042,17 @@ def verify(
         tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
         if only:
-            done = {job["name"] for job in (existing or {}).get("jobs", ())}
+            existing_finished = bool(existing and existing.get("status") in FINISHED)
+            done = (
+                {job["name"] for job in (existing or {}).get("jobs", ())}
+                if existing_finished
+                else set()
+            )
             missing = frozenset(only - done) if not rerun else only
-            if existing and existing.get("status") in FINISHED and not missing:
+            if existing_finished and not missing:
+                assert existing is not None
                 return existing
-            runner.only = missing
+            runner.only = missing or only
             record = merged_baseline(existing, runner.run())
             write_evidence(state, record)
             return record
@@ -1049,7 +1124,48 @@ def clean(state: Path) -> list[str]:
             ["git", f"--git-dir={state / 'mirror.git'}", "worktree", "prune"], check=False
         )
         shutil.rmtree(state / "tmp", ignore_errors=True)
+        removed += reap_stacks(state / "work")
     return removed
+
+
+def reap_stacks(work_root: Path, docker: str = "docker") -> list[str]:
+    """Remove Compose stacks of verification checkouts; call only under runner.lock.
+
+    Every run removes its own stack, and no run is active while the runner lock is held,
+    so a stack still rooted in ``work_root`` belongs to a killed or crashed run. Its
+    containers, network and volumes would otherwise stay on the host for good.
+    """
+    try:
+        listing = subprocess.run(
+            [
+                docker,
+                "ps",
+                "--all",
+                "--format",
+                '{{.Label "com.docker.compose.project"}}\t'
+                '{{.Label "com.docker.compose.project.working_dir"}}',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []  # Docker is optional for runs that need no database.
+    root = str(work_root.resolve())
+    projects = set()
+    for line in listing.splitlines():
+        project, _, directory = line.partition("\t")
+        if project.startswith("mf-wt-") and str(Path(directory).resolve()).startswith(root + "/"):
+            projects.add(project)
+    for project in sorted(projects):
+        subprocess.run(
+            [docker, "compose", "--project-name", project, "down", "--volumes", "--remove-orphans"],
+            capture_output=True,
+            timeout=300,
+            check=False,
+        )
+    return [f"stack:{project}" for project in sorted(projects)]
 
 
 def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -> int:

@@ -37,7 +37,7 @@ type resolutionRunner interface {
 func (application *App) resolutionRead(response http.ResponseWriter, request *http.Request) {
 	view := request.PathValue("view")
 	switch view {
-	case "identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history", "detail", "overview":
+	case "identity", "fixtures", "external", "missing", "results", "parity", "cutover", "history", "detail", "overview", "deletions":
 	default:
 		application.resolutionError(response, http.StatusBadRequest, "invalid_request", "unsupported resolution view", false, "")
 		return
@@ -149,10 +149,12 @@ func (runner *CommandSyncRunner) Resolution(ctx context.Context, input resolutio
 }
 
 func (runner *CommandSyncRunner) resolutionPool() *resolutionWorkers {
-	runner.resolutionOnce.Do(func() {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.resolutionWorkers == nil {
 		runner.resolutionWorkers = newResolutionWorkers(resolutionWorkerCount, func() (*resolutionWorker, error) {
 			return startResolutionWorker(runner.repoRoot, runner.pool.Config().ConnConfig.ConnString())
 		})
-	})
+	}
 	return runner.resolutionWorkers
 }

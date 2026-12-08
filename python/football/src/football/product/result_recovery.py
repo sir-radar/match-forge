@@ -43,6 +43,7 @@ from football.product.operational_support import (
     FixtureObservation,
     SyncCounts,
 )
+from football.product.provider_admission import ProviderSuspendedError, require_provider_permission
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
@@ -57,6 +58,7 @@ Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse
 
 RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 LEASE = timedelta(minutes=15)
+ACCESS_DENIED_BACKOFF = timedelta(hours=6)
 # Finished results are rechecked for provider corrections at these offsets from
 # kickoff, then no longer: unchanged historical seasons are not downloaded again.
 CORRECTION_SCHEDULE = (timedelta(days=1), timedelta(days=7), timedelta(days=28))
@@ -675,7 +677,14 @@ def _release_date(
 ) -> None:
     connection.execute(
         """UPDATE football.product_provider_refresh_state
-           SET next_attempt_at=clock_timestamp(),
+           -- A refused request stops the source rather than being retried at once
+           -- (docs/source-acquisition.md): an access denial holds the date for six
+           -- hours (#910: FotMob 401s every minute). Other failures keep the
+           -- per-fixture backoff (next_check) and targeted retries.
+           SET next_attempt_at=clock_timestamp()+CASE
+                   WHEN %(error)s::text ~ 'http_status=(401|403)\\M' THEN %(denied)s
+                   ELSE interval '0'
+               END,
                last_success_at=CASE WHEN %(current)s AND %(error)s::text IS NULL
                                     THEN clock_timestamp() ELSE last_success_at END,
                failed_requests=CASE WHEN %(error)s::text IS NOT NULL THEN failed_requests+1
@@ -690,6 +699,7 @@ def _release_date(
             "name": f"result-recovery-{day.isoformat()}",
             "claimed": claimed,
             "current": current_scope,
+            "denied": ACCESS_DENIED_BACKOFF,
         },
     )
     connection.commit()
@@ -800,6 +810,9 @@ def _acquire_date(
                 counts.attempted_requests += 1
                 result.returned, result.snapshot = route.acquire(day, needed, counts)
                 result.fetched = True
+    except ProviderSuspendedError:
+        # A decision taken during the run stops it here, not as a date failure.
+        raise
     except ProviderDeferred as deferred:
         result.error, result.until = deferred.reason, deferred.until
     except ProviderScopeUnsupported as unsupported:
@@ -917,7 +930,14 @@ def _detail(result: ReturnedResult | None) -> str | None:
 
 
 def run_recovery(route: RecoveryRoute, request: RecoveryRequest) -> dict[str, object]:
-    """Run one bounded recovery pass for a provider."""
+    """Run one bounded recovery pass for a provider.
+
+    A provider that may not fetch now (suspended, restricted or disabled) is refused
+    before any work: ProviderSuspendedError reaches the caller, which records the
+    step as not permitted, and its due fixtures keep their state for later.
+    """
+    require_provider_permission(route.connection, route.provider)
+    route.connection.commit()
     report = RecoveryReport()
     due = due_fixtures(route.connection, route.provider, request)
     if route.discovery_tolerance is not None:
@@ -1114,6 +1134,9 @@ def operational_route(
     def acquire(
         day: date, requested: frozenset[str], counts: SyncCounts
     ) -> tuple[dict[str, ReturnedResult], UUID]:
+        # Before each request, so a suspension taken during the run sends nothing more.
+        require_provider_permission(sync.connection, sync.provider_code)
+        sync.connection.commit()
         try:
             response = fetch(day)
         except HistoryDeferred as deferred:

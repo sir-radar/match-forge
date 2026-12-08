@@ -435,3 +435,33 @@ def test_concurrent_repair_passes_bind_a_held_native_once(
         )
         == 1
     )
+
+
+def test_a_manual_binding_still_supersedes_a_reissued_native(
+    connection: psycopg.Connection[Any],  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """An operator binds the replayed native; the abandoned listing must not stay bound."""
+    sync, fixtures, rows = _prepared(connection, tmp_path)
+    old = _hold(sync, "abandoned", ("SwABAND", *rows[-1][1:]), cancelled=True)
+    repair_retained_mappings(sync)
+    assert _bindings(connection, old) == [(fixtures[-1],)]
+    response = _response("replayed-manual", _feed([("SwMANUAL", *rows[-1][1:])]))
+    snapshot = sync._record_response("replayed-manual", response)
+    replayed = normalize_soccerway_matches(response)[0]
+    provider_id = _scalar(connection, "SELECT id FROM football.providers WHERE code='soccerway'")
+    sync._settle_native_collision(
+        replayed, snapshot, provider_id, fixtures[-1], "match_provider_mappings", "manual"
+    )
+    assert _bindings(connection, old) == []
+    assert (
+        _scalar(
+            connection,
+            """SELECT d.evidence->>'reissued_as' FROM football.native_identity_states s
+           JOIN football.product_provider_mapping_decisions d
+             ON d.decision_id=s.latest_decision_id
+           WHERE s.provider_code='soccerway' AND s.provider_match_id=%s""",
+            old,
+        )
+        == "SwMANUAL"
+    )

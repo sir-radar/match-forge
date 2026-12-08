@@ -281,14 +281,15 @@ def test_v4_adapter_fails_closed(
 def test_adapter_stops_waiting_for_a_hung_executable(
     stand_in: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(runtime, "_RUST_TIMEOUT_SECONDS", 0.5)
+    # Long enough for the stand-in's healthy steps on a loaded host, far below its 30 s hang.
+    monkeypatch.setattr(runtime, "_RUST_TIMEOUT_SECONDS", 5.0)
     monkeypatch.setenv("STAND_IN_MODE", "hang")
     write_output(tmp_path, "v3")
     adapter = runtime.RustSimulationV3(
         binary=stand_in, policy_sha256=POLICY_SHA256, build_sha256=build_sha256(stand_in)
     )
     with pytest.raises(
-        runtime.PitchApiV3RuntimeError, match="Rust simulation failed: no result within 0.5 seconds"
+        runtime.PitchApiV3RuntimeError, match="Rust simulation failed: no result within 5 seconds"
     ):
         adapter.validate(
             target=target(),

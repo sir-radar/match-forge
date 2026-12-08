@@ -225,7 +225,9 @@ def _route_whose_ingestion_fails(reasons: list[str]) -> Any:
             counts.failed += 1
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
 
-    connection = SimpleNamespace(commit=lambda: None)
+    # The provider permission gate finds no registered provider and lets the fetch run.
+    unregistered = SimpleNamespace(fetchone=lambda: None)
+    connection = SimpleNamespace(commit=lambda: None, execute=lambda *_args: unregistered)
     sync = SimpleNamespace(
         provider_code="fotmob",
         connection=connection,

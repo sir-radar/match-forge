@@ -70,7 +70,14 @@ def is_document(path: str) -> bool:
     return path.endswith(".md")
 
 
+# Release operation declarations are immutable once merged and named for their change
+# (r08-progress-924.json), so a scratch-like word there cannot be renamed away.
+IMMUTABLE_PREFIXES = ("infrastructure/release/operations/",)
+
+
 def scratch_name(path: str) -> bool:
+    if path.startswith(IMMUTABLE_PREFIXES):
+        return False
     stem = PurePosixPath(path).stem.lower()
     words = set(re.split(r"[-_.\s]+", stem))
     return stem.startswith(SCRATCH_PREFIXES) or bool(SCRATCH_WORDS & words)

@@ -8,13 +8,22 @@ import (
 // soccerwayListingDays matches the daily listing's window (DAY_WINDOW in Python).
 const soccerwayListingDays = 7
 
-var errSoccerwayScope = errors.New("invalid Soccerway scope")
+var (
+	errSoccerwayScope              = errors.New("invalid Soccerway scope")
+	errSoccerwayBackfillManualOnly = errors.New("automatic Soccerway historical backfill is disabled; start Soccerway backfill manually")
+)
 
 func isSoccerwaySync(kind SyncType) bool {
 	return kind == SyncSoccerwayLive || kind == SyncSoccerwayBackfill
 }
 
 func validateSoccerwayScope(request SyncRequest, now time.Time) error {
+	if request.Type == SyncSoccerwayFixtures {
+		return validateSoccerwayFixtureDates(request, now)
+	}
+	if request.Type == SyncSoccerwayBackfill && !request.SoccerwayManual {
+		return errSoccerwayBackfillManualOnly
+	}
 	if !isSoccerwaySync(request.Type) {
 		return nil
 	}
@@ -30,6 +39,21 @@ func validateSoccerwayScope(request SyncRequest, now time.Time) error {
 	// Days up to the daily listing's last upcoming day are acquired as fixtures;
 	// the historical part of the range still ends today.
 	if request.Date > now.UTC().AddDate(0, 0, soccerwayListingDays).Format(time.DateOnly) {
+		return errors.Join(errSoccerwayScope, errors.New("Soccerway fixture acquisition ends within 7 days after today (UTC)"))
+	}
+	return nil
+}
+
+// validateSoccerwayFixtureDates accepts no dates (the daily listing's window) or a
+// selected range ending within the listing's last upcoming day.
+func validateSoccerwayFixtureDates(request SyncRequest, now time.Time) error {
+	if _, err := validateSyncDateRange(request.Date, request.FromDate); err != nil {
+		return errors.Join(errSoccerwayScope, err)
+	}
+	switch {
+	case request.FromDate != "" && request.Date == "":
+		return errors.Join(errSoccerwayScope, errors.New("date is required with from_date"))
+	case request.Date > now.UTC().AddDate(0, 0, soccerwayListingDays).Format(time.DateOnly):
 		return errors.Join(errSoccerwayScope, errors.New("Soccerway fixture acquisition ends within 7 days after today (UTC)"))
 	}
 	return nil

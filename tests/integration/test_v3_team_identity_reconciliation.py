@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -273,6 +273,7 @@ def test_one_provider_alone_never_merges(database: str) -> None:
             "applied": [],
             "stopped": None,
             "lock_waits": 0,
+            "longest_unit_seconds": 0.0,
         }
         assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
 
@@ -287,14 +288,24 @@ def test_category_markers_and_renames(database: str) -> None:
         assert evaluation.eligible
 
 
-def test_overlapping_histories_are_held_as_interleaved(database: str) -> None:
+def test_interleaved_histories_are_settled_by_provider_evidence(database: str) -> None:
+    # EXPAND_TEAM_IDENTITY_DISCOVERY_BEYOND_SHARED_HISTORY_V1: an overlap without a
+    # shared day is decided by the same provider continuity evidence.
     with _seeded(database) as c:
         _fixture(c, _fixture_id(EARLY, 50), EARLY, OPPONENTS[6], LATE_KICKOFF + timedelta(days=3))
         c.commit()
         evaluation = _evaluation(c)
-        assert {"CONTINUITY_HISTORIES_OVERLAP", "INTERLEAVED_WITHOUT_SHARED_MATCHES"} <= set(
-            evaluation.reasons
-        )
+        assert evaluation.evidence["mode"] == reconciliation.INTERLEAVED_MODE
+        assert evaluation.evidence["shared_days"] == 0
+        assert evaluation.eligible, evaluation.reasons
+    with isolated_database() as url, _seeded(url) as c:
+        # A shared match day never takes the interleaved path: the shared-history
+        # contract must pair the fixtures, and here it cannot.
+        _fixture(c, _fixture_id(EARLY, 50), EARLY, OPPONENTS[6], LATE_KICKOFF + timedelta(hours=3))
+        c.commit()
+        evaluation = _evaluation(c)
+        assert evaluation.evidence.get("mode") != reconciliation.INTERLEAVED_MODE
+        assert not evaluation.eligible
 
 
 def test_failed_after_merge_check_reverses_and_reopens(
@@ -364,6 +375,64 @@ def test_a_duplicate_slot_the_survivor_already_held_does_not_reverse_the_merge(
         assert reconciliation.verify(c, LATE, EARLY, before, frozenset(held)) == [
             "SURVIVOR_MATCH_TWICE:1"
         ]
+
+
+def _forecast(c: psycopg.Connection[Any], fixture: UUID) -> str:
+    forecast = uuid4()
+    c.execute(
+        """INSERT INTO football.product_forecasts
+           (forecast_id,semantic_sha256,fixture_id,model_label,model_algorithm_version,
+            model_artifact_sha256,created_at,football_cutoff,knowledge_cutoff,knowledge_mode,
+            expected_home_goals,expected_away_goals,probabilities,score_matrix,payload_sha256,
+            publication_mode,forecast_horizon,predictive_input_snapshot_sha256,
+            context_snapshot_sha256,revision_reason_codes,new_information_ids)
+           VALUES (%s,%s,%s,'MVP_FORECAST','test-only',%s,%s,%s,%s,'bitemporal',
+                   1.2,1.1,'{}','[]',%s,'MVP_OWNER_AUTHORIZED','24H',%s,%s,
+                   '["INITIAL_FORECAST"]','[]')""",
+        (forecast, sha256_json(["forecast", str(forecast)]), fixture, "f" * 64,
+         *[EARLY_KICKOFF - timedelta(days=1)] * 3, "1" * 64, "2" * 64, "3" * 64),
+    )  # fmt: skip
+    return str(forecast)
+
+
+def test_scoped_snapshot_takes_only_what_the_merge_can_reach(database: str) -> None:
+    """A merge's before-state covers the pair's fixtures, not the whole table (#900)."""
+    with _seeded(database) as c:
+        unrelated = UUID(int=9800)
+        _fixture(c, unrelated, OPPONENTS[0], OPPONENTS[1], EARLY_KICKOFF + timedelta(days=1))
+        reached = _forecast(c, _fixture_id(EARLY, 0))
+        other = _forecast(c, unrelated)
+        scoped = reconciliation.snapshot(c, [EARLY, LATE])
+        assert scoped["forecast_ids"] == [reached]
+        assert other in reconciliation.snapshot(c)["forecast_ids"]
+        result = reconciliation.run_batch(c, [_evaluation(c)], 3)
+        assert result["stopped"] is None
+        assert result["applied"][0]["apply"]["status"] == "APPLIED"
+
+
+def test_a_unit_refused_at_commit_stays_held_and_the_batch_goes_on(database: str) -> None:
+    """A deferred backstop refusing the COMMIT rolls back that unit only (#900)."""
+    with _seeded(database) as c:
+        c.execute(
+            """CREATE FUNCTION pg_temp.refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'would be hidden with its dependents (RESULT_STRANDED)'
+                     USING ERRCODE = 'check_violation'; END $$;
+               CREATE CONSTRAINT TRIGGER refuse_merge AFTER INSERT
+                   ON football.product_team_merge_decisions
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                   EXECUTE FUNCTION pg_temp.refuse()"""
+        )
+        c.commit()
+        result = reconciliation.run_batch(c, [_evaluation(c)], 3)
+        assert result["stopped"] is None
+        (refused,) = result["applied"]
+        assert refused["apply"]["status"] == "REFUSED_AT_COMMIT"
+        assert not refused["apply"]["applied"]
+        assert "RESULT_STRANDED" in refused["apply"]["reason"]
+        assert c.execute(
+            "SELECT count(*) FROM football.product_team_merge_decisions"
+        ).fetchone() == (0,)
+        assert [_state(c, n) for n in range(3)] == ["CONTRADICTED"] * 3
 
 
 def test_merged_pairs_are_restated_between_merge_roots(database: str) -> None:

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"football-forecasting/go/api/internal/storage"
@@ -15,16 +16,24 @@ import (
 
 // App owns the operational HTTP surface and lifecycle.
 type App struct {
-	config     Config
-	logger     *slog.Logger
-	readiness  ReadinessChecker
-	product    ProductStore
-	syncRunner SyncRunner
-	handler    http.Handler
-	storage    *storage.Manager
-	events     *eventHub
-	eventPool  *pgxpool.Pool
-	cache      *readCache
+	config          Config
+	logger          *slog.Logger
+	readiness       ReadinessChecker
+	product         ProductStore
+	syncRunner      SyncRunner
+	handler         http.Handler
+	storage         *storage.Manager
+	storagePool     *pgxpool.Pool
+	events          *eventHub
+	eventPool       *pgxpool.Pool
+	cache           *readCache
+	shutdown        chan struct{}
+	shutdownOnce    sync.Once
+	externalStreams chan struct{}
+	scoreRefreshMu  sync.Mutex
+	scoreRefreshAt  time.Time
+	scoreRefreshDay string
+	scoreRefreshTZ  string
 }
 
 // New constructs the operational API without starting network listeners.
@@ -48,9 +57,11 @@ func NewWithSyncRunner(
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
-		cache: newReadCache(config.RedisAddress, logger),
+		cache:           newReadCache(config.RedisAddress, logger),
+		shutdown:        make(chan struct{}),
+		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 	}
-	application.storage = storageManagerFor(syncRunner, logger)
+	application.storage, application.storagePool = storageManagerFor(syncRunner, logger)
 	if store, ok := product.(*PostgresProductStore); ok {
 		store.aggregates = application.externalSourceAggregates
 	}
@@ -97,6 +108,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/fixture-duplicates/reverse", application.duplicateWrite("duplicate_reverse", true))
 	mux.HandleFunc("POST /v1/admin/duplicate-resolution", application.startDuplicateResolution)
 	mux.HandleFunc("GET /v1/admin/duplicate-resolution/{run_id}", application.duplicateResolutionStatus)
+	mux.HandleFunc("POST /v1/admin/fixture-date-correction", application.startFixtureDateCorrection)
+	mux.HandleFunc("GET /v1/admin/fixture-date-correction/{run_id}", application.fixtureDateCorrectionStatus)
 	mux.HandleFunc("GET /v1/admin/work", application.listWork)
 	mux.HandleFunc("GET /v1/admin/work/{work_id}", application.getWork)
 	mux.HandleFunc("POST /v1/admin/work/{work_id}/cancel", application.controlWork("cancel"))
@@ -174,6 +187,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/pitchapi", application.startSync(SyncPitchAPI))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
+	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
 	// CORS wraps the deadline so a timed-out response stays readable by the browser;
 	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".
@@ -195,6 +209,7 @@ func (application *App) Run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	defer application.closeResources()
 	if _, port, _ := net.SplitHostPort(server.Addr); port == "0" {
 		application.config.Address = listener.Addr().String()
 	}
@@ -208,6 +223,7 @@ func (application *App) Run(ctx context.Context) error {
 	}
 	if application.config.ResultRecoveryInterval > 0 {
 		go application.runResultRecoverySchedule(ctx, resultWake)
+		go application.runDuplicateResolutionSchedule(ctx)
 	}
 	if application.config.RivalryMaintenanceInterval > 0 {
 		go application.runRivalryMaintenanceSchedule(ctx)
@@ -216,11 +232,15 @@ func (application *App) Run(ctx context.Context) error {
 		go application.runStatisticsRecoverySchedule(ctx)
 	}
 	application.startSoccerwaySchedule(ctx)
+	if application.config.SoccerwayFixturesInterval > 0 {
+		go application.runSoccerwayFixtureSchedule(ctx)
+	}
 	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
 	go application.resumeInterruptedRuns(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
+	server.RegisterOnShutdown(application.closeShutdown)
 	if application.events != nil {
 		go application.events.listen(ctx, application.eventPool, application.logger)
 		// Open streams never go idle; end them so Shutdown can finish.
@@ -254,6 +274,29 @@ func (application *App) serve(ctx context.Context, server *http.Server, listener
 		}
 		return server.Shutdown(shutdownContext)
 	}
+}
+
+func (application *App) shutdownChannel() <-chan struct{} {
+	if application == nil {
+		return nil
+	}
+	return application.shutdown
+}
+
+func (application *App) closeShutdown() {
+	application.shutdownOnce.Do(func() {
+		if application.shutdown != nil {
+			close(application.shutdown)
+		}
+	})
+}
+
+func (application *App) closeResources() {
+	application.closeShutdown()
+	if application.storagePool != nil {
+		application.storagePool.Close()
+	}
+	application.cache.Close()
 }
 
 func operationalProviderTypes(config Config) []SyncType {
@@ -384,41 +427,45 @@ func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-ch
 }
 
 func (application *App) startSoccerwaySchedule(ctx context.Context) {
-	if _, durable := application.syncRunner.(*CommandSyncRunner); durable || application.config.SoccerwayBackfillInterval > 0 {
+	if _, durable := application.syncRunner.(*CommandSyncRunner); durable {
 		go application.runSoccerwayBackfillSchedule(ctx)
 	}
 }
 
-// runSoccerwayBackfillSchedule supervises backfill, durable manual requests
-// and immediate scheduled live handoffs.
+// runSoccerwayBackfillSchedule cancels any legacy automatic backfills at startup,
+// dispatches durable manual Soccerway requests immediately on wake or tick, and
+// drives scheduled SOCCERWAY_LIVE handoffs. Automatic historical backfill is
+// permanently disabled (manual-only policy).
 func (application *App) runSoccerwayBackfillSchedule(ctx context.Context) {
-	var scheduled <-chan time.Time
-	if interval := application.config.SoccerwayBackfillInterval; interval > 0 {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		scheduled = ticker.C
-	}
 	runner, durable := application.syncRunner.(*CommandSyncRunner)
+	if !durable {
+		return
+	}
+	application.cancelLegacySoccerwayBackfills(ctx, runner)
 	liveHandoff := application.soccerwayLiveHandoff(runner, durable)
 	dispatch := time.NewTicker(2 * time.Second)
 	defer dispatch.Stop()
-	automaticDue := scheduled != nil
 	for {
-		if scheduled != nil {
-			automaticDue = application.tickScheduledSoccerwayBackfill(ctx, runner, automaticDue)
-		}
-		if durable {
-			application.dispatchSoccerway(ctx, runner)
-		}
+		application.dispatchSoccerway(ctx, runner)
 		select {
 		case <-ctx.Done():
 			return
-		case <-scheduled:
-			automaticDue = true
+		case <-runner.soccerwayDispatchWake:
 		case <-dispatch.C:
 		case <-liveHandoff:
 			application.enqueueOperationalProvider(ctx, SyncSoccerwayLive)
 		}
+	}
+}
+
+func (application *App) cancelLegacySoccerwayBackfills(ctx context.Context, runner *CommandSyncRunner) {
+	cancelled, err := runner.cancelAutomaticSoccerwayBackfills(ctx)
+	if err != nil && !errors.Is(err, errSyncSchemaPending) && ctx.Err() == nil {
+		application.logger.Warn("cancel legacy automatic Soccerway backfills", "error", err)
+		return
+	}
+	if cancelled > 0 {
+		application.logger.Info("cancelled automatic Soccerway historical backfills under manual-only policy", "count", cancelled)
 	}
 }
 
@@ -428,23 +475,6 @@ func (application *App) soccerwayLiveHandoff(runner *CommandSyncRunner, durable 
 		return runner.soccerwayLiveHandoff
 	}
 	return nil
-}
-
-func (application *App) tickScheduledSoccerwayBackfill(ctx context.Context, runner *CommandSyncRunner, due bool) bool {
-	if runner != nil && !due {
-		due, _ = runner.soccerwayBackfillResumeDue(ctx)
-	}
-	// A due background turn survives a busy tick so an uninterrupted manual
-	// queue cannot prevent automatic progress.
-	return due && !application.startScheduledSoccerwayBackfill(ctx)
-}
-
-func (application *App) startScheduledSoccerwayBackfill(ctx context.Context) bool {
-	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayBackfill, FullHistory: true})
-	if err != nil && !routineStartRefusal(err) && ctx.Err() == nil {
-		application.logger.Warn("scheduled Soccerway backfill failed to start", "error", err)
-	}
-	return err == nil
 }
 
 func (application *App) dispatchSoccerway(ctx context.Context, runner *CommandSyncRunner) {

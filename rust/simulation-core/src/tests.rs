@@ -535,3 +535,94 @@ fn exact_atom_without_goals_is_rejected_before_sampling() {
     atoms[0].home_goals = None;
     assert_eq!(Sampler::new(&atoms).err().unwrap().code, "INVALID_ATOMS");
 }
+
+#[test]
+fn diagnose_v3_populates_unresolved_tail_and_fails_fast_on_overflow() {
+    let value = v3_input();
+    let bytes = canonical_bytes(&value).unwrap();
+    let hash = sha256(&bytes);
+    assert_eq!(
+        diagnose_v3(&value, &hash, 1, u64::MAX).unwrap_err().code,
+        "ARITHMETIC_OVERFLOW"
+    );
+    assert_eq!(
+        diagnose_v3(&value, &hash, 1, u64::MAX / u64::from(BATCH_COUNT) + 1)
+            .unwrap_err()
+            .code,
+        "ARITHMETIC_OVERFLOW"
+    );
+
+    let atoms = vec![
+        ScoreAtomV1 {
+            away_goals: Some(0),
+            home_goals: Some(0),
+            kind: AtomKindV1::ExactScore,
+            probability: 0.25,
+        },
+        ScoreAtomV1 {
+            away_goals: None,
+            home_goals: None,
+            kind: AtomKindV1::UnresolvedTail,
+            probability: 0.75,
+        },
+    ];
+    let seeds = [[1; 32], [2; 32], [3; 32], [4; 32]];
+    let (batches, tails) = sample_batches(&atoms, &seeds, 4, 25).unwrap();
+    let events = diagnostic_events(&batches, &tails, 100);
+    let tail_event = &events[UNRESOLVED_TAIL_EVENT_INDEX];
+    let total_tails: u64 = tails.iter().sum();
+    assert!(total_tails > 0);
+    assert_eq!(tail_event.event_id, "unresolved_tail");
+    assert_eq!(tail_event.batch_counts, tails);
+    assert_eq!(tail_event.count, total_tails);
+    assert_eq!(tail_event.simulated_probability, total_tails as f64 / 100.0);
+    assert_eq!(events[0].count + tail_event.count, 100);
+}
+
+#[test]
+fn public_entrypoints_reject_invalid_input_sha256() {
+    let upper = "A".repeat(64);
+    let short = "a".repeat(63);
+    let v2 = input();
+    let v3 = v3_input();
+    let v4 = v4_input();
+    for bad_hash in ["not-a-hash", upper.as_str(), short.as_str()] {
+        assert_eq!(run(&v2, bad_hash, 1).unwrap_err().code, "MALFORMED_INPUT");
+        assert_eq!(
+            run_v3(&v3, bad_hash, 1).unwrap_err().code,
+            "MALFORMED_INPUT"
+        );
+        assert_eq!(
+            run_v4(&v4, bad_hash, 1).unwrap_err().code,
+            "MALFORMED_INPUT"
+        );
+        assert_eq!(
+            diagnose_v3(&v3, bad_hash, 1, 10).unwrap_err().code,
+            "MALFORMED_INPUT"
+        );
+    }
+}
+
+#[test]
+fn clopper_pearson_rejects_invalid_domain() {
+    assert_eq!(
+        clopper_pearson(0, 0, 0.05).unwrap_err().code,
+        "INTERVAL_FAILURE"
+    );
+    assert_eq!(
+        clopper_pearson(5, 4, 0.05).unwrap_err().code,
+        "INTERVAL_FAILURE"
+    );
+    assert_eq!(
+        clopper_pearson(1, 10, 0.0).unwrap_err().code,
+        "INTERVAL_FAILURE"
+    );
+    assert_eq!(
+        clopper_pearson(1, 10, 1.0).unwrap_err().code,
+        "INTERVAL_FAILURE"
+    );
+    assert_eq!(
+        clopper_pearson(1, 10, f64::NAN).unwrap_err().code,
+        "INTERVAL_FAILURE"
+    );
+}

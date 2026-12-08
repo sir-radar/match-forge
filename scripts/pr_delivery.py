@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from scripts.check_test_footprint import check_description, footprint
 from scripts.pr_assessment import (
     MAIN,
     MARKER,
@@ -219,6 +220,12 @@ def deliver(title: str, body_file: Path) -> None:
     actor = check_author(review)
     if not body_file.is_file() or not body_file.read_text().strip():
         raise Blocked("Provide a complete PR description before pushing.")
+    # AGENTS.md, Test governance: new test files, removed tests and skips are explained.
+    problems = check_description(
+        body_file.read_text(), footprint(review["base_sha"], review["head_sha"])
+    )
+    if problems:
+        raise Blocked(" ".join(problems))
     branch = review["branch"]
     synced = load(SYNC)
     base_ref, draft = synced.get("base_ref", MAIN), bool(synced.get("draft"))

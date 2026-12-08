@@ -55,17 +55,22 @@ type Config struct {
 	// PitchAPILiveEnabled mirrors MATCHFORGE_PITCHAPI_LIVE_ENABLED, the gate-4
 	// switch the Python PitchAPI sync reads; the API only reports it.
 	PitchAPILiveEnabled bool
+	// SoccerwayEnabled reflects MATCHFORGE_SOCCERWAY_ENABLED (default true).
+	// Manual Soccerway backfill is enabled whenever Soccerway is enabled.
+	SoccerwayEnabled bool
 	// SoccerwayLiveEnabled schedules SOCCERWAY_LIVE, a primary live provider
 	// beside FotMob, with PitchAPI as failover (#505). Each run is a supervised
 	// session; the operational schedule starts the next one when it ends. It is on
 	// unless MATCHFORGE_SOCCERWAY_ENABLED or MATCHFORGE_SOCCERWAY_LIVE_ENABLED is
 	// "false".
 	SoccerwayLiveEnabled bool
-	// SoccerwayBackfillInterval schedules SOCCERWAY_BACKFILL (default ten
-	// minutes). A run continues until its backlog or time budget is exhausted, and
-	// a start while one runs is skipped. Zero turns it off, as does disabling
-	// Soccerway.
+	// SoccerwayBackfillInterval is permanently 0: Soccerway historical backfill is
+	// manual-only and never scheduled automatically.
 	SoccerwayBackfillInterval time.Duration
+	// SoccerwayFixturesInterval schedules SOCCERWAY_FIXTURES (default fifteen
+	// minutes; MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL). Zero turns it off, as does
+	// disabling Soccerway; Full Sync then acquires no Soccerway fixtures.
+	SoccerwayFixturesInterval time.Duration
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
 	// off stops browser delivery only; publication and syncs continue.
 	EventStreamsEnabled bool
@@ -112,7 +117,7 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	soccerwayLive, soccerwayBackfill, err := soccerwayScheduleFromEnv()
+	soccerwayLive, soccerwayBackfill, soccerwayFixtures, err := soccerwaySchedulesFromEnv()
 	if err != nil {
 		return Config{}, err
 	}
@@ -149,8 +154,10 @@ func ConfigFromEnv(version string) (Config, error) {
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
 		PitchAPILiveEnabled:        strings.TrimSpace(os.Getenv("MATCHFORGE_PITCHAPI_LIVE_ENABLED")) == "true",
+		SoccerwayEnabled:           soccerwayEnabledFromEnv(),
 		SoccerwayLiveEnabled:       soccerwayLive,
 		SoccerwayBackfillInterval:  soccerwayBackfill,
+		SoccerwayFixturesInterval:  soccerwayFixtures,
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
 	if err := validateRuntimeConfig(&config); err != nil {
@@ -238,18 +245,46 @@ func statisticsRecoveryIntervalFromEnv() (time.Duration, error) {
 	return durationFromEnv("MATCHFORGE_STATISTICS_RECOVERY_INTERVAL", statisticsRecoveryInterval)
 }
 
-// soccerwayBackfillInterval is the default SOCCERWAY_BACKFILL schedule (#505).
-const soccerwayBackfillInterval = 10 * time.Minute
+// soccerwayBackfillCooldown bounds the wait after a Soccerway HTTP 403/429 stop.
+const soccerwayBackfillCooldown = 10 * time.Minute
 
-// soccerwayScheduleFromEnv reads Soccerway's live and backfill schedules (#492).
-// Both are on by default; MATCHFORGE_SOCCERWAY_ENABLED=false turns off both.
+func soccerwayEnabledFromEnv() bool {
+	return strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) != "false"
+}
+
+// soccerwayScheduleFromEnv reads Soccerway's live schedule (#492).
+// Automatic historical backfill is permanently disabled (manual-only policy);
+// MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL cannot reactivate it.
 func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
-	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" {
+	if !soccerwayEnabledFromEnv() {
 		return false, 0, nil
 	}
 	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_LIVE_ENABLED")) != "false"
-	backfill, err := durationFromEnv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", soccerwayBackfillInterval)
-	return live, backfill, err
+	return live, 0, nil
+}
+
+// soccerwaySchedulesFromEnv reads the live, backfill and fixture-sync schedules.
+func soccerwaySchedulesFromEnv() (bool, time.Duration, time.Duration, error) {
+	live, backfill, err := soccerwayScheduleFromEnv()
+	if err != nil {
+		return false, 0, 0, err
+	}
+	fixtures, err := soccerwayFixturesIntervalFromEnv()
+	return live, backfill, fixtures, err
+}
+
+// soccerwayFixturesInterval is the default SOCCERWAY_FIXTURES schedule (#910).
+const soccerwayFixturesInterval = 15 * time.Minute
+
+// soccerwayFixturesIntervalFromEnv reads MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL;
+// "0" or MATCHFORGE_SOCCERWAY_ENABLED=false turns the lane off, and Full Sync and
+// SOCCERWAY_BACKFILL then acquire fixtures inline.
+func soccerwayFixturesIntervalFromEnv() (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" ||
+		strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL")) == "0" {
+		return 0, nil
+	}
+	return durationFromEnv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", soccerwayFixturesInterval)
 }
 
 // databaseMaxConnsFromEnv reads MATCHFORGE_API_DB_MAX_CONNS, a positive pool size

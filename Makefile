@@ -25,7 +25,7 @@ HEAVY = uv run --no-project --quiet python -I $(CURDIR)/scripts/host_resources.p
 
 .PHONY: bootstrap doctor up down clean migrate migration-new migration-reorder migration-safety-check migration-statusmigrations-current format format-check lint test test-coverage test-native build integration integration-check check project-status-check docs-check identity-check entity-crosswalk-review entity-crosswalk-apply canonical-history-audit v3-census pretraining-snapshot-check pretraining-check postgres-restore-test sprint2-evaluate h2h-context-evaluate full-coverage-v2-reevaluate full-coverage-v2-replacement-evaluate v2-final-readiness v2-final-evaluate model-fit model-forecast model-evaluate probability-benchmark dev dev-go dev-python dev-rust mvp-sync fotmob-sync pitchapi-sync openfootball-sync football-data-uk-sync history-backfill forecast-refresh all-data-sync external-predictions web-install web-lint web-test web-build web-e2e \
 	prototype-bootstrap prototype-up prototype-down prototype-test prototype-run \
-	prototype-gate-a prototype-clean codex-luna codex-terra codex-sol codex-task effort-report architecture-check \
+	prototype-gate-a prototype-clean architecture-check \
 	format-check-python format-check-rust format-check-go lint-python lint-rust lint-go \
 	lint-migrations lint-shell test-go test-rust build-python build-rust build-go \
 	services-stop services-start services-status \
@@ -129,9 +129,14 @@ test-rust:
 test-go:
 	@$(TOOL_ENV); cd go/api && $(HEAVY) go test ./...
 
-# Runs the unit suite once and fails below the floor in pyproject.toml.
+# Runs the unit suite once and fails below the floor in pyproject.toml. The suite is
+# subprocess- and Git-bound: six workers took it from 1,116 s to 382 s (#949). The
+# heavy-job gate lowers the worker count while memory pressure is elevated.
+PYTEST_WORKERS ?= 6
 test-coverage:
-	@$(TOOL_ENV); $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration
+	@$(TOOL_ENV); uv run coverage erase
+	@$(TOOL_ENV); PYTEST_XDIST_AUTO_NUM_WORKERS=$(PYTEST_WORKERS) $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration -n auto
+	@$(TOOL_ENV); uv run coverage combine -q
 	@$(TOOL_ENV); uv run coverage report --skip-covered
 
 build: build-python build-rust build-go
@@ -170,6 +175,11 @@ architecture-check:
 
 docs-check:
 	@python3 scripts/check_docs.py
+
+# AGENTS.md, Test governance: make test-footprint [BASE=origin/main] [BODY=<PR description>]
+.PHONY: test-footprint
+test-footprint:
+	@python3 -m scripts.check_test_footprint --base "$(or $(BASE),origin/main)" $(if $(BODY),--body-file "$(BODY)")
 
 # Issue #411 (docs/git-delivery.md, "Issue closure"). Read-only unless APPLY=1.
 # make issue-links-check PR=<number> | BODY=<file>
@@ -216,7 +226,8 @@ ci-window:
 # verification): integrate main, renumber migrations after it, then verify only
 # what the change affects, reusing signed results whose inputs are unchanged.
 # BASE and HEAD verify explicit commits instead. FULL=1 with BASE=HEAD=<main>
-# records main's baseline for pre-existing failures.
+# records main's baseline for pre-existing failures. DETACH=1 starts it in its own
+# process session (log in .local/logs/), so it outlives an interrupted agent session.
 local-ci:
 	@set -e; base="$(BASE)"; head="$(HEAD)"; \
 	if [ -z "$$base$$head" ]; then \
@@ -224,7 +235,11 @@ local-ci:
 		base=$$(git rev-parse origin/main); head=$$(git rev-parse HEAD); \
 	fi; \
 	test -n "$$base" -a -n "$$head" || { echo 'Set both BASE and HEAD, or neither'; exit 2; }; \
-	$(TOOL_ENV); uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"
+	$(TOOL_ENV); set -- uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"; \
+	if [ -n "$(DETACH)" ]; then \
+		mkdir -p .local/logs; log=".local/logs/local-ci-$$(printf %.12s "$$head").log"; \
+		uv run --locked python -m scripts.detach "$$log" "$$@"; \
+	else "$$@"; fi
 
 # Merge origin/main into this branch and renumber its migrations after main's newest.
 migration-reorder:
@@ -376,26 +391,6 @@ prototype-gate-a: prototype-up prototype-test prototype-run
 
 prototype-clean:
 	$(UV) run python -m experiments.sprint1_roundtrip.cli clean
-
-# Codex at the effort the policy selects (config/agent-effort-policy.json). TASK is
-# classified; EFFORT=<low|medium|high|xhigh|max> overrides it, never below a risk floor.
-CODEX_EFFORT = python3 scripts/agent_effort.py codex $(if $(EFFORT),--effort $(EFFORT)) --task "$(TASK)"
-
-codex-luna:
-	$(CODEX_EFFORT) --model gpt-5.6-luna
-
-codex-terra:
-	$(CODEX_EFFORT) --model gpt-5.6-terra
-
-codex-sol:
-	$(CODEX_EFFORT) --model gpt-5.6-sol
-
-codex-task:
-	python3 scripts/agent_effort.py codex --exec --model $(or $(MODEL),gpt-5.6-terra) \
-		$(if $(EFFORT),--effort $(EFFORT)) --task "$(TASK)"
-
-effort-report:
-	@python3 scripts/agent_effort.py report
 
 web-install:
 	cd web && pnpm install --frozen-lockfile

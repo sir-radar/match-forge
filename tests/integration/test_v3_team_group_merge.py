@@ -179,6 +179,7 @@ def test_one_failing_member_holds_the_whole_group(connection: psycopg.Connection
         "applied": [],
         "stopped": None,
         "lock_waits": 0,
+        "longest_unit_seconds": 0.0,
     }
     assert connection.execute(
         "SELECT count(*) FROM football.product_team_merge_decisions"

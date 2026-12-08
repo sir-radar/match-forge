@@ -72,7 +72,10 @@ def test_background_yields_after_checkpoint_then_leaves_remaining_routes_due(
         ],
     )
     monkeypatch.setattr(soccerway_recovery, "_paced_read", read)
-    monkeypatch.setattr(soccerway_recovery, "_manual_backfill_waiting", lambda _sync: True)
+    # The manual run is queued once the background run has started reading.
+    monkeypatch.setattr(
+        soccerway_recovery, "_manual_backfill_waiting", lambda _sync: bool(attempted)
+    )
     monkeypatch.setattr(
         soccerway_recovery,
         "repair_soccerway_mappings",
@@ -95,6 +98,37 @@ def test_background_yields_after_checkpoint_then_leaves_remaining_routes_due(
     )
     assert attempted == ["first"]
     assert summary["competitions_read"] == {"first": "first"}
+    assert summary["ended"] == "MANUAL_QUEUED"
+
+
+def test_background_gives_way_to_a_queued_manual_run_before_slow_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps: list[str] = []
+
+    def repair(*_args: object, **_kwargs: object) -> dict[str, object]:
+        steps.append("repair")
+        return {"checked": 0, "applied": 0, "due_after_batch": 0, "outcomes": {}}
+
+    def targets(_sync: object) -> list[soccerway_recovery._Target]:
+        steps.append("targets")
+        return [soccerway_recovery._Target("route", "route", None)]
+
+    monkeypatch.setattr(soccerway_recovery, "repair_soccerway_mappings", repair)
+    monkeypatch.setattr(soccerway_recovery, "_backfill_targets", targets)
+    monkeypatch.setattr(
+        soccerway_recovery, "_manual_backfill_waiting", lambda _sync: "repair" in steps
+    )
+    monkeypatch.setattr(soccerway_recovery, "due_soccerway_details", lambda *_args, **_kwargs: [])
+    sync = cast(
+        OperationalProviderSync,
+        SimpleNamespace(pacer=RequestPacer(0), progress=lambda _phase: None),
+    )
+    summary = soccerway_recovery.backfill_soccerway_history(
+        sync, SoccerwayClient(), clock=lambda: 0.0, yield_to_manual=True
+    )
+    # The manual run arrived during mapping repair: target selection never starts.
+    assert steps == ["repair"]
     assert summary["ended"] == "MANUAL_QUEUED"
 
 
@@ -351,3 +385,35 @@ def test_throttled_daily_listing_counts_as_one_attempt_and_uses_backoff(
     assert run.counts.successful_requests == 0
     assert run.pace is not None and run.pace.rate_limited == 1
     assert paused == [60.0]
+
+
+def test_paced_read_uses_http_fetch_time_instead_of_db_contention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    pacer = RequestPacer(4.0)
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=pacer, progress=lambda _phase: None))
+    run = soccerway_recovery._Run(
+        sync,
+        SoccerwayClient(),
+        SyncCounts(),
+        {},
+        set(),
+        {},
+        {},
+        pace=soccerway_recovery._Pace(4.0, 4.0),
+    )
+
+    def read(mock_run: soccerway_recovery._Run, route: str, **_kwargs: object) -> str:
+        nonlocal now
+        mock_run.last_fetch_seconds = 0.4
+        now += 25.0  # Simulate heavy DB lock contention during _retain / _corroborate.
+        mock_run.counts.attempted_requests += 1
+        return route
+
+    monkeypatch.setattr(soccerway_recovery, "_read_competition", read)
+    got = soccerway_recovery._paced_read(run, "example/league", lambda: now, lambda _: None)
+    assert got == "example/league"
+    assert run.pace is not None
+    assert run.pace.slow_reads == 0
+    assert run.pace.spacing == 4.0

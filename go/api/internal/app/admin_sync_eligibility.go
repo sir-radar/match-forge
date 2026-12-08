@@ -58,7 +58,7 @@ func (runner *CommandSyncRunner) Eligibility(ctx context.Context) (syncEligibili
             'provider_retry_at', (SELECT retry_at FROM (`+soccerwayProviderRetryAt+`) AS retry(retry_at)
                                   WHERE retry_at > clock_timestamp()),
 			'provider_levels', (`+providerFetchLevels("$3")+`)
-		)`, int64(soccerwayBackfillInterval/time.Second), types, syncProviders).Scan(&snapshot)
+		)`, int64(soccerwayBackfillCooldown/time.Second), types, syncProviders).Scan(&snapshot)
 	if err != nil {
 		return syncEligibility{}, err
 	}
@@ -94,7 +94,8 @@ func operationEligibility(lanes []string, claims []syncLaneClaim, soccerway, que
 	case len(operation.Conflicts) > 0:
 		operation.Eligible = operation.Queues
 		if operation.Queues {
-			operation.Reason = "Request will wait for the current Soccerway run to reach a safe handoff."
+			claim := operation.Conflicts[0]
+			operation.Reason = "Request will queue behind " + string(claim.Type) + " (" + shortRunID(claim.RunID) + ") and start automatically when the lane clears."
 		} else {
 			operation.Reason = "Another operation is using the required execution lane."
 		}

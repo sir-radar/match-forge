@@ -44,9 +44,23 @@ func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Poo
 	return nil
 }
 
+const (
+	manualBackupMigration       int64 = 202611100300
+	soccerwaySyncMigration      int64 = 20261123022000
+	statisticsRecoveryMigration int64 = 20261129072913
+	providerIntegrityMigration  int64 = 20261205053409
+	soccerwayFixturesMigration  int64 = 20261207043244
+)
+
+func gooseMigrationAppliedProbe(versionID int64) string {
+	return fmt.Sprintf(
+		`SELECT EXISTS (SELECT 1 FROM (SELECT DISTINCT ON (version_id) version_id, is_applied FROM public.goose_db_version ORDER BY version_id, id DESC) migration WHERE version_id=%d AND is_applied)`,
+		versionID,
+	)
+}
+
 // soccerwaySyncProbe: migration 20261123022000 admits the Soccerway sync types.
-const soccerwaySyncProbe = "SELECT EXISTS(SELECT 1 FROM public.goose_db_version " +
-	"WHERE version_id=20261123022000 AND is_applied)"
+var soccerwaySyncProbe = gooseMigrationAppliedProbe(soccerwaySyncMigration)
 
 func requireSoccerwayQueueSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	var ready bool
@@ -61,14 +75,15 @@ func requireSoccerwayQueueSchema(ctx context.Context, pool *pgxpool.Pool) error 
 var syncSchemaProbes = map[SyncType]string{
 	SyncExternalPredictions: `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
 	SyncExternalSettlement:  "SELECT to_regprocedure('football.guard_external_settlement_transition()') IS NOT NULL",
-	SyncManualBackup:        "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=202611100300 AND is_applied)",
+	SyncManualBackup:        gooseMigrationAppliedProbe(manualBackupMigration),
 	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
 	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
-	SyncStatisticsRecovery:  "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261129072913 AND is_applied)",
+	SyncStatisticsRecovery:  gooseMigrationAppliedProbe(statisticsRecoveryMigration),
 	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
-	SyncProviderIntegrity:   "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=20261205053409 AND is_applied)",
+	SyncProviderIntegrity:   gooseMigrationAppliedProbe(providerIntegrityMigration),
 	SyncSoccerwayLive:       soccerwaySyncProbe,
 	SyncSoccerwayBackfill:   soccerwaySyncProbe,
+	SyncSoccerwayFixtures:   gooseMigrationAppliedProbe(soccerwayFixturesMigration),
 }
 
 func requireProviderSyncSchema(

@@ -38,6 +38,7 @@ from psycopg import Connection
 
 from football.contracts.observations_v2 import FixtureObservationV2, TeamObservationV2
 from football.product import official_formats
+from football.product.domain import fold
 from football.product.external_source_http import Page
 from football.product.official_source_catalog import canonical_domain
 
@@ -277,11 +278,7 @@ def next_attempt(failures: int, now: datetime) -> datetime:
 
 def words(value: str) -> list[str]:
     """Casefolded letter/digit runs, accents removed, any script kept."""
-    text = unicodedata.normalize("NFKC", value).casefold()
-    text = "".join(
-        char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)
-    )
-    return re.findall(r"[^\W_]+", text)
+    return re.findall(r"[^\W_]+", fold(unicodedata.normalize("NFKC", value)))
 
 
 _ORDINALS = {"first": "1", "second": "2", "third": "3", "fourth": "4", "fifth": "5"}

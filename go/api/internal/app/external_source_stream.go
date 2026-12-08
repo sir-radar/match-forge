@@ -11,9 +11,46 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const sourceSyncRunPredicate = `sync_type='EXTERNAL_PREDICTIONS' AND nullif(parameters->>'source','') IS NOT NULL`
+const (
+	sourceSyncRunPredicate   = `sync_type='EXTERNAL_PREDICTIONS' AND nullif(parameters->>'source','') IS NOT NULL`
+	maxExternalSourceStreams = 16
+)
 
 var externalSourceStreamPath = regexp.MustCompile(`^/v1/admin/external-sources/runs/[0-9a-f-]{36}/events$`)
+
+func (application *App) acquireExternalStreamSlot(response http.ResponseWriter) (func(), bool) {
+	if application.externalStreams == nil {
+		return func() {}, true
+	}
+	select {
+	case application.externalStreams <- struct{}{}:
+		return func() { <-application.externalStreams }, true
+	default:
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusServiceUnavailable, "too many live update connections")
+		return nil, false
+	}
+}
+
+func (application *App) externalStreamContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	shutdown := application.shutdownChannel()
+	if shutdown == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-shutdown:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
 
 func (application *App) externalSourceRunEvents(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
@@ -22,7 +59,12 @@ func (application *App) externalSourceRunEvents(response http.ResponseWriter, re
 		application.respondProduct(response, nil, errProductUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
+	releaseSlot, acquired := application.acquireExternalStreamSlot(response)
+	if !acquired {
+		return
+	}
+	defer releaseSlot()
+	ctx, cancel := application.externalStreamContext(request.Context())
 	defer cancel()
 	connection, err := runner.pool.Acquire(ctx)
 	if err != nil {
@@ -91,7 +133,7 @@ func readExternalRun(ctx context.Context, connection *pgxpool.Conn, id string) (
 
 func streamExternalRun(ctx context.Context, connection *pgxpool.Conn, response http.ResponseWriter, run SyncRun) {
 	for {
-		if !writeSourceEvent(response, run) || (run.Status != "RUNNING" && run.Status != "QUEUED") {
+		if !writeSourceEvent(response, run) || !SyncRunStatus(run.Status).IsActive() {
 			return
 		}
 		if !waitSourceEvent(ctx, connection, run.ID) {

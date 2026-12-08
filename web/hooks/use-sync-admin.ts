@@ -87,7 +87,10 @@ function useSyncStatus(initial: SyncRunsResponse | undefined, includeCoverage: b
       const incoming = [...response.runs];
       const ids = new Set(response.runs.map((run) => run.run_id));
       const missing = latestRuns.current.filter((run) => runActive(run) && !ids.has(run.run_id));
-      incoming.push(...await Promise.all(missing.map((run) => api.syncRun(run.run_id, controller.signal))));
+      const settled = await Promise.allSettled(missing.map((run) => api.syncRun(run.run_id, controller.signal)));
+      for (const result of settled) {
+        if (result.status === "fulfilled") incoming.push(result.value);
+      }
       if (!currentRequest(generation, controller.signal)) return;
       // A coverage still being computed keeps the last one shown.
       publish(incoming); setCoverage((previous) => response.coverage ?? previous); setOperations(response.operations_24h ?? null);
@@ -152,6 +155,7 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   };
   const laneBusy = (type: SyncType) => blockedReason(type) !== undefined;
   const retryBlocked = (run: SyncRun) => {
+    if (run.sync_type === "SOCCERWAY_BACKFILL" && run.parameters.soccerway_manual !== true) return true;
     if (inFlight(submissions, run.run_id, run.lanes ?? [])) return true;
     if (operation(run.sync_type)?.queues) return false;
     if (run.lanes === undefined) return laneBusy(run.sync_type);

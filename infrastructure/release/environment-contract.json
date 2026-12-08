@@ -370,6 +370,15 @@
       "format": "schedule",
       "description": "How often a backfill run may start (default 10m); 0 turns it off."
     },
+    "MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "schedule",
+      "description": "How often the Soccerway fixture sync lane may start (default 15m); 0 turns it off, and backfill and Full Sync then acquire fixtures inline."
+    },
     "MATCHFORGE_FOTMOB_ENABLED": {
       "scope": "runtime",
       "requirement": "optional",
@@ -377,6 +386,24 @@
         "api",
         "workers"
       ]
+    },
+    "MATCHFORGE_FOTMOB_ACQUISITION": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "description": "FotMob acquisition method: auto (default; API, then public pages after a refusal), api or web."
+    },
+    "MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "description": "Most FotMob league pages one daily page listing reads (default 200)."
     },
     "MATCHFORGE_FOTMOB_HISTORY_SCOPE_LIMIT": {
       "scope": "runtime",

@@ -6,7 +6,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -214,7 +214,7 @@ def cli(directory: Path, key: str, approval: str | None, reason: str | None) -> 
         "review_id": approval,
         "reason": reason.strip(),
         "approved_by": "operating-host-owner",
-        "approved_at": iso(datetime.now().astimezone()),
+        "approved_at": iso(datetime.now(UTC)),
     }
     with tempfile.TemporaryDirectory(dir=destination) as folder:
         temporary = Path(folder) / "request.json"

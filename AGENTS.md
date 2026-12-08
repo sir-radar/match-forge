@@ -499,10 +499,24 @@ Do not claim reproducibility merely because the command can be rerun. Verify the
 
 Use red-green-refactor for behavior changes where practical:
 
-1. Write a focused failing test.
+1. Write a focused failing test, or extend an existing one.
 2. Implement the smallest complete change.
 3. Refactor without changing behavior.
-4. Add boundary, regression, property, integration, and failure coverage.
+4. Add only the boundary, regression, integration or failure coverage the change's risk requires.
+
+### Test governance
+
+The goal is the most meaningful defect detection from the smallest sufficient suite. Test count and coverage percentage are not achievements.
+
+1. Every test protects a behavioral contract, invariant, regression or credible failure mode.
+2. Look for existing coverage first. Extend or reuse a suitable test, fixture or helper before adding one.
+3. Add the minimum coverage proportional to the change's risk ([risk table](docs/testing.md#risk-based-verification)). Do not test every function, branch or speculative scenario by default.
+4. Assert observable behavior, not implementation details. Do not test standard-library behavior, trivial accessors, mock call sequences without contractual meaning, or the same fact twice.
+5. Create a test file only when no existing file fits. Cover a behavior at a second layer only when that layer catches a different material failure.
+6. Remove or consolidate tests a later change made redundant, in the same PR.
+7. Never delete a failing test, weaken an assertion, add a skip, or change discovery or coverage settings to get past verification.
+
+A PR that adds a test file, removes tests or adds a skip explains it in the PR's Test Footprint section; `make test-footprint` reports the change and delivery checks it ([docs/testing.md](docs/testing.md#test-footprint)).
 
 Use the repository's configured cyclomatic complexity threshold.
 
@@ -791,23 +805,11 @@ Without such an authorization, do not begin another map, phase, ticket, provider
 
 ---
 
-## 15. Model Routing
+## 15. Risk Classification and Escalation
 
-Use the lowest-cost model that can safely complete the work.
+Match reasoning depth and review rigor to correctness risk rather than artificial vendor tiers or per-call effort caps. See `docs/engineering/model-routing.md` for risk boundaries.
 
-- `L1 / Luna`: bounded, mechanical, low-risk work.
-- `L2 / Terra`: normal production engineering requiring judgment.
-- `L3 / Sol`: architecture, statistical correctness, historical correctness, governance, security, or difficult concurrency.
-
-Default implementation model:
-
-```text
-gpt-5.6-terra
-```
-
-Before substantial work, classify the task using `docs/engineering/model-routing.md`.
-
-Route work to `L3 / Sol` when it affects:
+Treat work as **high-risk** (requiring deeper review, explicit invariant verification, and no shortcuts) when it affects:
 
 - model mathematics;
 - point-in-time or knowledge-time rules;
@@ -820,16 +822,10 @@ Route work to `L3 / Sol` when it affects:
 - bitemporal behavior;
 - immutable artifact or forecast identity;
 - security-sensitive architecture;
-- difficult concurrency or transaction correctness.
+- difficult concurrency or transaction correctness;
+- schema migrations and database protection.
 
-Model escalation does not authorize scope expansion.
-
-Reasoning effort is selected per invocation by the policy in `config/agent-effort-policy.json`
-([guide](docs/engineering/model-routing.md#reasoning-effort)): `low` for status, monitoring and
-deterministic work, `medium` by default, `high` for debugging and review, `xhigh` for
-architecture and identity, `max` for systemic failures. Escalate on repeated substantive
-failures, never on infrastructure failures, and return to a lower level once the hard part is
-resolved. Lower effort never lowers a quality gate.
+Escalating rigor never authorizes scope expansion. Never throttle or weaken quality gates, tests, or invariant checks for token savings.
 
 ---
 
@@ -936,24 +932,14 @@ evaluations, syncs, backfills and any command expected to take more than about
    `scripts/integration.sh` and `scripts/storage-integration.sh` create and
    drop. Never point a test, migration rehearsal or experiment at the
    operating `DATABASE_URL`; follow `docs/testing.md` for isolated targets.
-8. **Delegate the same rules.** A brief to a subagent or another session must
+8. **Survive interruptions.** A run that must outlive the agent session (local CI
+   before a merge) starts detached: `make local-ci DETACH=1`. Local CI saves its
+   signed record after every job, so a rerun after an interruption resumes at the
+   first unfinished job instead of repeating finished ones.
+9. **Delegate the same rules.** A brief to a subagent or another session must
    require this policy and ask for the summary in rule 4, not raw logs.
 
-**Claude Code.** Use the Bash tool with `run_in_background: true`; the harness
-notifies you when the command exits, and its output is kept in a task-output
-file. Do not call `sleep`, poll the output file or check status while waiting.
-Use `Monitor` only to wait for a condition the harness cannot report, such as a
-service becoming healthy. Stop a hung task with `TaskStop`.
-
-**Codex.** Use `exec_command` (the `unified_exec` feature, on by default in
-Codex CLI 0.137) with a short `yield_time_ms`; a command still running returns
-a `session_id` instead of an exit code. Do other work, then wait with
-`write_stdin` on that session, empty `chars` and a long `yield_time_ms` (empty
-polls accept up to 300000 ms); the call returns the `exit_code` once the
-process ends. Repeat that long wait instead of issuing short polls, keep
-`max_output_tokens` small, and run independent checks as separate sessions.
-
-When a local `CURRENT_TASK.md` exists, implement that task from start to finish and track its status in `CURRENT_TASK_STATUS.md`. Both files are git-ignored task trackers and are never committed.
+Before starting or continuing programme work, every coding agent MUST read and resume from `CURRENT_TASK_2.md`, `CURRENT_TASK_STATUS.md`, and any applicable handover documents (`CURRENT_TASK.md`, `CURRENT_TASK_3.md`, `config/v3-programme.json`, `docs/project-status.json`). Track active state in `CURRENT_TASK_STATUS.md` using its compact checkpoint structure (active authorizations, workstreams, blockers, pending verifications, open findings, and unique evidence pointers) without accumulating obsolete historical execution logs. Local `CURRENT_TASK*.md` files are git-ignored and are never committed.
 
 ### Independent Research & Decision-Making
 
@@ -966,66 +952,52 @@ When a local `CURRENT_TASK.md` exists, implement that task from start to finish 
 
 ## Token-Efficient Codebase Navigation
 
-Ordinary source navigation is the default. Use targeted `rg`, `rg --files`, Git
-inspection and direct source reads; do not start or index CBM for routine work.
+Direct source navigation (`rg`, `git grep`, `git ls-files`, and focused source reads) is the default.
 
-1. Start with task requirements and applicable repository instructions. Search
-   exact symbols, paths, references or filenames in relevant directories before
-   widening the search. Read the smallest useful code sections, not entire large files.
-2. Reuse discoveries from the current task. Avoid repeated searches, dependency
-   exploration and re-reading instructions or code already inspected. For complex
-   work, keep concise notes without creating redundant summaries or documentation.
-3. When needed, consult existing architecture documentation, neighboring
-   implementations, interfaces, schemas, contracts and tests. Trace dependencies
-   when a change could affect multiple modules; do not reconstruct known architecture.
-4. Use optional `codebase-memory-mcp` only when complex call chains, cross-module
-   relationships or large refactoring impact make it useful. Storage/recovery and
-   frontend/design investigations benefited in some earlier benchmarks. Known paths,
-   exact text, simple fixes and small changes should normally use direct navigation.
-5. CBM is disabled in project configuration. To opt in for one investigation, run
-   `codex -c 'mcp_servers.matchforge_code.enabled=true'` from this checkout. Exit that
-   session when finished. `sh scripts/code-intelligence.sh status` reports native
-   clients; `sh scripts/code-intelligence.sh stop` safely stops an unused daemon and
-   refuses while clients remain. Setup and limitations: `docs/engineering/code-intelligence.md`.
-6. When activated, the launcher reconciles offline/Git changes and enables native
-   synchronization. Check `index_status` and relevant `check_index_coverage` paths
-   before trusting freshness; a ready status alone is insufficient. Refresh with
-   `index_repository(mode=full, doc_candidates=false)` when needed, reusing unchanged
-   files. Keep `.cbmignore` exclusions; avoid repeated indexing and optional downloads.
-   No hosted indexing or uploads.
-7. Keep optional graph queries focused: `search_graph(limit=8, max_output_tokens=1200)`;
-   `trace_path(depth=2, limit=20, max_output_tokens=1200)`. Reuse results. On missing,
-   ambiguous or stale results, inspect source; retain synchronization errors and retry
-   once after addressing them. Never delete shared locks or caches to bypass a failure.
-8. Indexed relationships are navigation hints. Verify critical facts in actual SQL
-   migrations, JSON Schema `$ref`/`$defs`, serializers, code and tests. SQL/PLpgSQL and
-   cross-language relationships can be incomplete; no graph callers does not prove dead code.
-9. Before frontend UI changes, locate the relevant authoritative
-   `web/ui-designs/**/*.html` reference (currently `<design>/code.html`) with a focused
-   filename search and read its content. Do not substitute screenshots or inferred layout.
-10. Avoid broad exploration of known areas, oversized outputs, complete directory
-    trees and verbose logs/reports. Token savings never justify weaker investigation,
-    testing, correctness, reproducibility, determinism, source traceability,
-    point-in-time integrity or MatchForge's quality and phase gates.
+1. Start with task requirements and applicable repository instructions. Search exact symbols, paths, references, or filenames in relevant directories before widening the search. Read the smallest useful code sections, not entire large files.
+2. Reuse discoveries from the current task. Avoid repeated scans, dependency exploration, and re-reading unchanged instructions or files. Keep concise notes without creating redundant summaries or documentation.
+3. Consult existing architecture docs, neighboring implementations, interfaces, schemas, contracts, and tests when a change spans modules; do not reconstruct known architecture.
+4. Before frontend UI changes, locate and read the relevant authoritative `web/ui-designs/<design>/code.html` reference rather than guessing layout from screenshots.
+5. Optional local code-intelligence setup (`codebase-memory-mcp`, disabled by default) is documented in `docs/engineering/code-intelligence.md`. Always verify critical facts in actual SQL migrations, JSON schemas, serializers, code, and tests.
+6. Avoid broad exploration of known areas, oversized outputs, complete directory trees, and verbose logs/reports. Token savings never justify weaker investigation, testing, correctness, reproducibility, determinism, source traceability, point-in-time integrity, or MatchForge's quality and phase gates.
 
 ## Token Efficiency and Execution Rules
 
-- Do not use subagents.
-- Limit active context to 400,000 tokens where supported. Compact proactively and preserve essential execution state.
-- Resume rather than restart. Reuse existing implementations, investigations, evidence and checkpoints.
-- Implement only outstanding requirements.
-- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
-- Reuse existing architecture, contracts, utilities and infrastructure.
-- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
-- Do not repeat successful verification unless relevant code, dependencies or execution conditions change.
-- Summarize logs, test outputs and investigations. Avoid verbose tool output.
-- Keep documentation, PR descriptions, commits and progress reports concise.
-- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
-- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment.
-- Collect production evidence only when required for activation, safety or acceptance.
-- Continue independent eligible work when another task is blocked.
-- Do not request redundant approvals for already authorized actions.
-- Avoid unnecessary alternative implementations, speculative refactoring and parallel architectures.
-- Follow the shortest safely executable critical path.
-- Never sacrifice correctness, data integrity, security, required verification or permanent recurrence prevention for token efficiency.
-- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.
+- **Context budget:** Limit active context to 400,000 tokens for every context window where supported. Compact proactively before hitting that ceiling and preserve essential execution state.
+- **Subagent discipline:** Keep at most **one active subagent per primary agent** at a time, **batch subagent assignments** into cohesive briefs, and use **no nested subagents** (subagents never spawn child subagents). Avoid spawning a subagent for trivial lookups.
+- **Tool-call batching:** Batch related read, search, and independent edit tool calls in the same turn where appropriate to minimize round trips.
+- **Resume over restart:** Always resume existing work from `CURRENT_TASK_2.md`, `CURRENT_TASK_STATUS.md`, and applicable handover documents; reuse existing implementations, investigations, evidence, and checkpoints.
+- **Effort hooks and model routing:** Leave model routing (`docs/engineering/model-routing.md`) unchanged. Introduce or restore effort-throttling hooks only when independently verified to provide net benefit without race conditions, broken risk floors, or vendor lock-in.
+- **Minimum sufficient tests and documentation:** Protect behavioral contracts, invariants, and regressions with the smallest sufficient test and documentation footprint (Sections 10 and 11). Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing; run focused regressions and required broader acceptance checks.
+- Implement only outstanding requirements; reuse existing architecture, contracts, utilities, and infrastructure.
+- Use targeted searches and file reads; avoid repeated repository scans and rereading unchanged files.
+- Do not repeat successful verification unless relevant code, dependencies, or execution conditions change.
+- Summarize logs, test outputs, and investigations; avoid verbose tool output. Keep documentation, PR descriptions, commits, and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint and prune superseded execution logs once verified.
+- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment; collect production evidence only when required for activation, safety, or acceptance.
+- Continue independent eligible work when another task is blocked; do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring, and parallel architectures; follow the shortest safely executable critical path.
+- Never sacrifice correctness, data integrity, security, required verification, or permanent recurrence prevention for token efficiency.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, task-specific Docker containers, temporary databases, and redundant temporary artifacts (and obsolete local branches unless the owner specifies otherwise). Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence.
+
+# Mandatory Finding-to-Resolution Accountability
+
+Every agent must durably record all discovered defects, bottlenecks, architectural weaknesses, edge cases and incomplete requirements in the existing task or programme register.
+
+For every finding, record:
+
+- Root cause, supporting evidence and system-wide impact.
+- Required corrective action and recurrence-prevention mechanism.
+- Owning task, implementation PR, regression tests and dependencies.
+- Implementation, deployment and production-verification status.
+- Remaining blockers and recovery path.
+
+Automatically implement safely actionable findings within the current authorized scope. Register out-of-scope findings as linked actionable tasks without losing them.
+
+Resume unresolved findings from durable checkpoints across sessions and agents. Avoid duplicate investigations, tickets and implementations.
+
+Do not consider a finding resolved merely because it was documented, a fix was proposed, tests passed or a PR merged. Closure requires verified effectiveness in the applicable environment and actual production remediation where necessary.
+
+Before completing any programme, reconcile all findings against their implementation and verification evidence. No finding may silently disappear, remain indefinitely deferred or exist solely in conversation logs.
+
+Reuse existing GitHub issues, execution registers and checkpoint mechanisms. Do not introduce unnecessary tracking infrastructure.

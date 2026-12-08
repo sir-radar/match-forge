@@ -817,3 +817,87 @@ func TestLiveSyncReadsRunsWithoutHistoricalCoverage(t *testing.T) {
 		t.Fatalf("Live Sync status: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func TestSyncRetryPreservesAssessmentScoreRefreshAndDuplicateResolutionParameters(t *testing.T) {
+	cases := []struct {
+		name     string
+		original SyncRequest
+		wantArg  string
+	}{
+		{
+			name:     "provider integrity assessment",
+			original: SyncRequest{Type: SyncProviderIntegrity, HistoryProvider: "openfootball", AssessmentKind: "VERIFICATION"},
+			wantArg:  "provider-integrity assess --provider openfootball --kind VERIFICATION",
+		},
+		{
+			name: "score refresh matchday",
+			original: SyncRequest{
+				Type: SyncResultRecovery, ScoreRefreshMatchday: "2026-11-29", ScoreRefreshTimezone: "Africa/Lagos",
+			},
+			wantArg: "recover-results --matchday 2026-11-29 --timezone Africa/Lagos",
+		},
+		{
+			name: "duplicate resolution with governed deletion",
+			original: SyncRequest{
+				Type: SyncResultRecovery, DuplicateResolutionMatchday: "2026-11-29",
+				DuplicateResolutionTimezone: "UTC", DuplicateResolutionDeletion: true,
+			},
+			wantArg: "resolve-duplicates --matchday 2026-11-29 --timezone UTC --governed-deletion-minutes",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(syncParameters(tc.original))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]interface{}
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			retried := syncRequestFromRun(SyncRun{ID: "run-1", Type: tc.original.Type, Parameters: decoded})
+			args, err := syncCommandArgs(retried)
+			if err != nil || !strings.Contains(strings.Join(args, " "), tc.wantArg) {
+				t.Fatalf("retried=%+v args=%v err=%v, want %q", retried, args, err, tc.wantArg)
+			}
+		})
+	}
+}
+
+func TestAdminSyncRejectsInvalidDateRangeWithBadRequestAndCapsExternalTimeout(t *testing.T) {
+	for _, body := range []string{`{"date":"not-a-date"}`, `{"from_date":"2026-10-05","date":"2026-10-01"}`} {
+		runner := &syncRunnerStub{}
+		response := httptest.NewRecorder()
+		newAdminTestApp(runner).Handler().ServeHTTP(response, localAdminTestRequest(http.MethodPost, "/v1/admin/sync/mvp", strings.NewReader(body)))
+		if response.Code != http.StatusBadRequest || len(runner.started) != 0 {
+			t.Fatalf("%s returned %d (started=%d): %s", body, response.Code, len(runner.started), response.Body)
+		}
+	}
+	if _, err := validateSyncDateRange("2026-10-01", "2026-10-05"); !errors.Is(err, errSyncDateRange) {
+		t.Fatalf("date range error does not unwrap to errSyncDateRange: %v", err)
+	}
+	huge := SyncRequest{Type: SyncExternalPredictions, FromDate: "2000-01-01", Date: "2099-12-31"}
+	if got := externalCollectionTimeout(huge); got != maxExternalCollectionTimeout {
+		t.Fatalf("externalCollectionTimeout(100y) = %s, want %s", got, maxExternalCollectionTimeout)
+	}
+}
+
+func TestSyncRunStatusHelpers(t *testing.T) {
+	cases := []struct {
+		status   SyncRunStatus
+		active   bool
+		terminal bool
+		retry    bool
+	}{
+		{SyncRunQueued, true, false, false},
+		{SyncRunRunning, true, false, false},
+		{SyncRunSucceeded, false, true, false},
+		{SyncRunFailed, false, true, true},
+		{SyncRunCancelled, false, true, true},
+	}
+	for _, tc := range cases {
+		if tc.status.IsActive() != tc.active || tc.status.IsTerminal() != tc.terminal || tc.status.CanRetry() != tc.retry {
+			t.Fatalf("SyncRunStatus(%q) mismatch: active=%v terminal=%v retry=%v", tc.status, tc.status.IsActive(), tc.status.IsTerminal(), tc.status.CanRetry())
+		}
+	}
+}

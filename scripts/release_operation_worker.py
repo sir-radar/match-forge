@@ -10,9 +10,10 @@ import os
 import secrets
 import signal
 import subprocess
+import threading
 import time
-from collections.abc import Callable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterator
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -23,9 +24,11 @@ from football.product import (
     competition_rehoming,
     provider_integrity_holds,
     result_review,
+    season_identity,
     team_admission,
 )
 from football.product import external_fixture_reconciliation as external_fixtures
+from football.product import fixture_matchday_duplicates as matchday_duplicates
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import sha256_json
 from football.product.external_prediction_matching import POLICY_VERSION
@@ -37,6 +40,8 @@ from football.product.fixture_date_audit import fixture_date_census
 from football.product.prediction_integrity import prediction_integrity_census
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
+from football.product.resolution_errors import ResolutionError
+from football.rivalries.registry import refold_club_aliases
 
 from scripts import release_operation_reports as reports
 from scripts import release_operation_resume as resumes
@@ -63,11 +68,39 @@ from scripts.release_risk import migration_blobs
 from scripts.reviewed_fixture_kickoffs import correct_kickoffs, preview_kickoffs, verify_kickoff
 
 TEAM_BATCH_BUDGET = timedelta(minutes=30)
+# A verified-restore operation backup runs as a detached job; past this it is stopped
+# and retried. Observed: 30-90 minutes for the 52 GB operating database.
+BACKUP_JOB_LIMIT = timedelta(hours=6)
+# The job's exit code when another backup holds the repository lock (EX_TEMPFAIL).
+BACKUP_LOCK_BUSY = 75
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
+# The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
+TEAM_STAGES = ("prepare", "plan", "backup", "batch")
+TEAM_PROGRESS_SECONDS = 15
+# How often a running step rereads release state to see a cutover waiting on it.
+CUTOVER_CHECK_SECONDS = 10
+# A replan a cutover cancelled this many times in a row gives way to the saved plan
+# (each merge rebuilds and checks its own evidence), so releases cannot starve R08.
+PLAN_YIELD_LIMIT = 3
+# Duplicate days reassessed per worker step after team merges (#900).
+DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
+DUPLICATE_DAY_ATTEMPTS = 3
+# The whole history is swept again after this long (nightly reassessment).
+DUPLICATE_RESWEEP_AFTER = timedelta(hours=24)
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
+# lock_not_available: waited for as resources (backoff up to 30 min) before retries count.
+LOCK_NOT_AVAILABLE = "55P03"
+LOCK_WAIT_SECONDS = 120
+LOCK_WAIT_LIMIT = 24
+# A standing operation that failed is restarted once by each later serving release, at
+# most this many times in a row without progress; then it waits for the owner.
+AUTO_RECOVERY_LIMIT = 3
+# Blocks that a later release resolves on its own: the worker that raised them could not
+# finish work it had already recorded, and newer workers finish it from the receipt.
+RELEASE_HEALED_BLOCKS = ("The pending team identity batch already has counts for its backup.",)
 V4_POLICY = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4"
 # How often an operation waiting for another executor of its ledger rechecks.
 EXECUTOR_RECHECK_SECONDS = 300
@@ -187,13 +220,22 @@ def declaration_digest(operation: dict[str, Any], activation: dict[str, Any]) ->
 
 
 class Worker:
-    def __init__(self, agent: Agent, environment: dict[str, str]) -> None:
+    def __init__(
+        self, agent: Agent, environment: dict[str, str], config_path: Path | None = None
+    ) -> None:
         self.agent = agent
+        self.config_path = config_path
         self.environment = environment
         self.directory = agent.config.state_dir
         self.now = agent.clock
         # run_operation_worker.sh stops a worker after MATCHFORGE_WORKER_TIMEOUT.
         self.started = time.monotonic()
+        self._noted = 0.0
+        self._cutover_checked = float("-inf")
+        self._cutover_waiting = False
+        # When the waiting release began to wait (the agent's fence_waiting_since), so a
+        # yield is timed from the release's view, detection delay included.
+        self._waiting_since: datetime | None = None
         self.timeout = float(os.environ.get("MATCHFORGE_WORKER_TIMEOUT", "3600"))
 
     def save(self, key: str, progress: dict[str, Any]) -> None:
@@ -417,6 +459,92 @@ class Worker:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private(path, {"date": now.date().isoformat(), **outcome})
 
+    def cutover_waiting(self) -> bool:
+        """Deployment precedes operations: a running step asks this between its
+        committed units and stops there, releasing the lock to a conflicting release
+        instead of holding it until its time budget ends."""
+        now = time.monotonic()
+        if now - self._cutover_checked >= CUTOVER_CHECK_SECONDS:
+            self._cutover_checked = now
+            with contextlib.suppress(OSError, ValueError):
+                state = self.agent.load()
+                self._cutover_waiting = self.defer_to_cutover(state)
+                waiting = [
+                    parse_time(record["fence_waiting_since"])
+                    for record in state["releases"]
+                    if record.get("fence_waiting_since")
+                    and record["state"] not in {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED"}
+                ]
+                if self._cutover_waiting and self._waiting_since is None:
+                    self._waiting_since = min(waiting, default=self.now())
+        return self._cutover_waiting
+
+    @contextlib.contextmanager
+    def cancel_on_cutover(
+        self, db: psycopg.Connection[Any], enabled: bool = True
+    ) -> Iterator[threading.Event]:
+        """Cancel a read-only query once a release waits for the operation lock.
+
+        Only for read-only connections: a mutation is never interrupted, it stops at
+        its next committed unit instead. The event says the cancel was this one."""
+        done, cancelled = threading.Event(), threading.Event()
+        if not enabled:
+            yield cancelled
+            return
+
+        def watch() -> None:
+            while not done.wait(CUTOVER_CHECK_SECONDS):
+                if self.cutover_waiting():
+                    cancelled.set()
+                    db.cancel_safe()
+                    return
+
+        watcher = threading.Thread(target=watch, name="cutover-watch", daemon=True)
+        watcher.start()
+        try:
+            yield cancelled
+        finally:
+            done.set()
+            watcher.join()
+
+    def partial_plan(self, path: Path) -> tuple[dict[str, Any], str]:
+        """Evaluated components of a cancelled plan and when it began; none once the
+        partial plan is older than a plan may be (its age never restarts)."""
+        try:
+            saved = json.loads(path.read_text())
+            if self.now() - parse_time(saved["started_at"]) <= TEAM_PLAN_MAX_AGE:
+                return dict(saved["done"]), str(saved["started_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        path.unlink(missing_ok=True)
+        return {}, iso(self.now())
+
+    def record_yield(self, key: str, progress: dict[str, Any]) -> None:
+        """Evidence that a step gave the lock to a waiting release (Admin shows it): how
+        long the release had waited when the step returned, and any contract breach."""
+        yields = dict(progress.get("cutover_yields") or {})
+        since = self._waiting_since or self.now()
+        latency = round((self.now() - since).total_seconds(), 1)
+        yields.update(
+            count=int(yields.get("count", 0)) + 1,
+            last_at=iso(self.now()),
+            last_seconds=latency,
+            max_seconds=max(latency, float(yields.get("max_seconds", 0))),
+        )
+        if latency > operations.YIELD_LIMIT_SECONDS:
+            yields["breaches"] = int(yields.get("breaches", 0)) + 1
+            # Recurring breaches (every third) surface as Admin's "Last problem".
+            if yields["breaches"] % 3 == 0:
+                progress["failure"] = {
+                    "at": iso(self.now()),
+                    "summary": f"Gave way to a release {latency:.0f} s after seeing it"
+                    f" (limit {operations.YIELD_LIMIT_SECONDS} s);"
+                    f" {yields['breaches']} late yields so far.",
+                    "stage": "cutover",
+                }
+        progress["cutover_yields"] = yields
+        self.save(key, progress)
+
     @staticmethod
     def defer_to_cutover(state: dict[str, Any]) -> bool:
         return any(
@@ -453,6 +581,7 @@ class Worker:
                 return True
             self.resume_reviewed_operation(operation, progress)
             self.accept_retry(key, progress)
+            self.auto_recover(operation, progress, running)
             self.resume_live_job(operation, progress)
             if progress["status"] in operations.TERMINAL:
                 return False
@@ -464,7 +593,16 @@ class Worker:
             self.require_dependencies(operation)
             self.check_release(operation, activation, progress, running)
             progress.pop("next_attempt_at", None)
+            step_started = time.monotonic()
             done = self.execute(operation, activation, progress, running)
+            # Measured, not assumed from the declared batch size (Admin, #929).
+            spent = round(time.monotonic() - step_started, 1)
+            longest = max(spent, float((progress.get("step_seconds") or {}).get("max", 0)))
+            progress["step_seconds"] = {"last": spent, "max": longest}
+            if self._cutover_waiting:
+                self.record_yield(key, progress)
+            else:
+                self.save(key, progress)
             self.clear_recovered(key, progress)
             return done
         except (
@@ -475,7 +613,10 @@ class Worker:
             ValueError,
             subprocess.SubprocessError,
         ) as error:
-            self.record_failure(key, progress, error)
+            standing = operations.HANDLERS.get(operation["handler"])
+            self.record_failure(
+                key, progress, error, standing=bool(standing and standing.follows_release)
+            )
             return progress["status"] in {"RETRY_SCHEDULED", "FAILED"}
 
     def require_dependencies(self, operation: dict[str, Any]) -> None:
@@ -497,6 +638,11 @@ class Worker:
         changed = False
         if progress["status"] not in {"RETRY_SCHEDULED", "FAILED", "BLOCKED"} | WAITING_AGAIN:
             changed = progress.pop("failure", None) is not None
+            # A successful step ends the run of automatic restarts after failures.
+            changed = progress.pop("auto_recoveries", None) is not None or changed
+        if "lock_waits" in progress and progress["status"] not in WAITING_AGAIN:
+            progress.pop("lock_waits")
+            changed = True
         if "retry_attempts" in progress and progress["status"] not in {
             "RETRY_SCHEDULED",
             "FAILED",
@@ -645,6 +791,47 @@ class Worker:
             progress.pop("retry_attempts", None)
             self.save(operation["id"], progress)
 
+    def auto_recover(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> None:
+        """A failed standing operation is restarted once by a later serving release.
+
+        A release is how a defect behind a failure gets corrected, so each new serving
+        release restarts it from the saved checkpoint with the full bounded retry budget:
+        a transient error after the restart (a timeout under host load) is retried with
+        backoff, not made final (7 December 2026: one timeout eight seconds after the
+        restart left R08 FAILED). After ``AUTO_RECOVERY_LIMIT`` releases without a
+        successful step it waits for the owner's Retry. Paused, blocked and one-time
+        operations are never restarted here.
+        """
+        handler = operations.HANDLERS.get(operation["handler"])
+        failed_sha = (progress.get("failure") or {}).get("sha") or progress.get("following_sha")
+        recoveries = list(progress.get("auto_recoveries") or [])
+        healed = progress["status"] == "BLOCKED" and str(
+            (progress.get("failure") or {}).get("error") or progress.get("reason") or ""
+        ).startswith(RELEASE_HEALED_BLOCKS)
+        if (
+            (progress["status"] != "FAILED" and not healed)
+            or handler is None
+            or not handler.follows_release
+            or not failed_sha
+            or running["sha"] == failed_sha
+            or any(item.get("sha") == running["sha"] for item in recoveries)
+            or len(recoveries) >= AUTO_RECOVERY_LIMIT
+        ):
+            return
+        recoveries.append({"sha": running["sha"], "at": iso(self.now()), "after": failed_sha})
+        progress.pop("retry_token", None)
+        progress.update(
+            status="PENDING",
+            reason=f"Restarted automatically by release {running['sha'][:12]} after a failure "
+            f"({len(recoveries)}/{AUTO_RECOVERY_LIMIT}); resumes from the saved checkpoint.",
+            auto_recoveries=recoveries,
+            retry_attempts=0,
+            next_attempt_at=None,
+        )
+        self.save(operation["id"], progress)
+
     def accept_retry(self, key: str, progress: dict[str, Any]) -> None:
         if (
             progress["status"] == "FAILED"
@@ -759,7 +946,9 @@ class Worker:
         expected = set(migration_blobs(self.agent.git.mirror, live)) | set(applied_only)
         return set(self.agent.database.applied()) == expected
 
-    def record_failure(self, key: str, progress: dict[str, Any], error: Exception) -> None:
+    def record_failure(
+        self, key: str, progress: dict[str, Any], error: Exception, *, standing: bool = False
+    ) -> None:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
         if isinstance(error, psycopg.Error) and error.sqlstate:
             reason += f" ({error.sqlstate})"
@@ -767,8 +956,31 @@ class Worker:
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
-        elif isinstance(error, (Retry, subprocess.TimeoutExpired)) or (
-            isinstance(error, psycopg.Error) and retryable(error)
+        elif (
+            isinstance(error, psycopg.Error)
+            and error.sqlstate == LOCK_NOT_AVAILABLE
+            and progress.get("lock_waits", 0) < LOCK_WAIT_LIMIT
+        ):
+            # Another identity writer holds the fence (governed deletion, a sweep):
+            # expected contention, so wait and resume without spending a retry. A
+            # bounded count keeps a lock that is never released from hiding as waiting
+            # (7 December 2026: R08 spent its retries behind a 16-minute deletion batch).
+            waits = progress.get("lock_waits", 0) + 1
+            later = self.now() + timedelta(seconds=min(LOCK_WAIT_SECONDS * waits, 1800))
+            progress.update(
+                status="WAITING_FOR_RESOURCES",
+                reason=f"Waiting for a lock held by other identity work ({waits}/"
+                f"{LOCK_WAIT_LIMIT}); resumes from the saved checkpoint.",
+                lock_waits=waits,
+                next_attempt_at=iso(later),
+            )
+        elif (
+            isinstance(error, (Retry, subprocess.TimeoutExpired))
+            or (isinstance(error, psycopg.Error) and retryable(error))
+            # Standing reconciliation saves every step, so any other error is retried
+            # from the checkpoint with bounded backoff before it waits for the owner
+            # (7 December 2026: one refused commit stopped R08 until a manual Retry).
+            or standing
         ):
             # A timeout under host load is transient: retry with bounded backoff.
             self.schedule_retry(progress, reason)
@@ -777,9 +989,60 @@ class Worker:
             # shows Retry only for a token); without one the operation stayed FAILED
             # for good (V3 R08_ID, 30 November 2026).
             progress.update(status="FAILED", reason=reason, retry_token=secrets.token_hex(16))
+        self.settle_team_stages(progress)
         if not isinstance(error, Prerequisite):
             progress["failure"] = self.failure_record(error, reason, progress)
         self.save(key, progress)
+
+    def team_stage(self, key: str, progress: dict[str, Any], name: str, reason: str) -> None:
+        """Show the R08 stage now running, earlier ones completed and later ones pending."""
+        now = iso(self.now())
+        position = TEAM_STAGES.index(name)
+        previous = progress.get("stages") or {}
+        stages: dict[str, dict[str, Any]] = {}
+        for index, stage in enumerate(TEAM_STAGES):
+            record = dict(previous.get(stage) or {})
+            if index > position:
+                stages[stage] = {"status": "PENDING"}
+            elif index < position:
+                if record.get("status") != "COMPLETED":
+                    record.update(status="COMPLETED", finished_at=now)
+                stages[stage] = record
+            elif record.get("status") in {"RUNNING", "WAITING"} and record.get("started_at"):
+                # A stage resumed after a lock wait or a worker restart keeps its start.
+                stages[stage] = {"status": "RUNNING", "started_at": record["started_at"]}
+            else:
+                stages[stage] = {"status": "RUNNING", "started_at": now}
+        progress.update(stages=stages, status="RUNNING", reason=reason)
+        self.save(key, progress)
+
+    def team_note(self, key: str, progress: dict[str, Any], reason: str, **counts: int) -> None:
+        """Save a long R08 step's current detail, at most every few seconds."""
+        if time.monotonic() - self._noted < TEAM_PROGRESS_SECONDS:
+            return
+        self._noted = time.monotonic()
+        progress.update(reason=reason, **counts)
+        self.save(key, progress)
+
+    def finish_team_stages(self, progress: dict[str, Any]) -> None:
+        now = iso(self.now())
+        for stage in (progress.get("stages") or {}).values():
+            if stage.get("status") == "RUNNING":
+                stage.update(status="COMPLETED", finished_at=now)
+
+    def settle_team_stages(self, progress: dict[str, Any]) -> None:
+        """A stopped R08 step shows as waiting (lock wait) or failed, not as running.
+
+        A backup job still running keeps its stage running (it reports as a prerequisite).
+        """
+        stages = progress.get("stages") or {}
+        if set(stages) != set(TEAM_STAGES) or progress.get("status") == "WAITING_FOR_PREREQUISITES":
+            return
+        waiting = progress.get("status") == "WAITING_FOR_RESOURCES"
+        for stage in stages.values():
+            if stage.get("status") == "RUNNING":
+                stage["status"] = "WAITING" if waiting else "FAILED"
+                stage["finished_at"] = iso(self.now())
 
     def failure_record(
         self, error: Exception, reason: str, progress: dict[str, Any]
@@ -797,6 +1060,8 @@ class Worker:
         ]
         if failed:
             record["stage"] = failed[-1]
+        if progress.get("following_sha"):
+            record["sha"] = progress["following_sha"]
         return record
 
     def schedule_retry(self, progress: dict[str, Any], reason: str) -> None:
@@ -1341,42 +1606,86 @@ class Worker:
         batches = progress.get("batches", [])
         backup_id = (progress.get("backup_evidence") or {}).get("snapshot_id")
         if cycle and backup_id and batches and batches[-1].get("backup") == backup_id:
-            # Older workers could save the counts before the receipt and cycle cleanup.
-            raise Block(
-                "The pending team identity batch already has counts for its backup. "
-                "Reconcile its committed decisions before retrying."
-            )
-        # A plan survives later releases (each merge still rebuilds and compares its
-        # evidence under the identity fence); it is redone only once it is old, so
-        # frequent releases no longer restart the 25-minute plan before every batch.
+            # A step stopped after a batch's receipt and counts were saved but before its
+            # bookkeeping (8 December 2026: the post-batch day lookup hit the 15-second
+            # timeout and every retry blocked here). The receipt records what the batch
+            # did, so the bookkeeping is finished from it.
+            try:
+                receipt = json.loads(
+                    (directory / f"team-identity-batch-{len(batches)}.json").read_text()
+                )
+            except (OSError, ValueError):
+                raise Block(
+                    "The pending team identity batch already has counts for its backup. "
+                    "Reconcile its committed decisions before retrying."
+                ) from None
+            self.close_team_batch(progress, cycle, receipt, eligible=None)
+            self.save(key, progress)
+            cycle = progress.get("team_cycle") or {}
+        self.queue_merged_days(key, progress)
+        # A plan survives later releases and batches (each merge still rebuilds and
+        # compares its evidence under the identity fence); it is redone only once it is
+        # old or exhausted, so the 25-minute plan no longer precedes every batch.
         stale = (
             not cycle.get("planned_at")
             or self.now() - parse_time(cycle["planned_at"]) > TEAM_PLAN_MAX_AGE
         )
-        if stale or not cycle.get("eligible"):
+        # A replan that cutovers kept cancelling yields to the saved plan once.
+        starved = int(progress.get("plan_yields", 0)) >= PLAN_YIELD_LIMIT
+        # Before a replan (never between a plan and its batches) the days the merges can
+        # settle are reassessed first; while a plan still has units its batches go first
+        # (7 December 2026: an 850-day resweep held 2,216 eligible merges for 1h40m).
+        replanning = (stale and not starved) or not cycle.get("eligible")
+        if replanning and self.reassess_duplicates(key, directory, progress):
+            return False
+        if replanning:
             return self.plan_team_identities(key, directory, progress, running)
+        progress.pop("plan_yields", None)
         if not progress.get("backup_evidence"):
+            self.team_stage(key, progress, "backup", "Capturing the backup the batch needs.")
             self.backup(key, cycle["identity"], progress)
             return False
         self.require_reviewed_target(running, operation)
         records = json.loads((directory / "team-identity-plan.json").read_text())["evaluations"]
-        eligible = [
-            team_identity.PairEvaluation.from_record(record)
-            for record in records
-            if record["status"] == "ELIGIBLE"
-        ]
+        eligible = team_identity.unattempted(
+            [
+                team_identity.PairEvaluation.from_record(record)
+                for record in records
+                if record["status"] == "ELIGIBLE"
+            ],
+            set(cycle.get("attempted") or []),
+        )
         # The first batch proves the path on 3 merges; later batches take every
         # eligible unit within the time left to this worker (RESOLVE_REMAINING_TEAM_
         # IDENTITY_HOLDS_V1: no artificial batch cap). A failed check still reverses.
         limit = 3 if not progress.get("merged") else len(eligible)
         left = self.timeout - (time.monotonic() - self.started) - 600
         budget = min(TEAM_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
+        merged_before = progress.get("merged", 0)
+        self.team_stage(
+            key,
+            progress,
+            "batch",
+            f"Merging up to {min(limit, len(eligible))} of {len(eligible)} eligible team pairs.",
+        )
+
+        def merged(count: int) -> None:
+            self.team_note(
+                key,
+                progress,
+                f"Merged {count} of up to {min(limit, len(eligible))} team pairs in this batch.",
+                processed=merged_before + count,
+                remaining=len(eligible) - count,
+            )
+
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             db.execute("SET lock_timeout = '30s'")
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
-            result = team_identity.run_batch(db, eligible, limit, budget)
+            result = team_identity.run_batch(
+                db, eligible, limit, budget, merged, stop=self.cutover_waiting
+            )
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
         replayed = sum(row["apply"].get("status") == "ALREADY_APPLIED" for row in result["applied"])
@@ -1400,19 +1709,209 @@ class Worker:
                     row.get("closed_contradictions", 0) for row in applied
                 ),
                 "lock_waits": result.get("lock_waits", 0),
+                "longest_unit_seconds": result.get("longest_unit_seconds"),
             }
         )
-        # The next batch needs a fresh plan and a backup captured after these decisions.
-        progress.pop("backup_evidence", None)
-        progress.pop("team_cycle", None)
+        left_over = self.close_team_batch(progress, cycle, result, eligible=eligible)
+        # The bookkeeping is saved before the day lookup: a failure there is retried
+        # from the saved days, never from a batch whose counts are already recorded.
+        self.save(key, progress)
+        self.queue_merged_days(key, progress)
         if result["stopped"]:
             raise Block(
                 f"{result['stopped']}. The merge was reversed; the worker stays stopped "
                 "until the recorded failure is reviewed."
             )
-        progress.update(status="RUNNING", reason=f"Merged {progress['merged']} team pairs so far.")
+        self.finish_team_stages(progress)
+        progress.update(
+            status="RUNNING",
+            reason=f"Merged {progress['merged']} team pairs so far.",
+            processed=progress["merged"],
+            remaining=left_over,
+        )
         self.save(key, progress)
         return False
+
+    @staticmethod
+    def close_team_batch(
+        progress: dict[str, Any],
+        cycle: dict[str, Any],
+        result: dict[str, Any],
+        *,
+        eligible: list[Any] | None,
+    ) -> int | None:
+        """Finish a recorded batch: queue its teams' days, retire its backup, keep the plan.
+
+        The next batch needs a backup captured after these decisions. The plan is kept
+        until it is exhausted or stale (each merge rebuilds and compares its evidence
+        under the identity fence); units this batch applied or refused are not retried.
+        Replanning after every batch cost a 25-minute plan per 30-minute batch.
+        """
+        teams = set(progress.get("duplicate_teams") or []) | {
+            row[side]
+            for row in result["applied"]
+            if row["apply"].get("applied") and not row.get("reversed")
+            for side in ("survivor_team_id", "absorbed_team_id")
+            if row.get(side)
+        }
+        if teams:
+            progress["duplicate_teams"] = sorted(str(team) for team in teams)
+        progress.pop("backup_evidence", None)
+        attempted = set(cycle.get("attempted") or []) | {
+            row["absorbed_team_id"] for row in result["applied"] if row.get("absorbed_team_id")
+        }
+        left_over = (
+            None if eligible is None else len(team_identity.unattempted(eligible, attempted))
+        )
+        if result.get("stopped") or left_over == 0:
+            progress.pop("team_cycle", None)
+        else:
+            cycle["attempted"] = sorted(attempted)
+            progress["team_cycle"] = cycle
+        return left_over
+
+    def queue_merged_days(self, key: str, progress: dict[str, Any]) -> None:
+        """Queue for Resolve Duplicates the candidate days of teams a batch merged, so
+        copies a team identity held apart are consolidated as soon as it is settled."""
+        teams = progress.get("duplicate_teams")
+        if not teams:
+            return
+        with self.connect() as db:
+            # The lookup scans every fixture of the merged teams; under host load it
+            # outlived the 15-second default (8 December 2026).
+            db.execute("SET statement_timeout = '10min'")
+            found = matchday_duplicates.days_for_teams(db, [UUID(team) for team in teams])
+        queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
+        progress["duplicate_days"] = [
+            day.isoformat()
+            for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
+        ]
+        progress.pop("duplicate_teams", None)
+        self.save(key, progress)
+
+    def refold_names(self) -> dict[str, Any]:
+        """UNIVERSAL_NAME_FOLD_V1: rewrite stored names folded before transliteration, so
+        the sweep and R08 compare "Sønderjyske" and "Sonderjyske" as one name. A lock
+        wait leaves the rewrite to the next resweep; the sweep goes on."""
+        try:
+            with self.connect(read_only=False) as db:
+                result = team_identity.refold_aliases(db)
+                result["rivalry_clubs"] = refold_club_aliases(db)
+                db.commit()
+                return result
+        except psycopg.Error as error:
+            return {"error": str(error)[:300]}
+
+    def reconcile_seasons(self) -> dict[str, Any]:
+        """CanonicalSeasonIdentityV1: redirect parallel season rows of one real season
+        (provider label spellings) to one canonical row before the history resweep, so
+        their copies are compared as one season. A failure leaves the redirects as they
+        were for the next resweep; the sweep goes on."""
+        try:
+            with self.connect(read_only=False) as db:
+                result = season_identity.reconcile_season_rows(db)
+                db.commit()
+                return {key: value for key, value in result.items() if key != "mismatched_sample"}
+        except psycopg.Error as error:
+            return {"error": str(error)[:300]}
+
+    def reassess_duplicates(self, key: str, directory: Path, progress: dict[str, Any]) -> bool:
+        """AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 reassessment (#900).
+
+        Resolve Duplicates (``fixture_matchday_duplicates``) runs, without its own team
+        merges, on every candidate day of the whole history every
+        ``DUPLICATE_RESWEEP_AFTER`` (new provider evidence, schedule corrections and
+        days a failed attempt left are picked up there), and after each batch on the
+        candidate days of the teams it merged, so copies a team identity held apart are
+        consolidated as soon as the identity is settled. Days are checkpointed one by
+        one and a rerun of a day is a no-op for what it settled; returns True while
+        days remain for later steps. The clusters each day leaves are kept, with their
+        blockers, in ``duplicate-unresolved.json``.
+        """
+        sweep = progress.setdefault("duplicate_sweep", {})
+        started = sweep.get("history_started_at")
+        if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
+            sweep["name_refold"] = self.refold_names()
+            sweep["season_identity"] = self.reconcile_seasons()
+            with self.connect() as db:
+                found = matchday_duplicates.history_candidate_days(db)
+            queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
+            progress["duplicate_days"] = [
+                day.isoformat()
+                for day in matchday_duplicates.sweep_order(queued | set(found), self.now().date())
+            ]
+            sweep.update(history_started_at=iso(self.now()), discovered=len(found))
+        queue: list[str] = progress.get("duplicate_days") or []
+        if not queue:
+            return False
+        left = self.timeout - (time.monotonic() - self.started) - 600
+        deadline = time.monotonic() + min(DUPLICATE_SWEEP_BUDGET.total_seconds(), max(left, 60))
+        totals: dict[str, int] = dict(sweep.get("totals") or {})
+        failed: list[dict[str, str]] = list(sweep.get("failed") or [])
+        register = directory / "duplicate-unresolved.json"
+        unresolved: dict[str, Any] = json.loads(register.read_text()) if register.exists() else {}
+        with self.connect(read_only=False) as db:
+            db.execute("SET statement_timeout = '15min'")
+            db.execute("SET lock_timeout = '30s'")
+            # A waiting release cutover ends the sweep after a committed, saved day.
+            while (
+                queue
+                and time.monotonic() < deadline
+                and not (sweep.get("days_done") and self.cutover_waiting())
+            ):
+                day = queue[0]
+                try:
+                    result = matchday_duplicates.resolve_matchday(
+                        db, date.fromisoformat(day), "UTC", prerequisites=False
+                    )
+                except (psycopg.Error, ValueError, ResolutionError) as error:
+                    db.rollback()
+                    queue.pop(0)
+                    attempts = dict(sweep.get("attempts") or {})
+                    attempts[day] = attempts.get(day, 0) + 1
+                    sweep["attempts"] = attempts
+                    # A lock wait, deadlock or cancel is retried after the other days.
+                    if (
+                        getattr(error, "sqlstate", None) in TRANSIENT_SQLSTATES
+                        and attempts[day] < DUPLICATE_DAY_ATTEMPTS
+                    ):
+                        queue.append(day)
+                    else:
+                        failed = (failed + [{"date": day, "error": str(error)[:300]}])[-50:]
+                else:
+                    queue.pop(0)
+                    for name, count in result["dispositions"].items():
+                        totals[name] = totals.get(name, 0) + int(count)
+                    left_over = [
+                        {field: cluster.get(field) for field in (
+                            "fixture_ids", "disposition", "refusal", "blockers")}
+                        for cluster in result.get("remaining", [])
+                    ]  # fmt: skip
+                    if left_over:
+                        unresolved[day] = left_over
+                    else:
+                        unresolved.pop(day, None)
+                sweep.update(
+                    days_done=int(sweep.get("days_done", 0)) + 1, totals=totals, failed=failed
+                )
+                progress["duplicate_days"] = queue
+                # The register is written with each checkpoint, so an interrupted step
+                # loses neither.
+                write_private(register, unresolved)
+                sweep["unresolved_days"] = len(unresolved)
+                self.save(key, progress)
+        write_private(register, unresolved)
+        sweep["unresolved_days"] = len(unresolved)
+        if not queue:
+            sweep.pop("attempts", None)
+            sweep["completed_at"] = iso(self.now())
+            write_private(directory / "duplicate-reassessment.json", sweep)
+        progress.update(
+            status="RUNNING",
+            reason=f"Reassessed {sweep.get('days_done', 0)} duplicate days; {len(queue)} left.",
+        )
+        self.save(key, progress)
+        return True
 
     def plan_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
@@ -1432,6 +1931,7 @@ class Worker:
 
     def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
         """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
+        self.team_stage(key, progress, "prepare", "Preparing: recording competition redirects.")
         with self.connect(read_only=False) as db:
             db.execute("SET statement_timeout = '45min'")
             # Duplicate competition IDs first (COMP-01): the team gates compare
@@ -1449,10 +1949,14 @@ class Worker:
             # worker's time, so the plan below already sees one competition.
             # A failed move is recorded and retried next cycle; it never stalls the
             # team plan (each committed batch stays moved).
+            progress["reason"] = "Preparing: moving redirected competitions' fixtures."
+            self.save(key, progress)
             left = self.timeout - (time.monotonic() - self.started) - 2400
             try:
                 progress["competition_rehoming"] = competition_rehoming.run(
-                    db, min(REHOMING_BUDGET, timedelta(seconds=max(left, 60)))
+                    db,
+                    min(REHOMING_BUDGET, timedelta(seconds=max(left, 60))),
+                    stop=self.cutover_waiting,
                 ) | {"at": iso(self.now())}
             except (psycopg.Error, ValueError) as error:
                 db.rollback()
@@ -1464,11 +1968,16 @@ class Worker:
             # which the plan evaluates as ordinary candidate pairs.
             # Provider-minted placeholders recorded CONFIRMED before the ledger are
             # returned to admission first (REOPEN_LEGACY_PLACEHOLDER_TEAMS_V1).
+            progress["reason"] = "Preparing: admitting new clubs and proposing crosswalks."
+            self.save(key, progress)
             progress["legacy_placeholders"] = team_admission.reopen_legacy_placeholders(db)
             db.commit()
             left = self.timeout - (time.monotonic() - self.started) - 2400
             assessed = team_admission.assess_due(
-                db, self.now(), min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60)))
+                db,
+                self.now(),
+                min(ADMISSION_BUDGET, timedelta(seconds=max(left, 60))),
+                stop=self.cutover_waiting,
             )
             progress["admission"] = team_admission.record(db, assessed) | {
                 "assessed": len(assessed),
@@ -1482,18 +1991,62 @@ class Worker:
     def plan_prepared_team_identities(
         self, key: str, directory: Path, progress: dict[str, Any], running: dict[str, Any]
     ) -> bool:
-        """Phase 1b: the read-only plan over the prepared identities."""
-        progress.pop("team_prepared_at", None)
-        with self.connect() as db:
+        """Phase 1b: the read-only plan over the prepared identities. A release that
+        waits for the operation lock cancels it; preparation and every evaluated
+        component stay saved (team-identity-plan-partial.json), so the next run
+        resumes instead of starting again."""
+        # Past PLAN_YIELD_LIMIT cancellations that saved no evaluation (the shared
+        # census and discovery, about 1.5 minutes), this plan runs to completion: one
+        # bounded wait for releases, never recomputed without end.
+        cancellable = int(progress.get("plan_yields", 0)) < PLAN_YIELD_LIMIT
+        self.team_stage(key, progress, "plan", "Planning team identities.")
+        partial = directory / "team-identity-plan-partial.json"
+        done, started = self.partial_plan(partial)
+        checkpoint = team_identity.PlanCheckpoint(done=done)
+        resumed = len(done)
+
+        def step(detail: str) -> None:
+            self._noted = 0.0
+            self.team_note(key, progress, f"Planning team identities: {detail}.")
+
+        def save(done: dict[str, Any]) -> None:
+            write_private(partial, {"started_at": started, "done": done})
+
+        checkpoint.save = save
+        with self.connect() as db, self.cancel_on_cutover(db, cancellable) as cancelled:
+            checkpoint.stop = cancelled.is_set
             db.execute("SET statement_timeout = '45min'")
             identity = operating_identity(db)
-            planned = team_identity.plan(db)
+            try:
+                planned = team_identity.plan(db, step, checkpoint)
+            except (psycopg.errors.QueryCanceled, team_identity.PlanCancelled) as error:
+                if not cancelled.is_set():
+                    raise
+                if isinstance(error, psycopg.Error):
+                    db.rollback()
+                    save(checkpoint.done)
+                # Only a run that saved no evaluation counts towards the limit.
+                gained = len(checkpoint.done) - resumed
+                yields = 0 if gained else int(progress.get("plan_yields", 0)) + 1
+                progress.update(
+                    plan_yields=yields,
+                    status="RUNNING",
+                    reason=f"Gave the read-only team plan's lock to a release cutover"
+                    f" after {len(checkpoint.done)} evaluated components; it resumes after.",
+                )
+                self.save(key, progress)
+                return False
+        partial.unlink(missing_ok=True)
+        progress.pop("plan_yields", None)
+        progress.pop("team_prepared_at", None)
         evaluations = planned.pop("evaluations")
         write_private(
             directory / "team-identity-plan.json",
             planned | {"evaluations": [item.record() for item in evaluations]},
         )
         progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        self.finish_team_stages(progress)
+        progress.update(processed=progress.get("merged", 0), remaining=planned["eligible"])
         if not planned["eligible"]:
             progress.pop("team_cycle", None)
             progress.update(
@@ -1576,6 +2129,7 @@ class Worker:
                     manifest,
                     "agent:release-operation",
                     deadline=time.monotonic() + budget.total_seconds(),
+                    stop=self.cutover_waiting,
                 )
             progress.setdefault("hold_runs", []).append({"at": iso(self.now()), **run.record()})
             if not run.complete:
@@ -1631,17 +2185,28 @@ class Worker:
             for kind in ("FULL", "VERIFICATION"):
                 if self.completed_assessment(db, runs.get(kind)):
                     continue
+                if runs.get("FULL") and self.cutover_waiting():
+                    return False  # FULL is saved; VERIFICATION follows the release
                 if operating_identity(db) != identity:
                     raise Block("The operating database changed during the integrity assessment.")
                 db.commit()
-                result = integrity_assessment.assess(
-                    db,
-                    kind=kind,
-                    policy=policy,
-                    data_root=data_root,
-                    actor="agent:release-operation",
-                    basis=UUID(runs["FULL"]) if kind == "VERIFICATION" else None,
-                )
+                # A run cannot be split; after PLAN_YIELD_LIMIT cancellations it completes.
+                yields = int(progress.get("assessment_yields", 0))
+                try:
+                    result = integrity_assessment.assess(
+                        db,
+                        kind=kind,
+                        policy=policy,
+                        data_root=data_root,
+                        actor="agent:release-operation",
+                        basis=UUID(runs["FULL"]) if kind == "VERIFICATION" else None,
+                        stop=self.cutover_waiting if yields < PLAN_YIELD_LIMIT else None,
+                    )
+                except integrity_assessment.AssessmentCancelled:
+                    progress["assessment_yields"] = yields + 1
+                    self.save(key, progress)
+                    return False
+                progress.pop("assessment_yields", None)
                 runs[kind] = result["assessment_id"]
                 self.save(key, progress)
         directory = self.directory / "operation-evidence" / key
@@ -1712,11 +2277,7 @@ class Worker:
     ) -> dict[str, Any]:
         release = self.agent.release_dir(running["sha"])
         directory = self.job_directory(key)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         job_id = f"{self.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
-        exit_file = directory / f"{job_id}.exit.json"
-        log = directory / f"{job_id}.log"
-        python = str(release / ".venv/bin/python")
         argv = operations.command(operation)
         environment = {
             name: value
@@ -1728,37 +2289,10 @@ class Worker:
             self.environment.get("MATCHFORGE_WORKER_DATABASE_URL") or environment["DATABASE_URL"]
         )
         environment["PYTHONPATH"] = str(release / "python/football/src")
-        with log.open("ab") as output:
-            os.chmod(log, 0o600)
-            process = subprocess.Popen(
-                [
-                    python,
-                    "-m",
-                    "scripts.release_operation_job",
-                    "--exit-file",
-                    str(exit_file),
-                    "--",
-                    python,
-                    "-m",
-                    "football.product.cli",
-                    *argv,
-                ],
-                cwd=release,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        job = {
-            "job_id": job_id,
-            "pid": process.pid,
-            "started_at": iso(self.now()),
-            "release_sha": running["sha"],
-            "command": argv,
-            "exit_file": str(exit_file),
-            "log": str(log.relative_to(self.directory)),
-        }
+        job = self.spawn(
+            directory, job_id, release, ["-m", "football.product.cli", *argv], environment
+        )
+        job |= {"release_sha": running["sha"], "command": argv}
         write_private(directory / "job.json", job)
         return job
 
@@ -2048,38 +2582,169 @@ class Worker:
     def backup(
         self, key: str, identity: dict[str, Any], progress: dict[str, Any]
     ) -> dict[str, Any]:
+        """The operation's verified, restore-rehearsed point, taken by a detached job.
+
+        A verified restore of the operating database takes longer than one bounded
+        worker run (52 GB: 30-90 minutes), so taking it inline stopped the worker
+        mid-backup and every retry started again (R08_ID, 6 December 2026). The job
+        outlives worker runs and cutovers, holds the backup repository lock while it
+        works, and leaves a receipt this method adopts; a job that ends without one is
+        retried with bounded backoff and then FAILED for owner review.
+        """
         backups = self.agent.backups
         assert isinstance(backups, ResticBackups)
         if self.environment.get("POSTGRES_DB", "football") != identity["name"]:
             raise Block("The backup target differs from the protected database.")
+        # Reuse a still-retained, prior verified operation point only for the same database.
+        if previous := progress.get("backup_evidence"):
+            with resource_lock(self.directory, "release-backups") as acquired:
+                if not acquired:
+                    raise Prerequisite("Waiting for the release backup repository.")
+                return self.retained_backup(backups, previous, identity)
+        job_file = self.job_directory(f"{key}.backup") / "job.json"
+        try:
+            job = dict(json.loads(owner_only(job_file).read_text()))
+        except FileNotFoundError:
+            job = self.launch_backup_job(key, identity)
+            progress["backup_job"] = job
+            self.save(key, progress)
+            raise Prerequisite(
+                f"Taking the verified operation backup in detached job {job['job_id']}."
+            ) from None
+        if self.job_alive(job):
+            elapsed = self.now() - parse_time(job["started_at"])
+            if elapsed > BACKUP_JOB_LIMIT:
+                self.stop_job(job)
+                job_file.unlink(missing_ok=True)
+                progress.pop("backup_job", None)
+                raise Retry(f"The operation backup ran past {BACKUP_JOB_LIMIT} and was stopped.")
+            progress["backup_job"] = job
+            raise Prerequisite(
+                f"The verified operation backup (job {job['job_id']}) has run for "
+                f"{int(elapsed.total_seconds() // 60)} minutes."
+            )
+        return self.adopt_backup(key, identity, progress, job, job_file)
+
+    def adopt_backup(
+        self,
+        key: str,
+        identity: dict[str, Any],
+        progress: dict[str, Any],
+        job: dict[str, Any],
+        job_file: Path,
+    ) -> dict[str, Any]:
+        """Take the ended backup job's receipt as evidence, or retry it."""
+        backups = self.agent.backups
+        assert isinstance(backups, ResticBackups)
+        ended = job | self.job_outcome(job)
+        job_file.unlink(missing_ok=True)
+        progress.pop("backup_job", None)
+        progress["last_backup_job"] = ended
+        if ended["exit_code"] == BACKUP_LOCK_BUSY:
+            self.save(key, progress)
+            raise Prerequisite("Waiting for the release backup repository.")
+        if job["database"] != identity:
+            self.save(key, progress)
+            raise Block("The protected database changed while the operation backup ran.")
+        try:
+            point = dict(json.loads(owner_only(Path(job["receipt"])).read_text()))
+        except (FileNotFoundError, ValueError):
+            point = {}
+        if (
+            ended["exit_code"] != 0
+            or not point.get("verified_at")
+            or (point.get("restore_rehearsal") or {}).get("status") != "PASS"
+        ):
+            self.save(key, progress)
+            raise Retry(
+                f"Operation backup job {job['job_id']} ended (exit {ended['exit_code']}) without "
+                f"a verified, rehearsed point; see {job['log']}."
+            )
+        evidence = {
+            "snapshot_id": point["snapshot_id"],
+            "repository_id": point["repository_id"],
+            "verified_at": point["verified_at"],
+            "sha256": point["sha256"],
+            "restore": "PASS",
+            "database": identity,
+        }
+        progress["backup_evidence"] = evidence
+        self.save(key, progress)
         with resource_lock(self.directory, "release-backups") as acquired:
             if not acquired:
-                raise Prerequisite("Waiting for the release backup repository.")
-            # Reuse a still-retained, prior verified operation point only for the same database.
-            previous = progress.get("backup_evidence") or {}
-            if previous:
-                return self.retained_backup(backups, previous, identity)
-            point = backups.create(
-                {"release_id": f"op-{key}-{self.now():%Y%m%dT%H%M%S}"},
-                "VERIFIED_RESTORE",
-                "OPERATION",
+                raise Prerequisite("Waiting to verify the operation backup in the catalog.")
+            return self.retained_backup(backups, evidence, identity)
+
+    def launch_backup_job(self, key: str, identity: dict[str, Any]) -> dict[str, Any]:
+        if self.config_path is None:
+            raise Block("The operation backup job needs the worker configuration path.")
+        release = Path(__file__).resolve().parents[1]
+        directory = self.job_directory(f"{key}.backup")
+        job_id = f"{self.now():%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+        receipt = directory / f"{job_id}.receipt.json"
+        job = self.spawn(
+            directory,
+            job_id,
+            release,
+            [
+                "-m",
+                "scripts.release_operation_worker",
+                str(self.config_path),
+                "--operation-backup",
+                key,
+                "--receipt",
+                str(receipt),
+            ],  # fmt: skip
+            {
+                **os.environ,
+                **self.environment,
+                "PYTHONPATH": str(release / "python/football/src"),
+            },
+        )
+        job |= {"release_sha": release.name, "receipt": str(receipt), "database": identity}
+        write_private(directory / "job.json", job)
+        return job
+
+    def spawn(
+        self,
+        directory: Path,
+        job_id: str,
+        release: Path,
+        argv: list[str],
+        environment: dict[str, str],
+    ) -> dict[str, Any]:
+        """Start ``python argv`` detached under release_operation_job, which records its exit."""
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        exit_file = directory / f"{job_id}.exit.json"
+        log = directory / f"{job_id}.log"
+        python = str(release / ".venv/bin/python")
+        with log.open("ab") as output:
+            os.chmod(log, 0o600)
+            process = subprocess.Popen(
+                [
+                    python,
+                    "-m",
+                    "scripts.release_operation_job",
+                    "--exit-file",
+                    str(exit_file),
+                    "--",
+                    python,
+                    *argv,
+                ],  # fmt: skip
+                cwd=release,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
-            if (
-                not point.get("verified_at")
-                or (point.get("restore_rehearsal") or {}).get("status") != "PASS"
-            ):
-                raise Block("The operation point lacks a verified checksum or isolated restore.")
-            evidence = {
-                "snapshot_id": point["snapshot_id"],
-                "repository_id": point["repository_id"],
-                "verified_at": point["verified_at"],
-                "sha256": point["sha256"],
-                "restore": "PASS",
-                "database": identity,
-            }
-            progress["backup_evidence"] = evidence
-            self.save(key, progress)
-            return evidence
+        return {
+            "job_id": job_id,
+            "pid": process.pid,
+            "started_at": iso(self.now()),
+            "exit_file": str(exit_file),
+            "log": str(log.relative_to(self.directory)),
+        }
 
     @staticmethod
     def retained_backup(
@@ -2259,8 +2924,14 @@ def main() -> None:
     parser.add_argument("--review-resume", metavar="OPERATION")
     parser.add_argument("--approve-resume", metavar="REVIEW_ID")
     parser.add_argument("--reason")
+    parser.add_argument("--operation-backup", metavar="OPERATION")
+    parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
     config = Config.load(args.config)
+    if args.operation_backup:
+        if args.receipt is None:
+            parser.error("--operation-backup requires --receipt")
+        raise SystemExit(operation_backup(config, args.operation_backup, args.receipt))
     if args.review_resume:
         resumes.cli(config.state_dir, args.review_resume, args.approve_resume, args.reason)
         return
@@ -2269,7 +2940,26 @@ def main() -> None:
     signal.signal(signal.SIGTERM, terminate)
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)
-    Worker(build_agent(config), environment).cycle()
+    Worker(build_agent(config), environment, args.config).cycle()
+
+
+def operation_backup(config: Config, key: str, receipt: Path) -> int:
+    """The detached job body: take one verified, restore-rehearsed operation point."""
+    signal.signal(signal.SIGTERM, terminate)
+    environment = load_environment(config.runtime_env)
+    os.environ.update(environment)
+    agent = build_agent(config)
+    assert isinstance(agent.backups, ResticBackups)
+    with resource_lock(config.state_dir, "release-backups") as acquired:
+        if not acquired:
+            return BACKUP_LOCK_BUSY
+        point = agent.backups.create(
+            {"release_id": f"op-{key}-{agent.clock():%Y%m%dT%H%M%S}"},
+            "VERIFIED_RESTORE",
+            "OPERATION",
+        )
+    write_private(receipt, point)
+    return 0
 
 
 if __name__ == "__main__":

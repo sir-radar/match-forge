@@ -77,8 +77,10 @@ def test_worker_resolution_writes_refresh_successors_as_owner() -> None:
             c.execute(f"GRANT USAGE ON SCHEMA football TO {role}")
             c.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA football TO {role}")
             # Exactly the operating worker's writes from the ownership matrix.
+            # The matrix also lists tables later migrations create; grant what exists here.
             for table, entry in load_matrix()["tables"].items():
-                if "matchforge_worker" in writers(entry):
+                exists = c.execute("SELECT to_regclass(%s)", (f"football.{table}",)).fetchone()
+                if "matchforge_worker" in writers(entry) and exists and exists[0]:
                     c.execute(f"GRANT INSERT, UPDATE, DELETE ON football.{table} TO {role}")
             c.execute(f"GRANT USAGE ON ALL SEQUENCES IN SCHEMA football TO {role}")
             with pytest.raises(psycopg.errors.InsufficientPrivilege):

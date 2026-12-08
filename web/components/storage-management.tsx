@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { LifecyclePanel, MaintenancePanel } from "@/components/storage-lifecycle";
 import { TableScroll } from "@/components/table-scroll";
 import { formatStorageBytes, formatStorageTime } from "@/lib/storage";
@@ -20,6 +20,7 @@ const badgeTone: Record<string, string> = {
 };
 const actionLabel: Record<StorageActionName, string> = { DELETE: "Delete", QUARANTINE: "Quarantine", RESTORE: "Restore", PURGE: "Permanently delete" };
 type Tab = "databases" | "resources" | "operations" | "lifecycle" | "maintenance";
+const STORAGE_TABS: readonly Tab[] = ["databases", "resources", "operations", "lifecycle", "maintenance"];
 const tabLabel: Record<Exclude<Tab, "operations">, string> = {
   databases: "Databases", resources: "All resources", lifecycle: "Five-hour cleanup", maintenance: "Maintenance",
 };
@@ -38,6 +39,7 @@ export function StorageManagement({ initial }: { initial?: Partial<StorageManage
   const [tab, setTab] = useState<Tab>("databases");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<StoragePlan | null>(null);
+  const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true; // Re-arm after a StrictMode or Suspense remount.
@@ -119,10 +121,22 @@ export function StorageManagement({ initial }: { initial?: Partial<StorageManage
     </p>}
     <div role="status" aria-live="polite">{notice}</div>
     {error && <p role="alert" className="text-[var(--error)]">{error}</p>}
-    {plan && <PlanPanel plan={plan} onClose={() => setPlan(null)} onDone={async (message) => { setPlan(null); setSelected(new Set()); setNotice(message); setTab("operations"); await load(); }} />}
+    {plan && <PlanPanel key={plan.plan_sha256} plan={plan} onClose={() => setPlan(null)} onDone={async (message) => { setPlan(null); setSelected(new Set()); setNotice(message); setTab("operations"); await load(); }} />}
     <div role="tablist" aria-label="Storage views" className="flex flex-wrap gap-2">
-      {(["databases", "resources", "operations", "lifecycle", "maintenance"] as Tab[]).map((name) => <button key={name} type="button" role="tab" id={`tab-${name}`}
-        aria-selected={tab === name} aria-controls={`panel-${name}`} className={`${button} ${tab === name ? "bg-[var(--high)]" : ""}`}
+      {STORAGE_TABS.map((name, index) => <button key={name} ref={(node) => { tabRefs.current[name] = node; }} type="button" role="tab" id={`tab-${name}`}
+        aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} className={`${button} ${tab === name ? "bg-[var(--high)]" : ""}`}
+        onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+          let nextIndex: number | null = null;
+          if (event.key === "ArrowRight") nextIndex = (index + 1) % STORAGE_TABS.length;
+          else if (event.key === "ArrowLeft") nextIndex = (index - 1 + STORAGE_TABS.length) % STORAGE_TABS.length;
+          else if (event.key === "Home") nextIndex = 0;
+          else if (event.key === "End") nextIndex = STORAGE_TABS.length - 1;
+          if (nextIndex === null) return;
+          event.preventDefault();
+          const nextTab = STORAGE_TABS[nextIndex];
+          setTab(nextTab);
+          tabRefs.current[nextTab]?.focus();
+        }}
         onClick={() => setTab(name)}>{name === "operations" ? `Operations (${operations.length})` : tabLabel[name]}</button>)}
     </div>
     <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
@@ -372,7 +386,7 @@ function PlanPanel({ plan, onClose, onDone }: { plan: StoragePlan; onClose: () =
     <div className="flex flex-wrap gap-2">
       {plan.items.length > 0 && <button type="button" className={plan.irreversible ? danger : button} disabled={busy || !ready} onClick={() => void execute()}>
         {actionLabel[plan.action]} {plan.items.length} resource(s)</button>}
-      <button type="button" className={button} onClick={onClose}>Close</button>
+      <button type="button" className={button} disabled={busy} onClick={onClose}>Close</button>
     </div>
   </section>;
 }

@@ -43,3 +43,14 @@ it("shows which fixture serves a duplicated match and why the others are held", 
   expect(screen.getByText(/Parma vs AS Roma · fotmob · served/)).toBeInTheDocument();
   expect(screen.getByText(/Parma vs Roma · pitchapi/)).not.toHaveTextContent("served");
 });
+
+it("renders non-http citation URLs as plain text instead of links", () => {
+  const key = "result_review:unsafe-url";
+  const guidance = { problem: "Disputed score.", owner: "Result review", recommended: null, actions: [], missing_evidence: [], blockers: [], auto_recoverable: false, approval_required: false, expected_impact: "", downstream: "" };
+  const claims = [
+    { claim_id: "c1", source: "Feed", authority: "OFFICIAL", home: 1, away: 0, citations: [{ url: "javascript:alert(1)", title: "Untrusted citation" }] },
+  ];
+  render(<CaseReview caseKey={key} go={() => undefined} onApplied={() => undefined} detail={{ ok: true, fetchedAt: "", data: { case_key: key, status: "NEEDS_ADMIN_REVIEW", evidence_version: "c".repeat(64), guidance, claims } }} />);
+  expect(screen.getByText(/Untrusted citation/, { selector: "li" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Untrusted citation" })).toBeNull();
+});

@@ -287,9 +287,11 @@ inside `sandbox-exec`: no internet, no keychain or GitHub token, no reads of
 outside the checkout and verifier caches, and no connections to the operating
 PostgreSQL, Redis, API or web ports. Integration shards create and drop their
 own disposable PostgreSQL. The Python lane (baseline, policy, unit tests) runs
-beside the native lane (Go, Rust, then the core, identity, recovery and serving
-shards); the frontend, browser and live jobs follow alone. Shards share the
-checkout's Compose stack and the host's heavy-job slots bound what runs at once.
+beside the native lane (Go and Rust, then the core, identity, recovery and serving
+shards, started together longest first); the frontend, browser and live jobs
+follow alone. Shards share the checkout's Compose stack, started once before
+them, but use their own PID-suffixed databases, temporary directories and API
+ports; the host's heavy-job slots bound how many run at once.
 The first failure stops the run.
 
 The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
@@ -315,7 +317,8 @@ the same runner, sandbox and configuration (`make local-ci BASE=<main>
 HEAD=<main> JOBS=<job,...>`), with their build prerequisites, and adds the
 verdicts to that baseline. Concurrent requests for the same reproduction wait
 for one run. A failure with no named test or finding still blocks. Crashed checkouts are removed after five hours
-and logs after seven days. A failing job is `CI_FAILED`; an infrastructure
+and logs after seven days. Before each run, the runner removes any Compose stack (containers,
+network, volumes) still rooted in a verification checkout, since only a killed run leaves one. A failing job is `CI_FAILED`; an infrastructure
 error is `LOCAL_CI_ERROR` and retries after ten minutes.
 
 Browser jobs (`browser`, `integration-live`) may reach the internet, as hosted
@@ -465,11 +468,19 @@ targets run through `scripts/host_resources.py gate`. That gives them host-wide
 slots, one per 8 GiB of RAM, so two on the 16 GB Mac; `MATCHFORGE_HEAVY_SLOTS`
 overrides the count. A job in a linked worktree waits while every slot is taken
 or memory pressure is critical. It also waits while pressure is elevated and the
-host is writing pages to swap. Reading old swap back in does not count. A running `pg_dump`, `pg_restore` or `restic` takes one slot. Under
-elevated pressure the job runs with half the compiler parallelism. Nothing
-blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800) the job
-runs anyway. Release copies and the operating checkout never wait. Nested
-targets reuse their parent's slot.
+host is writing pages to swap. Reading old swap back in does not count. A running `pg_dump`, `pg_restore` or `restic` takes one slot.
+Waiters are served first come, first served: each holds a ticket in
+`heavy-jobs/queue/` and takes a slot only when no older live waiter could, and a
+ticket whose process died is removed. Each slot holder gets an equal share of the
+CPUs (`cpus / slots`) for Cargo, Go, uv and pytest workers, so two heavy jobs
+never oversubscribe the host; under elevated pressure the share is halved.
+A stuck slot holder cannot block the queue for good: after `MATCHFORGE_HEAVY_MAX_WAIT`
+seconds (default 1800) the head of the queue may borrow the single overflow slot
+(`heavy-jobs/overflow/`) and run with half its share. The wait limit never overrides
+memory pressure, and at most one job runs beyond the slot count. Every admission (label, wait, slot count,
+outcome) is appended to `heavy-jobs/waits.jsonl`, which rotates at about 1 MB.
+Release copies and the operating checkout never wait and keep the whole host.
+Nested targets reuse their parent's slot.
 `services-start` and `services-stop` manage only the
 application and release jobs. Controller status shows the installed pin,
 launchd state and PID, heartbeat and local delivery mode, then labels each
@@ -799,6 +810,31 @@ test results. Advisory artifacts are retained for seven days.
 
 The authoritative `make sprint2-evaluate` remains separate. CI does not change
 the retained Sprint 2 `FAIL` or authorize Phase 3.
+
+## December 2026 local CI baseline
+
+Measured for #949 from the 122 signed local CI evidence records of 21 November to 7 December 2026, their run logs, and two runs of the unit suite on `main` d5b53545 (8-core, 16 GB Mac).
+
+| Job | Runs | Median | p90 |
+| --- | ---: | ---: | ---: |
+| `python` (unit suite under coverage) | 26 | 1,012 s | 1,588 s |
+| `integration-identity` | 19 | 837 s | 1,195 s |
+| `integration-core` | 24 | 758 s | 1,152 s |
+| `integration-recovery` | 19 | 474 s | 774 s |
+| `policy` | 63 | 200 s | 269 s |
+| `integration-live` | 9 | 197 s | 282 s |
+| `browser` | 10 | 154 s | 224 s |
+| `frontend` | 54 | 70 s | 102 s |
+
+Only 3 of the 122 records finished `success`; 83 ended `failure` and 35 were left `running` by an interrupted runner. The failures were mostly not regressions:
+
+1. **Shared temporary directory.** The Python and native lanes ran pytest at the same time with one `TMPDIR`. pytest keeps only the three newest `pytest-of-<user>/pytest-<n>` trees, so a later shard deleted a running job's files: 496 `FileNotFoundError` lines. Each job now gets its own `TMPDIR`.
+2. **A standing `lint-go` failure.** A `cyclop` finding in `serving_database_test.go` failed 50 of 101 Go jobs, and each failure forced a baseline reproduction. `main` fixed it on 7 December (034cfb9b).
+3. **Duplicate policy suites.** The eight policy suites ran in the `policy` job and again in the unit job. The unit job now leaves them to the `policy` job; they test `scripts/`, outside the coverage source.
+
+The unit suite (4,280 tests) took 1,116 s serially but used only 633 s of CPU and 393 MB of memory: it waits on Git and other subprocesses. 1,477 tests in `tests/` (scripts and operations) took 951 s; the 2,803 package tests took 86 s. `test_release_agent.py` alone took 312 s, 63 s of it one history check that grew with every merge (now 24 s). With six pytest-xdist workers the suite took 382 s with the same memory per process, so `make test-coverage` runs six workers (`PYTEST_WORKERS`) and combines their coverage. A dependency-selected run of eight or more test files also uses six workers under the heavy-job gate; smaller selections run in one process.
+
+After Go and Rust, the core shard runs alone, because its Go storage suites size and delete every database on the shared server; concurrent shards made them fail (a database dropped between listing and sizing). Identity and recovery then start together; the heavy-job gate decides how many run. Measured during a run, a shard used about 130 MB on the host and its Postgres 50–245 MB, while the host had 37% memory free with about 7 GB compressed and four other worktree Compose stacks up: host memory, mostly not CI's, is the binding constraint, so the slot count stays at one per 8 GiB.
 
 ## November 2026 baseline
 

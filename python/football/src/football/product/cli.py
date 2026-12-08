@@ -45,6 +45,7 @@ from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.identity_admission import RetainedEvidenceChanged
 from football.product.identity_backlog import add_backlog_arguments, run_backlog
+from football.product.mapping_convergence import converge_all_providers
 from football.product.openfootball import run_backfill as run_openfootball_backfill
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.provider_admission import (
@@ -75,6 +76,7 @@ from football.product.soccerway_recovery import (
     BACKFILL_REQUESTS_PER_HOUR,
     BACKFILL_SECONDS,
     acquire_soccerway_fixtures,
+    acquisition_days,
     backfill_soccerway_history,
     recover_soccerway_results,
     refresh_soccerway_catalog,
@@ -175,6 +177,60 @@ def build_parser() -> argparse.ArgumentParser:
     )
     duplicates.add_argument("--matchday", type=date.fromisoformat, required=True)
     duplicates.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    duplicates.add_argument(
+        "--to-date",
+        type=date.fromisoformat,
+        help="historical sweep: every UTC day from --matchday to this day that holds a "
+        "candidate duplicate, one committed day at a time (rerun resumes)",
+    )
+    duplicates.add_argument(
+        "--governed-deletion-minutes",
+        type=int,
+        help="then run governed duplicate deletion (#883) for at most this many minutes",
+    )
+    duplicates.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    date_correction = commands.add_parser(
+        "correct-fixture-dates", help="Fixtures Correct Fixture Dates for one local matchday"
+    )
+    date_correction.add_argument("--matchday", type=date.fromisoformat, required=True)
+    date_correction.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    date_correction.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would change without modifying fixtures",
+    )
+    date_correction.add_argument(
+        "--no-provider-query",
+        action="store_true",
+        help="evaluate stored database evidence only without querying external providers",
+    )
+    date_correction.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    deletion = commands.add_parser(
+        "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
+    )
+    deletion.add_argument("--prepare", action="store_true", help="build, back up and rehearse")
+    deletion.add_argument("--execute", metavar="MANIFEST_SHA256", help="run an authorized manifest")
+    deletion.add_argument(
+        "--cycle",
+        action="store_true",
+        help="prepare and execute under the standing authorization until no safe progress",
+    )
+    deletion.add_argument("--rounds", type=int, default=5, help="at most this many manifests")
+    deletion.add_argument("--budget-minutes", type=int, help="stop starting manifests after this")
+    deletion.add_argument("--limit", type=int, help="at most this many fixtures in the manifest")
+    deletion.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     recovery = commands.add_parser("recover-results")
     recovery.add_argument("--date", type=date.fromisoformat)
     recovery.add_argument("--fixture-id", type=UUID)
@@ -238,11 +294,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         help="longest session; it ends earlier when no fixture needs Soccerway",
     )
+    soccerway_fixtures = commands.add_parser(
+        "soccerway-fixtures",
+        help="current, upcoming or selected-date Soccerway fixtures on their own lane",
+    )
     soccerway_backfill.add_argument("--full-history", action="store_true")
+    soccerway_backfill.add_argument(
+        "--manual",
+        action="store_true",
+        help="explicitly authorize a manual Soccerway historical backfill",
+    )
     soccerway_backfill.add_argument(
         "--yield-to-manual", action="store_true", help=argparse.SUPPRESS
     )
-    for soccerway_parser in (soccerway_backfill, soccerway_live):
+    for soccerway_parser in (soccerway_backfill, soccerway_live, soccerway_fixtures):
         soccerway_parser.add_argument(
             "--date", type=date.fromisoformat, help="Last fixture date (UTC)"
         )
@@ -638,8 +703,11 @@ def main(argv: list[str] | None = None) -> int:
         "backfill-history",
         "recover-results",
         "resolve-duplicates",
+        "correct-fixture-dates",
+        "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
+        "soccerway-fixtures",
         "refresh-forecasts",
         "refresh-context-reports",
         "refresh-public-reports",
@@ -991,7 +1059,71 @@ def _live_fotmob_client(
             request_guard=budget.before_request,
             http_error_observer=budget.record_http_error,
         ),
+        **_fotmob_web_options(connection, budget),
     )
+
+
+def _fotmob_web_options(
+    connection: psycopg.Connection[Any], budget: HistoryRequestBudget
+) -> dict[str, Any]:
+    """Public-page acquisition shares the API's request budget and 429 handling.
+
+    The daily web listing reads only leagues with fixtures within a day of the
+    requested date, so routine syncs never walk every league.
+    """
+
+    def league_ids(day: date) -> list[str]:
+        # Canonical fixtures from any provider find leagues whose retained FotMob
+        # schedule is stale or missing; cooling IDs (stage IDs, failed pages) wait.
+        rows = connection.execute(
+            """WITH scope AS (
+                   SELECT provider_competition_id AS id
+                   FROM football.product_provider_fixture_observations
+                   WHERE provider_code = 'fotmob'
+                     AND kickoff_at >= %(day)s::date - 1 AND kickoff_at < %(day)s::date + 2
+                   UNION ALL
+                   SELECT mapping.provider_competition_id
+                   FROM football.product_fixtures fixture
+                   JOIN football.competition_provider_mappings mapping
+                     ON mapping.competition_id = fixture.competition_id
+                    AND mapping.valid_to IS NULL
+                   JOIN football.providers provider
+                     ON provider.id = mapping.provider_id AND provider.code = 'fotmob'
+                   WHERE fixture.kickoff_at >= %(day)s::date - 1
+                     AND fixture.kickoff_at < %(day)s::date + 2
+               )
+               , resolved AS (
+                   -- A stage ID is read through the parent league its match page named.
+                   SELECT coalesce(parent.provider_competition_id, scope.id) AS id
+                   FROM scope LEFT JOIN football.product_provider_history_discovery parent
+                     ON parent.provider_code = 'fotmob'
+                    AND parent.resource_name = 'league-parent-' || scope.id
+                    AND parent.last_error IS NULL
+               )
+               SELECT resolved.id FROM resolved
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM football.product_provider_history_discovery cooling
+                   WHERE cooling.provider_code = 'fotmob'
+                     AND cooling.resource_name = 'league-page-' || resolved.id
+                     AND cooling.last_error IS NOT NULL
+                     AND cooling.next_attempt_at > clock_timestamp())
+               GROUP BY resolved.id ORDER BY count(*) DESC, resolved.id""",
+            {"day": day},
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    return {
+        "acquisition": os.environ.get("MATCHFORGE_FOTMOB_ACQUISITION", "auto").strip() or "auto",
+        "web_transport": UrllibHttpTransport(
+            user_agent="MatchForge/0.1 approved-provider-adapter",
+            accept="text/html",
+            compressed=True,
+            request_guard=budget.before_request,
+            http_error_observer=budget.record_http_error,
+        ),
+        "web_league_ids": league_ids,
+        "web_max_leagues": int(os.environ.get("MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES", "200")),
+    }
 
 
 def _pitchapi_live_settings() -> dict[str, Any]:
@@ -1218,7 +1350,94 @@ def _resolve_duplicates(
         ZoneInfo(args.timezone)
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
-    return resolve_matchday(connection, args.matchday, args.timezone)
+    if getattr(args, "to_date", None) is not None:
+        from football.product.fixture_matchday_duplicates import resolve_range
+
+        result = resolve_range(connection, args.matchday, args.to_date)
+    else:
+        result = resolve_matchday(connection, args.matchday, args.timezone)
+    minutes = getattr(args, "governed_deletion_minutes", None)
+    connection.commit()
+    result = {**result, "kickoff_reassessment": _reassess_kickoffs(connection, args, bool(minutes))}
+    if minutes:
+        from football.product import fixture_deletion
+
+        connection.commit()
+        result = {
+            **result,
+            "governed_deletion": fixture_deletion.run_cycle(
+                connection, args.data_root, budget=timedelta(minutes=minutes)
+            ),
+        }
+    return result
+
+
+def _reassess_kickoffs(
+    connection: psycopg.Connection[Any], args: argparse.Namespace, census: bool
+) -> dict[str, int]:
+    """Kickoffs the evidence now decides (#910): the matchday's, or every served
+    fixture's on the nightly run, so a wrongly dated fixture anywhere in history is
+    corrected once its in-play or final reports agree."""
+    from football.product.fixture_kickoff_authority import reassess_kickoffs
+
+    if census:
+        outcomes = reassess_kickoffs(connection, limit=100000)
+    else:
+        start = datetime.combine(args.matchday, datetime.min.time(), ZoneInfo(args.timezone))
+        last = getattr(args, "to_date", None) or args.matchday
+        end = datetime.combine(last, datetime.min.time(), ZoneInfo(args.timezone))
+        outcomes = reassess_kickoffs(connection, start=start, end=end + timedelta(days=1))
+    connection.commit()
+    return {
+        "candidates": len(outcomes),
+        "corrected": sum(1 for o in outcomes if o["applied"]),
+        "refused": sum(1 for o in outcomes if o.get("refusal")),
+        "inconclusive": sum(1 for o in outcomes if o["status"] == "INCONCLUSIVE"),
+    }
+
+
+def _correct_fixture_dates(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Correct Fixture Dates for one local matchday (``fixture_date_correction``)."""
+    from football.product.fixture_date_correction import correct_matchday_dates
+
+    try:
+        ZoneInfo(args.timezone)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    return correct_matchday_dates(
+        connection,
+        args.matchday,
+        args.timezone,
+        apply=not getattr(args, "dry_run", False),
+        query_providers=not getattr(args, "no_provider_query", False),
+        data_root=getattr(args, "data_root", None),
+    )
+
+
+def _fixture_deletion(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Prepare, execute an authorized manifest, or run the automatic cycle."""
+    from football.product import fixture_deletion
+
+    if args.cycle:
+        budget = timedelta(minutes=args.budget_minutes) if args.budget_minutes else None
+        return fixture_deletion.run_cycle(
+            connection, args.data_root, limit=args.limit, rounds=args.rounds, budget=budget
+        )
+    if args.execute:
+        return fixture_deletion.execute(connection, args.execute)
+    if args.prepare:
+        result = fixture_deletion.prepare(connection, args.data_root, args.limit)
+        connection.commit()
+        return result
+    manifest = fixture_deletion.build_manifest(connection, args.limit)
+    return {
+        key: manifest[key]
+        for key in ("manifest_sha256", "tables", "hidden", "retained_records", "retained_reasons")
+    } | {"fixtures": len(manifest["fixtures"])}
 
 
 _DATA_OPERATIONS: dict[
@@ -1229,8 +1448,11 @@ _DATA_OPERATIONS: dict[
     "backfill-history": lambda connection, args: _history_backfill(connection, args),
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
+    "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
+    "soccerway-fixtures": lambda connection, args: _soccerway_fixtures(connection, args),
 }
 
 
@@ -1287,10 +1509,41 @@ def _soccerway_dates(args: argparse.Namespace) -> tuple[date, date] | None:
     return first, args.date
 
 
+def _require_manual_soccerway_backfill(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> None:
+    """Enforce the permanent manual-only Soccerway backfill policy at worker execution."""
+    if getattr(args, "yield_to_manual", False):
+        raise ValueError("automatic Soccerway historical backfill is disabled (manual-only policy)")
+    sync_run_id = _sync_run_id()
+    if sync_run_id is not None:
+        if not getattr(args, "manual", False):
+            raise ValueError(
+                "automatic Soccerway historical backfill is disabled (manual-only policy)"
+            )
+        row = connection.execute(
+            """SELECT coalesce(parameters->>'soccerway_manual', 'false') = 'true'
+               FROM football.product_sync_runs WHERE run_id = %s""",
+            (sync_run_id,),
+        ).fetchone()
+        connection.commit()
+        if not row or not row[0]:
+            raise ValueError(
+                "automatic Soccerway historical backfill is disabled (manual-only policy)"
+            )
+        return
+    if not getattr(args, "manual", False) and args.date is None and not args.full_history:
+        raise ValueError(
+            "Soccerway historical backfill is manual-only; "
+            "pass --manual with --date or --full-history"
+        )
+
+
 def _soccerway_backfill(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """SOCCERWAY_BACKFILL: continuous catch-up on its own lane and checkpoints (#505)."""
+    """SOCCERWAY_BACKFILL: manual-only historical backfill on its own lane (#505)."""
+    _require_manual_soccerway_backfill(connection, args)
     if not 1 <= args.requests_per_hour <= MAX_BACKFILL_REQUESTS_PER_HOUR:
         raise ValueError(
             "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR must be between 1 and "
@@ -1305,9 +1558,15 @@ def _soccerway_backfill(
         )
     sync, client = _soccerway_sync(connection, args.data_root, historical=True)
     _with_progress(sync, args.database_url)
-    # Current and upcoming fixtures come first, from Soccerway alone; history waits.
-    sync.progress("Acquiring Soccerway daily fixtures")
-    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    acquisition: dict[str, object] | None = None
+    in_listing_window = dates is not None and bool(acquisition_days(today, dates))
+    if in_listing_window or (dates is None and not _soccerway_fixture_lane()):
+        # Only read daily listings when the requested range intersects Soccerway's
+        # daily listing window (or when full history runs without a fixture lane).
+        sync.progress("Acquiring Soccerway daily fixtures")
+        acquisition = acquire_soccerway_fixtures(
+            sync, client, dates=dates, forced=dates is not None
+        )
     history_dates = None if dates is None else (dates[0], min(dates[1], today))
     if history_dates is not None and history_dates[0] > history_dates[1]:
         return {
@@ -1327,7 +1586,7 @@ def _soccerway_backfill(
         seconds=max(1.0, min(args.seconds, 3500.0)),
         max_requests=None if args.max_requests is None else max(1, args.max_requests),
         dates=history_dates,
-        yield_to_manual=args.yield_to_manual,
+        yield_to_manual=False,
         previous_spacing=_soccerway_backfill_spacing(connection),
     )
     summary["fixture_acquisition"] = acquisition
@@ -1345,12 +1604,39 @@ def _soccerway_backfill(
     return summary
 
 
+def _soccerway_fixtures(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """SOCCERWAY_FIXTURES: current, upcoming or selected-date fixtures on their own
+    lane (#910), apart from historical backfill, identity work and Full Sync."""
+    dates = _soccerway_dates(args)
+    today = datetime.now(UTC).date()
+    if dates and dates[1] > today + timedelta(days=SOCCERWAY_DAY_WINDOW):
+        raise ValueError(f"dates must end within {SOCCERWAY_DAY_WINDOW} days after today (UTC)")
+    sync, client = _soccerway_sync(connection, args.data_root)
+    _with_progress(sync, args.database_url)
+    sync.progress("Acquiring Soccerway fixtures")
+    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
+
+
+def _soccerway_fixture_lane() -> bool:
+    """Whether SOCCERWAY_FIXTURES runs on its own schedule (the API's
+    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes); Full Sync and
+    the backfills then leave current and upcoming fixtures to it."""
+    interval = os.environ.get("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "15m").strip()
+    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
+
+
 def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
+    """Carry spacing forward only after recent HTTP 403/429 throttling."""
     row = connection.execute(
         """SELECT summary->'pacing'->>'spacing_seconds'
            FROM football.product_sync_runs
            WHERE sync_type='SOCCERWAY_BACKFILL' AND started_at IS NOT NULL
              AND finished_at IS NOT NULL
+             AND finished_at >= clock_timestamp() - interval '1 hour'
+             AND summary->>'ended' IN ('SOCCERWAY_HTTP_403','SOCCERWAY_HTTP_429')
            ORDER BY finished_at DESC LIMIT 1"""
     ).fetchone()
     connection.commit()
@@ -1418,6 +1704,15 @@ def _run_competition_geography(args: argparse.Namespace) -> int:
     return 1 if result["invalid_snapshots"] else 0
 
 
+def _converge_mappings(connection: psycopg.Connection[Any], data_root: Path) -> dict[str, object]:
+    """Bind held natives of every provider to fixtures admitted since; never fails the sync."""
+    try:
+        return converge_all_providers(connection, data_root)
+    except Exception as error:
+        connection.rollback()
+        return {"error": f"{type(error).__name__}: {error}"[:500]}
+
+
 def _run_operational_provider_sync(args: argparse.Namespace) -> int:
     from_date = args.from_date or args.date
     try:
@@ -1479,6 +1774,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                     **live_settings,
                 )
             result["mapping_repair"] = repair
+            result["mapping_convergence"] = _converge_mappings(connection, args.data_root)
             connection.commit()
     except _DATA_OPERATION_ERRORS as error:
         print(f"error: {error}", file=sys.stderr)
@@ -1549,18 +1845,15 @@ def _history_backfill(
         football_data_uk = _run_sync_step(
             connection, "football-data-uk", lambda: _football_data_uk(connection, args), errors
         )
-    soccerway = None
-    if not scheduled and args.provider_only in (None, "soccerway") and _soccerway_enabled():
-        # The general backfill includes Soccerway: current and upcoming fixtures from
-        # its daily listings first, then its due competition-season reads, on the
-        # same per-resource claims as its own lane, so overlapping runs never read a
-        # page twice.
-        soccerway = _run_sync_step(
-            connection,
-            "soccerway",
-            lambda: _soccerway_backfill(connection, _general_soccerway_backfill(args)),
-            errors,
+    soccerway: dict[str, object] | None = None
+    if args.provider_only == "soccerway":
+        raise ValueError(
+            "Soccerway historical backfill is manual-only; run soccerway-backfill explicitly"
         )
+    if args.provider_only is None and _soccerway_enabled():
+        # Soccerway historical backfill is permanently manual-only and is never
+        # triggered indirectly by the general historical backfill job.
+        soccerway = {"status": "MANUAL_ONLY", "policy": "SOCCERWAY_BACKFILL_MANUAL_ONLY"}
     return {
         "status": "COMPLETED_WITH_ERRORS" if errors else "COMPLETED",
         "errors": errors,
@@ -1570,27 +1863,6 @@ def _history_backfill(
         "fotmob": providers.get("fotmob", {"stored": None, "acquired": []}),
         "pitchapi": providers.get("pitchapi", {"stored": None, "acquired": []}),
     }
-
-
-def _general_soccerway_backfill(args: argparse.Namespace) -> argparse.Namespace:
-    """The Soccerway backfill arguments for one bounded turn inside the general backfill."""
-    return argparse.Namespace(
-        data_root=args.data_root,
-        database_url=args.database_url,
-        date=None,
-        from_date=None,
-        full_history=False,
-        max_requests=None,
-        yield_to_manual=False,
-        requests_per_hour=int(
-            os.environ.get(
-                "MATCHFORGE_SOCCERWAY_BACKFILL_REQUESTS_PER_HOUR", str(BACKFILL_REQUESTS_PER_HOUR)
-            )
-        ),
-        seconds=float(
-            os.environ.get("MATCHFORGE_SOCCERWAY_BACKFILL_SECONDS", str(BACKFILL_SECONDS))
-        ),
-    )
 
 
 def _operational_history(
@@ -1633,6 +1905,7 @@ def _operational_history(
                 request_guard=budget.before_request,
                 http_error_observer=budget.record_http_error,
             ),
+            **_fotmob_web_options(connection, budget),
         )
     )
     if discovery:
@@ -1722,7 +1995,11 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         )
 
     soccerway: dict[str, object] | None = None
-    if _soccerway_enabled():
+    if _soccerway_fixture_lane():
+        # The API started SOCCERWAY_FIXTURES with this run (#910); acquiring here too
+        # would read the same listings twice.
+        soccerway = {"status": "DISPATCHED", "lane": "SOCCERWAY_FIXTURES"}
+    elif _soccerway_enabled():
         # Soccerway populates current and upcoming fixtures first and on its own,
         # so another provider failing (FotMob 401, API-Football quota) cannot
         # leave the fixture pages empty.

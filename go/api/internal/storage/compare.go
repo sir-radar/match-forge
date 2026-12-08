@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -68,7 +69,7 @@ func CompareQueue() []CompareStatus {
 // StartCompare queues read-only comparisons for the selected databases.
 func (m *Manager) StartCompare(ctx context.Context, ids []string) (int, error) {
 	if len(ids) == 0 || len(ids) > MaxBatch {
-		return 0, errors.New("select between 1 and 50 databases")
+		return 0, fmt.Errorf("%w: select between 1 and %d databases", ErrInvalidSelection, MaxBatch)
 	}
 	byID, err := m.resourcesByID(ctx)
 	if err != nil {
@@ -83,12 +84,30 @@ func (m *Manager) StartCompare(ctx context.Context, ids []string) (int, error) {
 			queued++
 		}
 	}
-	compares.queue = compares.queue[max(0, len(compares.queue)-200):]
+	compares.queue = pruneCompareQueue(compares.queue, 200)
 	if queued > 0 && !compares.running {
 		compares.running = true
 		go m.drainCompares(context.WithoutCancel(ctx))
 	}
 	return queued, nil
+}
+
+// pruneCompareQueue drops the oldest terminal (SUCCEEDED/FAILED) entries until
+// len(queue) <= limit, never evicting active QUEUED or RUNNING jobs.
+func pruneCompareQueue(queue []CompareStatus, limit int) []CompareStatus {
+	excess := len(queue) - limit
+	if excess <= 0 {
+		return queue
+	}
+	kept := make([]CompareStatus, 0, len(queue))
+	for _, item := range queue {
+		if excess > 0 && (item.State == "SUCCEEDED" || item.State == "FAILED") {
+			excess--
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 func (m *Manager) resourcesByID(ctx context.Context) (map[string]ManagedResource, error) {
@@ -98,7 +117,7 @@ func (m *Manager) resourcesByID(ctx context.Context) (map[string]ManagedResource
 		return nil, err
 	}
 	if !inv.Authority.Verified {
-		return nil, errors.New("authoritative identity unverified; comparison refused")
+		return nil, ErrAuthorityUnverified
 	}
 	byID := map[string]ManagedResource{}
 	for _, r := range inv.Resources {
@@ -143,6 +162,7 @@ func (m *Manager) drainCompares(ctx context.Context) {
 				}
 			}
 		}
+		compares.queue = pruneCompareQueue(compares.queue, 200)
 		compares.mu.Unlock()
 	}
 }

@@ -216,6 +216,18 @@ func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
 	}
 }
 
+func TestOfficialActionRejectsInvalidDateRange(t *testing.T) {
+	for _, invalid := range []officialActionInput{
+		{Action: "run", Date: "bad-date"},
+		{Action: "run", FromDate: "2026-10-10", Date: "2026-10-01"},
+		{Action: "inspect", FromDate: "bad-date"},
+	} {
+		if invalid.validate() == nil {
+			t.Errorf("accepted invalid date range on %+v", invalid)
+		}
+	}
+}
+
 func TestOfficialExtractionMappingIsDeclarativeOnly(t *testing.T) {
 	valid := `{"version":1,"columns":{"date":"試合日","time":"K/O時刻","home":"ホーム","away":"アウェイ","score":"スコア"},"date_formats":["%y/%m/%d"]}`
 	if err := validOfficialExtraction(json.RawMessage(valid)); err != nil {

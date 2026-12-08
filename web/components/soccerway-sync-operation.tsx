@@ -57,24 +57,39 @@ export function SoccerwaySyncOperation({ sync, type }: Props) {
     </form>
     {reason && <p role="status">{reason}</p>}
     {sync.actionErrors[type] && <p role="alert">{sync.actionErrors[type]}</p>}
-    <dl><div><dt>Last success</dt><dd>{formatTime(lastSuccess?.finished_at)}</dd></div></dl>
-    {showing.map((run) => <div key={run.run_id}>
-      <p role="status">{STATUS_LABELS[run.status]} · {scopeLabel(run)}
-        {run.queue_position !== undefined && ` · Position ${run.queue_position}`}
-        {typeof run.summary.current_phase === "string" && ` · ${run.summary.current_phase}`}
-      </p>
-      {run.error_message && <p role="alert">{run.error_message}</p>}
-      <RunErrors run={run} />
-      <RunCounts run={run} />
-      {!live && <RichDetails run={run} />}
-      {["RUNNING", "QUEUED"].includes(run.status) && run.parameters.soccerway_manual === true &&
-        <button type="button" disabled={sync.submitting[run.run_id] !== undefined} onClick={() => void sync.stop(run)}
-          aria-label={`Stop ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}</button>}
-      {["FAILED", "CANCELLED"].includes(run.status) && <button type="button"
-        disabled={sync.loading || sync.retryBlocked(run)} onClick={() => void sync.retry(run)}
-        aria-label={`Retry ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "RETRY" ? "Retrying…" : "Retry"}</button>}
-      {sync.actionErrors[run.run_id] && <p role="alert">{sync.actionErrors[run.run_id]}</p>}
-    </div>)}
+    <dl>
+      {!live && <>
+        <div><dt>Automatic Soccerway backfill</dt><dd>{sync.providerConfiguration.soccerway_automatic_backfill_enabled ? "Enabled" : "Disabled"}</dd></div>
+        <div><dt>Manual Soccerway backfill</dt><dd>{sync.providerConfiguration.soccerway_manual_backfill_enabled === false ? "Disabled" : "Enabled"}</dd></div>
+        <div><dt>Live score synchronization</dt><dd>{sync.providerConfiguration.soccerway_live_enabled === false ? "Disabled" : "Enabled"}</dd></div>
+      </>}
+      <div><dt>Last success</dt><dd>{formatTime(lastSuccess?.finished_at)}</dd></div>
+    </dl>
+    {showing.map((run) => {
+      const queueNote = run.status === "QUEUED" ? (run.blocking_reason ?? reason ?? "Waiting for worker dispatch.") : undefined;
+      const recoveryLabel = recoveryStatusLabel(run);
+      const canRetry = ["FAILED", "CANCELLED"].includes(run.status) && !(run.sync_type === "SOCCERWAY_BACKFILL" && run.parameters.soccerway_manual !== true);
+      return <div key={run.run_id}>
+        <p role="status">{STATUS_LABELS[run.status]} · {scopeLabel(run)}
+          {run.queue_position !== undefined && ` · Position ${run.queue_position}`}
+          {typeof run.summary.current_phase === "string" && ` · ${run.summary.current_phase}`}
+        </p>
+        {queueNote && <p role="status">Blocking reason: {queueNote}</p>}
+        {recoveryLabel && <p role="status">Recovery: {recoveryLabel}</p>}
+        {run.error_message && <p role="alert">{run.error_message}</p>}
+        <RunErrors run={run} />
+        <RunTiming run={run} clock={sync.clock} />
+        <RunCounts run={run} />
+        {!live && <RichDetails run={run} />}
+        {["RUNNING", "QUEUED"].includes(run.status) && run.parameters.soccerway_manual === true &&
+          <button type="button" disabled={sync.submitting[run.run_id] !== undefined} onClick={() => void sync.stop(run)}
+            aria-label={`Stop ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}</button>}
+        {canRetry && <button type="button"
+          disabled={sync.loading || sync.retryBlocked(run)} onClick={() => void sync.retry(run)}
+          aria-label={`Retry ${title} (${scopeLabel(run)})`}>{sync.submitting[run.run_id] === "RETRY" ? "Retrying…" : "Retry"}</button>}
+        {sync.actionErrors[run.run_id] && <p role="alert">{sync.actionErrors[run.run_id]}</p>}
+      </div>;
+    })}
   </article>;
 }
 
@@ -85,8 +100,51 @@ function scopeLabel(run: SyncRun): string {
   return typeof first === "string" && first !== last ? `${first} to ${last} (UTC)` : `${last} (UTC)`;
 }
 
+function formatDuration(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  if (whole < 60) return `${whole}s`;
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  if (mins < 60) return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins === 0 ? `${hours}h` : `${hours}h ${remMins}m`;
+}
+
+function recoveryStatusLabel(run: SyncRun): string | undefined {
+  if (run.recovery_state === "AUTO_RESUMED" || run.parameters.resumed_after_shutdown === true) {
+    return "Auto-resumed after interruption";
+  }
+  if (run.recovery_state === "MANUAL_RETRY" || typeof run.parameters.retry_of_run_id === "string") {
+    return "Manual retry of previous run";
+  }
+  return undefined;
+}
+
+function RunTiming({ run, clock }: { run: SyncRun; clock: number }) {
+  const nowMs = clock > 0 ? clock : null;
+  const requestedMs = Date.parse(run.requested_at);
+  const startedMs = run.started_at ? Date.parse(run.started_at) : null;
+  const finishedMs = run.finished_at ? Date.parse(run.finished_at) : null;
+  const queueSec = run.queue_duration_seconds ?? (
+    startedMs !== null ? Math.max(0, (startedMs - requestedMs) / 1000)
+      : finishedMs !== null ? Math.max(0, (finishedMs - requestedMs) / 1000)
+        : nowMs !== null ? Math.max(0, (nowMs - requestedMs) / 1000) : undefined
+  );
+  const execSec = run.execution_duration_seconds ?? (
+    startedMs === null ? undefined
+      : finishedMs !== null ? Math.max(0, (finishedMs - startedMs) / 1000)
+        : nowMs !== null ? Math.max(0, (nowMs - startedMs) / 1000) : undefined
+  );
+  if (queueSec === undefined && execSec === undefined) return null;
+  return <dl>
+    {queueSec !== undefined && <div><dt>Queue duration</dt><dd>{formatDuration(queueSec)}</dd></div>}
+    {execSec !== undefined && <div><dt>Execution duration</dt><dd>{formatDuration(execSec)}</dd></div>}
+  </dl>;
+}
+
 function RunCounts({ run }: { run: SyncRun }) {
-  const { acquisition, corroboration, remaining_fixtures, targets, ended, covered_fixtures, mapped_competitions, fixture_acquisition } = run.summary;
+  const { acquisition, corroboration, remaining_fixtures, targets, completed_targets, remaining_targets, ended, covered_fixtures, mapped_competitions, fixture_acquisition } = run.summary;
   const daily = typeof fixture_acquisition === "object" && fixture_acquisition !== null && "summary" in fixture_acquisition
     && typeof fixture_acquisition.summary === "object" && fixture_acquisition.summary !== null
     ? fixture_acquisition.summary as Record<string, unknown> : {};
@@ -95,7 +153,9 @@ function RunCounts({ run }: { run: SyncRun }) {
     ? Object.values(corroboration).filter((row) => row && row.reason === "ALIGNED").length : mapped_competitions;
   const metrics = [
     ["Acquired fixtures", fetched], ["Mapped competitions", mapped],
-     [run.sync_type === "SOCCERWAY_LIVE" ? "Live targets" : "Target competitions", targets], ["Results outstanding", remaining_fixtures],
+    [run.sync_type === "SOCCERWAY_LIVE" ? "Live targets" : "Target competitions", targets],
+    ["Completed competitions", completed_targets], ["Remaining competitions", remaining_targets],
+    ["Results outstanding", remaining_fixtures],
     ["Fixtures admitted", daily.admitted], ["Fixtures mapped", daily.mapped], ["Fixtures held", daily.held],
   ] as const;
   if (!metrics.some(([, value]) => typeof value === "number") && typeof ended !== "string") return null;

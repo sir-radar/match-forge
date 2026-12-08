@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionButton } from "@/components/external-sources/owner-actions";
 import { Input } from "@/components/ui/input";
 import { postOfficial, scopePath } from "@/lib/official-source-actions";
@@ -64,6 +64,9 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
   const [query, setQuery] = useState("");
   const [options, setOptions] = useState<Competition[]>([]);
   const [searchError, setSearchError] = useState("");
+  const [searching, setSearching] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   const [competition, setCompetition] = useState(scope.competition_id ?? "");
   const [code, setCode] = useState(scope.source_competition_code ?? "");
   const [basis, setBasis] = useState(scope.score_basis ?? "REGULATION_90");
@@ -73,17 +76,30 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
   const [mapping, setMapping] = useState(initialMapping);
   const mappingError = mappingProblem(mapping);
   async function search() {
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
     setSearchError("");
-    const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store" });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || !Array.isArray(body.competitions)) { setSearchError(typeof body.error === "string" ? body.error : "Search failed"); return; }
-    setOptions(body.competitions as Competition[]);
+    setSearching(true);
+    try {
+      const response = await fetch(`/admin/api/official-sources/competitions?${new URLSearchParams({ q: query })}`, { cache: "no-store", signal: next.signal });
+      const body = await response.json().catch(() => ({}));
+      if (next.signal.aborted) return;
+      if (!response.ok || !Array.isArray(body.competitions)) { setSearchError(typeof body.error === "string" ? body.error : "Search failed"); return; }
+      setOptions(body.competitions as Competition[]);
+    } catch (cause) {
+      if (next.signal.aborted) return;
+      setSearchError(cause instanceof Error ? cause.message : "Search failed");
+    } finally {
+      if (!next.signal.aborted) setSearching(false);
+    }
   }
   return <fieldset className="grid max-w-xl gap-2 border p-3">
     <legend>Map to a MatchForge competition</legend>
     <div className="flex flex-wrap items-end gap-2">
-      <label className="grid gap-1 text-sm">Find competition<Input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={100} /></label>
-      <button type="button" className="mf-button" disabled={query.trim().length < 2} onClick={() => void search()}>Search</button>
+      <label className="grid gap-1 text-sm">Find competition<Input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={100}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
+      <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
     </div>
     {searchError && <span role="alert" className="text-sm text-[var(--error)]">{searchError}</span>}
     <label className="grid gap-1 text-sm">Competition

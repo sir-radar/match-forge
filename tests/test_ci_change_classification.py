@@ -455,7 +455,10 @@ SERVICES_TARGETS = (
     [
         pytest.param(MAKEFILE + SERVICES_TARGETS, FULL, True, id="pr-337-new-operations-targets"),
         pytest.param(
-            edit_makefile("--ignore=tests/integration\n", "--ignore=tests/integration -q\n"),
+            edit_makefile(
+                "--ignore=tests/integration -n auto\n",
+                "--ignore=tests/integration -n auto -q\n",
+            ),
             {"python"},
             False,
             id="python-recipe",
@@ -496,13 +499,13 @@ SERVICES_TARGETS = (
             id="mixed-targets",
         ),
         pytest.param(
-            edit_makefile("codex-sol:\n", "# Cheapest model.\ncodex-sol:\n"),
+            edit_makefile("docs-check:\n", "# Documentation hygiene check.\ndocs-check:\n"),
             {"python"},
             False,
             id="comment-only",
         ),
         pytest.param(
-            edit_makefile(".PHONY: bootstrap ", ".PHONY: codex-sol bootstrap "),
+            edit_makefile(".PHONY: bootstrap ", ".PHONY: docs-check bootstrap "),
             {"python"},
             False,
             id="phony-known-target",
@@ -583,7 +586,7 @@ def test_pr_337_with_makefile_runs_full_ci(repository: Path) -> None:
 
 def test_added_makefile_runs_full_ci(repository: Path) -> None:
     base = commit(repository, {"README.md": "# Test\n"})
-    commit(repository, {"Makefile": "codex-sol:\n\tcodex\n"})
+    commit(repository, {"Makefile": "docs-check:\n\t@python3 scripts/check_docs.py\n"})
     result = classify(repository, base)
     assert set(json.loads(result["plan"])) == FULL
     assert result["reason"] == "makefile-shared"
@@ -610,7 +613,7 @@ def test_main_push_still_runs_full_ci(repository: Path, paths: tuple[str, ...]) 
     changes = {path: "fixture\n" for path in paths if path != "Makefile"}
     if "Makefile" in paths:
         changes["Makefile"] = MAKEFILE.replace(
-            "--model gpt-5.6-sol", "--model gpt-5.6-sol --dry-run"
+            "python3 scripts/check_docs.py", "python3 scripts/check_docs.py --verbose"
         )
     commit(repository, changes)
     result = classify(repository, base, "main")
@@ -1036,3 +1039,22 @@ def test_developer_tooling_target_selects_only_the_scripts_it_runs(repository: P
     plan = set(json.loads(result["plan"]))
     assert result["reason"] != "makefile-shared"
     assert plan != FULL and not plan & {"rust", "browser", "frontend"}, plan
+
+
+def test_env_example_runs_only_what_reads_it(repository: Path) -> None:
+    reader = 'EXAMPLE = ".env.example"\n'
+    base = commit(
+        repository,
+        {
+            "README.md": "# Test\n",
+            "scripts/storage-integration-tests.txt": "critical tests/integration/test_core.py\n",
+            "tests/integration/test_core.py": "VALUE = 1\n",
+            ".env.example": "MATCHFORGE_A=1\n",
+            "scripts/release_environment.py": reader,
+            "tests/test_release_environment.py": "from scripts import release_environment\n",
+        },
+    )
+    commit(repository, {".env.example": "MATCHFORGE_A=1\nMATCHFORGE_B=2\n"})
+    result = classify(repository, base)
+    assert result["reason"] == "component-selection"
+    assert "python" in set(json.loads(result["plan"])) < FULL

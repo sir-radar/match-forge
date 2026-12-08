@@ -36,6 +36,9 @@ type FixtureFilters struct {
 	// FixtureIDs narrows a day to the fixtures a change named.
 	FixtureIDs []string
 	dayWindows []fixtureDayWindow
+	// dateOnly is the stored stamp of a fixture known only by its date on the
+	// requested day (end of that UTC day): served on that day in every time zone.
+	dateOnly time.Time
 }
 
 type fixtureDayWindow struct{ start, end time.Time }
@@ -73,6 +76,7 @@ func (filters *FixtureFilters) setMatchday(day time.Time, location *time.Locatio
 		filters.Start, filters.End = windows[0].start, windows[len(windows)-1].end
 	}
 	filters.dayWindows = windows
+	filters.dateOnly = time.Date(day.Year(), day.Month(), day.Day(), 23, 59, 59, 999999000, time.UTC)
 }
 
 func fixtureZoneEnd(local, last time.Time) time.Time {
@@ -893,6 +897,16 @@ func (application *App) listCompetitions(response http.ResponseWriter, request *
 	application.respondProduct(response, map[string]any{"competitions": items}, err)
 }
 
+func parseRequestLocation(timezone string) (*time.Location, error) {
+	if timezone == "" {
+		return time.UTC, nil
+	}
+	if timezone == "Local" {
+		return nil, errors.New("invalid timezone")
+	}
+	return time.LoadLocation(timezone)
+}
+
 func (application *App) listFixtures(response http.ResponseWriter, request *http.Request) {
 	value := request.URL.Query().Get("date")
 	requestedDate, err := time.Parse("2006-01-02", value)
@@ -900,13 +914,10 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 		application.publicError(response, http.StatusBadRequest, "date must use YYYY-MM-DD")
 		return
 	}
-	location := time.UTC
-	if timezone := request.URL.Query().Get("timezone"); timezone != "" {
-		location, err = time.LoadLocation(timezone)
-		if err != nil {
-			application.publicError(response, http.StatusBadRequest, "invalid timezone")
-			return
-		}
+	location, err := parseRequestLocation(request.URL.Query().Get("timezone"))
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, "invalid timezone")
+		return
 	}
 	filters := FixtureFilters{
 		CompetitionID: request.URL.Query().Get("competition"),
@@ -981,7 +992,7 @@ func (application *App) forecastInterpretation(response http.ResponseWriter, req
 		return
 	}
 	item, err := application.product.ForecastInterpretation(request.Context(), fixtureID, forecastID)
-	if errors.Is(err, errProductUnavailable) {
+	if errors.Is(err, errProductNotFound) {
 		application.publicError(response, http.StatusNotFound, "forecast not found")
 		return
 	}
