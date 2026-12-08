@@ -213,6 +213,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    duplicate_submit = commands.add_parser(
+        "duplicate-submit", help="Execute a queued Mark as Duplicate submit or reverse operation"
+    )
+    duplicate_submit.add_argument(
+        "--operation",
+        choices=("duplicate_submit", "duplicate_reverse"),
+        required=True,
+    )
+    duplicate_submit.add_argument("--actor", required=True)
+    duplicate_submit.add_argument("--payload", required=True)
     deletion = commands.add_parser(
         "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
     )
@@ -704,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-results",
         "resolve-duplicates",
         "correct-fixture-dates",
+        "duplicate-submit",
         "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
@@ -1440,6 +1451,17 @@ def _fixture_deletion(
     } | {"fixtures": len(manifest["fixtures"])}
 
 
+def _duplicate_submit(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    from football.product import fixture_duplicate_reports as duplicates
+
+    payload = json.loads(args.payload)
+    if args.operation == "duplicate_reverse":
+        return duplicates.reverse(connection, payload, args.actor, lock_wait_seconds=None)
+    return duplicates.submit(connection, payload, args.actor, lock_wait_seconds=None)
+
+
 _DATA_OPERATIONS: dict[
     str, Callable[[psycopg.Connection[Any], argparse.Namespace], dict[str, object]]
 ] = {
@@ -1449,6 +1471,7 @@ _DATA_OPERATIONS: dict[
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "duplicate-submit": lambda connection, args: _duplicate_submit(connection, args),
     "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),

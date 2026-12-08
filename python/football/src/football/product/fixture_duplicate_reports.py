@@ -56,7 +56,7 @@ from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import psycopg
-from psycopg import Connection, sql
+from psycopg import Connection, errors, sql
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -87,11 +87,13 @@ from football.product.fixture_same_event import (
     markers,
     markers_disagree,
     member_records,
-    representative,
+    recommendation_reasons,
     retry_deadlocks,
     same_event_edges,
     scores_agree,
     side_link,
+    survivor_core_rank,
+    survivor_rank,
 )
 from football.product.resolution_cases import append_event
 from football.product.resolution_dispositions import fixture_reconstruction, record_disposition
@@ -843,27 +845,23 @@ def _eligible(members: Sequence[Member]) -> list[Member]:
 
 
 def _recommend(members: Sequence[Member]) -> Member:
-    """The final, history-holding copy among the members allowed to survive."""
-    accepted = representative(members)
-    ids = {member.fixture_id for member in members}
-    if any(
-        m.resolution_status == "DUPLICATE_RESOLVED" and m.representative_fixture_id in ids
-        for m in members
-    ):
-        return accepted
+    """The final, history-holding, Soccerway-aware copy among the members allowed to survive."""
     eligible = _eligible(members)
-    owned = [member for member in eligible if member.holds_predictions]
-    return min(
-        eligible,
-        key=lambda m: (
-            m.status not in FINAL_STATUSES,
-            not m.has_history,
-            m.identity_status != "VERIFIED",
-            len(owned) == 1 and not m.holds_predictions,
-            -len(m.providers),
-            str(m.fixture_id),
-        ),
-    )
+    single_owned = sum(1 for member in eligible if member.holds_predictions) == 1
+    best = min(eligible, key=lambda member: survivor_rank(member, single_owned))
+    eligible_by_id = {member.fixture_id: member for member in eligible}
+    for member in members:
+        rep_id = member.representative_fixture_id
+        if (
+            member.resolution_status == "DUPLICATE_RESOLVED"
+            and rep_id is not None
+            and rep_id != member.fixture_id
+            and rep_id in eligible_by_id
+        ):
+            existing = eligible_by_id[rep_id]
+            if survivor_core_rank(existing, single_owned) <= survivor_core_rank(best, single_owned):
+                return existing
+    return best
 
 
 def _survivor_blockers(
@@ -906,20 +904,46 @@ def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, 
     """Owner aliases only for schedule-corroborated team identities of one category
     (a reserve side listed without its marker counts as the reserve side).
 
-    A split identity the schedules do not corroborate is reported as a candidate for
-    team identity review and never written, so a name cannot join the wrong team.
+    Teams that already resolve to the survivor's canonical team are already reconciled
+    and are not sent to team review. A split identity the schedules do not corroborate
+    is reported as a candidate for team identity review and never written, so a name
+    cannot join the wrong team.
     """
     plan: dict[str, list[dict[str, Any]]] = {"aliases": [], "alias_candidates": []}
+    chosen_support = evidence.support.get(chosen.fixture_id, {})
     for member in evidence.members:
+        member_support = evidence.support.get(member.fixture_id, {})
         for side in ("home", "away"):
             team = getattr(member, side + "_team_id")
             target = getattr(chosen, side + "_team_id")
             if team == target:
                 continue
+            member_canonical = member_support.get(f"canonical_{side}")
+            chosen_canonical = chosen_support.get(f"canonical_{side}")
+            already_reconciled = (
+                member_canonical is not None
+                and chosen_canonical is not None
+                and member_canonical == chosen_canonical
+            )
+            name = getattr(member, side)
+            chosen_name = getattr(chosen, side)
+            if already_reconciled:
+                if normalize_team_name(name) == normalize_team_name(chosen_name):
+                    continue
+                plan["aliases"].append(
+                    {
+                        "fixture_id": str(member.fixture_id),
+                        "side": side,
+                        "name": name,
+                        "team_id": str(target),
+                        "source_team_id": str(team),
+                    }
+                )
+                continue
             entry = {
                 "fixture_id": str(member.fixture_id),
                 "side": side,
-                "name": getattr(member, side),
+                "name": name,
                 "team_id": str(target),
                 "source_team_id": str(team),
             }
@@ -933,7 +957,7 @@ def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, 
 
 def _cluster(
     connection: Connection[Any], selected: Sequence[UUID]
-) -> tuple[list[UUID], list[dict[str, str]], list[str]]:
+) -> tuple[list[UUID], list[dict[str, str]], list[str], Evidence]:
     """The selection plus fixtures the backend ties to it that add no contradiction.
 
     The owner selects at most ``MAX_FIXTURES``; the backend follows the ties to at most
@@ -942,7 +966,8 @@ def _cluster(
     """
     ids = sorted(selected, key=str)
     added: list[dict[str, str]] = []
-    base = set(_blockers(_evidence(connection, ids)))
+    current_evidence = _evidence(connection, ids)
+    base = set(_blockers(current_evidence))
     tried: set[UUID] = set()
     overflow: set[UUID] = set()
     for _ in range(CLUSTER_ROUNDS):
@@ -957,23 +982,23 @@ def _cluster(
                 continue
             tried.add(fixture)
             trial = sorted([*ids, fixture], key=str)
-            blockers = set(_blockers(_evidence(connection, trial)))
+            trial_evidence = _evidence(connection, trial)
+            blockers = set(_blockers(trial_evidence))
             if not blockers <= base:
                 continue
-            ids, base = trial, blockers
+            ids, base, current_evidence = trial, blockers, trial_evidence
             added.append({"fixture_id": str(fixture), "reason": reason})
             grown = True
         if not grown:
             break
-    return ids, added, sorted(str(item) for item in overflow - set(ids))
+    return ids, added, sorted(str(item) for item in overflow - set(ids)), current_evidence
 
 
 def assess(
     connection: Connection[Any], selected: Sequence[UUID], preferred: UUID | None = None
 ) -> dict[str, Any]:
     """The comparison, recommendation and verdict the owner reviews before submitting."""
-    ids, added, overflow = _cluster(connection, selected)
-    evidence = _evidence(connection, ids)
+    ids, added, overflow, evidence = _cluster(connection, selected)
     members = evidence.members
     found = {member.fixture_id: member for member in members}
     if preferred is not None and preferred not in found:
@@ -1047,6 +1072,7 @@ def assess(
         "unexamined_fixture_ids": overflow,
         "status": status,
         "recommended_survivor_id": str(recommended.fixture_id),
+        "recommendation_reasons": recommendation_reasons(recommended, members),
         "survivor_id": str(chosen.fixture_id),
         "preferred_survivor_id": str(preferred) if preferred else None,
         "blockers": blockers + survivor_blockers,
@@ -1091,10 +1117,53 @@ SUBMIT_FIELDS = {
 }
 
 
+LOCK_WAIT_SECONDS = 4
+
+
 def _validate_owner(actor: Any) -> str:
-    if not isinstance(actor, str) or not re.fullmatch(r"owner:[a-f0-9]{16}", actor):
-        raise invalid_request("authenticated owner identity is required")
+    if not isinstance(actor, str) or not re.fullmatch(
+        r"(?:owner:[a-f0-9]{16}|admin:(?:session|[a-f0-9]{16}))", actor
+    ):
+        raise invalid_request("authenticated administrator identity is required")
     return actor
+
+
+def _describe_identity_lock_blocker(connection: Connection[Any]) -> str:
+    """Inspect active advisory lock holders without blocking, for actionable feedback."""
+    try:
+        rows = connection.execute(
+            """SELECT coalesce(nullif(a.application_name, ''), a.usename, 'background worker'),
+                      EXTRACT(EPOCH FROM (now() - coalesce(a.xact_start, a.query_start)))::int
+               FROM pg_locks l
+               JOIN pg_stat_activity a ON a.pid = l.pid
+               WHERE l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock'
+                 AND a.pid <> pg_backend_pid()
+               ORDER BY a.xact_start ASC NULLS LAST
+               LIMIT 1"""
+        ).fetchall()
+    except Exception:
+        rows = []
+    if not rows:
+        return "Another identity or synchronization operation is holding the canonical lock."
+    holder, age = rows[0]
+    if isinstance(age, int) and age >= 60:
+        mins, secs = divmod(age, 60)
+        return f"Waiting for active background operation ({holder}, running {mins}m {secs}s)."
+    if isinstance(age, int) and age > 0:
+        return f"Waiting for active background operation ({holder}, running {age}s)."
+    return f"Waiting for active background operation ({holder})."
+
+
+def _acquire_bounded_locks(
+    connection: Connection[Any],
+    requests: Sequence[LockRequest],
+    lock_wait_seconds: int | None,
+) -> None:
+    if lock_wait_seconds is not None:
+        connection.execute(f"SET LOCAL lock_timeout = '{int(lock_wait_seconds)}s'")
+    acquire_locks(connection, requests)
+    if lock_wait_seconds is not None:
+        connection.execute("SET LOCAL lock_timeout = '0'")
 
 
 def _request_id(value: Any) -> str:
@@ -1122,7 +1191,13 @@ def _replayed(connection: Connection[Any], request_id: str, digest: str) -> dict
     return cast(dict[str, Any], {**row[1], "replayed": True})
 
 
-def submit(connection: Connection[Any], request: dict[str, Any], actor: str) -> dict[str, Any]:
+def submit(
+    connection: Connection[Any],
+    request: dict[str, Any],
+    actor: str,
+    *,
+    lock_wait_seconds: int | None = LOCK_WAIT_SECONDS,
+) -> dict[str, Any]:
     """Re-assess under the identity locks, then consolidate or record the blockers."""
     actor = _validate_owner(actor)
     if not isinstance(request, dict) or set(request) - SUBMIT_FIELDS:
@@ -1140,38 +1215,59 @@ def submit(connection: Connection[Any], request: dict[str, Any], actor: str) -> 
     if previous := _replayed(connection, request_id, digest):
         return previous
     key = case_key(ids)
-    with connection.transaction():
-        acquire_locks(connection, (LockRequest(LockClass.CONTROL, "resolution:" + key),))
-        if previous := _replayed(connection, request_id, digest):
-            return previous
-        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-        current = assess(connection, ids, preferred)
-        if current["evidence_version"] != version:
-            raise ValueError("the fixtures changed since the preview; preview again")
-        event = {
-            "request_id": request_id,
-            "case_key": key,
-            "reason": reason,
-            "evidence_version": version,
-        }
-        if current["status"] != "QUALIFIED":
-            outcome = {
-                "status": current["status"],
-                "fixture_ids": current["fixture_ids"],
-                "survivor_id": current["survivor_id"],
-                "blockers": current["blockers"],
-                "assessment": current,
-                "recorded_at": datetime.now(UTC).isoformat(),
+    try:
+        with connection.transaction():
+            _acquire_bounded_locks(
+                connection,
+                (LockRequest(LockClass.CONTROL, "resolution:" + key),),
+                lock_wait_seconds,
+            )
+            if previous := _replayed(connection, request_id, digest):
+                return previous
+            _acquire_bounded_locks(
+                connection,
+                (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+                lock_wait_seconds,
+            )
+            current = assess(connection, ids, preferred)
+            if current["evidence_version"] != version:
+                raise ValueError("the fixtures changed since the preview; preview again")
+            event = {
+                "request_id": request_id,
+                "case_key": key,
+                "reason": reason,
+                "evidence_version": version,
             }
-            action = "REQUEST_EVIDENCE" if current["status"] == "BLOCKED" else "REVALIDATE"
-            append_event(connection, {**event, "action": action}, actor, digest, outcome)
+            if current["status"] != "QUALIFIED":
+                state = (
+                    "ALREADY_CONSOLIDATED"
+                    if current["status"] == "ALREADY_RESOLVED"
+                    else "IRREDUCIBLE_CONFLICT"
+                )
+                outcome = {
+                    "status": current["status"],
+                    "operation_state": state,
+                    "fixture_ids": current["fixture_ids"],
+                    "survivor_id": current["survivor_id"],
+                    "blockers": current["blockers"],
+                    "assessment": current,
+                    "recorded_at": datetime.now(UTC).isoformat(),
+                }
+                action = "REQUEST_EVIDENCE" if current["status"] == "BLOCKED" else "REVALIDATE"
+                append_event(connection, {**event, "action": action}, actor, digest, outcome)
+                return outcome
+            outcome = retry_deadlocks(
+                connection, lambda: _consolidate(connection, current, request_id, actor, POLICY)
+            )
+            outcome["operation_state"] = "COMPLETED"
+            outcome["assessment"] = current
+            append_event(
+                connection, {**event, "action": "RESOLVE_DUPLICATE"}, actor, digest, outcome
+            )
             return outcome
-        outcome = retry_deadlocks(
-            connection, lambda: _consolidate(connection, current, request_id, actor, POLICY)
-        )
-        outcome["assessment"] = current
-        append_event(connection, {**event, "action": "RESOLVE_DUPLICATE"}, actor, digest, outcome)
-        return outcome
+    except errors.LockNotAvailable as error:
+        blocker = _describe_identity_lock_blocker(connection)
+        raise ResolutionError("lock_busy", blocker, 503, retryable=True) from error
 
 
 def _consolidate(
@@ -1557,7 +1653,13 @@ def verify(connection: Connection[Any], survivor: UUID, hidden: Sequence[UUID]) 
 REVERSE_FIELDS = {"submission_request_id", "reason", "request_id"}
 
 
-def reverse(connection: Connection[Any], request: dict[str, Any], actor: str) -> dict[str, Any]:
+def reverse(
+    connection: Connection[Any],
+    request: dict[str, Any],
+    actor: str,
+    *,
+    lock_wait_seconds: int | None = LOCK_WAIT_SECONDS,
+) -> dict[str, Any]:
     """Governed reversal: restore exactly what one consolidation replaced."""
     actor = _validate_owner(actor)
     if not isinstance(request, dict) or set(request) - REVERSE_FIELDS:
@@ -1576,30 +1678,42 @@ def reverse(connection: Connection[Any], request: dict[str, Any], actor: str) ->
     if row is None or row[1] != "RESOLVE_DUPLICATE":
         raise _not_found("no consolidated duplicate submission has that request ID")
     key, detail = row[0], row[2]
-    with connection.transaction():
-        acquire_locks(connection, (LockRequest(LockClass.CONTROL, "resolution:" + key),))
-        if previous := _replayed(connection, request_id, digest):
-            return previous
-        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+    try:
+        with connection.transaction():
+            _acquire_bounded_locks(
+                connection,
+                (LockRequest(LockClass.CONTROL, "resolution:" + key),),
+                lock_wait_seconds,
+            )
+            if previous := _replayed(connection, request_id, digest):
+                return previous
+            _acquire_bounded_locks(
+                connection,
+                (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+                lock_wait_seconds,
+            )
 
-        def work() -> dict[str, Any]:
-            return _undo(connection, original, detail, reason, request_id, actor)
+            def work() -> dict[str, Any]:
+                return _undo(connection, original, detail, reason, request_id, actor)
 
-        outcome = retry_deadlocks(connection, work)
-        append_event(
-            connection,
-            {
-                "request_id": request_id,
-                "case_key": key,
-                "action": "CORRECT",
-                "reason": reason,
-                "evidence_version": sha256_json(outcome),
-            },
-            actor,
-            digest,
-            outcome,
-        )
-        return outcome
+            outcome = retry_deadlocks(connection, work)
+            append_event(
+                connection,
+                {
+                    "request_id": request_id,
+                    "case_key": key,
+                    "action": "CORRECT",
+                    "reason": reason,
+                    "evidence_version": sha256_json(outcome),
+                },
+                actor,
+                digest,
+                outcome,
+            )
+            return outcome
+    except errors.LockNotAvailable as error:
+        blocker = _describe_identity_lock_blocker(connection)
+        raise ResolutionError("lock_busy", blocker, 503, retryable=True) from error
 
 
 def _undo(

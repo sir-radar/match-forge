@@ -163,6 +163,10 @@ type SyncRequest struct {
 	// Fixtures Correct Fixture Dates: governed kickoff correction for one local matchday.
 	DateCorrectionMatchday string `json:"-"`
 	DateCorrectionTimezone string `json:"-"`
+	// Mark as Duplicate queued submit/reverse fallback when identity locks are busy.
+	DuplicateSubmitOperation string `json:"-"`
+	DuplicateSubmitActor     string `json:"-"`
+	DuplicateSubmitPayload   string `json:"-"`
 
 	externalApproval *externalSourceInput // Only the original approval submission records the decision.
 }
@@ -604,11 +608,19 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"official_scope":                request.OfficialScope,
 		"score_refresh_matchday":        request.ScoreRefreshMatchday,
 		"score_refresh_timezone":        request.ScoreRefreshTimezone,
-		"duplicate_resolution_matchday": valueOrDefault(request.DuplicateResolutionMatchday, request.DateCorrectionMatchday),
+		"duplicate_resolution_matchday": valueOrDefault(request.DuplicateResolutionMatchday, valueOrDefault(request.DateCorrectionMatchday, func() string {
+			if request.DuplicateSubmitPayload != "" {
+				return "manual-duplicate-submit"
+			}
+			return ""
+		}())),
 		"duplicate_resolution_timezone": request.DuplicateResolutionTimezone,
 		"duplicate_resolution_deletion": map[bool]string{true: "true"}[request.DuplicateResolutionDeletion],
 		"date_correction_matchday":      request.DateCorrectionMatchday,
 		"date_correction_timezone":      request.DateCorrectionTimezone,
+		"duplicate_submit_operation":    request.DuplicateSubmitOperation,
+		"duplicate_submit_actor":        request.DuplicateSubmitActor,
+		"duplicate_submit_payload":      request.DuplicateSubmitPayload,
 	} {
 		if value != "" {
 			parameters[key] = value
@@ -1175,7 +1187,10 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ScoreRefreshTimezone = stringParameter(run.Parameters, "score_refresh_timezone")
 	request.DateCorrectionMatchday = stringParameter(run.Parameters, "date_correction_matchday")
 	request.DateCorrectionTimezone = stringParameter(run.Parameters, "date_correction_timezone")
-	if request.DateCorrectionMatchday == "" {
+	request.DuplicateSubmitOperation = stringParameter(run.Parameters, "duplicate_submit_operation")
+	request.DuplicateSubmitActor = stringParameter(run.Parameters, "duplicate_submit_actor")
+	request.DuplicateSubmitPayload = stringParameter(run.Parameters, "duplicate_submit_payload")
+	if request.DateCorrectionMatchday == "" && request.DuplicateSubmitPayload == "" {
 		request.DuplicateResolutionMatchday = stringParameter(run.Parameters, "duplicate_resolution_matchday")
 		request.DuplicateResolutionTimezone = stringParameter(run.Parameters, "duplicate_resolution_timezone")
 		if enabled, ok := run.Parameters["duplicate_resolution_deletion"].(bool); ok {
@@ -1661,6 +1676,9 @@ func scanSyncRun(row rowScanner) (SyncRun, error) {
 }
 
 func syncCommandArgs(request SyncRequest) ([]string, error) {
+	if args, ok := duplicateSubmitArgs(request); ok {
+		return args, nil
+	}
 	if args, ok := dateCorrectionArgs(request); ok {
 		return args, nil
 	}
@@ -1753,6 +1771,18 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		}
 	}
 	return args, nil
+}
+
+// duplicateSubmitArgs runs a queued Mark as Duplicate submit/reverse on the
+// DUPLICATE_RESOLUTION lane when the synchronous attempt saw busy identity locks.
+func duplicateSubmitArgs(request SyncRequest) ([]string, bool) {
+	if request.Type != SyncResultRecovery || request.DuplicateSubmitPayload == "" {
+		return nil, false
+	}
+	operation := valueOrDefault(request.DuplicateSubmitOperation, "duplicate_submit")
+	actor := valueOrDefault(request.DuplicateSubmitActor, "admin:session")
+	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "duplicate-submit",
+		"--operation", operation, "--actor", actor, "--payload", request.DuplicateSubmitPayload}, true
 }
 
 // dateCorrectionArgs runs Correct Fixture Dates for a result recovery run that

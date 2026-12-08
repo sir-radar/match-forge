@@ -24,6 +24,7 @@ const member = (id: string, kickoff: string, served: boolean) => ({
 });
 const assessment = {
   case_key: "fixture_duplicate:x", fixture_ids: [fixture.id, copyId], status: "QUALIFIED", recommended_survivor_id: fixture.id,
+  recommendation_reasons: ["VERIFIED_IDENTITY", "SOCCERWAY_AUTHORITY"],
   survivor_id: fixture.id, preferred_survivor_id: null, blockers: [], warnings: ["DIFFERENT_KICKOFFS"], evidence_version: "a".repeat(64),
   members: [member(fixture.id, fixture.kickoff_at, true), member(copyId, "2026-12-06T20:00:00Z", true)],
   added_fixtures: [{ fixture_id: "33333333-3333-4333-8333-333333333333", reason: "SAME_TEAMS_AND_KICKOFF" }],
@@ -38,9 +39,7 @@ const assessment = {
 };
 
 describe("Mark as Duplicate on the Fixtures page", () => {
-  let owner = false;
   beforeEach(() => {
-    owner = false;
     window.sessionStorage.clear();
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -55,18 +54,16 @@ describe("Mark as Duplicate on the Fixtures page", () => {
       }] });
       if (url.includes("fixture-duplicates/preview")) return json(assessment);
       if (url.includes("fixture-duplicates/submissions")) return json({ items: [] });
-      if (url.includes("owner-session")) { owner = true; return json({ expires_at: "2026-12-06T12:00:00Z" }, 201); }
       if (url.includes("fixture-duplicates/submit")) {
         expect(JSON.parse(String(init?.body))).toMatchObject({ confirm_same_occurrence: true, evidence_version: "a".repeat(64), reason: "Listed twice" });
-        return owner ? json({ status: "CONSOLIDATED", survivor_id: fixture.id, hidden_fixture_ids: [copyId], preserved: { forecasts: 2, external_predictions: 0, provider_mappings: 2 }, verification: { status: "VERIFIED", failures: [] }, kickoff_correction: { status: "APPLIED", prior_kickoff_at: fixture.kickoff_at, kickoff_at: "2026-12-05T21:00:00Z", authority: "SOCCERWAY" }, cleanup: [{ fixture_id: copyId, status: "TERMINAL_REJECTED", rule: "CONSOLIDATED_DUPLICATE_V1", retention: "RETAINED_EVIDENCE" }] })
-          : json({ error: "Only the owner can mark fixtures as duplicates.", code: "owner_approval_required" }, 403);
+        return json({ status: "CONSOLIDATED", operation_state: "COMPLETED", survivor_id: fixture.id, hidden_fixture_ids: [copyId], preserved: { forecasts: 2, external_predictions: 0, provider_mappings: 2 }, verification: { status: "VERIFIED", failures: [] }, kickoff_correction: { status: "APPLIED", prior_kickoff_at: fixture.kickoff_at, kickoff_at: "2026-12-05T21:00:00Z", authority: "SOCCERWAY" }, cleanup: [{ fixture_id: copyId, status: "TERMINAL_REJECTED", rule: "CONSOLIDATED_DUPLICATE_V1", retention: "RETAINED_EVIDENCE" }] });
       }
       return json({});
     }));
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("selects across dates, compares, asks for the owner and reports the merge", async () => {
+  it("selects across dates, explains recommendation, merges without credential prompts and reports outcome", async () => {
     await act(async () => { render(<FixtureExplorer initialDate="2026-12-05" />); });
     expect(screen.getByRole("region", { name: "Mark as duplicate" })).toBeInTheDocument();
     await act(async () => { fireEvent.click(await screen.findByRole("button", { name: /Barcelona.*Celta Vigo/s })); });
@@ -79,6 +76,7 @@ describe("Mark as Duplicate on the Fixtures page", () => {
     await act(async () => { fireEvent.click(within(workbench).getByRole("button", { name: "Search fixtures" })); });
     await act(async () => { fireEvent.click(await within(workbench).findByRole("button", { name: "Add" })); });
     expect(await within(workbench).findByTestId("duplicate-verdict")).toHaveTextContent("Ready to merge");
+    expect(within(workbench).getByTestId("duplicate-recommendation-reason")).toHaveTextContent("verified identity");
     expect(within(workbench).getByText(/Kickoffs differ/)).toBeInTheDocument();
     expect(within(workbench).getByTestId("duplicate-added")).toHaveTextContent("Same teams and kickoff");
     // The recommended kickoff, its authority and every provider's evidence are shown.
@@ -88,8 +86,7 @@ describe("Mark as Duplicate on the Fixtures page", () => {
     fireEvent.change(within(workbench).getByLabelText("Reason"), { target: { value: "Listed twice" } });
     fireEvent.click(within(workbench).getByLabelText("These fixtures are the same real match"));
     await act(async () => { fireEvent.click(within(workbench).getByRole("button", { name: "Merge duplicates" })); });
-    fireEvent.change(await within(workbench).findByLabelText("Owner credential"), { target: { value: "secret" } });
-    await act(async () => { fireEvent.click(within(workbench).getByRole("button", { name: "Unlock and merge" })); });
+    expect(within(workbench).queryByLabelText("Owner credential")).not.toBeInTheDocument();
     await waitFor(() => expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("Merged"));
     expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("2 forecasts");
     expect(within(workbench).getByTestId("duplicate-outcome")).toHaveTextContent("Closed in governed cleanup: 1 of 1 merged records; 1 kept");

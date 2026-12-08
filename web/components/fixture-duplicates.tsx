@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import {
-  DuplicateRequestError, duplicateSubmissions, explainReason, previewDuplicates, reverseDuplicates, searchDuplicateCandidates, submitDuplicates,
+  DuplicateRequestError, duplicateSubmissions, explainReason, getDuplicateSyncRun, previewDuplicates, reverseDuplicates, searchDuplicateCandidates, submitDuplicates,
   type DuplicateAssessment, type DuplicateListing, type DuplicateOutcome, type DuplicateSubmission, type KickoffDecision,
 } from "@/lib/fixture-duplicates";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -164,6 +164,23 @@ function CandidateSearch() {
   </form>;
 }
 
+const PENDING_MERGE_KEY = "mf-duplicate-pending-merge";
+type PendingMerge = { caseKey: string; requestId: string; runId: string; blockingReason: string };
+
+function readPendingMerge(caseKey: string): PendingMerge | null {
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(PENDING_MERGE_KEY) ?? "null") as PendingMerge | null;
+    return parsed && parsed.caseKey === caseKey && parsed.requestId && parsed.runId ? parsed : null;
+  } catch { return null; }
+}
+
+function savePendingMerge(pending: PendingMerge | null) {
+  try {
+    if (pending) window.sessionStorage.setItem(PENDING_MERGE_KEY, JSON.stringify(pending));
+    else window.sessionStorage.removeItem(PENDING_MERGE_KEY);
+  } catch { /* Storage is optional. */ }
+}
+
 function Comparison() {
   const selection = useDuplicateSelection();
   const ids = useMemo(() => selection.items.map((item) => item.id), [selection.items]);
@@ -173,25 +190,100 @@ function Comparison() {
   const [confirmed, setConfirmed] = useState(false);
   const [outcome, setOutcome] = useState<DuplicateOutcome | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingMerge | null>(null);
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
-  const [needsOwner, setNeedsOwner] = useState(false);
   // A merge, a reversal or a change of survivor needs a fresh comparison.
   const compare = useCallback(() => previewDuplicates(ids, preferred), [ids, preferred]);
   const preview = useResource(`duplicate:${ids.join(".")}:${preferred ?? ""}:${selection.changed}`, compare);
   const assessment: DuplicateAssessment | null = preview.data;
   const load = preview.retry;
-  const submit = async () => {
+
+  // Recover a queued merge after page refresh or reconnect.
+  useEffect(() => {
     if (!assessment) return;
+    const saved = readPendingMerge(assessment.case_key);
+    if (saved) setPending(saved);
+  }, [assessment]);
+
+  useEffect(() => {
+    if (!pending) return;
+    const controller = new AbortController();
+    const poll = async () => {
+      while (!controller.signal.aborted) {
+        try {
+          const subs = await duplicateSubmissions({ request_id: pending.requestId }, controller.signal);
+          if (subs.items.length > 0) {
+            const settled = subs.items[0];
+            savePendingMerge(null);
+            setPending(null);
+            setOutcome(settled);
+            setRequestId(crypto.randomUUID());
+            if (settled.status === "CONSOLIDATED") selection.notifyChanged();
+            return;
+          }
+          const run = await getDuplicateSyncRun(pending.runId, controller.signal);
+          if (run.status === "FAILED" || run.status === "CANCELLED") {
+            savePendingMerge(null);
+            setPending(null);
+            setError(run.error_message || "The queued merge failed. Review the comparison and retry.");
+            load();
+            return;
+          }
+          if (run.blocking_reason && run.blocking_reason !== pending.blockingReason) {
+            const updated = { ...pending, blockingReason: run.blocking_reason };
+            savePendingMerge(updated);
+            setPending(updated);
+          }
+        } catch {
+          if (controller.signal.aborted) return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      }
+    };
+    void poll();
+    return () => controller.abort();
+  }, [pending, selection, load]);
+
+  const submit = async () => {
+    if (!assessment || busy || pending) return;
     setBusy(true); setError(null);
     try {
       const result = await submitDuplicates(assessment, preferred, reason.trim(), requestId);
+      if (result.status === "QUEUED" && result.run_id) {
+        const next: PendingMerge = {
+          caseKey: assessment.case_key,
+          requestId,
+          runId: result.run_id,
+          blockingReason: result.blocking_reason ?? "Waiting for active background operation to clear.",
+        };
+        savePendingMerge(next);
+        setPending(next);
+        setOutcome(result);
+        return;
+      }
       setOutcome(result);
       setRequestId(crypto.randomUUID());
       if (result.status === "CONSOLIDATED") selection.notifyChanged();
     } catch (failure) {
-      if (failure instanceof DuplicateRequestError && failure.code === "owner_approval_required") setNeedsOwner(true);
-      else if (failure instanceof DuplicateRequestError && failure.status === 409) { setError("The fixtures changed since this comparison. It has been refreshed; review it and submit again."); load(); }
-      else setError(failure instanceof Error ? failure.message : "Submission failed");
+      if (failure instanceof DuplicateRequestError && failure.status === 409) {
+        setError("The fixtures changed since this comparison. It has been refreshed; review it and submit again.");
+        load();
+      } else if (failure instanceof DuplicateRequestError && (failure.code === "timeout" || failure.code === "network" || failure.status === 504)) {
+        // Reconcile persisted state before permitting a retry so a committed merge is never re-submitted blindly.
+        try {
+          const check = await duplicateSubmissions({ request_id: requestId });
+          if (check.items.length > 0) {
+            const settled = check.items[0];
+            setOutcome(settled);
+            setRequestId(crypto.randomUUID());
+            if (settled.status === "CONSOLIDATED") selection.notifyChanged();
+            return;
+          }
+        } catch { /* Fall through to actionable error message. */ }
+        setError("The merge did not confirm in time and no committed outcome was found yet. Refresh the comparison before retrying.");
+      } else {
+        setError(failure instanceof Error ? failure.message : "Submission failed");
+      }
     } finally { setBusy(false); }
   };
   if (!assessment) return preview.error ? <p role="alert">{preview.error}</p> : <p className="mf-muted text-sm">Comparing fixtures…</p>;
@@ -212,6 +304,7 @@ function Comparison() {
         <td>{member.forecasts}</td><td>{member.external_prediction_ids.length}</td><td>{member.has_history ? "Yes" : "No"}</td><td>{member.served ? "Yes" : "No"}</td>
       </tr>)}</tbody>
     </table></div>
+    {assessment.recommendation_reasons && assessment.recommendation_reasons.length > 0 && <p className="text-xs mf-muted" data-testid="duplicate-recommendation-reason">Recommended survivor reason: {assessment.recommendation_reasons.map(explainReason).join(", ")}.</p>}
     {assessment.added_fixtures && assessment.added_fixtures.length > 0 && <div data-testid="duplicate-added"><b className="text-sm">Added by MatchForge:</b><ul className="text-sm list-disc pl-5">{assessment.added_fixtures.map((item) => <li key={item.fixture_id}><code>{item.fixture_id}</code> · {explainReason(item.reason)}</li>)}</ul></div>}
     {assessment.kickoff_proof && assessment.kickoff_proof.length > 0 && <p className="text-sm">Same match confirmed: {assessment.kickoff_proof.map(explainReason).join("; ")}</p>}
     {assessment.kickoff && assessment.kickoff.differs && <KickoffView kickoff={assessment.kickoff} />}
@@ -221,11 +314,11 @@ function Comparison() {
     {assessment.status === "QUALIFIED" && <div className="space-y-2">
       <label className="flex flex-col text-sm">Reason<textarea required maxLength={2000} value={reason} onChange={(event) => setReason(event.target.value)} className="border rounded p-1" /></label>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />These fixtures are the same real match</label>
-      {needsOwner && <OwnerUnlock onUnlocked={() => { setNeedsOwner(false); void submit(); }} />}
-      <button type="button" disabled={busy || !confirmed || !reason.trim()} onClick={() => void submit()}>{busy ? "Merging…" : "Merge duplicates"}</button>
+      <button type="button" disabled={busy || pending !== null || !confirmed || !reason.trim()} onClick={() => void submit()}>{pending ? "Queued — waiting for lock…" : busy ? "Merging…" : "Merge duplicates"}</button>
     </div>}
+    {pending && <p role="status" className="text-sm" data-testid="duplicate-queued">Merge queued (operation <code>{pending.runId}</code>): {pending.blockingReason} It will complete automatically when the blocker clears.</p>}
     {error && <p role="alert" className="text-sm">{error}</p>}
-    {outcome && <OutcomeView outcome={outcome} />}
+    {outcome && outcome.status !== "QUEUED" && <OutcomeView outcome={outcome} />}
   </div>;
 }
 

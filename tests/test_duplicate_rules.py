@@ -310,6 +310,55 @@ def test_recommendation_prefers_the_final_history_holding_verified_copy() -> Non
     assert reports._eligible([stranger]) == [stranger]
 
 
+def test_recommendation_upgrades_provisional_rep_to_verified_and_prefers_soccerway() -> None:
+    from football.product import fixture_same_event as same_event
+
+    # Exact Roma vs Sporting CP regression: PitchAPI (lowest UUID, PROVISIONAL, UNIQUE)
+    # previously absorbed Soccerway (PROVISIONAL, DUPLICATE_RESOLVED -> PitchAPI).
+    # When FotMob (VERIFIED, round='6') joins, FotMob must be recommended — never the
+    # ineligible PROVISIONAL PitchAPI copy.
+    pitch = _member(
+        1, AWAY_COPY, "Sporting CP", identity_status="PROVISIONAL",
+        resolution_status="UNIQUE", providers=("pitchapi",), round_name=None,
+    )
+    soccerway = _member(
+        2, AWAY, "Sporting CP", identity_status="PROVISIONAL",
+        resolution_status="DUPLICATE_RESOLVED", representative_fixture_id=pitch.fixture_id,
+        providers=("soccerway",), round_name=None,
+    )
+    fotmob = _member(
+        3, AWAY, "Sporting CP", identity_status="VERIFIED",
+        providers=("fotmob",), round_name="6",
+    )
+    assert reports._recommend([pitch, soccerway, fotmob]) is fotmob
+    assert same_event.representative([pitch, soccerway, fotmob]) is fotmob
+    reasons = same_event.recommendation_reasons(fotmob, [pitch, soccerway, fotmob])
+    assert "VERIFIED_IDENTITY" in reasons
+    assert "COMPLETE_ROUND" in reasons
+
+    # Without a verified member, Soccerway beats PitchAPI even with a higher UUID.
+    pitch_only = replace(pitch, resolution_status=None)
+    sw_only = replace(soccerway, resolution_status=None, representative_fixture_id=None)
+    assert reports._recommend([pitch_only, sw_only]) is sw_only
+    assert same_event.representative([pitch_only, sw_only]) is sw_only
+    assert "SOCCERWAY_AUTHORITY" in same_event.recommendation_reasons(
+        sw_only, [pitch_only, sw_only]
+    )
+
+
+def test_alias_plan_skips_team_review_when_canonical_teams_already_match() -> None:
+    pitch = _member(1, AWAY_COPY, "Sporting CP", identity_status="PROVISIONAL")
+    fotmob = _member(2, AWAY, "Sporting CP", identity_status="VERIFIED")
+    evidence = _evidence(pitch, fotmob)
+    # Simulate explicit_crosswalk: pitch's AWAY_COPY already resolves to AWAY canonically.
+    evidence.support[pitch.fixture_id]["canonical_away"] = AWAY
+    evidence.support[fotmob.fixture_id]["canonical_away"] = AWAY
+    plan = reports._alias_plan(fotmob, evidence)
+    assert plan["alias_candidates"] == []
+    assert plan["aliases"] == []
+    assert reports._validate_owner("admin:session") == "admin:session"
+
+
 def test_cross_kickoff_copies_are_one_occurrence_in_a_league_but_need_a_tie_in_a_cup() -> None:
     left = _member(1, AWAY, "Brest")
     right = _member(2, AWAY, "Brest", KICKOFF + timedelta(hours=20), round_name="Round 16")
