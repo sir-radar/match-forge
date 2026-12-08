@@ -179,4 +179,27 @@ describe("useFixtureDay", () => {
     expect(fixtureDay).toHaveBeenCalledTimes(2);
     expect(result.current.data![0].fixtures[0].id).toBe("f9");
   });
+
+  it("flushes pending SSE fixture updates when the tab becomes visible again", async () => {
+    fixtureDay.mockResolvedValueOnce(day([fixture("f1", 1)]));
+    const { result } = renderHook(() => useFixtureDay("2026-11-15"));
+    await settle();
+    const source = FakeSource.instances.at(-1)!;
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      source.emit("change", change(5, 2));
+      await flush(300);
+      expect(fixtureDay).toHaveBeenCalledTimes(1);
+
+      fixtureDay.mockResolvedValueOnce(day([fixture("f1", 2, { home_score: 2 })]));
+      hiddenSpy.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await flush(1);
+      expect(fixtureDay).toHaveBeenCalledTimes(2);
+      expect(fixtureDay.mock.calls[1][0].get("fixtures")).toBe("f1");
+      expect(result.current.data![0].fixtures[0].home_score).toBe(2);
+    } finally {
+      hiddenSpy.mockRestore();
+    }
+  });
 });

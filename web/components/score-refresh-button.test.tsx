@@ -66,4 +66,16 @@ describe("score refresh", () => {
     expect(scoreRefreshMessage(parseScoreRefresh(run("SUCCEEDED", { recovered: 1 })))).toBe("1 score recovered");
     expect(scoreRefreshMessage(parseScoreRefresh(run("FAILED")))).toMatch(/could not finish/);
   });
+
+  it("transitions to watch_timeout when WATCH_MS expires so the button is never stuck disabled", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => json(run("RUNNING"), 202)));
+    const onFinished = vi.fn();
+    const { result } = renderHook(() => useScoreRefresh("2026-11-29", onFinished));
+    await act(async () => { result.current.start(); });
+    expect(result.current.running).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(125_000); });
+    expect(result.current.running).toBe(false);
+    expect(result.current.message).toMatch(/still running in the background/i);
+    expect(onFinished).not.toHaveBeenCalled();
+  });
 });

@@ -46,7 +46,7 @@ export function StorageAdmin({ initial, initialError = null, children }: {
     }
   }
 
-  return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-8">
+  return <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-8">
     <header className="space-y-3">
       <p className="text-xs font-semibold uppercase tracking-widest">Operations</p>
       <h1 className="text-3xl font-semibold">Storage Management</h1>
@@ -62,7 +62,7 @@ export function StorageAdmin({ initial, initialError = null, children }: {
     {view && <StorageResults view={view} />}
     {children}
     <Link className="inline-block min-h-11 py-2 underline" href="/admin/data-sync">Inspect lifecycle jobs in Data Sync</Link>
-  </main>;
+  </div>;
 }
 
 function StorageResults({ view }: { view: StorageView }) {

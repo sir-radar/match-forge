@@ -39,7 +39,11 @@ function ProbabilityFilter({ value, onChange }: { value: number | null; onChange
         {[null, 10, 25, 50, 55, 75, 100].map((preset) => <button type="button" key={String(preset)} aria-pressed={value === preset} onClick={() => onChange(preset)}>{preset === null ? "Any" : `${preset}%`}</button>)}
       </div>
       <Slider aria-label="Minimum predicted probability slider" aria-valuetext={value === null ? "0%, unrestricted" : `At least ${value}%`} min={0} max={100} step={1} value={[value ?? 0]} onValueChange={([percent]) => onChange(percent)} />
-      <div className="probability-input"><label className="sr-only" htmlFor="fixture-min-probability">Minimum predicted probability (%)</label><Input id="fixture-min-probability" type="number" min={0} max={100} step="any" inputMode="decimal" value={value ?? ""} placeholder="Any" onChange={(event) => onChange(event.target.value === "" ? null : Math.min(100, Math.max(0, Number(event.target.value))))} /><span aria-hidden="true">%</span></div>
+      <div className="probability-input"><label className="sr-only" htmlFor="fixture-min-probability">Minimum predicted probability (%)</label><Input id="fixture-min-probability" type="number" min={0} max={100} step="any" inputMode="decimal" value={value ?? ""} placeholder="Any" onChange={(event) => {
+        if (event.target.value === "") { onChange(null); return; }
+        const parsed = Number(event.target.value);
+        if (Number.isFinite(parsed)) onChange(Math.min(100, Math.max(0, parsed)));
+      }} /><span aria-hidden="true">%</span></div>
     </div>
   </fieldset>;
 }

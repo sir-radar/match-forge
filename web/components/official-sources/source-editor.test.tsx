@@ -79,3 +79,22 @@ it("requires exactly one primary resource and rejects malformed mapping JSON bef
   fireEvent.click(screen.getAllByRole("radio", { name: "Primary" })[1]);
   expect(screen.getAllByRole("radio", { name: "Primary" }).filter((radio) => (radio as HTMLInputElement).checked)).toHaveLength(1);
 });
+
+it("clears the saved banner when note is edited and reports competition search network failures", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({ plan: officialEditPlan }))
+    .mockResolvedValueOnce(Response.json({ plan: officialEditPlan, status: "INSPECTION_REQUIRED", revision: 2, run: { run_id: "run-9", status: "QUEUED" } }))
+    .mockRejectedValueOnce(new TypeError("Network offline"));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("EventSource", class { addEventListener() {} close() {} });
+  renderEditor();
+  fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save & inspect" }));
+  expect(await screen.findByText(/Saved as revision 2/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/Why are you changing this/), { target: { value: "Updated note" } });
+  expect(screen.queryByText(/Saved as revision/)).toBeNull();
+
+  fireEvent.change(screen.getByLabelText("Find a MatchForge competition"), { target: { value: "Premier" } });
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Network offline");
+});

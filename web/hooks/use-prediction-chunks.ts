@@ -14,6 +14,14 @@ import type { ExternalConsensus, ExternalPrediction, ExternalPredictionChunk } f
 const PREDICTION_CHUNK_SIZE = 200;
 
 type Read = { as_of: string; next_cursor: string | null };
+export type PredictionChunkFailedOp = "initial" | "more" | "refresh";
+export type PredictionChunkActivity =
+  | { kind: "idle" }
+  | { kind: "initial-loading" }
+  | { kind: "loading-more" }
+  | { kind: "refreshing" }
+  | { kind: "error"; failedOp: PredictionChunkFailedOp; message: string };
+
 export type PredictionChunksState = {
   items: ExternalPrediction[];
   consensus: ExternalConsensus[];
@@ -24,9 +32,26 @@ export type PredictionChunksState = {
   refreshing: boolean;
   hasMore: boolean;
   error: string | null;
+  failedOperation: PredictionChunkFailedOp | null;
 };
 
-const EMPTY: PredictionChunksState = { items: [], consensus: [], total: null, checkpoint: null, loading: true, loadingMore: false, refreshing: false, hasMore: false, error: null };
+type InternalState = {
+  items: ExternalPrediction[];
+  consensus: ExternalConsensus[];
+  total: number | null;
+  checkpoint: string | null;
+  hasMore: boolean;
+  activity: PredictionChunkActivity;
+};
+
+const EMPTY: InternalState = {
+  items: [],
+  consensus: [],
+  total: null,
+  checkpoint: null,
+  hasMore: false,
+  activity: { kind: "initial-loading" },
+};
 
 function chunkQuery(scope: string, read?: Read) {
   const query = new URLSearchParams(scope);
@@ -40,10 +65,13 @@ function message(error: unknown) {
 }
 
 export function usePredictionChunks(scope: string, initial?: ExternalPredictionChunk, initialScope?: string) {
-  const [state, setState] = useState<PredictionChunksState>(() => initial ? {
-    ...EMPTY, items: initial.predictions, consensus: initial.consensus ?? [],
-    total: initial.total, checkpoint: initial.checkpoint ?? null,
-    loading: false, hasMore: initial.next_cursor !== null,
+  const [state, setState] = useState<InternalState>(() => initial ? {
+    items: initial.predictions,
+    consensus: initial.consensus ?? [],
+    total: initial.total,
+    checkpoint: initial.checkpoint ?? null,
+    hasMore: initial.next_cursor !== null,
+    activity: { kind: "idle" },
   } : EMPTY);
   const read = useRef<Read | null>(initial ? { as_of: initial.as_of, next_cursor: initial.next_cursor } : null);
   const serverScope = useRef(initial ? initialScope : undefined);
@@ -73,48 +101,93 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
 
   const load = useCallback(async (keep: number) => {
     const { id, signal } = begin();
-    setState((previous) => keep > 0 ? { ...previous, refreshing: true, error: null } : { ...EMPTY });
+    const failedOp: PredictionChunkFailedOp = keep > 0 ? "refresh" : "initial";
+    setState((previous) => keep > 0
+      ? { ...previous, activity: { kind: "refreshing" } }
+      : { ...EMPTY });
     try {
       const { first, items, last } = await readFrom(Math.max(keep, 1), signal);
       if (!current(id, signal)) return;
       read.current = { as_of: first.as_of, next_cursor: last.next_cursor };
-      setState({ items, consensus: first.consensus ?? [], total: first.total, checkpoint: first.checkpoint ?? null, loading: false, loadingMore: false, refreshing: false, hasMore: last.next_cursor !== null, error: null });
+      setState({
+        items,
+        consensus: first.consensus ?? [],
+        total: first.total,
+        checkpoint: first.checkpoint ?? null,
+        hasMore: last.next_cursor !== null,
+        activity: { kind: "idle" },
+      });
     } catch (error) {
       if (!current(id, signal)) return;
-      setState((previous) => ({ ...previous, loading: false, refreshing: false, error: message(error) }));
+      setState((previous) => ({ ...previous, activity: { kind: "error", failedOp, message: message(error) } }));
     }
   }, [begin, readFrom]);
 
   useEffect(() => {
     if (scope === serverScope.current) return () => controller.current?.abort();
     serverScope.current = undefined;
-    queueMicrotask(() => void load(0));
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void load(0); });
     // Aborting makes every pending result stale; a new scope starts a new read.
     const requests = controller;
-    return () => requests.current?.abort();
+    return () => {
+      cancelled = true;
+      requests.current?.abort();
+    };
   }, [load, scope]);
+
+  const busy = state.activity.kind === "initial-loading" || state.activity.kind === "loading-more" || state.activity.kind === "refreshing";
 
   const loadMore = useCallback(async () => {
     const position = read.current;
-    if (!position?.next_cursor || state.loadingMore || state.refreshing || state.loading) return;
+    if (!position?.next_cursor || busy) return;
     const { id, signal } = begin();
-    setState((previous) => ({ ...previous, loadingMore: true, error: null }));
+    setState((previous) => ({ ...previous, activity: { kind: "loading-more" } }));
     try {
       const chunk = await api.predictionChunk(chunkQuery(scope, position), signal);
       if (!current(id, signal)) return;
       read.current = { as_of: position.as_of, next_cursor: chunk.next_cursor };
-      setState((previous) => ({ ...previous, items: [...previous.items, ...chunk.predictions], loadingMore: false, hasMore: chunk.next_cursor !== null }));
+      setState((previous) => ({
+        ...previous,
+        items: [...previous.items, ...chunk.predictions],
+        hasMore: chunk.next_cursor !== null,
+        activity: { kind: "idle" },
+      }));
     } catch (error) {
       if (!current(id, signal)) return;
-      setState((previous) => ({ ...previous, loadingMore: false, error: message(error) }));
+      setState((previous) => ({ ...previous, activity: { kind: "error", failedOp: "more", message: message(error) } }));
     }
-  }, [begin, scope, state.loading, state.loadingMore, state.refreshing]);
+  }, [begin, busy, scope]);
 
   const refresh = useCallback(() => void load(state.items.length), [load, state.items.length]);
+  const failedOperation = state.activity.kind === "error" ? state.activity.failedOp : null;
   const retry = useCallback(() => {
-    if (state.items.length > 0 && state.hasMore) void loadMore();
+    if (failedOperation === "more") void loadMore();
+    else if (failedOperation === "refresh") void load(state.items.length);
+    else if (failedOperation === "initial") void load(0);
+    else if (state.items.length > 0 && state.hasMore) void loadMore();
     else void load(state.items.length);
-  }, [load, loadMore, state.items.length, state.hasMore]);
+  }, [failedOperation, load, loadMore, state.hasMore, state.items.length]);
 
-  return { ...state, complete: state.total !== null && !state.hasMore && !state.loading, loadMore, refresh, retry };
+  const loading = state.activity.kind === "initial-loading";
+  const loadingMore = state.activity.kind === "loading-more";
+  const refreshing = state.activity.kind === "refreshing";
+  const error = state.activity.kind === "error" ? state.activity.message : null;
+
+  return {
+    items: state.items,
+    consensus: state.consensus,
+    total: state.total,
+    checkpoint: state.checkpoint,
+    hasMore: state.hasMore,
+    loading,
+    loadingMore,
+    refreshing,
+    error,
+    failedOperation,
+    complete: state.total !== null && !state.hasMore && !loading,
+    loadMore,
+    refresh,
+    retry,
+  };
 }

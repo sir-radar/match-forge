@@ -10,7 +10,14 @@ const POLL_MS = 1500;
 // The page stops watching after this; the refresh itself continues on the server.
 const WATCH_MS = 120_000;
 
-type Watch = { date: string; refresh: ScoreRefresh | null; error: string | null };
+type WatchState =
+  | { kind: "starting" }
+  | { kind: "watching"; refresh: ScoreRefresh }
+  | { kind: "finished"; refresh: ScoreRefresh }
+  | { kind: "watch_timeout"; refresh: ScoreRefresh }
+  | { kind: "error"; message: string };
+
+type Watch = { date: string; state: WatchState };
 
 export type ScoreRefreshControl = { date: string; future: boolean; running: boolean; message: string; start: () => void };
 
@@ -29,29 +36,45 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
-    const update = (next: Omit<Watch, "date">) => { if (!current.signal.aborted) setWatch({ date, ...next }); };
-    update({ refresh: null, error: null });
+    const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
+    update({ kind: "starting" });
     void (async () => {
       try {
         let refresh = await api.startScoreRefresh(date, current.signal);
         const deadline = Date.now() + WATCH_MS;
-        update({ refresh, error: null });
+        if (scoreRefreshFinished(refresh)) {
+          update({ kind: "finished", refresh });
+          if (!current.signal.aborted) finished.current();
+          return;
+        }
+        update({ kind: "watching", refresh });
         while (!scoreRefreshFinished(refresh) && Date.now() < deadline && !current.signal.aborted) {
           await wait(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           refresh = await api.scoreRefresh(refresh.run_id, current.signal);
-          update({ refresh, error: null });
+          if (scoreRefreshFinished(refresh)) {
+            update({ kind: "finished", refresh });
+            if (!current.signal.aborted) finished.current();
+            return;
+          }
+          update({ kind: "watching", refresh });
         }
-        if (!current.signal.aborted && scoreRefreshFinished(refresh)) finished.current();
+        if (!current.signal.aborted && !scoreRefreshFinished(refresh)) {
+          update({ kind: "watch_timeout", refresh });
+        }
       } catch (error) {
-        update({ refresh: null, error: error instanceof Error ? error.message : "Score refresh failed." });
+        update({ kind: "error", message: error instanceof Error ? error.message : "Score refresh failed." });
       }
     })();
   }, [date]);
 
-  const shown = watch?.date === date ? watch : null;
-  const running = shown !== null && shown.error === null && (shown.refresh === null || !scoreRefreshFinished(shown.refresh));
-  const message = shown === null ? "" : shown.error ?? (shown.refresh ? scoreRefreshMessage(shown.refresh) : "Refreshing scores…");
+  const shown = watch?.date === date ? watch.state : null;
+  const running = shown !== null && (shown.kind === "starting" || shown.kind === "watching");
+  const message = shown === null ? ""
+    : shown.kind === "starting" ? "Refreshing scores…"
+    : shown.kind === "error" ? shown.message
+    : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Click Scores to check progress."
+    : scoreRefreshMessage(shown.refresh);
   return { date, future: date > displayDay(), running, message, start };
 }
 

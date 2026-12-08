@@ -156,6 +156,28 @@ describe("Storage resource management", () => {
     render(<StorageManagement />);
     expect(await screen.findByRole("alert")).toHaveTextContent("migration has not been deployed");
   });
+
+  it("supports keyboard arrow/home/end navigation with roving tabIndex on storage tabs", () => {
+    api();
+    render(<StorageManagement initial={{ ...parseInventory(inventory), operations: [] }} />);
+    const databases = screen.getByRole("tab", { name: "Databases" });
+    const allResources = screen.getByRole("tab", { name: "All resources" });
+    const maintenance = screen.getByRole("tab", { name: "Maintenance" });
+    expect(databases).toHaveAttribute("tabindex", "0");
+    expect(allResources).toHaveAttribute("tabindex", "-1");
+    databases.focus();
+    fireEvent.keyDown(databases, { key: "ArrowRight" });
+    expect(allResources).toHaveAttribute("aria-selected", "true");
+    expect(allResources).toHaveAttribute("tabindex", "0");
+    expect(databases).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toBe(allResources);
+    fireEvent.keyDown(allResources, { key: "End" });
+    expect(maintenance).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(maintenance);
+    fireEvent.keyDown(maintenance, { key: "Home" });
+    expect(databases).toHaveAttribute("aria-selected", "true");
+    expect(document.activeElement).toBe(databases);
+  });
 });
 
 describe("resource explorer size and cleanup filters", () => {

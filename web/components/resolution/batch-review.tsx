@@ -45,7 +45,7 @@ export function BatchReview({ keys, clear, onApplied }: { keys: string[]; clear:
   };
 
   return <section aria-label="Batch review" className="mf-notice grid gap-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">{keys.length} selected cases (up to 20)</h3><button type="button" className="mf-button" onClick={clear}>Clear selection</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">{keys.length} selected cases (up to 20)</h3><button type="button" className="mf-button" disabled={busy} onClick={clear}>Clear selection</button></div>
     {results ? <div role="status" className="grid gap-1">
       <strong>{results.filter((item) => item.status === "SUCCEEDED").length} applied, {results.filter((item) => item.status !== "SUCCEEDED").length} not applied</strong>
       <ul>{results.map((item) => <li key={String(item.case_key)}>{String(item.case_key)}: {item.status === "SUCCEEDED" ? "Applied" : `Not applied — ${String(item.error)}`}</li>)}</ul>

@@ -49,30 +49,39 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
   // Durations of running operations use the page's read time, so server and
   // client render the same text; each reload advances it.
   const [now, setNow] = useState(() => initial ? Date.parse(initial.observed_at) : 0);
+  const [resetCount, setResetCount] = useState(0);
   const request = useRef(0);
+  const controller = useRef<AbortController | null>(null);
   const defaultsKey = JSON.stringify(defaults);
   const cursor = cursors.at(-1);
 
   const load = useCallback(async (next: AuditFilters, nextCursor?: string) => {
+    controller.current?.abort();
+    const abort = new AbortController();
+    controller.current = abort;
     const generation = ++request.current;
     setLoading(true);
     try {
-      const page = await api.syncRunHistory(auditQuery(next, JSON.parse(defaultsKey) as Record<string, string>, nextCursor));
-      if (generation !== request.current) return;
+      const page = await api.syncRunHistory(auditQuery(next, JSON.parse(defaultsKey) as Record<string, string>, nextCursor), abort.signal);
+      if (generation !== request.current || abort.signal.aborted) return;
       setHistory(page); setError(null); setNow(Date.now());
       if (!nextCursor) setNewer(false);
     } catch (cause) {
-      if (generation !== request.current) return;
+      if (generation !== request.current || abort.signal.aborted) return;
       setError(cause instanceof ApiError ? cause.message : "The audit log could not be loaded. Retry in a moment.");
     } finally {
-      if (generation === request.current) setLoading(false);
+      if (generation === request.current && !abort.signal.aborted) setLoading(false);
     }
   }, [defaultsKey]);
+
+  useEffect(() => () => controller.current?.abort(), []);
 
   const firstRender = useRef(Boolean(initial));
   useEffect(() => {
     if (firstRender.current) { firstRender.current = false; return; }
-    queueMicrotask(() => { void load(filters, cursor); });
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void load(filters, cursor); });
+    return () => { cancelled = true; };
   }, [filters, cursor, load]);
 
   const reloadFirst = useCoalesced(() => { if (cursors.length === 0) void load(filters); else setNewer(true); }, 750);
@@ -100,11 +109,11 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
 
   return <section className="run-history" aria-labelledby="audit-log-title" aria-busy={loading}>
     <header><div><small>Audit log</small><h2 id="audit-log-title">{title}</h2></div>{history && <span role="status">{plural(history.total, "operation")}</span>}</header>
-    <AuditFilterBar filters={filters} typeOptions={typeOptions} update={update} />
-    {newer && <p className="sync-status" role="status">New operations have arrived. <button type="button" className="ml-2 underline" onClick={() => { setCursors([]); void load(filters); }}>Show newest</button></p>}
+    <AuditFilterBar filters={filters} typeOptions={typeOptions} update={update} resetCount={resetCount} />
+    {newer && <p className="sync-status" role="status">New operations have arrived. <button type="button" className="ml-2 underline" onClick={() => { setNewer(false); if (cursors.length > 0) setCursors([]); else void load(filters); }}>Show newest</button></p>}
     {error && <div className="sync-error" role="alert"><strong>Audit log unavailable</strong><span>{error}</span><button type="button" onClick={() => void load(filters, cursor)}>Retry</button></div>}
     {!history && loading ? <p>Loading operations…</p>
-      : items.length === 0 ? <p>{filtered ? "No operations match these filters." : "No operations recorded yet."}{filtered && <button type="button" className="ml-2 underline" onClick={() => update({ status: "", window: "", q: "", type: "" })}>Clear filters</button>}</p>
+      : items.length === 0 ? <p>{filtered ? "No operations match these filters." : "No operations recorded yet."}{filtered && <button type="button" className="ml-2 underline" onClick={() => { setResetCount((count) => count + 1); update({ status: "", window: "", q: "", type: "" }); }}>Clear filters</button>}</p>
       : <TableScroll label={`${title} table`}><table className="w-full text-sm">
         <caption className="sr-only">{title}, newest first</caption>
         <thead><tr><th scope="col">Time</th><th scope="col">Operation</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Summary</th><th scope="col">Action</th></tr></thead>
@@ -122,9 +131,35 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
   </section>;
 }
 
-function AuditFilterBar({ filters, typeOptions, update }: { filters: AuditFilters; typeOptions: SyncType[]; update: (change: Partial<AuditFilters>) => void }) {
+function AuditFilterBar({ filters, typeOptions, update, resetCount }: { filters: AuditFilters; typeOptions: SyncType[]; update: (change: Partial<AuditFilters>) => void; resetCount: number }) {
   const [search, setSearch] = useState(filters.q);
-  const submitSearch = useCoalesced(() => update({ q: search.trim() }), 400);
+  const [prevQ, setPrevQ] = useState(filters.q);
+  const [lastSubmittedQ, setLastSubmittedQ] = useState(filters.q);
+  const [prevReset, setPrevReset] = useState(resetCount);
+  if (resetCount !== prevReset) {
+    setPrevReset(resetCount);
+    setPrevQ(filters.q);
+    setLastSubmittedQ(filters.q);
+    setSearch(filters.q);
+  } else if (filters.q !== prevQ) {
+    setPrevQ(filters.q);
+    if (filters.q !== lastSubmittedQ) {
+      setSearch(filters.q);
+      setLastSubmittedQ(filters.q);
+    }
+  }
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => { if (search === filters.q) clearTimeout(timer.current); }, [search, filters.q, resetCount]);
+  const onSearchChange = (value: string) => {
+    setSearch(value);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const next = value.trim();
+      setLastSubmittedQ(next);
+      update({ q: next });
+    }, 400);
+  };
   return <div className="filter-strip mx-3 mt-3" role="search" aria-label="Filter operations">
     {typeOptions.length > 0 && <label>Operation<select value={filters.type} onChange={(event) => update({ type: event.target.value })}>
       <option value="">All operations</option>{typeOptions.map((type) => <option key={type} value={type}>{syncTypeLabel(type)}</option>)}
@@ -135,7 +170,7 @@ function AuditFilterBar({ filters, typeOptions, update }: { filters: AuditFilter
     <label>Time range<select value={filters.window} onChange={(event) => update({ window: event.target.value })}>
       <option value="">All time</option><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option>
     </select></label>
-    <label>Search<input type="search" value={search} maxLength={100} placeholder="Error text, competition…" onChange={(event) => { setSearch(event.target.value); submitSearch(); }} /></label>
+    <label>Search<input type="search" value={search} maxLength={100} placeholder="Error text, competition…" onChange={(event) => onSearchChange(event.target.value)} /></label>
   </div>;
 }
 

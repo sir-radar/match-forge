@@ -1,7 +1,7 @@
 import "server-only";
 
 import { OWNER_SESSION_HEADER } from "@/lib/owner-session";
-import { AdminRequestError, failureFromException, failureFromResponse, type AdminResult } from "@/lib/admin-errors";
+import { failureFromException, failureFromResponse, type AdminResult } from "@/lib/admin-errors";
 
 export type { AdminResult };
 
@@ -40,9 +40,4 @@ export async function adminGet<T>(path: string, parse: (value: unknown) => T, ti
   } catch (error) {
     return { ok: false, error: failureFromException(error) };
   }
-}
-
-function unwrap<T>(result: AdminResult<T>): T {
-  if (!result.ok) throw new AdminRequestError(result.error);
-  return result.data;
 }

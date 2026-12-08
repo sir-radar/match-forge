@@ -57,8 +57,8 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
   }, [competition, seasonId]);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!competitionId || !seasonId) return;
-    setScope({ competition_id: competitionId, season_id: seasonId, knowledge_cutoff: cutoff ? new Date(cutoff).toISOString() : new Date().toISOString() });
+    if (!competition || !seasonId) return;
+    setScope({ competition_id: competition.competition_id, season_id: seasonId, knowledge_cutoff: cutoff ? new Date(cutoff).toISOString() : new Date().toISOString() });
   };
   return <div className="page sync-admin">
     <header className="page-heading"><div><h1>Market Readiness</h1><p>Whether qualified data exists to evaluate each market for a competition and season. This does not approve, publish or change forecasts.</p></div></header>
@@ -74,7 +74,7 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
           {(competition?.seasons ?? []).map((season) => <option key={season.season_id} value={season.season_id}>{seasonLabel(season)}</option>)}
         </select></label>
         <details><summary>Advanced</summary><label>Knowledge cutoff<input type="datetime-local" value={cutoff} onChange={(event) => setCutoff(event.target.value)} /></label><p className="text-xs">Blank uses the current time.</p></details>
-        <button type="submit" disabled={!competitionId || !seasonId} className="min-h-9 bg-[var(--primary)] px-4 font-extrabold text-[#003824] disabled:opacity-40">Check readiness</button>
+        <button type="submit" disabled={!competition || !seasonId} className="min-h-9 bg-[var(--primary)] px-4 font-extrabold text-[#003824] disabled:opacity-40">Check readiness</button>
       </form>
       {searchError && <p role="alert" className="p-3">{searchError}</p>}
       {competitions.length === 0 && <p className="p-3">No competitions with seasons match this search.</p>}

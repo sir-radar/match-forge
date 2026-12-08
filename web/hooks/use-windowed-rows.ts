@@ -20,6 +20,7 @@ export function useWindowedRows(count: number, body: RefObject<HTMLTableSectionE
   useEffect(() => { nearEnd.current = onNearEnd; });
 
   useEffect(() => {
+    if (!windowed) return;
     const update = () => {
       const element = body.current;
       if (!element) return;
@@ -37,7 +38,7 @@ export function useWindowedRows(count: number, body: RefObject<HTMLTableSectionE
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     return () => { window.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
-  }, [body, count]);
+  }, [body, count, windowed]);
 
   if (!windowed) return { start: 0, end: count, before: 0, after: 0, windowed: false };
   const start = Math.min(range.start, count), end = Math.min(Math.max(range.end, start), count);

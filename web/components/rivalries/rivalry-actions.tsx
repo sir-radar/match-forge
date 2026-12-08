@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { ActionButton, SourceActionError, useOwnerAction, type ActionResult } from "@/components/external-sources/owner-actions";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ActionButton, SourceActionError, type ActionResult } from "@/components/external-sources/owner-actions";
 import { parseRivalryTeams, type RivalryTeam } from "@/lib/contracts";
 
 // One-click rivalry decisions. The first owner action asks for the credential
@@ -76,23 +76,35 @@ export function LinkButtons({ clubKey, teamId, teamName, clubName, unlinkOnly }:
 export function FindTeam({ clubKey, clubName }: { clubKey: string; clubName: string }) {
   const [teams, setTeams] = useState<RivalryTeam[] | null>(null);
   const [error, setError] = useState("");
-  const action = useOwnerAction(false);
+  const [searching, setSearching] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   async function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const term = String(new FormData(event.currentTarget).get("team") ?? "").trim();
     if (term.length < 2) return;
+    controller.current?.abort();
+    const next = new AbortController();
+    controller.current = next;
     setError("");
-    await action.run(async () => {
-      const response = await fetch(`/admin/api/rivalries?${new URLSearchParams({ team: term })}`);
+    setSearching(true);
+    try {
+      const response = await fetch(`/admin/api/rivalries?${new URLSearchParams({ team: term })}`, { cache: "no-store", signal: next.signal });
       const payload = await response.json().catch(() => ({}));
+      if (next.signal.aborted) return;
       if (!response.ok) { setError(typeof payload.error === "string" ? payload.error : "Team search failed"); return; }
       setTeams(parseRivalryTeams(payload));
-    });
+    } catch (cause) {
+      if (next.signal.aborted) return;
+      setError(cause instanceof Error ? cause.message : "Team search failed");
+    } finally {
+      if (!next.signal.aborted) setSearching(false);
+    }
   }
   return <div className="space-y-2">
     <form onSubmit={(event) => void search(event)} className="flex flex-wrap items-end gap-2" aria-label={`Find a team for ${clubName}`}>
       <label className="grid gap-1">Find the team in MatchForge<input name="team" minLength={2} maxLength={80} className="min-h-11 rounded-sm border border-[var(--line)] bg-[var(--low)] px-2" /></label>
-      <button type="submit" className="mf-button" disabled={action.pending}>Search</button>
+      <button type="submit" className="mf-button" disabled={searching}>{searching ? "Searching…" : "Search"}</button>
     </form>
     {error && <p role="alert" className="mf-notice mf-notice-error">{error}</p>}
     {teams && (teams.length === 0 ? <p className="mf-muted">No team matches that name.</p>
