@@ -213,6 +213,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    integrity_sweep = commands.add_parser(
+        "remediate-matchday-integrity",
+        help="Bounded system-wide remediation of reassigned orphans and retained observations",
+    )
+    integrity_sweep.add_argument(
+        "--limit",
+        type=int,
+        default=500,
+        help="maximum fixtures per bounded pass (default: 500)",
+    )
+    integrity_sweep.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report eligible cases without modifying fixtures",
+    )
     deletion = commands.add_parser(
         "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
     )
@@ -704,6 +719,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-results",
         "resolve-duplicates",
         "correct-fixture-dates",
+        "remediate-matchday-integrity",
         "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
@@ -1426,6 +1442,19 @@ def _correct_fixture_dates(
     )
 
 
+def _remediate_matchday_integrity(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Bounded system-wide remediation of reassigned orphans and retained observations."""
+    from football.product import matchday_integrity
+
+    return matchday_integrity.sweep_system_wide(
+        connection,
+        limit=getattr(args, "limit", 500),
+        apply=not getattr(args, "dry_run", False),
+    )
+
+
 def _fixture_deletion(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1459,6 +1488,9 @@ _DATA_OPERATIONS: dict[
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "remediate-matchday-integrity": lambda connection, args: _remediate_matchday_integrity(
+        connection, args
+    ),
     "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),

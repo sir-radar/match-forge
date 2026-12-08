@@ -332,12 +332,12 @@ def _soccerway_recently_fetched(connection: Connection[Any], day: date) -> bool:
 
 def _can_refresh_soccerway(
     connection: Connection[Any],
-    day: date,
     data_root: Path | None,
     summary: _Summary,
-) -> bool:
+) -> float:
+    """Return remaining provider budget in seconds (<= 0 means do not refresh)."""
     if data_root is None or os.environ.get("MATCHFORGE_SOCCERWAY_ENABLED") != "true":
-        return False
+        return 0.0
     budget_s = float(
         os.environ.get(
             "MATCHFORGE_DATE_CORRECTION_PROVIDER_BUDGET_SECONDS",
@@ -345,19 +345,19 @@ def _can_refresh_soccerway(
         )
     )
     if budget_s <= 0:
-        return False
+        return 0.0
     _idle(connection)
     try:
         with connection.transaction():
             permission = provider_permission(connection, "soccerway", "FETCH", channel="MANUAL")
             if not permission.allows("STAGING_ONLY"):
-                return False
-            return not _soccerway_recently_fetched(connection, day)
+                return 0.0
+            return budget_s
     except ProviderSuspendedError:
-        return False
+        return 0.0
     except Exception as error:  # noqa: BLE001
         summary.provider_errors["soccerway"] = f"{type(error).__name__}: {error}"[:300]
-        return False
+        return 0.0
 
 
 def _refresh_missing_evidence(
@@ -366,26 +366,40 @@ def _refresh_missing_evidence(
     data_root: Path | None,
     summary: _Summary,
 ) -> bool:
-    """Bounded, freshness-checked Soccerway refresh for ``day`` when DB lacks evidence."""
-    if not _can_refresh_soccerway(connection, day, data_root, summary):
+    """Bounded, freshness-checked Soccerway refresh for ``day`` and adjacent dates."""
+    budget_s = _can_refresh_soccerway(connection, data_root, summary)
+    if budget_s <= 0:
         return False
     assert data_root is not None
+    started = clock.monotonic()
+    refreshed = False
     try:
         from football.product.cli import _soccerway_sync
         from football.product.soccerway_recovery import acquire_soccerway_fixtures
 
         sync, client = _soccerway_sync(connection, data_root)
-        result = acquire_soccerway_fixtures(sync, client, dates=(day, day), forced=False)
-        errors = result.get("errors")
-        if isinstance(errors, dict):
-            for key, message in errors.items():
-                summary.provider_errors[f"soccerway:{key}"] = str(message)[:300]
-        return True
+        for target_day in (day, day - timedelta(days=1), day + timedelta(days=1)):
+            if clock.monotonic() - started >= budget_s:
+                summary.deferred_work += 1
+                break
+            _idle(connection)
+            with connection.transaction():
+                if _soccerway_recently_fetched(connection, target_day):
+                    continue
+            result = acquire_soccerway_fixtures(
+                sync, client, dates=(target_day, target_day), forced=False
+            )
+            refreshed = True
+            errors = result.get("errors")
+            if isinstance(errors, dict):
+                for key, message in errors.items():
+                    summary.provider_errors[f"soccerway:{key}"] = str(message)[:300]
+        return refreshed
     except Exception as error:  # noqa: BLE001
         if connection.info.transaction_status != TransactionStatus.IDLE:
             connection.rollback()
         summary.provider_errors["soccerway"] = f"{type(error).__name__}: {error}"[:300]
-        return False
+        return refreshed
 
 
 def _assess_rows(
@@ -426,6 +440,8 @@ def _assess_rows(
             row["kickoff_at"],
             row["identity_status"],
             now,
+            home_score=row["home_score"],
+            away_score=row["away_score"],
             has_conflict=_has_kickoff_conflict(ruling) or bool(row["has_unresolved_kickoff"]),
             has_suspicious=bool(signals),
         )
@@ -842,11 +858,29 @@ def correct_matchday_dates(
 
     orphans = _consolidate_reassigned_orphans(connection, rows, zone, apply, summary)
     remaining = [row for row in rows if row["fixture_id"] not in orphans]
+    same_day_twins: set[UUID] = set()
+    awaiting_remaining = [
+        row["fixture_id"] for row in remaining if row["fixture_id"] in summary.awaiting_ids
+    ]
+    for item in matchday_integrity.consolidate_awaiting_same_day_twins(
+        connection, awaiting_remaining, apply=apply, actor=ACTOR
+    ):
+        survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
+        for fid in item["fixture_ids"]:
+            if fid != survivor and fid in summary.awaiting_ids:
+                same_day_twins.add(fid)
+                summary.duplicates_consolidated += 1
+                summary.mark_remediated(fid)
+    remaining = [row for row in remaining if row["fixture_id"] not in same_day_twins]
     consolidated = _consolidate_reschedule_twins(connection, remaining, zone, apply, summary)
     remaining = [row for row in remaining if row["fixture_id"] not in consolidated]
     report(
         "reschedule_twins",
-        {"orphans_consolidated": len(orphans), "reschedule_consolidated": len(consolidated)},
+        {
+            "orphans_consolidated": len(orphans),
+            "same_day_twins_consolidated": len(same_day_twins),
+            "reschedule_consolidated": len(consolidated),
+        },
     )
 
     # DB-first: evaluate in batch and apply all immediately verified corrections BEFORE any

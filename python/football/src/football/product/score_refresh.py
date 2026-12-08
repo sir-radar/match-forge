@@ -238,6 +238,18 @@ def prepare_matchday_scores(
             duplicates_consolidated += 1
             remediated.add(entry["member_fixture_id"])
 
+    for item in matchday_integrity.consolidate_awaiting_same_day_twins(
+        connection,
+        [fid for fid in awaiting_ids if fid not in remediated],
+        apply=True,
+        actor=_SCORE_PREP_ACTOR,
+    ):
+        survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
+        for fid in item["fixture_ids"]:
+            if fid != survivor and fid in awaiting_ids:
+                duplicates_consolidated += 1
+                remediated.add(fid)
+
     written, resched_ids = _consolidate_awaiting_reschedules(
         connection, [fid for fid in awaiting_ids if fid not in remediated]
     )

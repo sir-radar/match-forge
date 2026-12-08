@@ -30,21 +30,55 @@ from football.storage.locks import (
     acquire_locks,
 )
 
-# Authoritative backend play-window threshold matching go/api/internal/app/product.go.
+# Authoritative backend play-window threshold matching go/api/internal/app/product.go
+# and shared 6-tier priority matching fixture_requalification.py (#972 / #973).
 RESULT_OVERDUE_AFTER = timedelta(hours=4)
+LIVE_WINDOW_FUTURE = timedelta(minutes=15)
+IMMINENT_WINDOW = timedelta(hours=48)
 SETTLE_GRACE = timedelta(hours=3)
 OBSERVATION_TOLERANCE = timedelta(minutes=15)
 
 TERMINAL_OR_NOT_PLAYED = frozenset({"FINISHED", "AWARDED", "POSTPONED", "CANCELLED", "ABANDONED"})
 LIVE_STATUSES = frozenset({"LIVE", "HALF_TIME"})
+LIVE_BLOCKER_STATUSES = frozenset({"LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED"})
 VALID_SCORE_BASES = frozenset({"REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"})
 NON_PLAYED_STATUSES = frozenset({"POSTPONED", "CANCELLED", "ABANDONED"})
 
-PRIORITY_AWAITING_RESULTS = 1
-PRIORITY_UNCONFIRMED = 2
-PRIORITY_KNOWN_CONFLICT = 3
-PRIORITY_SUSPICIOUS = 4
-PRIORITY_REMAINING = 5
+# Reconciled 6-tier priority ordering across live reconciliation, Scores,
+# Resolve Duplicates, and Correct Fixture Dates (1 = highest):
+# 1. Live in-play fixtures with identity or score blockers
+# 2. Awaiting Results (overdue / past-kickoff without final)
+# 3. Upcoming imminent (<48h) with unconfirmed identity
+# 4. Remaining unconfirmed / provisional records
+# 5. Known duplicate/kickoff/result conflicts or suspicious/stale fixtures
+# 6. Remaining eligible fixtures
+PRIORITY_LIVE_BLOCKED = 1
+PRIORITY_AWAITING_RESULTS = 2
+PRIORITY_IMMINENT_UNCONFIRMED = 3
+PRIORITY_UNCONFIRMED = 4
+PRIORITY_KNOWN_CONFLICT = 5
+PRIORITY_REMAINING = 6
+
+PRIORITY_TIER_SQL = """CASE
+    WHEN {f}.status IN ('LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+     AND {f}.kickoff_at BETWEEN statement_timestamp()-interval '4 hours'
+                            AND statement_timestamp()+interval '15 minutes'
+     AND ({f}.identity_status<>'VERIFIED' OR {f}.home_score IS NULL OR {f}.away_score IS NULL)
+    THEN 1
+    WHEN {f}.status NOT IN ('FINISHED','AWARDED','POSTPONED','CANCELLED','ABANDONED')
+     AND {f}.kickoff_at<=statement_timestamp()
+     AND NOT ({f}.status IN ('LIVE','HALF_TIME')
+              AND {f}.kickoff_at>=statement_timestamp()-interval '4 hours')
+    THEN 2
+    WHEN {f}.status='SCHEDULED'
+     AND {f}.kickoff_at BETWEEN statement_timestamp()-interval '4 hours'
+                            AND statement_timestamp()+interval '48 hours'
+     AND {f}.identity_status<>'VERIFIED'
+    THEN 3
+    WHEN {f}.identity_status<>'VERIFIED'
+    THEN 4
+    ELSE 6
+END"""
 
 ORPHAN_RESOLUTION_VERSION = "ReassignedMappingOrphanV1"
 ORPHAN_RESOLUTION_REASON = (
@@ -168,19 +202,134 @@ def classify_priority(
     identity_status: str,
     now: datetime,
     *,
+    home_score: int | None = None,
+    away_score: int | None = None,
     has_conflict: bool = False,
     has_suspicious: bool = False,
 ) -> int:
-    """Return shared priority tier (1 = highest: Awaiting Results, 5 = remaining eligible)."""
+    """Return reconciled 6-tier priority (1 = live blocker, 2 = Awaiting Results, ..., 6 = rest)."""
+    in_play = status in LIVE_BLOCKER_STATUSES and (
+        now - RESULT_OVERDUE_AFTER <= kickoff_at <= now + LIVE_WINDOW_FUTURE
+    )
+    if in_play and (identity_status != "VERIFIED" or home_score is None or away_score is None):
+        return PRIORITY_LIVE_BLOCKED
     if is_awaiting_result(status, kickoff_at, now):
         return PRIORITY_AWAITING_RESULTS
+    if (
+        status == "SCHEDULED"
+        and identity_status != "VERIFIED"
+        and kickoff_at <= now + IMMINENT_WINDOW
+    ):
+        return PRIORITY_IMMINENT_UNCONFIRMED
     if identity_status != "VERIFIED":
         return PRIORITY_UNCONFIRMED
-    if has_conflict:
+    if has_conflict or has_suspicious:
         return PRIORITY_KNOWN_CONFLICT
-    if has_suspicious:
-        return PRIORITY_SUSPICIOUS
     return PRIORITY_REMAINING
+
+
+def consolidate_awaiting_same_day_twins(
+    connection: Connection[Any],
+    awaiting_ids: Sequence[UUID],
+    *,
+    apply: bool = True,
+    actor: str = "system:matchday-integrity",
+) -> list[dict[str, Any]]:
+    """Consolidate same-day/cross-kickoff twins for Awaiting Results via duplicate rules."""
+    if not awaiting_ids:
+        return []
+    from football.product import fixture_duplicate_reports as reports
+    from football.product import fixture_matchday_duplicates as matchday_dups
+    from football.product.fixture_same_event import clusters
+    from football.product.resolution_errors import ResolutionError
+
+    _idle(connection)
+    with connection.transaction():
+        bounds = connection.execute(
+            "SELECT min(kickoff_at), max(kickoff_at) FROM football.product_fixtures "
+            "WHERE fixture_id = ANY(%s::uuid[])",
+            (list(awaiting_ids),),
+        ).fetchone()
+    if not bounds or bounds[0] is None or bounds[1] is None:
+        return []
+    scan_start = bounds[0] - matchday_dups.WINDOW
+    scan_end = bounds[1] + matchday_dups.WINDOW
+    _idle(connection)
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            matchday_dups._FIXTURES, {"start": scan_start, "end": scan_end}
+        ).fetchall()
+    anchors = set(awaiting_ids)
+    groups = [sorted(g, key=str) for g in clusters(matchday_dups.candidate_pairs(rows, anchors))]
+    consolidated: list[dict[str, Any]] = []
+    for ids in groups:
+        if len(ids) > reports.MAX_FIXTURES:
+            continue
+        try:
+            record = reports._automatic(
+                connection, ids, apply, matchday_dups.ACCEPTED_WARNINGS, actor
+            )
+        except (ValueError, ResolutionError, CheckViolation):
+            if connection.info.transaction_status != TransactionStatus.IDLE:
+                connection.rollback()
+            continue
+        if record.get("status") == "CONSOLIDATED" or (
+            record.get("written") and not record.get("refusal")
+        ):
+            consolidated.append(
+                {
+                    "fixture_ids": [UUID(str(i)) for i in record.get("fixture_ids", ids)],
+                    "survivor_id": record.get("survivor_id"),
+                }
+            )
+    return consolidated
+
+
+def sweep_system_wide(
+    connection: Connection[Any],
+    *,
+    limit: int = 500,
+    apply: bool = True,
+    actor: str = "system:matchday-integrity-sweep",
+) -> dict[str, Any]:
+    """Bounded system-wide remediation of reassigned-mapping orphans and retained observations."""
+    now = datetime.now(UTC)
+    orphans = consolidate_reassigned_orphans(
+        connection, fixture_ids=None, limit=limit, apply=apply, actor=actor
+    )
+    orphans_consolidated = [o for o in orphans if o["applied"]]
+    orphans_refused = [o for o in orphans if not o["applied"]]
+
+    _idle(connection)
+    with connection.transaction():
+        awaiting_ids = [
+            row[0]
+            for row in connection.execute(
+                f"""SELECT f.fixture_id
+                    FROM football.product_fixtures f
+                    WHERE f.status IN ('SCHEDULED','LIVE','HALF_TIME','SUSPENDED','INTERRUPTED')
+                      AND f.kickoff_at <= statement_timestamp() - interval '3 hours'
+                      AND {SERVED.format(f="f")}
+                    ORDER BY f.kickoff_at DESC, f.fixture_id
+                    LIMIT %s""",
+                (limit,),
+            ).fetchall()
+        ]
+    retained = recover_retained_observations(connection, awaiting_ids, now=now, apply=apply)
+    unique_ids = {str(o["member_fixture_id"]) for o in orphans_consolidated} | set(
+        retained["fixture_ids"]
+    )
+    return {
+        "status": "COMPLETED",
+        "applied": apply,
+        "orphans_examined": len(orphans),
+        "orphans_consolidated": len(orphans_consolidated),
+        "orphans_refused": len(orphans_refused),
+        "awaiting_examined_for_retained": len(awaiting_ids),
+        "scores_recovered": retained["scores_recovered"],
+        "statuses_corrected": retained["statuses_corrected"],
+        "unique_fixtures_remediated": len(unique_ids),
+    }
 
 
 def _orphan_refusal(rows: Sequence[dict[str, Any]]) -> str | None:

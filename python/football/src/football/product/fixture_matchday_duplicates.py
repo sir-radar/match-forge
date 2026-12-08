@@ -116,7 +116,7 @@ def _name_key(column: str) -> str:
 
 
 _IN_DAY = """
-SELECT f.fixture_id, f.kickoff_at, f.status, f.identity_status
+SELECT f.fixture_id, f.kickoff_at, f.status, f.identity_status, f.home_score, f.away_score
 FROM football.product_fixtures f
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
 """.format(served=SERVED.format(f="f"))
@@ -445,7 +445,12 @@ def resolve_matchday(
     }
     priority_by_id = {
         row["fixture_id"]: matchday_integrity.classify_priority(
-            row["status"], row["kickoff_at"], row["identity_status"], now
+            row["status"],
+            row["kickoff_at"],
+            row["identity_status"],
+            now,
+            home_score=row["home_score"],
+            away_score=row["away_score"],
         )
         for row in anchor_rows
     }
