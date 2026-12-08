@@ -834,7 +834,7 @@ Only 3 of the 122 records finished `success`; 83 ended `failure` and 35 were lef
 
 The unit suite (4,280 tests) took 1,116 s serially but used only 633 s of CPU and 393 MB of memory: it waits on Git and other subprocesses. 1,477 tests in `tests/` (scripts and operations) took 951 s; the 2,803 package tests took 86 s. `test_release_agent.py` alone took 312 s, 63 s of it one history check that grew with every merge (now 24 s). With six pytest-xdist workers the suite took 382 s with the same memory per process, so `make test-coverage` runs six workers (`PYTEST_WORKERS`) and combines their coverage. A dependency-selected run of eight or more test files also uses six workers under the heavy-job gate; smaller selections run in one process.
 
-Integration shards now start together after Go and Rust; the heavy-job gate decides how many run. Measured during a run, a shard used about 130 MB on the host and its Postgres 50–245 MB, while the host had 37% memory free with about 7 GB compressed and four other worktree Compose stacks up: host memory, mostly not CI's, is the binding constraint, so the slot count stays at one per 8 GiB.
+After Go and Rust, the core shard runs alone, because its Go storage suites size and delete every database on the shared server; concurrent shards made them fail (a database dropped between listing and sizing). Identity and recovery then start together; the heavy-job gate decides how many run. Measured during a run, a shard used about 130 MB on the host and its Postgres 50–245 MB, while the host had 37% memory free with about 7 GB compressed and four other worktree Compose stacks up: host memory, mostly not CI's, is the binding constraint, so the slot count stays at one per 8 GiB.
 
 ## November 2026 baseline
 

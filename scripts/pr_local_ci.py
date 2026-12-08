@@ -513,8 +513,14 @@ class Runner:
         stack = log.parent / f"{log.stem}.integration-stack.log"
         with stack.open("w") as handle, contextlib.suppress(JobFailed, subprocess.TimeoutExpired):
             self.shell(work, "./scripts/compose.sh up -d --wait", log=handle)
-        with ThreadPoolExecutor(max_workers=len(shards)) as pool:
-            list(pool.map(lambda job: self.job(work, job[0], job[1], log), shards))
+        # The core shard's Go storage suites size and delete every database on the
+        # server, so they run while no sibling shard creates or drops its own.
+        alone = [job for job in shards if job[0] in SERVER_WIDE_SHARDS]
+        together = [job for job in shards if job[0] not in SERVER_WIDE_SHARDS]
+        for name, commands in alone:
+            self.job(work, name, commands, log)
+        with ThreadPoolExecutor(max_workers=max(1, len(together))) as pool:
+            list(pool.map(lambda job: self.job(work, job[0], job[1], log), together))
 
     def record(
         self,
@@ -954,6 +960,10 @@ class Runner:
             log=str(log),
         )
         return record
+
+
+# Shards whose suites read or delete every database on the shared server.
+SERVER_WIDE_SHARDS = frozenset({"integration-core"})
 
 
 def split_shards(

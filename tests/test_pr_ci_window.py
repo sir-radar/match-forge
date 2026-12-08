@@ -217,7 +217,9 @@ def test_concurrent_jobs_get_separate_temporary_directories(tmp_path: Path) -> N
     assert len(set(seen)) == 2 and not any(path.exists() for path in seen)
 
 
-def test_integration_shards_run_concurrently_after_the_leading_jobs(tmp_path: Path) -> None:
+def test_integration_shards_run_concurrently_except_the_server_wide_core_shard(
+    tmp_path: Path,
+) -> None:
     state = tmp_path / "state"
     (state / "runs").mkdir(parents=True)
     (state / "config.json").write_text(
@@ -226,11 +228,11 @@ def test_integration_shards_run_concurrently_after_the_leading_jobs(tmp_path: Pa
     runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
     started: list[str] = []
     shells: list[str] = []
-    together = threading.Barrier(3, timeout=10)  # breaks if the shards ran one by one
+    together = threading.Barrier(2, timeout=10)  # breaks if the shards ran one by one
 
     def job(work: Path, name: str, commands: list[str], log: Path) -> None:
         started.append(name)
-        if name.startswith("integration-"):
+        if name in ("integration-identity", "integration-recovery"):
             together.wait()
 
     runner.job = job  # type: ignore[method-assign]
@@ -246,7 +248,8 @@ def test_integration_shards_run_concurrently_after_the_leading_jobs(tmp_path: Pa
         )
     ]
     runner.run_lane(tmp_path, lane, state / "runs" / "key")
-    assert started[:2] == ["go", "rust"] and len(started) == 5
+    # Core sizes every database on the server, so it runs before its siblings start.
+    assert started[:3] == ["go", "rust", "integration-core"] and len(started) == 5
     assert shells == ["./scripts/compose.sh up -d --wait"]
     _, shards = pr_local_ci.split_shards(lane)
     assert [name for name, _ in shards] == [
