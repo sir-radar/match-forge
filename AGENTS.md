@@ -939,7 +939,7 @@ evaluations, syncs, backfills and any command expected to take more than about
 9. **Delegate the same rules.** A brief to a subagent or another session must
    require this policy and ask for the summary in rule 4, not raw logs.
 
-When a local `CURRENT_TASK.md` exists, implement that task from start to finish and track its status in `CURRENT_TASK_STATUS.md`. Both files are git-ignored task trackers and are never committed.
+Before starting or continuing programme work, every coding agent MUST read and resume from `CURRENT_TASK_2.md`, `CURRENT_TASK_STATUS.md`, and any applicable handover documents (`CURRENT_TASK.md`, `CURRENT_TASK_3.md`, `config/v3-programme.json`, `docs/project-status.json`). Track active state in `CURRENT_TASK_STATUS.md` using its compact checkpoint structure (active authorizations, workstreams, blockers, pending verifications, open findings, and unique evidence pointers) without accumulating obsolete historical execution logs. Local `CURRENT_TASK*.md` files are git-ignored and are never committed.
 
 ### Independent Research & Decision-Making
 
@@ -963,24 +963,22 @@ Direct source navigation (`rg`, `git grep`, `git ls-files`, and focused source r
 
 ## Token Efficiency and Execution Rules
 
-- Limit active context to 400,000 tokens for every context window where supported. Compact proactively before hitting that ceiling and preserve essential execution state.
-- Use subagents selectively when independent research, code review, or verification benefits from isolation or parallel execution; avoid spawning subagents for trivial lookups or duplicated context.
-- Resume rather than restart. Reuse existing implementations, investigations, evidence, and checkpoints.
-- Implement only outstanding requirements.
-- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
-- Reuse existing architecture, contracts, utilities, and infrastructure.
-- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
+- **Context budget:** Limit active context to 400,000 tokens for every context window where supported. Compact proactively before hitting that ceiling and preserve essential execution state.
+- **Subagent discipline:** Keep at most **one active subagent per primary agent** at a time, **batch subagent assignments** into cohesive briefs, and use **no nested subagents** (subagents never spawn child subagents). Avoid spawning a subagent for trivial lookups.
+- **Tool-call batching:** Batch related read, search, and independent edit tool calls in the same turn where appropriate to minimize round trips.
+- **Resume over restart:** Always resume existing work from `CURRENT_TASK_2.md`, `CURRENT_TASK_STATUS.md`, and applicable handover documents; reuse existing implementations, investigations, evidence, and checkpoints.
+- **Effort hooks and model routing:** Leave model routing (`docs/engineering/model-routing.md`) unchanged. Introduce or restore effort-throttling hooks only when independently verified to provide net benefit without race conditions, broken risk floors, or vendor lock-in.
+- **Minimum sufficient tests and documentation:** Protect behavioral contracts, invariants, and regressions with the smallest sufficient test and documentation footprint (Sections 10 and 11). Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing; run focused regressions and required broader acceptance checks.
+- Implement only outstanding requirements; reuse existing architecture, contracts, utilities, and infrastructure.
+- Use targeted searches and file reads; avoid repeated repository scans and rereading unchanged files.
 - Do not repeat successful verification unless relevant code, dependencies, or execution conditions change.
-- Summarize logs, test outputs, and investigations. Avoid verbose tool output.
-- Keep documentation, PR descriptions, commits, and progress reports concise.
-- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
+- Summarize logs, test outputs, and investigations; avoid verbose tool output. Keep documentation, PR descriptions, commits, and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint and prune superseded execution logs once verified.
 - After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment; collect production evidence only when required for activation, safety, or acceptance.
-- Continue independent eligible work when another task is blocked.
-- Do not request redundant approvals for already authorized actions.
-- Avoid unnecessary alternative implementations, speculative refactoring, and parallel architectures.
-- Follow the shortest safely executable critical path.
+- Continue independent eligible work when another task is blocked; do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring, and parallel architectures; follow the shortest safely executable critical path.
 - Never sacrifice correctness, data integrity, security, required verification, or permanent recurrence prevention for token efficiency.
-- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, task-specific Docker containers, temporary databases, and redundant temporary artifacts (and obsolete local branches unless the owner specifies otherwise). Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence.
 
 # Mandatory Finding-to-Resolution Accountability
 
