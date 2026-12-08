@@ -1064,8 +1064,15 @@ class Agent:
             if git("status", "--porcelain", cwd=path):
                 report.append(f"Kept {path}: uncommitted work.")
                 continue
+            # Its Compose project is named after the path, so nothing could reuse its
+            # volumes once the worktree is gone (compose.sh refuses the operating project).
+            if (path / "scripts" / "compose.sh").exists():
+                subprocess.run(
+                    ["./scripts/compose.sh", "down", "--volumes", "--remove-orphans"],
+                    cwd=path, capture_output=True, timeout=300, check=False,
+                )  # fmt: skip
             git("worktree", "remove", str(path), cwd=primary)
-            report.append(f"Removed worktree {path}.")
+            report.append(f"Removed worktree {path} and its Compose stack.")
         listed = git("worktree", "list", "--porcelain", cwd=primary)
         if f"refs/heads/{branch}\n" not in listed + "\n" and git(
             "branch", "--list", branch, cwd=primary

@@ -880,3 +880,20 @@ def test_git_reads_give_up_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(at.Unavailable):
         at.git("fetch", "--quiet", "origin", "main")
     assert len(calls) == at.ATTEMPTS
+
+
+def test_post_merge_cleanup_removes_the_worktree_with_its_compose_stack(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    clone, calls = world["clones"][1], tmp_path / "compose-calls"
+    tree = tmp_path / "merged-tree"
+    git(clone, "worktree", "add", "-q", "-b", "fix/merged", str(tree))
+    script = tree / "scripts" / "compose.sh"
+    script.parent.mkdir()
+    script.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    script.chmod(0o755)
+    git(tree, "add", "scripts")
+    git(tree, "commit", "-q", "-m", "compose")
+    report = agent(world, 1).clean("fix/merged")
+    assert calls.read_text() == "down --volumes --remove-orphans\n"
+    assert not tree.exists() and any("Compose stack" in line for line in report)
