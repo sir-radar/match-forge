@@ -8,7 +8,10 @@ import (
 // soccerwayListingDays matches the daily listing's window (DAY_WINDOW in Python).
 const soccerwayListingDays = 7
 
-var errSoccerwayScope = errors.New("invalid Soccerway scope")
+var (
+	errSoccerwayScope              = errors.New("invalid Soccerway scope")
+	errSoccerwayBackfillManualOnly = errors.New("automatic Soccerway historical backfill is disabled; start Soccerway backfill manually")
+)
 
 func isSoccerwaySync(kind SyncType) bool {
 	return kind == SyncSoccerwayLive || kind == SyncSoccerwayBackfill
@@ -17,6 +20,9 @@ func isSoccerwaySync(kind SyncType) bool {
 func validateSoccerwayScope(request SyncRequest, now time.Time) error {
 	if request.Type == SyncSoccerwayFixtures {
 		return validateSoccerwayFixtureDates(request, now)
+	}
+	if request.Type == SyncSoccerwayBackfill && !request.SoccerwayManual {
+		return errSoccerwayBackfillManualOnly
 	}
 	if !isSoccerwaySync(request.Type) {
 		return nil

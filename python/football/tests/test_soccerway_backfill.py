@@ -385,3 +385,35 @@ def test_throttled_daily_listing_counts_as_one_attempt_and_uses_backoff(
     assert run.counts.successful_requests == 0
     assert run.pace is not None and run.pace.rate_limited == 1
     assert paused == [60.0]
+
+
+def test_paced_read_uses_http_fetch_time_instead_of_db_contention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 0.0
+    pacer = RequestPacer(4.0)
+    sync = cast(OperationalProviderSync, SimpleNamespace(pacer=pacer, progress=lambda _phase: None))
+    run = soccerway_recovery._Run(
+        sync,
+        SoccerwayClient(),
+        SyncCounts(),
+        {},
+        set(),
+        {},
+        {},
+        pace=soccerway_recovery._Pace(4.0, 4.0),
+    )
+
+    def read(mock_run: soccerway_recovery._Run, route: str, **_kwargs: object) -> str:
+        nonlocal now
+        mock_run.last_fetch_seconds = 0.4
+        now += 25.0  # Simulate heavy DB lock contention during _retain / _corroborate.
+        mock_run.counts.attempted_requests += 1
+        return route
+
+    monkeypatch.setattr(soccerway_recovery, "_read_competition", read)
+    got = soccerway_recovery._paced_read(run, "example/league", lambda: now, lambda _: None)
+    assert got == "example/league"
+    assert run.pace is not None
+    assert run.pace.slow_reads == 0
+    assert run.pace.spacing == 4.0

@@ -170,6 +170,8 @@ class _Run:
     # Independent acquisition: every listed match goes through governed admission,
     # whether or not MatchForge already holds the fixture or its mapping.
     admit: bool = False
+    # True HTTP fetch duration for the latest competition request (excludes DB work).
+    last_fetch_seconds: float | None = None
 
 
 @dataclass(slots=True)
@@ -368,6 +370,8 @@ def backfill_soccerway_history(
         "requests_per_hour": round(counts.attempted_requests * 3600 / elapsed, 1),
         "passes": passes,
         "targets": targets,
+        "completed_targets": len(competitions),
+        "remaining_targets": max(0, targets - len(competitions)),
         "remaining_fixtures": _remaining_scoped_results(run),
         "ended": ended,
         "pacing": run.pace.to_dict() if run.pace else None,
@@ -845,13 +849,19 @@ def _read_competition(
         return None
     error = None
     competition = None
+    run.last_fetch_seconds = None
     try:
         retained = _reuse_retained_fixtures(run, route, fresh_for) if fixtures else None
         if retained is not None:
             competition, fresh_for = retained
+            run.last_fetch_seconds = 0.0
         else:
             fetch = run.client.competition_fixtures if fixtures else run.client.competition_results
+            fetch_started = time.monotonic() - run.sync.pacer.waited_seconds
             responses = fetch(route)
+            run.last_fetch_seconds = max(
+                0.0, time.monotonic() - run.sync.pacer.waited_seconds - fetch_started
+            )
             run.counts.attempted_requests += len(responses)
             run.counts.successful_requests += len(responses)
             unchanged = adaptive and _unchanged(run.sync, resource, responses)
@@ -1141,13 +1151,23 @@ def acquire_soccerway_fixtures(
             first_visible = time.monotonic() - started
     # Held natives whose fixture another provider admitted since are bound now, so
     # mapping does not depend on which provider listed the match first (#931).
-    # Every provider retaining observations is converged, not only Soccerway.
-    try:
-        convergence = converge_all_providers(sync.connection, sync.data_root)
-    except Error as error:
-        # Convergence never fails the listing run; the summary keeps the error.
-        sync.connection.rollback()
-        convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
+    # For a scoped manual backfill where every listed match was already unchanged,
+    # skip system-wide convergence across all providers.
+    convergence: dict[str, object]
+    if (
+        dates is not None
+        and run.counts.canonical_fixtures_created == 0
+        and run.counts.updated == 0
+        and run.counts.inserted == 0
+    ):
+        convergence = {"status": "SKIPPED_UNCHANGED"}
+    else:
+        try:
+            convergence = converge_all_providers(sync.connection, sync.data_root)
+        except Error as error:
+            # Convergence never fails the listing run; the summary keeps the error.
+            sync.connection.rollback()
+            convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
     if run.counts.canonical_fixtures_created or run.counts.updated:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
@@ -1499,11 +1519,15 @@ def _read_within_budget(
     _read_upcoming_schedules(run, targets, competitions, spent, clock, sleep, rich_turn)
     _read_recent_rich_details(run, spent)
     after_last_turn = run.counts.attempted_requests
-    for target in targets:
+    total_targets = len(targets)
+    for index, target in enumerate(targets, start=1):
         if spent():
             break
         if yield_to_manual or run.bounds is not None:
-            run.sync.progress(f"Reading Soccerway seasons ({run.counts.fetched} fixtures acquired)")
+            run.sync.progress(
+                f"Processing {index}/{total_targets} target competitions "
+                f"({run.counts.fetched} fixtures, {run.counts.attempted_requests} requests)"
+            )
         _read_target(run, target, competitions, clock, sleep, spent, rich_turn)
     if not spent():
         _read_rich_details(run, spent, limit=MAPPING_REPAIR_LIMIT, targets=backlog)
@@ -1618,6 +1642,7 @@ def _paced_read(
         pacer.interval = pace.spacing
     before, failed = run.counts.attempted_requests, run.counts.failed
     started = clock() - pacer.waited_seconds
+    run.last_fetch_seconds = None
     section = "fixtures" if fixtures else "results"
     resource = f"competition-{section}:{route}"
     if archive and _invalidated(run.sync, resource):
@@ -1630,7 +1655,12 @@ def _paced_read(
     if run.read and run.bounds is None:
         # Finish replay from this route before spending another route's budget.
         run.corroborated.update(_corroborate(run, {route: read} if read else {}))
-    elapsed = clock() - pacer.waited_seconds - started
+    # Adapt pacing strictly to provider HTTP fetch latency, never DB contention.
+    elapsed = (
+        run.last_fetch_seconds
+        if run.last_fetch_seconds is not None
+        else clock() - pacer.waited_seconds - started
+    )
     _finish_backfill_read(run, resource, before, failed, elapsed, sleep)
     return read
 

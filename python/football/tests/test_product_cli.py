@@ -129,33 +129,9 @@ def test_sync_all_dispatches_soccerway_fixtures_to_their_lane(
     }
 
 
-def test_history_backfill_includes_soccerway(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Connection:
-        def commit(self) -> None:
-            pass
-
-        def rollback(self) -> None:
-            pass
-
-    seen: list[argparse.Namespace] = []
-
-    def soccerway(_connection: object, args: argparse.Namespace) -> dict[str, object]:
-        seen.append(args)
-        return {"ended": "NOTHING_DUE"}
-
-    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
-    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", "0")
-    monkeypatch.setattr(cli, "_soccerway_backfill", soccerway)
-    args = cli.build_parser().parse_args(["backfill-history", "--provider-only", "soccerway"])
-
-    result = cli._history_backfill(cast(Any, Connection()), args)
-
-    assert result["soccerway"] == {"ended": "NOTHING_DUE"}
-    assert seen[0].date is None and not seen[0].full_history
-    assert result["fotmob"] == {"stored": None, "acquired": []}
-
-
-def test_history_backfill_leaves_soccerway_to_its_own_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_history_backfill_enforces_manual_only_soccerway_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class Connection:
         def commit(self) -> None:
             pass
@@ -164,16 +140,42 @@ def test_history_backfill_leaves_soccerway_to_its_own_lane(monkeypatch: pytest.M
             pass
 
     def soccerway(*_args: object) -> dict[str, object]:
-        raise AssertionError("the SOCCERWAY_BACKFILL lane owns Soccerway history")
+        raise AssertionError("general history backfill must never invoke Soccerway backfill")
 
     monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
-    monkeypatch.delenv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", raising=False)
+    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL", "0")
     monkeypatch.setattr(cli, "_soccerway_backfill", soccerway)
-    args = cli.build_parser().parse_args(["backfill-history", "--provider-only", "soccerway"])
+    monkeypatch.setattr(cli, "_operational_history", lambda *_a: {"stored": None, "acquired": []})
+    monkeypatch.setattr(cli, "_openfootball", lambda *_a: {})
+    monkeypatch.setattr(cli, "_football_data_uk", lambda *_a: {})
 
-    result = cli._history_backfill(cast(Any, Connection()), args)
+    unscoped = cli.build_parser().parse_args(["backfill-history"])
+    result = cli._history_backfill(cast(Any, Connection()), unscoped)
+    assert result["soccerway"] == {
+        "status": "MANUAL_ONLY",
+        "policy": "SOCCERWAY_BACKFILL_MANUAL_ONLY",
+    }
 
-    assert result["soccerway"] == {"status": "DISPATCHED", "lane": "SOCCERWAY_BACKFILL"}
+    targeted = cli.build_parser().parse_args(["backfill-history", "--provider-only", "soccerway"])
+    with pytest.raises(ValueError, match="manual-only"):
+        cli._history_backfill(cast(Any, Connection()), targeted)
+
+
+def test_soccerway_backfill_cli_refuses_automatic_execution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Connection:
+        def commit(self) -> None:
+            pass
+
+    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
+    args = cli.build_parser().parse_args(["soccerway-backfill", "--yield-to-manual"])
+    with pytest.raises(ValueError, match="manual-only"):
+        cli._soccerway_backfill(cast(Any, Connection()), args)
+
+    unscoped = cli.build_parser().parse_args(["soccerway-backfill"])
+    with pytest.raises(ValueError, match="manual-only"):
+        cli._soccerway_backfill(cast(Any, Connection()), unscoped)
 
 
 @pytest.mark.parametrize("failed_provider", ["pitchapi", "fotmob"])
