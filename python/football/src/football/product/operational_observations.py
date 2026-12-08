@@ -157,7 +157,7 @@ class OperationalObservationMixin(OperationalIdentityMixin):
             """SELECT m.provider_match_id, f.fixture_id, f.kickoff_at, f.status,
                       f.home_score, f.away_score,
                       EXISTS (
-                          SELECT 1 FROM football.product_team_match_history h
+                          SELECT 1 FROM football.product_eligible_match_history h
                           WHERE h.fixture_id = f.fixture_id
                       ) AS has_history
                FROM football.match_provider_mappings m
