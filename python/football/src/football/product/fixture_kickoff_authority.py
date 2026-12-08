@@ -169,13 +169,17 @@ def _denied_canonical_providers(connection: Connection[Any], providers: Sequence
     return {str(row[0]) for row in rows}
 
 
-def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
+def _build_votes(
+    members: Sequence[Any],
+    raw_rows: Sequence[tuple[Any, ...]],
+    denied: set[str],
+) -> list[Vote]:
     by_id = {member.fixture_id: member for member in members}
-    raw_rows = connection.execute(_VOTES, ([member.fixture_id for member in members],)).fetchall()
-    denied = _denied_canonical_providers(connection, [str(row[1]) for row in raw_rows])
     found: list[Vote] = []
     for fixture, provider, native, kickoff, status, observed in raw_rows:
-        member = by_id[fixture]
+        member = by_id.get(fixture)
+        if member is None:
+            continue
         source = "OBSERVATION" if kickoff is not None else "FIXTURE_ROW"
         when = kickoff if kickoff is not None else member.kickoff_at
         state = status if kickoff is not None else member.status
@@ -199,6 +203,12 @@ def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
         else vote
         for vote in found
     ]
+
+
+def votes(connection: Connection[Any], members: Sequence[Any]) -> list[Vote]:
+    raw_rows = connection.execute(_VOTES, ([member.fixture_id for member in members],)).fetchall()
+    denied = _denied_canonical_providers(connection, [str(row[1]) for row in raw_rows])
+    return _build_votes(members, raw_rows, denied)
 
 
 def _support(found: Sequence[Vote]) -> dict[datetime, set[str]]:
@@ -279,17 +289,13 @@ def unresolved(decision: dict[str, Any], authority: str) -> dict[str, Any]:
     }
 
 
-def decide(connection: Connection[Any], members: Sequence[Any], survivor: Any) -> dict[str, Any]:
-    """The kickoff decision shown in the preview and applied with the consolidation."""
+def _build_decision(
+    members: Sequence[Any],
+    survivor: Any,
+    found: Sequence[Vote],
+    governed: Sequence[tuple[UUID, datetime, str]],
+) -> dict[str, Any]:
     kickoffs = sorted({member.kickoff_at for member in members})
-    found = votes(connection, members)
-    governed = [
-        (row[0], row[1], row[2])
-        for row in connection.execute(
-            _GOVERNED,
-            {"ids": [m.fixture_id for m in members], "official": OFFICIAL_SCHEDULE_CORRECTION},
-        )
-    ]
     accepted, authority, supporters = _choose(found, governed)
     newest = max(
         (v.observed_at for v in found if v.observed_at and v.kickoff_at == accepted), default=None
@@ -323,6 +329,43 @@ def decide(connection: Connection[Any], members: Sequence[Any], survivor: Any) -
             {**vote.record(), "assessment": classify(vote, accepted, newest)} for vote in found
         ],
     }
+
+
+def decide_batch(
+    connection: Connection[Any],
+    groups: Sequence[tuple[Sequence[Any], Any]],
+) -> list[dict[str, Any]]:
+    """Evaluate kickoff authority for many fixture groups in three batched SQL queries."""
+    if not groups:
+        return []
+    all_ids = sorted({m.fixture_id for group, _ in groups for m in group}, key=str)
+    raw_rows = connection.execute(_VOTES, (all_ids,)).fetchall()
+    denied = _denied_canonical_providers(connection, [str(row[1]) for row in raw_rows])
+    governed_rows = [
+        (row[0], row[1], row[2])
+        for row in connection.execute(
+            _GOVERNED,
+            {"ids": all_ids, "official": OFFICIAL_SCHEDULE_CORRECTION},
+        )
+    ]
+    votes_by_fixture: dict[UUID, list[tuple[Any, ...]]] = defaultdict(list)
+    for row in raw_rows:
+        votes_by_fixture[row[0]].append(row)
+    gov_by_fixture: dict[UUID, list[tuple[UUID, datetime, str]]] = defaultdict(list)
+    for row in governed_rows:
+        gov_by_fixture[row[0]].append(row)
+    decisions: list[dict[str, Any]] = []
+    for group_members, survivor in groups:
+        group_raw = [r for m in group_members for r in votes_by_fixture.get(m.fixture_id, ())]
+        group_gov = [r for m in group_members for r in gov_by_fixture.get(m.fixture_id, ())]
+        found = _build_votes(group_members, group_raw, denied)
+        decisions.append(_build_decision(group_members, survivor, found, group_gov))
+    return decisions
+
+
+def decide(connection: Connection[Any], members: Sequence[Any], survivor: Any) -> dict[str, Any]:
+    """The kickoff decision shown in the preview and applied with the consolidation."""
+    return decide_batch(connection, [(members, survivor)])[0]
 
 
 def apply(

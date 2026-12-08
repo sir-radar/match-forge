@@ -14,11 +14,22 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from psycopg import Connection
+from psycopg.errors import CheckViolation
+from psycopg.pq import TransactionStatus
 
+from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import fixture_reschedule, matchday_integrity
+from football.product.fixture_same_day import SERVED
 from football.product.result_recovery import RESOLVED
+from football.storage.locks import (
+    FIXTURE_CROSSWALK_LOCK,
+    IDENTITY_ADMISSION_LOCK,
+    acquire_locks,
+)
 
 # Recovery outcomes the matchday summary reports by name; any other unresolved
 # outcome is "unresolved".
@@ -95,11 +106,177 @@ def _category(status: str, upcoming: bool, incomplete: bool, outcomes: set[str])
     return "UNRESOLVED"
 
 
+_SCORE_PREP_ACTOR = "system:score-refresh-prepass"
+_SCORE_PREP_POLICY = "ScoreRefreshPrepassV1"
+
+
+def _idle(connection: Connection[Any]) -> None:
+    if connection.info.transaction_status != TransactionStatus.IDLE:
+        connection.commit()
+
+
+def _consolidate_awaiting_reschedules(
+    connection: Connection[Any], remaining: Sequence[UUID]
+) -> tuple[int, set[UUID]]:
+    if not remaining:
+        return 0, set()
+    _idle(connection)
+    with connection.transaction():
+        decisions = fixture_reschedule.assess(
+            connection, fixture_ids=list(remaining), limit=len(remaining)
+        )
+    eligible = [d for d in decisions if d.representative is not None]
+    if not eligible:
+        return 0, set()
+    _idle(connection)
+    written = fixture_reschedule.resolve_reschedules(
+        connection, fixture_ids=[d.member for d in eligible], limit=len(eligible)
+    )
+    return written, {d.member for d in eligible}
+
+
+def _apply_one_relocation(
+    connection: Connection[Any], survivor_id: UUID, ruling: dict[str, Any]
+) -> tuple[int, int]:
+    """Apply one DB-verified kickoff relocation or twin consolidation."""
+    recommended = ruling["recommended_kickoff_at"]
+    target = datetime.fromisoformat(recommended)
+    with connection.transaction():
+        if kickoff_authority._score_disagrees(connection, [survivor_id], recommended):
+            return 0, 0
+        twins = kickoff_authority.destination_twins(connection, survivor_id, target)
+    if twins:
+        consolidated, _ = kickoff_authority._consolidate_with_destination_twin(
+            connection, survivor_id, twins, _SCORE_PREP_ACTOR
+        )
+        return (1, 0) if consolidated else (0, 0)
+    try:
+        _idle(connection)
+        with connection.transaction():
+            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
+            kickoff_authority.apply(
+                connection,
+                {**ruling, "differs": True},
+                survivor_id,
+                str(uuid4()),
+                _SCORE_PREP_POLICY,
+                _SCORE_PREP_ACTOR,
+            )
+            connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+        return 0, 1
+    except (CheckViolation, ValueError):
+        if connection.info.transaction_status != TransactionStatus.IDLE:
+            connection.rollback()
+        return 0, 0
+
+
+def _relocate_awaiting_kickoffs(
+    connection: Connection[Any], remaining: Sequence[UUID]
+) -> tuple[int, int, set[UUID]]:
+    if not remaining:
+        return 0, 0, set()
+    _idle(connection)
+    with connection.transaction():
+        member_map = {m.fixture_id: m for m in kickoff_authority.members(connection, remaining)}
+        groups = [
+            ([member_map[fid]], member_map[fid]) for fid in remaining if fid in member_map
+        ]
+        rulings = kickoff_authority.decide_batch(connection, groups)
+    consolidated = 0
+    relocated = 0
+    touched: set[UUID] = set()
+    for (_grp, survivor), ruling in zip(groups, rulings, strict=True):
+        if ruling["status"] != kickoff_authority.ACCEPTED or not ruling["recommended_kickoff_at"]:
+            continue
+        cons, mov = _apply_one_relocation(connection, survivor.fixture_id, ruling)
+        if cons or mov:
+            consolidated += cons
+            relocated += mov
+            touched.add(survivor.fixture_id)
+    return consolidated, relocated, touched
+
+
+def prepare_matchday_scores(
+    connection: Connection[Any],
+    window: tuple[datetime, datetime],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Fast DB-first Awaiting Results pre-pass before external provider score recovery."""
+    moment = now or datetime.now(UTC)
+    _idle(connection)
+    rows = connection.execute(
+        f"""SELECT f.fixture_id, f.kickoff_at, f.status, f.home_score
+            FROM football.product_fixtures f
+            WHERE f.kickoff_at >= %s AND f.kickoff_at < %s
+              AND {SERVED.format(f="f")}""",
+        window,
+    ).fetchall()
+    connection.commit()
+
+    awaiting_ids = [
+        fid
+        for fid, kickoff, status, _hs in rows
+        if matchday_integrity.is_awaiting_result(status, kickoff, moment)
+    ]
+    if not awaiting_ids:
+        return {
+            "awaiting_results_examined": 0,
+            "awaiting_results_resolved": 0,
+            "duplicates_consolidated": 0,
+            "relocated": 0,
+            "db_recovered": 0,
+            "statuses_corrected": 0,
+            "remediated_fixtures": [],
+        }
+
+    remediated: set[UUID] = set()
+    duplicates_consolidated = 0
+    for entry in matchday_integrity.consolidate_reassigned_orphans(
+        connection, fixture_ids=awaiting_ids, apply=True, actor=_SCORE_PREP_ACTOR
+    ):
+        if entry["applied"]:
+            duplicates_consolidated += 1
+            remediated.add(entry["member_fixture_id"])
+
+    written, resched_ids = _consolidate_awaiting_reschedules(
+        connection, [fid for fid in awaiting_ids if fid not in remediated]
+    )
+    duplicates_consolidated += written
+    remediated.update(resched_ids)
+
+    cons, relocated, moved_ids = _relocate_awaiting_kickoffs(
+        connection, [fid for fid in awaiting_ids if fid not in remediated]
+    )
+    duplicates_consolidated += cons
+    remediated.update(moved_ids)
+
+    retained = matchday_integrity.recover_retained_observations(
+        connection,
+        [fid for fid in awaiting_ids if fid not in remediated or fid in moved_ids],
+        now=moment,
+        apply=True,
+    )
+    remediated.update(UUID(fid) for fid in retained["fixture_ids"])
+
+    return {
+        "awaiting_results_examined": len(awaiting_ids),
+        "awaiting_results_resolved": len(remediated & set(awaiting_ids)),
+        "duplicates_consolidated": duplicates_consolidated,
+        "relocated": relocated,
+        "db_recovered": retained["scores_recovered"],
+        "statuses_corrected": retained["statuses_corrected"],
+        "remediated_fixtures": sorted(str(fid) for fid in remediated),
+    }
+
+
 def refresh_summary(
     connection: Connection[Any],
     window: tuple[datetime, datetime],
     providers: Mapping[str, object],
     errors: Mapping[str, str],
+    prepass: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
     """One compact run summary. A provider failure is reported, not a run failure:
     other providers' results stand and the fixtures stay with scheduled recovery."""
@@ -109,8 +286,10 @@ def refresh_summary(
             fixtures = result.get("fixtures")
             if isinstance(fixtures, Mapping):
                 recovered |= {f for f, o in fixtures.items() if o in RESOLVED}
+    if prepass:
+        recovered |= set(prepass.get("remediated_fixtures", ()))
     matchday = matchday_summary(connection, window)
-    return {
+    summary: dict[str, object] = {
         "status": "COMPLETED",
         "scope": "SCORE_REFRESH",
         "window_start": window[0].isoformat(),
@@ -122,6 +301,16 @@ def refresh_summary(
         "providers": {name: _provider_brief(result) for name, result in providers.items()},
         "provider_errors": dict(errors),
     }
+    if prepass is not None:
+        summary.update(
+            awaiting_results_examined=prepass["awaiting_results_examined"],
+            awaiting_results_resolved=prepass["awaiting_results_resolved"],
+            duplicates_consolidated=prepass["duplicates_consolidated"],
+            relocated=prepass["relocated"],
+            db_recovered=prepass["db_recovered"],
+            statuses_corrected=prepass["statuses_corrected"],
+        )
+    return summary
 
 
 def _provider_brief(result: object) -> object:

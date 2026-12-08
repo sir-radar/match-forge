@@ -1330,6 +1330,9 @@ def _refresh_scores(
 
         return run
 
+    from football.product.score_refresh import prepare_matchday_scores
+
+    prepass = prepare_matchday_scores(connection, window)
     steps = [(name, isolated(name, step)) for name, step in _recovery_steps(args, window)]
     if any(name == "api_football" for name, _ in steps):
         # Load API-Football's forecasting dependencies while the others fetch.
@@ -1337,7 +1340,7 @@ def _refresh_scores(
     results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
-    return refresh_summary(connection, window, results, errors)
+    return refresh_summary(connection, window, results, errors, prepass=prepass)
 
 
 def _resolve_duplicates(
@@ -1360,11 +1363,18 @@ def _resolve_duplicates(
     connection.commit()
     result = {**result, "kickoff_reassessment": _reassess_kickoffs(connection, args, bool(minutes))}
     if minutes:
-        from football.product import fixture_deletion
+        from football.product import fixture_deletion, matchday_integrity
 
+        orphan_sweep = matchday_integrity.consolidate_reassigned_orphans(
+            connection, fixture_ids=None, limit=500, apply=True, actor="system:nightly-orphan-sweep"
+        )
         connection.commit()
         result = {
             **result,
+            "reassigned_orphan_sweep": {
+                "examined": len(orphan_sweep),
+                "consolidated": sum(1 for item in orphan_sweep if item["applied"]),
+            },
             "governed_deletion": fixture_deletion.run_cycle(
                 connection, args.data_root, budget=timedelta(minutes=minutes)
             ),

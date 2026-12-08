@@ -41,7 +41,7 @@ import time as clock
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
 from typing import Any
 from uuid import UUID
@@ -52,6 +52,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from football.product import fixture_duplicate_reports as reports
+from football.product import fixture_reschedule, matchday_integrity
 from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import normalize_team_name, similar_names
@@ -115,7 +116,8 @@ def _name_key(column: str) -> str:
 
 
 _IN_DAY = """
-SELECT f.fixture_id FROM football.product_fixtures f
+SELECT f.fixture_id, f.kickoff_at, f.status, f.identity_status
+FROM football.product_fixtures f
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
 """.format(served=SERVED.format(f="f"))
 
@@ -350,6 +352,65 @@ def _dispositions(tally: _Tally) -> dict[str, int]:
     return dict(sorted(counts.items()))
 
 
+def _resolve_matchday_orphans(
+    connection: Connection[Any],
+    anchors: set[UUID],
+    tally: _Tally,
+    apply: bool,
+) -> tuple[int, set[UUID], set[str]]:
+    orphan_entries = matchday_integrity.consolidate_reassigned_orphans(
+        connection, fixture_ids=sorted(anchors, key=str), apply=apply, actor=ACTOR
+    )
+    moved_dates: set[str] = set()
+    remediated: set[UUID] = set()
+    count = 0
+    for entry in orphan_entries:
+        if entry["applied"]:
+            count += 1
+            remediated.add(entry["member_fixture_id"])
+            tally.add("RESOLVED", {}, matchday_integrity.ORPHAN_RESOLUTION_VERSION)
+            moved_dates.add(entry["old_kickoff_at"].date().isoformat())
+            moved_dates.add(entry["new_kickoff_at"].date().isoformat())
+    return count, remediated, moved_dates
+
+
+def _resolve_awaiting_reschedules(
+    connection: Connection[Any],
+    remaining_awaiting: Sequence[UUID],
+    tally: _Tally,
+    apply: bool,
+) -> tuple[int, set[UUID]]:
+    if not remaining_awaiting:
+        return 0, set()
+    _idle(connection)
+    with connection.transaction():
+        decisions = fixture_reschedule.assess(
+            connection, fixture_ids=list(remaining_awaiting), limit=len(remaining_awaiting)
+        )
+    eligible = [d for d in decisions if d.representative is not None]
+    if not eligible:
+        return 0, set()
+    if apply:
+        _idle(connection)
+        written = fixture_reschedule.resolve_reschedules(
+            connection, fixture_ids=[d.member for d in eligible], limit=len(eligible)
+        )
+    else:
+        written = len(eligible)
+    remediated: set[UUID] = set()
+    for decision in eligible:
+        remediated.add(decision.member)
+        tally.add("RESOLVED", {}, fixture_reschedule.RESOLUTION_VERSION)
+    return written, remediated
+
+
+def _group_priority_key(
+    group: Sequence[UUID], priority_by_id: dict[UUID, int]
+) -> tuple[int, list[str]]:
+    best = min(priority_by_id.get(fid, matchday_integrity.PRIORITY_REMAINING) for fid in group)
+    return best, [str(fid) for fid in group]
+
+
 def resolve_matchday(
     connection: Connection[Any],
     day: date,
@@ -367,17 +428,39 @@ def resolve_matchday(
     worker, which merges teams only in its backup-gated batches).
     """
     started = clock.monotonic()
+    now = datetime.now(UTC)
     start, end = matchday_window(day, timezone)
     scan = (start - WINDOW, end + WINDOW)
     report = progress or (lambda _stage, _detail: None)
     tally = _Tally()
 
+    _idle(connection)  # 0. Load matchday anchors and classify Awaiting Results first.
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+        anchor_rows = cursor.execute(_IN_DAY, {"start": start, "end": end}).fetchall()
+    anchors = {row["fixture_id"] for row in anchor_rows}
+    awaiting_ids = {
+        row["fixture_id"]
+        for row in anchor_rows
+        if matchday_integrity.is_awaiting_result(row["status"], row["kickoff_at"], now)
+    }
+    priority_by_id = {
+        row["fixture_id"]: matchday_integrity.classify_priority(
+            row["status"], row["kickoff_at"], row["identity_status"], now
+        )
+        for row in anchor_rows
+    }
+
+    orphans_consolidated, remediated_ids, orphan_moved_dates = _resolve_matchday_orphans(
+        connection, anchors, tally, apply
+    )
+    report("orphans", {"consolidated": orphans_consolidated})
+
     _idle(connection)  # 1. Same canonical pairing on one UTC day.
-    # A cluster an earlier stage leaves unsettled is assessed once more in stage 3,
-    # so each conflict is counted, and listed, exactly once.
     unsettled: list[list[UUID]] = []
     for record in same_day.resolve_same_day(connection, start=scan[0], end=scan[1], apply=apply):
         _settled(tally, unsettled, record, same_day.RESOLUTION_VERSION)
+        if _summary_of(record) in SETTLED:
+            remediated_ids.update(UUID(str(i)) for i in record.get("fixture_ids", []))
     report("same_day", dict(tally.outcomes))
 
     _idle(connection)  # 2. Same pairing, root and season across midnight.
@@ -385,17 +468,27 @@ def resolve_matchday(
         connection, start=scan[0], end=scan[1], apply=apply
     ):
         _settled(tally, unsettled, record, reports.AUTOMATIC_POLICY)
+        if _summary_of(record) in SETTLED:
+            remediated_ids.update(UUID(str(i)) for i in record.get("fixture_ids", []))
     report("cross_kickoff", dict(tally.outcomes))
 
-    _idle(connection)  # 3. Alias, identifier and competition-identity candidates.
+    _idle(connection)  # 3. Alias, identifier & competition candidates (Awaiting Results first).
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(_FIXTURES, {"start": scan[0], "end": scan[1]}).fetchall()
-        anchors = {r[0] for r in connection.execute(_IN_DAY, {"start": start, "end": end})}
-    groups = [sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))]
+    groups = sorted(
+        (sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))),
+        key=lambda g: _group_priority_key(g, priority_by_id),
+    )
     covered = {fixture for group in groups[:MAX_CLUSTERS] for fixture in group}
-    carried = [ids for ids in unsettled if not set(ids) <= covered]
+    carried = sorted(
+        (ids for ids in unsettled if not set(ids) <= covered),
+        key=lambda g: _group_priority_key(g, priority_by_id),
+    )
     for ids in groups[:MAX_CLUSTERS] + carried:
+        before_resolved = tally.outcomes.get("RESOLVED", 0)
         _candidates(connection, tally, ids, apply)
+        if tally.outcomes.get("RESOLVED", 0) > before_resolved:
+            remediated_ids.update(ids)
     report("candidates", dict(tally.outcomes))
 
     _idle(connection)  # 4. Team identity prerequisites, then one more assessment.
@@ -405,10 +498,21 @@ def resolve_matchday(
         else {"seeds": len(_split_pairs(tally.remaining)), "skipped": "R08_BATCHES"}
     )
     report("identity", identity)
+
+    # 5. Consolidate remaining Awaiting Results reschedule twins and recover retained scores.
+    reschedule_resolved, resched_ids = _resolve_awaiting_reschedules(
+        connection, sorted(awaiting_ids - remediated_ids, key=str), tally, apply
+    )
+    remediated_ids.update(resched_ids)
+    retained = matchday_integrity.recover_retained_observations(
+        connection, sorted(anchors, key=str), now=datetime.now(UTC), apply=apply
+    )
+    remediated_ids.update(UUID(fid) for fid in retained["fixture_ids"])
+
     moved = {
         str(c[k])[:10] for c in tally.corrections for k in ("prior_kickoff_at", "kickoff_at")
         if c.get(k)
-    }  # fmt: skip
+    } | orphan_moved_dates  # fmt: skip
     return {
         # A failed cluster is contained and listed; the others' resolutions stand.
         "status": "COMPLETED",
@@ -417,6 +521,14 @@ def resolve_matchday(
         "date": day.isoformat(),
         "timezone": timezone,
         "window": [scan[0].isoformat(), scan[1].isoformat()],
+        "fixtures_examined": len(anchors),
+        "awaiting_results_examined": len(awaiting_ids),
+        "awaiting_results_resolved": len(awaiting_ids & remediated_ids),
+        "reassigned_orphans_consolidated": orphans_consolidated,
+        "reschedule_twins_consolidated": reschedule_resolved,
+        "scores_recovered": retained["scores_recovered"],
+        "statuses_corrected": retained["statuses_corrected"],
+        "unique_fixtures_remediated": len(remediated_ids & anchors),
         "resolved": tally.outcomes.get("RESOLVED", 0),
         "outcomes": dict(sorted(tally.outcomes.items())),
         "kickoff_corrections": tally.corrections,

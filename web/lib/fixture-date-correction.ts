@@ -33,14 +33,18 @@ export type UnresolvedDateCase = {
 export type FixtureDateCorrectionResult = {
   status: string;
   fixtures_examined: number;
+  awaiting_results_examined: number;
+  awaiting_results_resolved: number;
   incorrectly_dated_identified: number;
   relocated: number;
   duplicates_consolidated: number;
   missing_results_recovered: number;
   statuses_corrected: number;
   confirmed_correct: number;
+  inconclusive_unverified: number;
   awaiting_evidence: number;
   owner_intervention_required: number;
+  unique_fixtures_remediated: number;
   duration_ms: number;
   relocations: FixtureRelocation[];
   unresolved_cases: UnresolvedDateCase[];
@@ -82,14 +86,18 @@ export function parseFixtureDateCorrection(value: unknown): FixtureDateCorrectio
   const result: FixtureDateCorrectionResult | undefined = raw && typeof raw === "object" ? {
     status: String(raw.status ?? ""),
     fixtures_examined: count(raw.fixtures_examined),
+    awaiting_results_examined: count(raw.awaiting_results_examined),
+    awaiting_results_resolved: count(raw.awaiting_results_resolved),
     incorrectly_dated_identified: count(raw.incorrectly_dated_identified),
     relocated: count(raw.relocated),
     duplicates_consolidated: count(raw.duplicates_consolidated),
     missing_results_recovered: count(raw.missing_results_recovered),
     statuses_corrected: count(raw.statuses_corrected),
     confirmed_correct: count(raw.confirmed_correct),
+    inconclusive_unverified: count(raw.inconclusive_unverified),
     awaiting_evidence: count(raw.awaiting_evidence),
     owner_intervention_required: count(raw.owner_intervention_required),
+    unique_fixtures_remediated: count(raw.unique_fixtures_remediated),
     duration_ms: count(raw.duration_ms),
     relocations: list<FixtureRelocation>(raw.relocations),
     unresolved_cases: list<UnresolvedDateCase>(raw.unresolved_cases),
@@ -129,15 +137,16 @@ export function fixtureDateCorrectionMessage(run: FixtureDateCorrection): string
     return "Fixture date correction could not finish. No unresolved fixture is shown as corrected; try again.";
   }
   const r = run.result;
-  const parts = [
-    `${r.fixtures_examined} examined`,
-    `${r.incorrectly_dated_identified} wrong-day identified`,
-    `${r.relocated} relocated`,
-  ];
+  const parts = [`${r.fixtures_examined} examined`];
+  if (r.awaiting_results_examined) {
+    parts.push(`${r.awaiting_results_resolved}/${r.awaiting_results_examined} awaiting results resolved`);
+  }
+  parts.push(`${r.incorrectly_dated_identified} wrong-day identified`, `${r.relocated} relocated`);
   if (r.duplicates_consolidated) parts.push(`${r.duplicates_consolidated} consolidated`);
   if (r.missing_results_recovered) parts.push(`${r.missing_results_recovered} ${r.missing_results_recovered === 1 ? "result" : "results"} recovered`);
   if (r.statuses_corrected) parts.push(`${r.statuses_corrected} ${r.statuses_corrected === 1 ? "status" : "statuses"} corrected`);
   parts.push(`${r.confirmed_correct} confirmed correct`);
+  if (r.inconclusive_unverified) parts.push(`${r.inconclusive_unverified} unverified`);
   if (r.awaiting_evidence) parts.push(`${r.awaiting_evidence} awaiting evidence`);
   if (r.owner_intervention_required) parts.push(`${r.owner_intervention_required} need owner review`);
   if (Object.keys(r.provider_errors).length) parts.push("partial provider errors");
