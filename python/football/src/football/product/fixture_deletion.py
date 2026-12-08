@@ -55,6 +55,14 @@ INCIDENT = "github:sir-radar/match-forge#883"
 # 7 December 2026, with R08 and score refreshes queued behind it.
 BATCH = 50
 ACTOR = "system:governed-fixture-deletion"
+ALLOWED_MANIFEST_TRANSITIONS: dict[str, frozenset[str]] = {
+    "AWAITING_OWNER": frozenset({"READY", "EXECUTING", "SUPERSEDED"}),
+    "READY": frozenset({"EXECUTING", "SUPERSEDED"}),
+    "EXECUTING": frozenset({"EXECUTED", "FAILED"}),
+    "SUPERSEDED": frozenset({"READY", "AWAITING_OWNER"}),
+    "EXECUTED": frozenset(),
+    "FAILED": frozenset(),
+}
 
 # References moved to the survivor: the provider's match is the survivor's match.
 REPOINT = (
@@ -660,12 +668,17 @@ def prepare(connection: Connection[Any], root: Path, limit: int | None = None) -
     if existing and existing[0] == "SUPERSEDED":
         # The same plan again: its backup and rehearsal still describe it exactly.
         status = "READY" if standing_authorization(connection) else "AWAITING_OWNER"
-        connection.execute(
-            """UPDATE football.fixture_deletion_manifests
-               SET status=CASE WHEN manifest_sha256=%(sha)s THEN %(status)s ELSE 'SUPERSEDED' END
-               WHERE manifest_sha256=%(sha)s OR status IN ('READY','AWAITING_OWNER')""",
-            {"sha": manifest["manifest_sha256"], "status": status},
-        )
+        assert status in ALLOWED_MANIFEST_TRANSITIONS["SUPERSEDED"]
+        with connection.transaction():
+            connection.execute(
+                """UPDATE football.fixture_deletion_manifests
+                   SET status = CASE
+                       WHEN manifest_sha256 = %(sha)s THEN %(status)s
+                       ELSE 'SUPERSEDED'
+                   END
+                   WHERE manifest_sha256 = %(sha)s OR status IN ('READY', 'AWAITING_OWNER')""",
+                {"sha": manifest["manifest_sha256"], "status": status},
+            )
         return {"status": status, "manifest_sha256": manifest["manifest_sha256"], **summary}
     if existing:
         # READY, AWAITING_OWNER, EXECUTING or EXECUTED as recorded; FAILED stays

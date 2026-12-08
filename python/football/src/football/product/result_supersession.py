@@ -30,6 +30,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
 from football.product.live_resources import SAME_FEED
@@ -132,13 +133,14 @@ def supersede_provider_finals(
         observed_at,
         known_at,
     ) in candidates:
-        updated = connection.execute(
-            """UPDATE football.product_fixtures
-                  SET home_score = %s, away_score = %s, updated_at = greatest(updated_at, %s)
-                WHERE fixture_id = %s AND status = 'FINISHED'
-                  AND (home_score, away_score) = (%s, %s)""",
-            (home, away, known_at, fixture_id, old_home, old_away),
-        ).rowcount
+        with fixture_attribution(connection, snapshot_id):
+            updated = connection.execute(
+                """UPDATE football.product_fixtures
+                      SET home_score = %s, away_score = %s, updated_at = greatest(updated_at, %s)
+                    WHERE fixture_id = %s AND status = 'FINISHED'
+                      AND (home_score, away_score) = (%s, %s)""",
+                (home, away, known_at, fixture_id, old_home, old_away),
+            ).rowcount
         if not updated:
             continue
         changed += 1

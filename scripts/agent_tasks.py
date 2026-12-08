@@ -1020,10 +1020,11 @@ class Agent:
         if missing or not baseline or baseline.get("status") == "error":
             baseline = self.reproduce(base_sha, missing or {j["name"] for j in failed})
         if baseline is None or baseline.get("status") == "error":
+            reproduce_jobs = missing or {j["name"] for j in failed}
             raise Blocked(
                 f"Local CI failed ({', '.join(j['name'] for j in failed)}) and "
                 f"{base_sha[:12]} has no usable baseline; run make local-ci "
-                f"BASE={base_sha} HEAD={base_sha} JOBS={','.join(sorted(missing))}."
+                f"BASE={base_sha} HEAD={base_sha} JOBS={','.join(sorted(reproduce_jobs))}."
             )
         known = {
             j["name"]: set(j.get("failures") or ())

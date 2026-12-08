@@ -167,7 +167,8 @@ def execute(
     if operation == "recover_work":
         return run_pending_recovery(connection, root)
     if operation == "read":
-        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        if request.get("view") != "overview":
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         return read_view(connection, repo, root, request)
     if operation == "preview":
         validate_case(request["request"])

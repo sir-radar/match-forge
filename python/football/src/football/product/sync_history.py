@@ -622,12 +622,13 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                            MIN(history.home_goals) AS home_goals,
                            MIN(history.away_goals) AS away_goals
                     FROM football.product_fixtures pf
-                    JOIN football.product_team_match_history history
+                    JOIN football.product_eligible_match_history history
                       ON history.competition_id = pf.competition_id
                      AND history.home_team_id = pf.home_team_id
                      AND history.away_team_id = pf.away_team_id
-                     AND history.kickoff_at::date = pf.kickoff_at::date
-                    WHERE pf.kickoff_at::date BETWEEN %s AND %s
+                     AND (history.kickoff_at AT TIME ZONE 'UTC')::date =
+                         (pf.kickoff_at AT TIME ZONE 'UTC')::date
+                    WHERE (pf.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
                       AND NOT EXISTS (
                           SELECT 1 FROM football.provider_admission_current suspended
                           WHERE suspended.provider_code = history.source_provider_code
@@ -641,10 +642,14 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                 SET status = 'FINISHED',
                     home_score = result.home_goals,
                     away_score = result.away_goals,
-                    result_score_basis = 'UNKNOWN',
+                    result_score_basis = COALESCE(
+                        NULLIF(fixture.result_score_basis, ''), 'UNKNOWN'
+                    ),
                     updated_at = %s
                 FROM matching_results result
                 WHERE fixture.fixture_id = result.fixture_id
+                  AND fixture.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
+                  AND NOT football.official_result_in_force(fixture.fixture_id)
                   AND (
                       fixture.status <> 'FINISHED'
                       OR fixture.home_score IS NULL
@@ -665,7 +670,7 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                        'FINISHED', history.home_goals, history.away_goals,
                        'NOT_ENOUGH_HISTORY', %s
                 FROM football.product_eligible_match_history history
-                WHERE history.kickoff_at::date BETWEEN %s AND %s
+                WHERE (history.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
                   AND NOT EXISTS (
                       SELECT 1 FROM football.provider_admission_current suspended
                       WHERE suspended.provider_code = history.source_provider_code
@@ -678,17 +683,24 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                       WHERE fixture.competition_id = history.competition_id
                         AND fixture.home_team_id = history.home_team_id
                         AND fixture.away_team_id = history.away_team_id
-                        AND fixture.kickoff_at::date = history.kickoff_at::date
+                        AND (fixture.kickoff_at AT TIME ZONE 'UTC')::date =
+                            (history.kickoff_at AT TIME ZONE 'UTC')::date
                   )
                 ON CONFLICT (fixture_id) DO UPDATE SET
                     status = 'FINISHED',
                     home_score = EXCLUDED.home_score,
                     away_score = EXCLUDED.away_score,
-                    result_score_basis = 'UNKNOWN',
+                    result_score_basis = COALESCE(
+                        NULLIF(football.product_fixtures.result_score_basis, ''), 'UNKNOWN'
+                    ),
                     updated_at = EXCLUDED.updated_at
-                WHERE football.product_fixtures.status <> 'FINISHED'
-                   OR football.product_fixtures.home_score IS NULL
-                   OR football.product_fixtures.away_score IS NULL
+                WHERE football.product_fixtures.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
+                  AND NOT football.official_result_in_force(football.product_fixtures.fixture_id)
+                  AND (
+                      football.product_fixtures.status <> 'FINISHED'
+                      OR football.product_fixtures.home_score IS NULL
+                      OR football.product_fixtures.away_score IS NULL
+                  )
                 RETURNING fixture_id
                 """,
                 (observed_at, from_date, through_date),

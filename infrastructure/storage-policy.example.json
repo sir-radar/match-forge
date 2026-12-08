@@ -27,6 +27,7 @@
     "worktrees": {
       "target_ref": "refs/remotes/origin/main",
       "roots": [
+        "/absolute/path/to/matchforge/.local/worktrees",
         "/absolute/path/to/matchforge/.claude/worktrees"
       ]
     },
