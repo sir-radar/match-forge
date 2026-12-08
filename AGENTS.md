@@ -950,27 +950,37 @@ When a local `CURRENT_TASK.md` exists, implement that task from start to finish 
 - **Handle uncertainty:** Prefer evidence-backed decisions over assumptions. Ask questions only when research cannot reliably resolve an issue or when explicit user authorization is required.
 - **Document significant decisions:** Briefly record important findings, trade-offs, sources, and reasoning. Continue working on independent tasks while awaiting required approvals.
 
-## Codebase Navigation
+## Token-Efficient Codebase Navigation
 
 Direct source navigation (`rg`, `git grep`, `git ls-files`, and focused source reads) is the default.
 
-1. Start with task requirements and applicable repository instructions. Search exact symbols, paths, references, or filenames in relevant directories before widening the search.
-2. Reuse discoveries from the current task. Avoid repeated scans and re-reading unchanged files.
-3. Consult existing architecture docs, neighboring implementations, interfaces, schemas, contracts, and tests when a change spans modules.
+1. Start with task requirements and applicable repository instructions. Search exact symbols, paths, references, or filenames in relevant directories before widening the search. Read the smallest useful code sections, not entire large files.
+2. Reuse discoveries from the current task. Avoid repeated scans, dependency exploration, and re-reading unchanged instructions or files. Keep concise notes without creating redundant summaries or documentation.
+3. Consult existing architecture docs, neighboring implementations, interfaces, schemas, contracts, and tests when a change spans modules; do not reconstruct known architecture.
 4. Before frontend UI changes, locate and read the relevant authoritative `web/ui-designs/<design>/code.html` reference rather than guessing layout from screenshots.
 5. Optional local code-intelligence setup (`codebase-memory-mcp`, disabled by default) is documented in `docs/engineering/code-intelligence.md`. Always verify critical facts in actual SQL migrations, JSON schemas, serializers, code, and tests.
+6. Avoid broad exploration of known areas, oversized outputs, complete directory trees, and verbose logs/reports. Token savings never justify weaker investigation, testing, correctness, reproducibility, determinism, source traceability, point-in-time integrity, or MatchForge's quality and phase gates.
 
-## Execution Efficiency Rules
+## Token Efficiency and Execution Rules
 
-- Use parallel subagents when independent research, code review, or verification benefits from isolation or concurrency; do not spawn subagents for trivial single-file lookups.
-- Preserve essential execution state across checkpoints and compactions rather than restarting investigations.
-- Implement only outstanding requirements; reuse existing architecture, contracts, utilities, and infrastructure.
-- Match test layer to change risk (`docs/testing.md`) and do not repeat successful verification unless relevant code, dependencies, or execution conditions change.
-- Summarize logs, test outputs, and investigations; keep documentation, PR descriptions, commits, and progress reports concise.
-- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint when tracking multi-step local tasks.
-- Continue independent eligible work when another task is blocked; do not request redundant approvals for already authorized actions.
-- Avoid speculative refactoring and parallel architectures; never sacrifice correctness, data integrity, security, required verification, or recurrence prevention for speed or token savings.
-- Automatic post-merge cleanup: after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts while preserving unmerged work, shared infrastructure, persistent data, and required verification evidence.
+- Limit active context to 400,000 tokens for every context window where supported. Compact proactively before hitting that ceiling and preserve essential execution state.
+- Use subagents selectively when independent research, code review, or verification benefits from isolation or parallel execution; avoid spawning subagents for trivial lookups or duplicated context.
+- Resume rather than restart. Reuse existing implementations, investigations, evidence, and checkpoints.
+- Implement only outstanding requirements.
+- Use targeted searches and file reads. Avoid repeated repository scans and rereading unchanged files.
+- Reuse existing architecture, contracts, utilities, and infrastructure.
+- Prioritize end-to-end and real PostgreSQL integration tests over excessive unit testing. Run focused regressions and required broader acceptance checks.
+- Do not repeat successful verification unless relevant code, dependencies, or execution conditions change.
+- Summarize logs, test outputs, and investigations. Avoid verbose tool output.
+- Keep documentation, PR descriptions, commits, and progress reports concise.
+- Maintain a compact, authoritative `CURRENT_TASK_STATUS.md` checkpoint.
+- After merging a PR, immediately proceed to the next eligible task without waiting for or continuously monitoring deployment; collect production evidence only when required for activation, safety, or acceptance.
+- Continue independent eligible work when another task is blocked.
+- Do not request redundant approvals for already authorized actions.
+- Avoid unnecessary alternative implementations, speculative refactoring, and parallel architectures.
+- Follow the shortest safely executable critical path.
+- Never sacrifice correctness, data integrity, security, required verification, or permanent recurrence prevention for token efficiency.
+- Automatic post-merge cleanup: Immediately after confirming a successful PR merge, delete its associated Git worktree, obsolete local branch, task-specific Docker containers, temporary databases, and redundant temporary artifacts. Preserve unmerged work, shared infrastructure, persistent data, and required verification evidence. Do not accumulate unused execution environments or defer cleanup unnecessarily.
 
 # Mandatory Finding-to-Resolution Accountability
 
