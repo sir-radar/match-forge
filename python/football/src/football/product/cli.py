@@ -192,6 +192,26 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    date_correction = commands.add_parser(
+        "correct-fixture-dates", help="Fixtures Correct Fixture Dates for one local matchday"
+    )
+    date_correction.add_argument("--matchday", type=date.fromisoformat, required=True)
+    date_correction.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    date_correction.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would change without modifying fixtures",
+    )
+    date_correction.add_argument(
+        "--no-provider-query",
+        action="store_true",
+        help="evaluate stored database evidence only without querying external providers",
+    )
+    date_correction.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     deletion = commands.add_parser(
         "fixture-deletion", help="governed physical deletion of consolidated duplicates (#883)"
     )
@@ -677,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
         "backfill-history",
         "recover-results",
         "resolve-duplicates",
+        "correct-fixture-dates",
         "fixture-deletion",
         "soccerway-backfill",
         "soccerway-live",
@@ -1369,6 +1390,26 @@ def _reassess_kickoffs(
     }
 
 
+def _correct_fixture_dates(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Correct Fixture Dates for one local matchday (``fixture_date_correction``)."""
+    from football.product.fixture_date_correction import correct_matchday_dates
+
+    try:
+        ZoneInfo(args.timezone)
+    except (ValueError, LookupError) as error:
+        raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    return correct_matchday_dates(
+        connection,
+        args.matchday,
+        args.timezone,
+        apply=not getattr(args, "dry_run", False),
+        query_providers=not getattr(args, "no_provider_query", False),
+        data_root=getattr(args, "data_root", None),
+    )
+
+
 def _fixture_deletion(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1401,6 +1442,7 @@ _DATA_OPERATIONS: dict[
     "backfill-history": lambda connection, args: _history_backfill(connection, args),
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
+    "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
     "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),

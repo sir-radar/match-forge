@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { duplicateResolutionMessage, parseDuplicateResolution } from "@/lib/duplicate-resolution";
+import { fixtureDateCorrectionMessage, parseFixtureDateCorrection } from "@/lib/fixture-date-correction";
 
 describe("duplicate resolution", () => {
   it("summarises resolved conflicts, corrected kickoffs, aliases and what remains", () => {
@@ -25,5 +26,44 @@ describe("duplicate resolution", () => {
     expect(duplicateResolutionMessage(parseDuplicateResolution({ run_id: "r", status: "RUNNING", date: "d", timezone: "UTC", reused: true }))).toMatch(/already being resolved/);
     expect(duplicateResolutionMessage(parseDuplicateResolution({ run_id: "r", status: "FAILED", date: "d", timezone: "UTC" }))).toMatch(/could not finish/);
     expect(() => parseDuplicateResolution({ status: "SUCCEEDED" })).toThrow();
+  });
+});
+
+describe("fixture date correction", () => {
+  it("summarises examined, relocated, consolidated, recovered, confirmed, unresolved and duration", () => {
+    const run = parseFixtureDateCorrection({
+      run_id: "d-1", status: "SUCCEEDED", date: "2026-12-08", timezone: "Africa/Lagos", reused: false,
+      result: {
+        status: "COMPLETED",
+        fixtures_examined: 20,
+        incorrectly_dated_identified: 4,
+        relocated: 2,
+        duplicates_consolidated: 1,
+        missing_results_recovered: 1,
+        statuses_corrected: 2,
+        confirmed_correct: 15,
+        awaiting_evidence: 1,
+        owner_intervention_required: 1,
+        duration_ms: 1450,
+        relocations: [{
+          fixture_id: "f-1", home: "Arsenal", away: "Chelsea", competition: "Premier League",
+          old_kickoff_at: "2026-12-08T15:00:00Z", new_kickoff_at: "2026-12-09T19:45:00Z",
+          old_matchday: "2026-12-08", new_matchday: "2026-12-09", authority: "SOCCERWAY", action: "RELOCATED",
+        }],
+        unresolved_cases: [],
+        affected_dates: ["2026-12-08", "2026-12-09"],
+        provider_errors: {},
+        errors: [],
+      },
+    });
+    expect(fixtureDateCorrectionMessage(run)).toBe(
+      "20 examined · 4 wrong-day identified · 2 relocated · 1 consolidated · 1 result recovered · 2 statuses corrected · 15 confirmed correct · 1 awaiting evidence · 1 need owner review · 1.4 s",
+    );
+  });
+
+  it("reports running, failed and invalid runs safely", () => {
+    expect(fixtureDateCorrectionMessage(parseFixtureDateCorrection({ run_id: "d", status: "RUNNING", date: "2026-12-08", timezone: "UTC", reused: true }))).toMatch(/already being checked/);
+    expect(fixtureDateCorrectionMessage(parseFixtureDateCorrection({ run_id: "d", status: "FAILED", date: "2026-12-08", timezone: "UTC" }))).toMatch(/could not finish/);
+    expect(() => parseFixtureDateCorrection({ status: "SUCCEEDED" })).toThrow();
   });
 });

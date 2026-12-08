@@ -113,6 +113,7 @@ func (runner *CommandSyncRunner) RecentDuplicateResolution(ctx context.Context, 
 		WHERE sync_type = 'RESULT_RECOVERY' AND status = 'SUCCEEDED'
 		  AND parameters->>'duplicate_resolution_matchday' = $1
 		  AND parameters->>'duplicate_resolution_timezone' = $2
+		  AND COALESCE(parameters->>'date_correction_matchday', '') = ''
 		  AND finished_at > clock_timestamp() - $3::interval
 		ORDER BY finished_at DESC LIMIT 1`, day, timezone, within.String()))
 	if err != nil {
@@ -152,10 +153,6 @@ func readMatchdayInput(request *http.Request) (scoreRefreshInput, error) {
 }
 
 func (application *App) startDuplicateResolution(response http.ResponseWriter, request *http.Request) {
-	if !application.ownerApproved(request) {
-		application.resolutionError(response, http.StatusForbidden, "owner_approval_required", "Only the owner can resolve duplicates. Unlock owner actions and try again.", false, "")
-		return
-	}
 	input, err := readMatchdayInput(request)
 	if err != nil {
 		application.publicError(response, http.StatusBadRequest, err.Error())
@@ -196,7 +193,7 @@ func (application *App) startDuplicateResolution(response http.ResponseWriter, r
 func (application *App) duplicateResolutionStatus(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
 	run, err := application.syncRunner.Get(request.Context(), request.PathValue("run_id"))
-	if err == nil && (run.Type != SyncResultRecovery || parameterString(run.Parameters, "duplicate_resolution_matchday") == "") {
+	if err == nil && (run.Type != SyncResultRecovery || parameterString(run.Parameters, "duplicate_resolution_matchday") == "" || parameterString(run.Parameters, "date_correction_matchday") != "") {
 		err = errSyncRunNotFound
 	}
 	if err != nil {
@@ -208,6 +205,7 @@ func (application *App) duplicateResolutionStatus(response http.ResponseWriter, 
 
 func isDuplicateResolutionOf(run SyncRun, input scoreRefreshInput) bool {
 	return run.Type == SyncResultRecovery &&
+		parameterString(run.Parameters, "date_correction_matchday") == "" &&
 		parameterString(run.Parameters, "duplicate_resolution_matchday") == input.Date &&
 		parameterString(run.Parameters, "duplicate_resolution_timezone") == input.Timezone
 }

@@ -97,6 +97,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/fixture-duplicates/reverse", application.duplicateWrite("duplicate_reverse", true))
 	mux.HandleFunc("POST /v1/admin/duplicate-resolution", application.startDuplicateResolution)
 	mux.HandleFunc("GET /v1/admin/duplicate-resolution/{run_id}", application.duplicateResolutionStatus)
+	mux.HandleFunc("POST /v1/admin/fixture-date-correction", application.startFixtureDateCorrection)
+	mux.HandleFunc("GET /v1/admin/fixture-date-correction/{run_id}", application.fixtureDateCorrectionStatus)
 	mux.HandleFunc("GET /v1/admin/work", application.listWork)
 	mux.HandleFunc("GET /v1/admin/work/{work_id}", application.getWork)
 	mux.HandleFunc("POST /v1/admin/work/{work_id}/cancel", application.controlWork("cancel"))

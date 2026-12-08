@@ -173,3 +173,227 @@ def test_a_witness_with_another_final_moves_nothing(c: Connection[Any]) -> None:
     ]
     assert _kickoff(c, fixture) == SATURDAY
     assert _ledger(c, fixture) == []
+
+
+def test_matchday_date_correction_relocates_recovers_protects_and_is_idempotent(
+    c: Connection[Any],
+) -> None:
+    from football.product import fixture_date_correction as date_correction
+
+    from tests.integration.test_fixture_same_event import IPSWICH_B, SPURS_B
+
+    # Seed Soccerway as primary authority provider with a snapshot.
+    soccerway_id = uuid4()
+    soccerway_snapshot = uuid4()
+    c.execute(
+        """INSERT INTO football.providers (id, code, name, source_type)
+           VALUES (%s, 'soccerway', 'Soccerway', 'http_api')""",
+        (soccerway_id,),
+    )
+    c.execute(
+        """INSERT INTO football.source_snapshots (id, provider_id, source_identity,
+               source_revision, manifest_path, manifest_sha256, status, acquired_at)
+           VALUES (%s, %s, 'soccerway-test', '1', 'test/sw.json', repeat('c', 64),
+                   'validated', %s)""",
+        (soccerway_snapshot, soccerway_id, SATURDAY),
+    )
+
+    # 1. Wrong-day SCHEDULED fixture: Soccerway says played on SUNDAY with final 2-1.
+    wrong_day = _fixture(
+        c, 10, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True, provider=PROVIDER_A
+    )
+    _observe(c, wrong_day, PROVIDER_A, "10", SATURDAY, SATURDAY - timedelta(days=20))
+    c.execute(
+        """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'sw-10',%s,%s,'deterministic',1,%s)""",
+        (wrong_day, soccerway_id, SATURDAY, SATURDAY, soccerway_snapshot),
+    )
+    c.execute(
+        """INSERT INTO football.product_provider_fixture_observations (semantic_sha256,
+               provider_code,provider_match_id,provider_competition_id,canonical_fixture_id,
+               source_snapshot_id,kickoff_at,canonical_status,home_score,away_score,
+               result_score_basis,observed_at,stale_after,last_fetched_at)
+           VALUES (md5(%s::text)||md5(%s::text),'soccerway','sw-10','league',%s,%s,%s,
+                   'FINISHED',2,1,'REGULATION_90',%s,%s,%s)""",
+        (
+            uuid4(),
+            uuid4(),
+            wrong_day,
+            soccerway_snapshot,
+            SUNDAY,
+            SUNDAY + timedelta(hours=2),
+            SUNDAY + timedelta(hours=2),
+            SUNDAY + timedelta(hours=2),
+        ),
+    )
+
+    # 2. Stale SCHEDULED fixture with NO alternate-date evidence (missing result alone).
+    missing_only = _fixture(
+        c, 11, SPURS_B, IPSWICH_B, SATURDAY, score=None, verified=True, provider=PROVIDER_A
+    )
+    _observe(c, missing_only, PROVIDER_A, "11", SATURDAY, SATURDAY - timedelta(days=5))
+    c.commit()
+
+    result = date_correction.correct_matchday_dates(
+        c, SATURDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert result["status"] == "COMPLETED"
+    assert result["fixtures_examined"] == 2
+    assert result["incorrectly_dated_identified"] == 1
+    assert result["relocated"] == 1
+    assert result["missing_results_recovered"] == 1
+    assert result["statuses_corrected"] == 1
+    assert result["confirmed_correct"] == 1
+    assert len(result["relocations"]) == 1
+    assert result["relocations"][0]["old_matchday"] == SATURDAY.date().isoformat()
+    assert result["relocations"][0]["new_matchday"] == SUNDAY.date().isoformat()
+    assert result["relocations"][0]["authority"] == "SOCCERWAY"
+
+    # Canonical fixture relocated and result recovered; missing-result fixture untouched.
+    assert _kickoff(c, wrong_day) == SUNDAY
+    assert _kickoff(c, missing_only) == SATURDAY
+    row = c.execute(
+        "SELECT status, home_score, away_score FROM football.product_fixtures WHERE fixture_id=%s",
+        (wrong_day,),
+    ).fetchone()
+    assert row == ("FINISHED", 2, 1)
+
+    # Stale provider backfill is blocked from moving the fixture back to SATURDAY.
+    assert conflicts_with_official_kickoff(c, wrong_day, SATURDAY)
+
+    # Committed product events were staged for BOTH source and destination matchdays.
+    scopes = {
+        r[0]
+        for r in c.execute(
+            "SELECT DISTINCT scope FROM football.product_events WHERE entity_id=%s",
+            (wrong_day,),
+        ).fetchall()
+    }
+    assert any(SATURDAY.date().isoformat() in s for s in scopes)
+    assert any(SUNDAY.date().isoformat() in s for s in scopes)
+
+    # Repeated execution on SATURDAY and SUNDAY produces zero unintended changes.
+    repeat_sat = date_correction.correct_matchday_dates(
+        c, SATURDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert repeat_sat["relocated"] == 0
+    assert repeat_sat["duplicates_consolidated"] == 0
+    repeat_sun = date_correction.correct_matchday_dates(
+        c, SUNDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert repeat_sun["relocated"] == 0
+    assert repeat_sun["confirmed_correct"] == 1
+
+
+def test_system_wide_reassessment_relocates_scheduled_soccerway_disagreement(
+    c: Connection[Any],
+) -> None:
+    soccerway_id = uuid4()
+    soccerway_snapshot = uuid4()
+    c.execute(
+        """INSERT INTO football.providers (id, code, name, source_type)
+           VALUES (%s, 'soccerway', 'Soccerway', 'http_api')""",
+        (soccerway_id,),
+    )
+    c.execute(
+        """INSERT INTO football.source_snapshots (id, provider_id, source_identity,
+               source_revision, manifest_path, manifest_sha256, status, acquired_at)
+           VALUES (%s, %s, 'soccerway-sched', '1', 'test/sws.json', repeat('d', 64),
+                   'validated', %s)""",
+        (soccerway_snapshot, soccerway_id, SATURDAY),
+    )
+    fixture = _fixture(
+        c, 20, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True, provider=PROVIDER_A
+    )
+    _observe(c, fixture, PROVIDER_A, "20", SATURDAY, SATURDAY - timedelta(days=10))
+    c.execute(
+        """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+           VALUES (%s,%s,'sw-20',%s,%s,'deterministic',1,%s)""",
+        (fixture, soccerway_id, SATURDAY, SATURDAY, soccerway_snapshot),
+    )
+    c.execute(
+        """INSERT INTO football.product_provider_fixture_observations (semantic_sha256,
+               provider_code,provider_match_id,provider_competition_id,canonical_fixture_id,
+               source_snapshot_id,kickoff_at,canonical_status,home_score,away_score,
+               result_score_basis,observed_at,stale_after,last_fetched_at)
+           VALUES (md5(%s::text)||md5(%s::text),'soccerway','sw-20','league',%s,%s,%s,
+                   'SCHEDULED',NULL,NULL,'UNKNOWN',%s,%s,%s)""",
+        (
+            uuid4(),
+            uuid4(),
+            fixture,
+            soccerway_snapshot,
+            SUNDAY,
+            SATURDAY - timedelta(days=1),
+            SATURDAY - timedelta(days=1),
+            SATURDAY - timedelta(days=1),
+        ),
+    )
+    c.commit()
+
+    assert authority.settle_doubtful_kickoffs(c, SATURDAY) == 1
+    c.commit()
+    assert _kickoff(c, fixture) == SUNDAY
+    assert authority.reassess_kickoffs(c, fixture_ids=[fixture]) == []
+
+
+def test_matchday_date_correction_consolidates_destination_twin_and_holds_conflicts(
+    c: Connection[Any],
+) -> None:
+    from football.product import fixture_date_correction as date_correction
+
+    from tests.integration.test_fixture_same_event import BODO, LUDOGORETS
+
+    # 1. Stale SCHEDULED copy on SATURDAY whose played twin already sits on SUNDAY.
+    stale_copy = _fixture(
+        c, 30, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True, provider=PROVIDER_A
+    )
+    _observe(c, stale_copy, PROVIDER_A, "30", SATURDAY, SATURDAY - timedelta(days=10))
+    played_twin = _fixture(
+        c, 31, SPURS_A, IPSWICH_A, SUNDAY, score=(2, 0), verified=True, provider=PROVIDER_B
+    )
+    _observe(
+        c,
+        played_twin,
+        PROVIDER_B,
+        "31",
+        SUNDAY,
+        SUNDAY + timedelta(hours=2),
+        status="FINISHED",
+        score=(2, 0),
+    )
+
+    # 2. Conflicting authoritative observations (refreshed after witness) stay unresolved.
+    conflicted = _fixture(
+        c, 32, BODO, LUDOGORETS, SATURDAY, score=None, verified=True, provider=PROVIDER_A
+    )
+    _observe(c, conflicted, PROVIDER_A, "32", SATURDAY, SUNDAY + timedelta(hours=4))
+    _native(c, conflicted, PROVIDER_B, "32-b")
+    _observe(c, conflicted, PROVIDER_B, "32-b", SUNDAY, SUNDAY + timedelta(hours=3))
+    c.commit()
+
+    result = date_correction.correct_matchday_dates(
+        c, SATURDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert result["duplicates_consolidated"] == 1
+    assert result["relocated"] == 0
+    assert result["awaiting_evidence"] == 1
+    assert result["owner_intervention_required"] == 0
+
+    # Stale copy consolidated into played_twin (no longer served on SATURDAY).
+    resolved = c.execute(
+        """SELECT representative_fixture_id FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND active AND resolution_status='DUPLICATE_RESOLVED'""",
+        (stale_copy,),
+    ).fetchone()
+    assert resolved == (played_twin,)
+
+    # Conflicted fixture was NOT moved and was recorded UNRESOLVED idempotently.
+    assert _kickoff(c, conflicted) == SATURDAY
+    assert [row[0] for row in _ledger(c, conflicted)] == ["UNRESOLVED"]
+    date_correction.correct_matchday_dates(
+        c, SATURDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert [row[0] for row in _ledger(c, conflicted)] == ["UNRESOLVED"]

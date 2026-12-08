@@ -770,4 +770,56 @@ describe("FixtureExplorer", () => {
     expect(screen.getByRole("button", { name: "Any" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("executes Resolve Duplicates and Correct Fixture Dates in one click without credential prompts", async () => {
+    const original = fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/admin/api/duplicate-resolution")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          run_id: "dup-1", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos", reused: false,
+          result: {
+            status: "COMPLETED", resolved: 1, outcomes: { RESOLVED: 1 }, kickoff_corrections: [],
+            aliases: [], remaining: [], dismissed: [], dispositions: { RESOLVED: 1 },
+            team_identity: { merged: 0 }, unexamined_clusters: 0, cluster_errors: [],
+            duration_ms: 500, affected_dates: ["2026-09-29"],
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      if (url.endsWith("/admin/api/fixture-date-correction")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          run_id: "date-1", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos", reused: false,
+          result: {
+            status: "COMPLETED", fixtures_examined: 5, incorrectly_dated_identified: 1,
+            relocated: 1, duplicates_consolidated: 0, missing_results_recovered: 1,
+            statuses_corrected: 1, confirmed_correct: 4, awaiting_evidence: 0,
+            owner_intervention_required: 0, duration_ms: 820,
+            relocations: [{
+              fixture_id: "fixture-1", home: "Arsenal", away: "Chelsea", competition: "Premier League",
+              old_kickoff_at: "2026-09-29T15:00:00Z", new_kickoff_at: "2026-09-30T19:45:00Z",
+              old_matchday: "2026-09-29", new_matchday: "2026-09-30", authority: "SOCCERWAY", action: "RELOCATED",
+            }],
+            unresolved_cases: [], affected_dates: ["2026-09-29", "2026-09-30"],
+            provider_errors: {}, errors: [],
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return original(input, options);
+    }));
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("1 matching fixture of 1");
+
+    const beforeFixtures = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
+    fireEvent.click(screen.getByTestId("resolve-duplicates"));
+    await waitFor(() => expect(screen.getByTestId("duplicate-resolution-status")).toHaveTextContent(/1 conflict resolved/));
+    expect(screen.queryByText(/Unlock owner actions/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("correct-fixture-dates"));
+    await waitFor(() => expect(screen.getByTestId("fixture-date-correction-status")).toHaveTextContent(/5 examined · 1 wrong-day identified · 1 relocated/));
+    expect(screen.getByTestId("fixture-date-correction-status")).toHaveTextContent(/2026-09-29.*2026-09-30/);
+    expect(screen.queryByText(/Unlock owner actions/i)).not.toBeInTheDocument();
+
+    const afterFixtures = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes("/v1/fixtures?")).length;
+    expect(afterFixtures).toBeGreaterThan(beforeFixtures);
+  });
+
 });
