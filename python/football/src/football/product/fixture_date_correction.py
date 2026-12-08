@@ -43,6 +43,7 @@ from psycopg.rows import dict_row
 from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product import fixture_reschedule
 from football.product.fixture_attribution import fixture_attribution
+from football.product.fixture_requalification import PRIORITY_TIER_SQL
 from football.product.fixture_same_day import SERVED
 from football.product.provider_admission import ProviderSuspendedError, provider_permission
 from football.product.score_refresh import matchday_window
@@ -96,8 +97,8 @@ JOIN football.product_competitions c ON c.competition_id=f.competition_id
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
-ORDER BY f.kickoff_at,f.fixture_id
-""".format(served=SERVED.format(f="f"))
+ORDER BY {priority},f.kickoff_at,f.fixture_id
+""".format(served=SERVED.format(f="f"), priority=PRIORITY_TIER_SQL.format(f="f"))
 
 _LATEST_OBS = """
 SELECT DISTINCT ON (o.provider_code,o.provider_match_id)

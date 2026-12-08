@@ -113,6 +113,8 @@ class LiveCounts:
     polled_targets: int = 0
     discovery_candidates: int = 0
     newly_mapped: int = 0
+    identity_reconciled: int = 0
+    identity_scores_published: int = 0
     skipped_preferred_fresh: int = 0
     fallback_reasons: dict[str, int] = field(default_factory=dict)
     retargets: int = 0
@@ -140,6 +142,8 @@ class LiveCounts:
             "polled_targets": self.polled_targets,
             "discovery_candidates": self.discovery_candidates,
             "newly_mapped": self.newly_mapped,
+            "identity_reconciled": self.identity_reconciled,
+            "identity_scores_published": self.identity_scores_published,
             "skipped_preferred_fresh": self.skipped_preferred_fresh,
             "fallback_reasons": dict(sorted(self.fallback_reasons.items())),
             "retargets": self.retargets,
@@ -329,10 +333,31 @@ def run_soccerway_live(
     return {**counts.to_dict(), "remaining_fixtures": len(remaining)}
 
 
+def _reconcile_live_identities(session: _Session, now: datetime) -> None:
+    """Bounded urgent identity reconciliation before selecting live targets."""
+    from football.product.fixture_requalification import reconcile_urgent_identities
+
+    try:
+        outcome = reconcile_urgent_identities(
+            session.sync.connection,
+            now=now,
+            budget=timedelta(seconds=5),
+            max_fixtures=32,
+            max_merges=4,
+        )
+    except Exception as error:
+        session.sync.connection.rollback()
+        session.counts.errors["live_identity"] = f"{type(error).__name__}: {error}"[:200]
+        return
+    session.counts.identity_reconciled += outcome["requalified"]
+    session.counts.identity_scores_published += outcome["scores_published"]
+
+
 def _retarget(session: _Session, now: datetime) -> bool:
     """Refresh the targets and read listings for new ones; False ends the session."""
     counts = session.counts
     counts.retargets += 1
+    _reconcile_live_identities(session, now)
     _discover_live_fixtures(session, now)
     targets = live_targets(session.sync.connection, now, fallback_after=session.fallback_after)
     if session.dates is not None:

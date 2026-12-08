@@ -310,3 +310,55 @@ def test_same_feed_providers_do_not_corroborate_each_other() -> None:
     assert not independent_providers("soccerway", "flashscore")
     assert not independent_providers("fotmob", "fotmob")
     assert not independent_providers("", "fotmob")
+
+
+def test_investigation_priority_tiers_order_live_overdue_imminent_and_remaining() -> None:
+    from football.product.fixture_requalification import priority_tier
+
+    # 1. Live with identity or score blocker
+    assert priority_tier("LIVE", "PROVISIONAL", NOW - timedelta(minutes=30), None, None, NOW) == 1
+    assert priority_tier("LIVE", "VERIFIED", NOW - timedelta(minutes=30), None, None, NOW) == 1
+    # 2. Awaiting Results (overdue > 4h)
+    assert priority_tier("SCHEDULED", "VERIFIED", NOW - timedelta(hours=5), None, None, NOW) == 2
+    assert priority_tier("LIVE", "PROVISIONAL", NOW - timedelta(hours=5), None, None, NOW) == 2
+    # 3. Upcoming imminent (<48h) with identity blocker
+    assert priority_tier("SCHEDULED", "PROVISIONAL", NOW + timedelta(hours=6), None, None, NOW) == 3
+    # 4. Unconfirmed/provisional outside imminent window
+    assert priority_tier("SCHEDULED", "PROVISIONAL", NOW + timedelta(days=5), None, None, NOW) == 4
+    assert priority_tier("FINISHED", "PROVISIONAL", NOW - timedelta(days=2), 2, 2, NOW) == 4
+    # 5. Other known integrity conflict
+    assert (
+        priority_tier("FINISHED", "VERIFIED", NOW - timedelta(days=2), 1, 0, NOW, has_conflict=True)
+        == 5
+    )
+    # 6. Remaining eligible
+    assert priority_tier("FINISHED", "VERIFIED", NOW - timedelta(days=2), 1, 0, NOW) == 6
+    assert priority_tier("LIVE", "VERIFIED", NOW - timedelta(minutes=30), 1, 0, NOW) == 6
+
+
+def test_retained_score_selection_respects_permissions_unanimity_and_score_basis() -> None:
+    from uuid import UUID
+
+    from football.product.fixture_requalification import _select_retained_score
+
+    snap_a = UUID(int=1)
+    snap_b = UUID(int=2)
+    allowed = {"soccerway", "fotmob"}
+    # Unanimous final beats live and ignores disallowed/suspended provider.
+    rows = [
+        ("soccerway", NOW, "FINISHED", 2, 2, "REGULATION_90", snap_a, UUID(int=9)),
+        ("openfootball", NOW, "FINISHED", 9, 9, "REGULATION_90", snap_b, UUID(int=9)),
+    ]
+    assert _select_retained_score(rows, allowed) == ("FINISHED", 2, 2, "REGULATION_90", snap_a)
+    # Conflicting permitted finals are refused.
+    conflict = [
+        ("soccerway", NOW, "FINISHED", 2, 2, "REGULATION_90", snap_a, UUID(int=9)),
+        ("fotmob", NOW, "FINISHED", 2, 1, "REGULATION_90", snap_b, UUID(int=9)),
+    ]
+    assert _select_retained_score(conflict, allowed) is None
+    # Unknown score basis on final is refused; unanimous live score is published.
+    live_rows = [
+        ("soccerway", NOW, "LIVE", 1, 0, "UNKNOWN", snap_a, UUID(int=9)),
+        ("fotmob", NOW, "LIVE", 1, 0, "UNKNOWN", snap_b, UUID(int=9)),
+    ]
+    assert _select_retained_score(live_rows, allowed) == ("LIVE", 1, 0, None, snap_a)
