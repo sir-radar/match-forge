@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -220,3 +221,107 @@ def test_season_keys_come_from_the_label_and_the_rows_own_fixtures(
     """CanonicalSeasonIdentityV1: never a July-to-June assumption; a row whose fixtures
     contradict its label is never merged."""
     assert season_key(label, first, last) == key
+
+
+def _served(evidence: reports.Evidence, *unservable: Member) -> reports.Evidence:
+    for member in evidence.members:
+        evidence.support[member.fixture_id]["servable"] = member not in unservable
+    return evidence
+
+
+def test_survivor_must_be_servable_final_verified_and_hold_the_history() -> None:
+    final = _member(1, AWAY, "Brest", status="FINISHED", home_score=2, away_score=1,
+                    identity_status="VERIFIED", has_history=True)  # fmt: skip
+    copy = _member(2, AWAY, "Brest", KICKOFF + timedelta(hours=3))
+    evidence = _served(_evidence(final, copy), copy)
+    assert reports._survivor_blockers(final, evidence) == []
+    # The copy shares the final's teams: it may survive, and the final's history
+    # follows the result the decision carries, but not from another kickoff.
+    assert reports._survivor_blockers(copy, evidence) == [
+        "SURVIVOR_CANNOT_BE_SERVED",
+        "SURVIVOR_LACKS_FINAL_RESULT",
+    ]
+    stranger = _member(3, STRANGER, "Lorient", KICKOFF + timedelta(hours=3))
+    assert reports._survivor_blockers(stranger, _served(_evidence(final, stranger))) == [
+        "SURVIVOR_LACKS_FINAL_RESULT",
+        "SURVIVOR_LACKS_HISTORY",
+        "SURVIVOR_NOT_VERIFIED",
+    ]
+    # Shown at the final's kickoff, the copy would carry the result onto itself.
+    assert "SURVIVOR_LACKS_FINAL_RESULT" not in reports._survivor_blockers(
+        copy, evidence, kickoff=KICKOFF
+    )
+    predicted = replace(final, external_prediction_ids=(UUID(int=7),), status="SCHEDULED")
+    unverified = replace(copy, identity_status="PROVISIONAL", home_team_id=HOME)
+    assert "EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR" in reports._survivor_blockers(
+        unverified, _served(_evidence(predicted, unverified))
+    )
+
+
+def test_pairs_with_conflicting_scores_reversed_teams_or_shared_providers_are_two_matches() -> None:
+    final = _member(1, AWAY, "Brest", status="FINISHED", home_score=2, away_score=1)
+    other_score = _member(2, AWAY, "Brest", status="FINISHED", home_score=0, away_score=0)
+    assert "SCORE_CONFLICT" in reports._pair_blockers([final, other_score])
+    reverse = _member(3, HOME, "Rennes", home_team_id=AWAY, home="Brest")
+    assert "REVERSED_PAIRING_IS_ANOTHER_MEETING" in reports._pair_blockers([final, reverse])
+    weeks_later = _member(4, AWAY, "Brest", KICKOFF + timedelta(days=8))
+    assert reports._pair_blockers([final, weeks_later]) == ["PROVIDER_LISTS_SEPARATE_MATCHES"]
+    other_source = replace(weeks_later, providers=("espn",))
+    assert reports._pair_blockers([final, other_source]) == []
+
+
+def test_placement_names_the_other_fixture_or_the_outside_survivor() -> None:
+    left = _member(1, AWAY, "Brest")
+    elsewhere = UUID(int=500)
+    facts = Facts(
+        providers={}, elsewhere={(HOME, KICKOFF): {elsewhere, left.fixture_id}}, met=set()
+    )
+    resolved = _member(2, AWAY, "Brest", resolution_status="DUPLICATE_RESOLVED",
+                       representative_fixture_id=UUID(int=600))  # fmt: skip
+    assert reports._placement_blockers([left, resolved], facts) == [
+        f"TEAM_PLAYS_ANOTHER_FIXTURE_AT_KICKOFF:{elsewhere}",
+        f"TEAM_PLAYS_ANOTHER_FIXTURE_AT_KICKOFF:{elsewhere}",
+        f"ALREADY_SERVED_BY_FIXTURE_OUTSIDE_SELECTION:{UUID(int=600)}",
+    ]
+
+
+def test_warnings_list_what_the_owner_confirmation_accepts() -> None:
+    left = _member(1, AWAY, "Brest", reversed=True)
+    right = _member(2, AWAY_COPY, "Brest", KICKOFF + timedelta(hours=1),
+                    kickoff_precision="DATE", status="POSTPONED")  # fmt: skip
+    assert reports._warnings(_evidence(left, right)) == [
+        "DIFFERENT_KICKOFFS",
+        "SPLIT_TEAM_IDENTITY",
+        "DATE_ONLY_KICKOFF",
+        "UNSETTLED_FIXTURE_STATUS",
+        "PREVIOUSLY_REVERSED_DECISION",
+        "NO_VERIFIED_MEMBER",
+    ]
+
+
+def test_recommendation_prefers_the_final_history_holding_verified_copy() -> None:
+    plain = _member(1, AWAY, "Brest", identity_status="VERIFIED")
+    final = _member(2, AWAY, "Brest", status="FINISHED", home_score=1, away_score=0,
+                    identity_status="VERIFIED")  # fmt: skip
+    stranger = _member(3, STRANGER, "Lorient", status="FINISHED", has_history=True)
+    # The unverified copy with other teams may not survive, whatever it holds.
+    assert reports._recommend([plain, final, stranger]) is final
+    assert reports._eligible([plain, stranger]) == [plain]
+    assert reports._eligible([stranger]) == [stranger]
+
+
+def test_cross_kickoff_copies_are_one_occurrence_in_a_league_but_need_a_tie_in_a_cup() -> None:
+    left = _member(1, AWAY, "Brest")
+    right = _member(2, AWAY, "Brest", KICKOFF + timedelta(hours=20), round_name="Round 16")
+    assert reports._cross_kickoff_occurrence(_evidence(left, right), left, right)
+    cup = _evidence(left, right, kind="CUP")
+    assert not reports._cross_kickoff_occurrence(cup, left, right)
+    same_round = replace(right, round_name="Round 15")
+    assert reports._cross_kickoff_occurrence(
+        _evidence(left, same_round, kind="CUP"), left, same_round
+    )
+    assert not reports._cross_kickoff_occurrence(_evidence(left, right, nearby=True), left, right)
+    assert not reports._cross_kickoff_occurrence(_evidence(left, left), left, left)
+    assert not reports._cross_kickoff_occurrence(
+        _evidence(left, right, season=OTHER_SEASON), left, right
+    )
