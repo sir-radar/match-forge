@@ -324,8 +324,24 @@ func TestPruneCompareQueuePreservesActiveJobsAndOperationStates(t *testing.T) {
 	if got := pruneCompareQueue(activeOnly, 2); len(got) != 3 {
 		t.Fatalf("active jobs evicted: %+v", got)
 	}
-	if !OperationPending.IsOpen() || !OperationRunning.IsOpen() || OperationSucceeded.IsOpen() ||
-		!OperationSucceeded.IsTerminal() || !OperationFailed.IsTerminal() || !OperationBlocked.IsTerminal() || !OperationCancelled.IsTerminal() {
-		t.Fatal("OperationState helpers misclassified")
+}
+
+func TestOperationStateHelpers(t *testing.T) {
+	cases := []struct {
+		state    OperationState
+		open     bool
+		terminal bool
+	}{
+		{OperationPending, true, false},
+		{OperationRunning, true, false},
+		{OperationSucceeded, false, true},
+		{OperationFailed, false, true},
+		{OperationBlocked, false, true},
+		{OperationCancelled, false, true},
+	}
+	for _, tc := range cases {
+		if tc.state.IsOpen() != tc.open || tc.state.IsTerminal() != tc.terminal {
+			t.Fatalf("OperationState(%q) mismatch: open=%v terminal=%v", tc.state, tc.state.IsOpen(), tc.state.IsTerminal())
+		}
 	}
 }

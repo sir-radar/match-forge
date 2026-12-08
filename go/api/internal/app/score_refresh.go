@@ -99,17 +99,24 @@ func readScoreRefreshInput(request *http.Request, now time.Time) (scoreRefreshIn
 	return input, nil
 }
 
-func (application *App) startScoreRefresh(response http.ResponseWriter, request *http.Request) {
+func (application *App) validateScoreRefreshHeaders(response http.ResponseWriter, request *http.Request) bool {
 	if origin := request.Header.Get("Origin"); origin != "" && origin != application.config.AllowedOrigin {
 		application.publicError(response, http.StatusForbidden, "origin not allowed")
-		return
+		return false
 	}
 	if contentType := request.Header.Get("Content-Type"); contentType != "" {
 		mediaType, _, err := mime.ParseMediaType(contentType)
 		if err != nil || mediaType != "application/json" {
 			application.publicError(response, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-			return
+			return false
 		}
+	}
+	return true
+}
+
+func (application *App) startScoreRefresh(response http.ResponseWriter, request *http.Request) {
+	if !application.validateScoreRefreshHeaders(response, request) {
+		return
 	}
 	input, err := readScoreRefreshInput(request, time.Now())
 	if err != nil {

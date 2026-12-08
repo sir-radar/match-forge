@@ -1082,10 +1082,7 @@ func (input *officialActionInput) validate() error {
 	if len(input.Note) > 1000 {
 		return errors.New("Keep the note under 1000 characters")
 	}
-	if input.Action == "backfill" && (input.FromDate == "" || input.Date == "") {
-		return errors.New("Historical backfill needs a start and end date")
-	}
-	if _, err := validateSyncDateRange(input.Date, input.FromDate); err != nil {
+	if err := input.validateDates(); err != nil {
 		return err
 	}
 	switch input.Action {
@@ -1099,6 +1096,14 @@ func (input *officialActionInput) validate() error {
 		return input.validateTimezone()
 	}
 	return nil
+}
+
+func (input *officialActionInput) validateDates() error {
+	if input.Action == "backfill" && (input.FromDate == "" || input.Date == "") {
+		return errors.New("Historical backfill needs a start and end date")
+	}
+	_, err := validateSyncDateRange(input.Date, input.FromDate)
+	return err
 }
 
 func (input *officialActionInput) validateMapping() error {

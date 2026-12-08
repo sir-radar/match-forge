@@ -897,6 +897,16 @@ func (application *App) listCompetitions(response http.ResponseWriter, request *
 	application.respondProduct(response, map[string]any{"competitions": items}, err)
 }
 
+func parseRequestLocation(timezone string) (*time.Location, error) {
+	if timezone == "" {
+		return time.UTC, nil
+	}
+	if timezone == "Local" {
+		return nil, errors.New("invalid timezone")
+	}
+	return time.LoadLocation(timezone)
+}
+
 func (application *App) listFixtures(response http.ResponseWriter, request *http.Request) {
 	value := request.URL.Query().Get("date")
 	requestedDate, err := time.Parse("2006-01-02", value)
@@ -904,17 +914,10 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 		application.publicError(response, http.StatusBadRequest, "date must use YYYY-MM-DD")
 		return
 	}
-	location := time.UTC
-	if timezone := request.URL.Query().Get("timezone"); timezone != "" {
-		if timezone == "Local" {
-			application.publicError(response, http.StatusBadRequest, "invalid timezone")
-			return
-		}
-		location, err = time.LoadLocation(timezone)
-		if err != nil {
-			application.publicError(response, http.StatusBadRequest, "invalid timezone")
-			return
-		}
+	location, err := parseRequestLocation(request.URL.Query().Get("timezone"))
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, "invalid timezone")
+		return
 	}
 	filters := FixtureFilters{
 		CompetitionID: request.URL.Query().Get("competition"),

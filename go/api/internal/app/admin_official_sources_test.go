@@ -214,6 +214,9 @@ func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
 	if transition := officialTransitions["timezone"]; !transition.approval || transition.allows("RETIRED") {
 		t.Fatalf("timezone action must need owner approval and skip retired scopes: %+v", transition)
 	}
+}
+
+func TestOfficialActionRejectsInvalidDateRange(t *testing.T) {
 	for _, invalid := range []officialActionInput{
 		{Action: "run", Date: "bad-date"},
 		{Action: "run", FromDate: "2026-10-10", Date: "2026-10-01"},

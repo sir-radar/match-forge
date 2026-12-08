@@ -104,9 +104,15 @@ func reviewExternalAccess(ctx context.Context, tx pgx.Tx, code string, state ext
 	return recordExternalAction(ctx, tx, code, input)
 }
 
+func canApproveExternalSource(state externalSourceSettings, input externalSourceInput) bool {
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || !sameExternalVersion(input.Version, state.Candidate) || state.ReviewedAt == nil {
+		return false
+	}
+	return state.Engine == "CUSTOM" || (state.Engine == "DECLARATIVE" && input.Version != nil)
+}
+
 func approveExternalSource(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if ExternalLifecycle(state.Lifecycle).IsRetired() || !sameExternalVersion(input.Version, state.Candidate) || state.ReviewedAt == nil ||
-		(state.Engine != "CUSTOM" && (state.Engine != "DECLARATIVE" || input.Version == nil)) {
+	if !canApproveExternalSource(state, input) {
 		return errSourceTransition
 	}
 	ready, err := externalTestsPass(ctx, tx, code, state)

@@ -20,10 +20,15 @@ export function useWindowedRows(count: number, body: RefObject<HTMLTableSectionE
   useEffect(() => { nearEnd.current = onNearEnd; });
 
   useEffect(() => {
-    if (!windowed) return;
     const update = () => {
       const element = body.current;
       if (!element) return;
+      if (!windowed) {
+        const top = element.getBoundingClientRect().top;
+        const last = Math.min(count, Math.ceil((window.innerHeight - top) / 44) + OVERSCAN);
+        if (last >= count - NEAR_END) nearEnd.current();
+        return;
+      }
       const rows = [...element.querySelectorAll<HTMLTableRowElement>("tr[data-row]")];
       const measured = rows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) / Math.max(rows.length, 1);
       const height = measured > 0 ? measured : 44;

@@ -18,6 +18,40 @@ const (
 
 var externalSourceStreamPath = regexp.MustCompile(`^/v1/admin/external-sources/runs/[0-9a-f-]{36}/events$`)
 
+func (application *App) acquireExternalStreamSlot(response http.ResponseWriter) (func(), bool) {
+	if application.externalStreams == nil {
+		return func() {}, true
+	}
+	select {
+	case application.externalStreams <- struct{}{}:
+		return func() { <-application.externalStreams }, true
+	default:
+		response.Header().Set("Retry-After", "5")
+		application.publicError(response, http.StatusServiceUnavailable, "too many live update connections")
+		return nil, false
+	}
+}
+
+func (application *App) externalStreamContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	shutdown := application.shutdownChannel()
+	if shutdown == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-shutdown:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
 func (application *App) externalSourceRunEvents(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
 	runner, ok := application.syncRunner.(*CommandSyncRunner)
@@ -25,29 +59,13 @@ func (application *App) externalSourceRunEvents(response http.ResponseWriter, re
 		application.respondProduct(response, nil, errProductUnavailable)
 		return
 	}
-	if application.externalStreams != nil {
-		select {
-		case application.externalStreams <- struct{}{}:
-			defer func() { <-application.externalStreams }()
-		default:
-			response.Header().Set("Retry-After", "5")
-			application.publicError(response, http.StatusServiceUnavailable, "too many live update connections")
-			return
-		}
+	releaseSlot, acquired := application.acquireExternalStreamSlot(response)
+	if !acquired {
+		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), 15*time.Second)
+	defer releaseSlot()
+	ctx, cancel := application.externalStreamContext(request.Context())
 	defer cancel()
-	if shutdown := application.shutdownChannel(); shutdown != nil {
-		done := make(chan struct{})
-		defer close(done)
-		go func() {
-			select {
-			case <-shutdown:
-				cancel()
-			case <-done:
-			}
-		}()
-	}
 	connection, err := runner.pool.Acquire(ctx)
 	if err != nil {
 		application.respondProduct(response, nil, err)

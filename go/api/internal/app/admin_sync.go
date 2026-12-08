@@ -1943,16 +1943,24 @@ func (input *syncInput) validate(syncType SyncType) error {
 	if input.Refresh && syncType != SyncHistoryBackfill {
 		return errors.New("refresh is only supported for historical backfill")
 	}
-	if input.FixtureID != "" {
-		var fixture pgtype.UUID
-		if syncType != SyncResultRecovery || fixture.Scan(input.FixtureID) != nil || !fixture.Valid {
-			return errors.New("fixture_id must be a UUID and is only supported for result recovery")
-		}
-		input.FixtureID = fixture.String()
+	if err := input.validateFixtureID(syncType); err != nil {
+		return err
 	}
 	if input.Provider != "" && !supportsHistoryProvider(syncType, input.Provider) {
 		return errors.New("provider must be fotmob or pitchapi and is only supported for historical backfill")
 	}
+	return nil
+}
+
+func (input *syncInput) validateFixtureID(syncType SyncType) error {
+	if input.FixtureID == "" {
+		return nil
+	}
+	var fixture pgtype.UUID
+	if syncType != SyncResultRecovery || fixture.Scan(input.FixtureID) != nil || !fixture.Valid {
+		return errors.New("fixture_id must be a UUID and is only supported for result recovery")
+	}
+	input.FixtureID = fixture.String()
 	return nil
 }
 
@@ -2064,38 +2072,36 @@ func unavailableSyncMessage(err error) string {
 	return "data synchronization is unavailable"
 }
 
+func syncErrorResponse(err error) (int, string) {
+	switch {
+	case errors.Is(err, errSyncAlreadyRunning),
+		errors.Is(err, errProviderNotPermitted),
+		errors.Is(err, errSyncRunNotActive),
+		errors.Is(err, errSyncRunNotRetryable):
+		return http.StatusConflict, err.Error()
+	case errors.Is(err, errSoccerwayScope), errors.Is(err, errSyncDateRange):
+		return http.StatusBadRequest, err.Error()
+	case errors.Is(err, errSyncRunNotFound):
+		return http.StatusNotFound, err.Error()
+	case errors.Is(err, errProductUnavailable):
+		return http.StatusServiceUnavailable, unavailableSyncMessage(err)
+	default:
+		return http.StatusInternalServerError, "data synchronization failed"
+	}
+}
+
 func (application *App) writeSyncError(response http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		application.publicError(response, http.StatusGatewayTimeout, "request timed out")
 		return
 	}
-	status := http.StatusInternalServerError
-	message := "data synchronization failed"
-	if errors.Is(err, errSyncAlreadyRunning) {
-		status = http.StatusConflict
-		message = err.Error()
-		var conflict syncConflictError
-		if errors.As(err, &conflict) {
-			application.writeJSON(response, status, map[string]interface{}{
-				"error": message, "active_run": conflict.ActiveRun,
-			})
-			return
-		}
-	} else if errors.Is(err, errProviderNotPermitted) {
-		status = http.StatusConflict
-		message = err.Error()
-	} else if errors.Is(err, errSoccerwayScope) || errors.Is(err, errSyncDateRange) {
-		status = http.StatusBadRequest
-		message = err.Error()
-	} else if errors.Is(err, errSyncRunNotFound) {
-		status = http.StatusNotFound
-		message = err.Error()
-	} else if errors.Is(err, errSyncRunNotActive) || errors.Is(err, errSyncRunNotRetryable) {
-		status = http.StatusConflict
-		message = err.Error()
-	} else if errors.Is(err, errProductUnavailable) {
-		status = http.StatusServiceUnavailable
-		message = unavailableSyncMessage(err)
+	var conflict syncConflictError
+	if errors.Is(err, errSyncAlreadyRunning) && errors.As(err, &conflict) {
+		application.writeJSON(response, http.StatusConflict, map[string]interface{}{
+			"error": err.Error(), "active_run": conflict.ActiveRun,
+		})
+		return
 	}
+	status, message := syncErrorResponse(err)
 	application.writeJSON(response, status, map[string]string{"error": message})
 }

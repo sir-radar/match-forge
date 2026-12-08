@@ -880,8 +880,24 @@ func TestAdminSyncRejectsInvalidDateRangeWithBadRequestAndCapsExternalTimeout(t 
 	if got := externalCollectionTimeout(huge); got != maxExternalCollectionTimeout {
 		t.Fatalf("externalCollectionTimeout(100y) = %s, want %s", got, maxExternalCollectionTimeout)
 	}
-	if !SyncRunQueued.IsActive() || !SyncRunRunning.IsActive() || SyncRunSucceeded.IsActive() ||
-		!SyncRunSucceeded.IsTerminal() || !SyncRunFailed.CanRetry() || !SyncRunCancelled.CanRetry() || SyncRunSucceeded.CanRetry() {
-		t.Fatal("SyncRunStatus helpers returned unexpected transitions")
+}
+
+func TestSyncRunStatusHelpers(t *testing.T) {
+	cases := []struct {
+		status   SyncRunStatus
+		active   bool
+		terminal bool
+		retry    bool
+	}{
+		{SyncRunQueued, true, false, false},
+		{SyncRunRunning, true, false, false},
+		{SyncRunSucceeded, false, true, false},
+		{SyncRunFailed, false, true, true},
+		{SyncRunCancelled, false, true, true},
+	}
+	for _, tc := range cases {
+		if tc.status.IsActive() != tc.active || tc.status.IsTerminal() != tc.terminal || tc.status.CanRetry() != tc.retry {
+			t.Fatalf("SyncRunStatus(%q) mismatch: active=%v terminal=%v retry=%v", tc.status, tc.status.IsActive(), tc.status.IsTerminal(), tc.status.CanRetry())
+		}
 	}
 }

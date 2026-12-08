@@ -649,7 +649,9 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                 FROM matching_results result
                 WHERE fixture.fixture_id = result.fixture_id
                   AND fixture.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
-                  AND NOT football.official_result_in_force(fixture.fixture_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.official_result_in_force(fixture.fixture_id)
+                  )
                   AND (
                       fixture.status <> 'FINISHED'
                       OR fixture.home_score IS NULL
@@ -695,7 +697,10 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
                     ),
                     updated_at = EXCLUDED.updated_at
                 WHERE football.product_fixtures.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
-                  AND NOT football.official_result_in_force(football.product_fixtures.fixture_id)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM football.official_result_in_force(football.product_fixtures.fixture_id)
+                  )
                   AND (
                       football.product_fixtures.status <> 'FINISHED'
                       OR football.product_fixtures.home_score IS NULL
