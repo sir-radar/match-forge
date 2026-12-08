@@ -320,3 +320,93 @@ def test_separate_documents_are_never_pruned_by_reused_object_ids() -> None:
     result = _parse("STRUCTURED_MATCH_DATA", page)
     assert len(_of(result, FixtureObservationV2)) == 40
     assert len(_of(result, ResultObservationV2)) == 20
+
+
+# Source detection: which adapter (and inferred mapping) admits a publisher resource.
+SCOPE: dict[str, Any] = {
+    "publisher_code": "example",
+    "scope_code": "league",
+    "source_competition_code": None,
+    "season_label": "2030",
+    "kickoff_timezone": "Europe/London",
+    "score_basis": "REGULATION_90",
+    "url": "https://www.example.org/results",
+}
+EN_HTML = b"""<html><body><table>
+<tr><th>Date</th><th>Time</th><th>Home</th><th>Score</th><th>Away</th></tr>
+<tr><td>21/03/2030</td><td>15:00</td><td>Alpha</td><td>2-0</td><td>Beta</td></tr>
+<tr><td>28/03/2030</td><td>15:00</td><td>Beta</td><td></td><td>Alpha</td></tr>
+</table></body></html>"""
+
+
+def _page(raw: bytes, url: str = "https://www.example.org/results") -> Any:
+    from football.product.external_source_http import Page
+
+    return Page(url, "text/html", "", len(raw), 1, raw)
+
+
+def test_detection_infers_a_mapping_only_when_the_scope_declares_none() -> None:
+    from football.product import official_sources as sources
+
+    adapter, inferred, tried, result = sources._detect(_page(EN_HTML), SCOPE)
+    assert adapter is not None and adapter.code == "HTML_RESULTS_TABLE"
+    assert inferred is not None and tried["HTML_RESULTS_TABLE"]["inferred_mapping"] == inferred
+    assert (tried["HTML_RESULTS_TABLE"]["fixtures"], tried["HTML_RESULTS_TABLE"]["results"]) == (
+        2,
+        1,
+    )
+    assert result is not None
+    # Day/month and month/day read 01/03 and 08/03 differently: no mapping is guessed.
+    ambiguous = EN_HTML.replace(b"21/03", b"01/03").replace(b"28/03", b"08/03")
+    assert sources._detect(_page(ambiguous), SCOPE)[0] is None
+    # A declared mapping is used as is and never reported as inferred.
+    adapter, inferred, _tried, _ = sources._detect(
+        _page(JL_HTML), SCOPE | {"extraction": JL_MAPPING}
+    )
+    assert adapter is not None and adapter.code == "HTML_RESULTS_TABLE" and inferred is None
+
+
+def test_unparsed_resources_become_an_adapter_task_not_a_retry(tmp_path: Any) -> None:
+    from football.product import official_sources as sources
+
+    page = _page(
+        b"<html><body><p>News</p><a href='/fixtures'>Fixtures</a></body></html>", SCOPE["url"]
+    )
+    adapter, _inferred, tried, _ = sources._detect(page, SCOPE)
+    assert adapter is None
+    assert tried["HTML_RESULTS_TABLE"] == {"skipped": "No results table with recognisable headers"}
+    inspection: dict[str, Any] = {
+        "attempts": [
+            {"url": SCOPE["url"], "access": "OK"},
+            {"url": "https://www.example.org/fixtures", "access": "OK"},
+            {"url": "https://www.example.org/denied", "access": "ACCESS_DENIED"},
+        ]
+    }
+    survey = sources._Survey(readable=page, readable_tried=tried, links=1)
+    status, code, reason = sources._unparsed_outcome(SCOPE, survey, tmp_path, inspection)
+    assert (status, code) == ("ADAPTER_REQUIRED", "NO_SUPPORTED_ADAPTER")
+    assert (
+        "Read 2 publisher resource(s)" in reason
+        and "STRUCTURED_MATCH_DATA: parsed no fixtures" in reason
+    )
+    # The fixture route that parsed nothing is rendered by the browser: it needs an adapter.
+    assert inspection["diagnosis"]["code"] == "FIXTURE_ROUTE_CLIENT_RENDERED"
+    assert inspection["diagnosis"]["routes"] == [SCOPE["url"], "https://www.example.org/fixtures"]
+    assert (tmp_path / inspection["raw_path"]).read_bytes() == page.raw
+    assert inspection["development_task"]["title"].endswith("for example/league")
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [
+        ("AUTH_REQUIRED", "ACCESS_RESTRICTED"),
+        ("UNSUPPORTED_CONTENT", "ADAPTER_REQUIRED"),
+        ("TIMEOUT", "INSPECTION_REQUIRED"),
+    ],
+)
+def test_access_errors_map_to_their_admission_outcome(code: str, status: str) -> None:
+    from football.product import official_sources as sources
+    from football.product.external_source_http import SourceAccessError
+
+    outcome = sources._access_outcome(SourceAccessError(code, "refused"))
+    assert outcome[:2] == (status, code)
