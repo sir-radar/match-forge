@@ -325,3 +325,101 @@ def test_cross_kickoff_copies_are_one_occurrence_in_a_league_but_need_a_tie_in_a
     assert not reports._cross_kickoff_occurrence(
         _evidence(left, right, season=OTHER_SEASON), left, right
     )
+
+
+# Reschedules: an unfinished copy replayed as a final on another date (ProductFixtureRescheduleV1).
+FINAL_ID = UUID(int=700)
+
+
+def _stale(copy: str = "SCHEDULED", **final: Any) -> dict[str, Any]:
+    twin = {"fixture_id": FINAL_ID, "kickoff_at": (KICKOFF + timedelta(days=3)).isoformat(),
+            "status": "FINISHED", "same_season": True, "round_name": "Round 15",
+            "home_score": 2, "away_score": 1} | final  # fmt: skip
+    return {"fixture_id": UUID(int=701), "kickoff_at": KICKOFF, "status": copy,
+            "round_name": "Round 15", "competition_type": "LEAGUE",
+            "competition_id": ROOT, "same_orientation": [twin]}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("stale", "refusal"),
+    [
+        (_stale(), None),
+        (_stale(status="SCHEDULED"), "NO_FINAL_TWIN"),
+        (_stale(same_season=False), "OTHER_SEASON"),
+        (_stale(kickoff_at=KICKOFF.isoformat()), "SAME_KICKOFF"),
+        (_stale(kickoff_at=(KICKOFF + timedelta(days=8)).isoformat()), "OUTSIDE_SCHEDULED_WINDOW"),
+        (_stale("POSTPONED", kickoff_at=(KICKOFF + timedelta(days=25)).isoformat()), None),
+        (
+            _stale("POSTPONED", kickoff_at=(KICKOFF + timedelta(days=31)).isoformat()),
+            "OUTSIDE_POSTPONED_WINDOW",
+        ),
+        (
+            _stale("POSTPONED", kickoff_at=(KICKOFF - timedelta(days=8)).isoformat()),
+            "FINAL_BEFORE_POSTPONEMENT",
+        ),
+        (_stale(round_name="Round 16"), "ROUND_CONFLICT"),
+    ],
+)
+def test_reschedule_twin_is_the_one_final_within_its_window(
+    stale: dict[str, Any], refusal: str | None
+) -> None:
+    from football.product import fixture_reschedule as reschedule
+
+    twin, found = reschedule._twin(stale)
+    assert found == refusal and (twin is None) == (refusal is not None)
+
+
+def test_reschedule_needs_one_same_orientation_fixture() -> None:
+    from football.product import fixture_reschedule as reschedule
+
+    stale = _stale()
+    stale["same_orientation"].append(stale["same_orientation"][0] | {"fixture_id": UUID(int=702)})
+    assert reschedule._twin(stale) == (None, "OTHER_SAME_ORIENTATION_FIXTURES")
+
+
+def test_reschedule_refuses_what_the_copy_providers_say_and_needs_proof_outside_a_league() -> None:
+    from football.product import fixture_reschedule as reschedule
+    from football.product.fixture_reschedule import Native
+
+    stale = _stale()
+    twin, _ = reschedule._twin(stale)
+    assert twin is not None
+    twin["id"] = FINAL_ID
+    later = KICKOFF + timedelta(days=30)
+    final_native = Native("fotmob", "f1", "FINISHED", twin["kickoff_at"], (2, 1))
+
+    def refusal(*copy: Native, now: datetime = KICKOFF + timedelta(days=4)) -> str | None:
+        natives = {stale["fixture_id"]: list(copy), FINAL_ID: [final_native]}
+        return reschedule._native_refusal(stale, twin, natives, now)
+
+    assert refusal(Native("fotmob", "f2", "SCHEDULED", KICKOFF, (None, None))) == (
+        "PROVIDER_LISTS_TWO_EVENTS:fotmob"
+    )
+    assert (
+        refusal(Native("espn", "e1", "FINISHED", KICKOFF, (0, 0)))
+        == "COPY_FINAL_SCORE_DIFFERS:espn"
+    )
+    assert refusal(Native("espn", "e1", "LIVE", KICKOFF, (0, 0))) == "COPY_OBSERVED_PLAYED:espn"
+    assert (
+        refusal(Native("espn", "e1", "SCHEDULED", later, (None, None)))
+        == "COPY_STILL_UPCOMING:espn"
+    )
+    assert refusal(Native("fotmob", "f2", "POSTPONED", KICKOFF, (None, None))) is None
+    # A copy native moved to the final's kickoff is positive proof; so is an equal round.
+    moved = {stale["fixture_id"]: [Native("espn", "e1", None, twin["kickoff_at"], (None, None))]}
+    assert reschedule._proof(stale, twin, moved) == "COPY_NATIVE_AT_FINAL_KICKOFF:espn"
+    assert reschedule._proof(stale, twin, {}) == "EQUAL_ROUND"
+
+    def paired(row: dict[str, Any], proof: str | None, **sets: set[UUID]) -> str | None:
+        empty: dict[str, set[UUID]] = {"played": set(), "holders": set(), "repeating": set()}
+        chosen = empty | sets
+        found = chosen["played"], chosen["holders"], chosen["repeating"]
+        return reschedule._paired_refusal(row, twin, {}, proof, KICKOFF, *found)
+
+    copy = stale["fixture_id"]
+    assert paired(stale, None) is None
+    assert paired(stale, None, played={copy}) == "COPY_OBSERVED_PLAYED"
+    assert paired(stale, None, holders={copy}) == reschedule.FORECASTS_ON_COPY
+    assert paired(stale | {"competition_type": "CUP"}, None) == "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
+    assert paired(stale | {"competition_type": "CUP"}, "EQUAL_ROUND") is None
+    assert paired(stale, None, repeating={ROOT}) == "COMPETITION_REPEATS_MEETINGS"
