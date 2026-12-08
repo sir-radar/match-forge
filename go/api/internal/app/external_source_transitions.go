@@ -12,6 +12,30 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ExternalLifecycle names the persisted lifecycle states of an external source.
+type ExternalLifecycle string
+
+const (
+	ExternalLifecycleDraft                 ExternalLifecycle = "DRAFT"
+	ExternalLifecycleConfiguring           ExternalLifecycle = "CONFIGURING"
+	ExternalLifecycleActive                ExternalLifecycle = "ACTIVE"
+	ExternalLifecyclePaused                ExternalLifecycle = "PAUSED"
+	ExternalLifecycleRetired               ExternalLifecycle = "RETIRED"
+	ExternalLifecycleCustomAdapterRequired ExternalLifecycle = "CUSTOM_ADAPTER_REQUIRED"
+)
+
+func (lifecycle ExternalLifecycle) IsRetired() bool {
+	return lifecycle == ExternalLifecycleRetired
+}
+
+func externalActivationReadySQL(alias string) string {
+	return alias + `.reviewed_at IS NOT NULL
+		AND ` + alias + `.lifecycle<>'RETIRED'
+		AND (` + alias + `.engine='CUSTOM' OR (` + alias + `.engine='DECLARATIVE' AND ` + alias + `.candidate_version IS NOT NULL))
+		AND (` + alias + `.lifecycle<>'ACTIVE' OR ` + alias + `.approved_version IS DISTINCT FROM ` + alias + `.candidate_version)
+		AND (` + qualifiedExternalTests(alias+".source_code", alias+".candidate_version", alias+".reviewed_at") + `)`
+}
+
 var externalTimezone = regexp.MustCompile(`^[A-Za-z0-9_+/-]{1,100}$`)
 
 type externalTransition func(context.Context, pgx.Tx, string, externalSourceSettings, externalSourceInput) error
@@ -40,7 +64,7 @@ func changeExternalSettings(ctx context.Context, tx pgx.Tx, code string, input e
 }
 
 func saveExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Engine != "DECLARATIVE" || !sameExternalVersion(state.Candidate, input.Version) {
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || state.Engine != "DECLARATIVE" || !sameExternalVersion(state.Candidate, input.Version) {
 		return errSourceTransition
 	}
 	var definition map[string]json.RawMessage
@@ -65,7 +89,7 @@ func sameExternalVersion(left, right *int) bool {
 }
 
 func reviewExternalAccess(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM" {
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || (state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM") {
 		return errSourceTransition
 	}
 	_, err := tx.Exec(ctx, `UPDATE football.external_source_settings
@@ -81,7 +105,7 @@ func reviewExternalAccess(ctx context.Context, tx pgx.Tx, code string, state ext
 }
 
 func approveExternalSource(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if !sameExternalVersion(input.Version, state.Candidate) || state.ReviewedAt == nil ||
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || !sameExternalVersion(input.Version, state.Candidate) || state.ReviewedAt == nil ||
 		(state.Engine != "CUSTOM" && (state.Engine != "DECLARATIVE" || input.Version == nil)) {
 		return errSourceTransition
 	}
@@ -150,21 +174,22 @@ func changeExternalLifecycle(ctx context.Context, tx pgx.Tx, code string, state 
 }
 
 func externalLifecycleTransition(state externalSourceSettings, action string) (string, string, error) {
+	lifecycle := ExternalLifecycle(state.Lifecycle)
 	switch {
-	case action == "pause" && state.Lifecycle == "ACTIVE":
-		return "PAUSED", "DISABLED", nil
-	case action == "resume" && state.Lifecycle == "PAUSED" &&
+	case action == "pause" && lifecycle == ExternalLifecycleActive:
+		return string(ExternalLifecyclePaused), "DISABLED", nil
+	case action == "resume" && lifecycle == ExternalLifecyclePaused &&
 		(state.Engine == "CUSTOM" || state.Approved != nil):
-		return "ACTIVE", "ENABLED", nil
-	case action == "retire" && state.Lifecycle != "RETIRED":
-		return "RETIRED", "DISABLED", nil
+		return string(ExternalLifecycleActive), "ENABLED", nil
+	case action == "retire" && !lifecycle.IsRetired():
+		return string(ExternalLifecycleRetired), "DISABLED", nil
 	default:
 		return "", "", errSourceTransition
 	}
 }
 
 func restoreExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Engine != "DECLARATIVE" || input.Version == nil {
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || state.Engine != "DECLARATIVE" || input.Version == nil {
 		return errSourceTransition
 	}
 	result, err := tx.Exec(ctx, `UPDATE football.external_source_settings SET candidate_version=$2
@@ -180,7 +205,7 @@ func restoreExternalConfiguration(ctx context.Context, tx pgx.Tx, code string, s
 }
 
 func removeExternalDraft(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings) error {
-	if state.Lifecycle != "DRAFT" || state.Candidate != nil || state.Approved != nil {
+	if ExternalLifecycle(state.Lifecycle) != ExternalLifecycleDraft || state.Candidate != nil || state.Approved != nil {
 		return errSourceTransition
 	}
 	// The foreign keys block removal when any version, review, event,
@@ -193,7 +218,7 @@ func removeExternalDraft(ctx context.Context, tx pgx.Tx, code string, state exte
 }
 
 func scheduleExternalSource(ctx context.Context, tx pgx.Tx, code string, state externalSourceSettings, input externalSourceInput) error {
-	if state.Lifecycle == "RETIRED" || state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM" {
+	if ExternalLifecycle(state.Lifecycle).IsRetired() || state.Engine != "DECLARATIVE" && state.Engine != "CUSTOM" {
 		return errSourceTransition
 	}
 	if input.ScheduleHour != nil && (*input.ScheduleHour < 0 || *input.ScheduleHour > 23) {

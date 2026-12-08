@@ -68,9 +68,7 @@ func (store *PostgresProductStore) externalSourceDetails(ctx context.Context, co
 		'reviewed_at',s.reviewed_at,'candidate_version',s.candidate_version,
 		'approved_version',s.approved_version,'schedule_hour',s.schedule_hour,
 		'configuration',v.configuration,
-		'activation_ready',s.reviewed_at IS NOT NULL
-		    AND (s.engine='CUSTOM' OR (s.engine='DECLARATIVE' AND s.candidate_version IS NOT NULL))
-		    AND (`+qualifiedExternalTests("s.source_code", "s.candidate_version", "s.reviewed_at")+`),
+		'activation_ready',`+externalActivationReadySQL("s")+`,
 		'versions',COALESCE((SELECT jsonb_agg(item ORDER BY version DESC) FROM (
 			SELECT version,origin,created_at FROM football.external_source_versions
 			WHERE source_code=s.source_code ORDER BY version DESC LIMIT 30) item),'[]'),

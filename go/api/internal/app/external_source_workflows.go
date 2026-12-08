@@ -115,10 +115,11 @@ func recordExternalApproval(ctx context.Context, tx pgx.Tx, code string, input e
 }
 
 func externalApprovalAllowed(state externalSourceSettings, version *int) bool {
-	if !sameExternalVersion(state.Candidate, version) {
+	lifecycle := ExternalLifecycle(state.Lifecycle)
+	if lifecycle.IsRetired() || !sameExternalVersion(state.Candidate, version) {
 		return false
 	}
-	if state.Lifecycle == "ACTIVE" && sameExternalVersion(state.Approved, version) {
+	if lifecycle == ExternalLifecycleActive && sameExternalVersion(state.Approved, version) {
 		return false
 	}
 	return state.Engine == "CUSTOM" || (state.Engine == "DECLARATIVE" && version != nil)
@@ -165,7 +166,7 @@ func activateQualifiedSource(ctx context.Context, tx pgx.Tx, runID string, reque
 	if err != nil {
 		return err
 	}
-	if state.Lifecycle == "ACTIVE" && sameExternalVersion(state.Approved, version) {
+	if ExternalLifecycle(state.Lifecycle) == ExternalLifecycleActive && sameExternalVersion(state.Approved, version) {
 		return nil
 	}
 	err = approveExternalSource(ctx, tx, request.ExternalSource, state, externalSourceInput{

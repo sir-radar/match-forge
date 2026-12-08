@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -28,17 +30,19 @@ var errResolutionResponseTooLarge = errors.New("command response too large")
 // request per line. Reusing it avoids ~3.5s of interpreter and import start-up
 // that a process per request paid.
 type resolutionWorker struct {
-	command *exec.Cmd
-	input   io.WriteCloser
-	output  *bufio.Reader
-	started time.Time
-	served  int
+	command  *exec.Cmd
+	input    io.WriteCloser
+	output   *bufio.Reader
+	started  time.Time
+	served   int
+	stopOnce sync.Once
 }
 
 type resolutionWorkers struct {
-	slots chan struct{}
-	idle  chan *resolutionWorker
-	start func() (*resolutionWorker, error)
+	slots  chan struct{}
+	idle   chan *resolutionWorker
+	start  func() (*resolutionWorker, error)
+	closed atomic.Bool
 }
 
 func newResolutionWorkers(size int, start func() (*resolutionWorker, error)) *resolutionWorkers {
@@ -67,11 +71,15 @@ func startResolutionWorker(repoRoot, databaseURL string) (*resolutionWorker, err
 }
 
 func (worker *resolutionWorker) stop() {
-	_ = worker.input.Close()
-	if worker.command != nil && worker.command.Process != nil {
-		_ = syscall.Kill(-worker.command.Process.Pid, syscall.SIGKILL)
-		_ = worker.command.Wait()
-	}
+	worker.stopOnce.Do(func() {
+		if worker.input != nil {
+			_ = worker.input.Close()
+		}
+		if worker.command != nil && worker.command.Process != nil {
+			_ = syscall.Kill(-worker.command.Process.Pid, syscall.SIGKILL)
+			_ = worker.command.Wait()
+		}
+	})
 }
 
 func (worker *resolutionWorker) expired() bool {
@@ -97,20 +105,49 @@ func (workers *resolutionWorkers) run(ctx context.Context, payload []byte) (reso
 		return resolutionResult{}, err
 	}
 	worker.served++
-	if worker.expired() {
+	if worker.expired() || workers.closed.Load() {
 		worker.stop()
 	} else {
 		workers.idle <- worker
+		if workers.closed.Load() {
+			workers.drainIdle()
+		}
 	}
 	return result, nil
 }
 
 func (workers *resolutionWorkers) take() (*resolutionWorker, error) {
-	select {
-	case worker := <-workers.idle:
-		return worker, nil
-	default:
-		return workers.start()
+	for {
+		select {
+		case worker := <-workers.idle:
+			if worker.expired() {
+				worker.stop()
+				continue
+			}
+			return worker, nil
+		default:
+			return workers.start()
+		}
+	}
+}
+
+// Close stops all idle workers and prevents finished workers from re-entering the idle pool.
+func (workers *resolutionWorkers) Close() {
+	if workers == nil {
+		return
+	}
+	workers.closed.Store(true)
+	workers.drainIdle()
+}
+
+func (workers *resolutionWorkers) drainIdle() {
+	for {
+		select {
+		case worker := <-workers.idle:
+			worker.stop()
+		default:
+			return
+		}
 	}
 }
 

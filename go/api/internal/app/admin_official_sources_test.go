@@ -214,6 +214,15 @@ func TestOfficialTimezoneActionNeedsAVerifiedIANAZone(t *testing.T) {
 	if transition := officialTransitions["timezone"]; !transition.approval || transition.allows("RETIRED") {
 		t.Fatalf("timezone action must need owner approval and skip retired scopes: %+v", transition)
 	}
+	for _, invalid := range []officialActionInput{
+		{Action: "run", Date: "bad-date"},
+		{Action: "run", FromDate: "2026-10-10", Date: "2026-10-01"},
+		{Action: "inspect", FromDate: "bad-date"},
+	} {
+		if invalid.validate() == nil {
+			t.Errorf("accepted invalid date range on %+v", invalid)
+		}
+	}
 }
 
 func TestOfficialExtractionMappingIsDeclarativeOnly(t *testing.T) {

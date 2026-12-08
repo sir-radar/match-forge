@@ -85,7 +85,7 @@ func (view *ReleaseView) operations() []*ReleaseOperation {
 }
 
 func (view *ReleaseView) overlayOperation(root string, operation *ReleaseOperation, working bool) {
-	if operation.Status == "COMPLETED" || !releaseOperationID.MatchString(operation.ID) {
+	if ReleaseOpStatus(operation.Status) == ReleaseOpCompleted || !releaseOperationID.MatchString(operation.ID) {
 		return
 	}
 	defer projectOperationPause(root, operation)
@@ -95,7 +95,7 @@ func (view *ReleaseView) overlayOperation(root string, operation *ReleaseOperati
 		operation.ReleaseOperationProgress = live
 		return
 	}
-	if operation.Status == "PENDING" && view.activated[operation.ID] && !working {
-		operation.Status, operation.Reason = awaitingWorkerStatus, awaitingWorkerMessage
+	if ReleaseOpStatus(operation.Status) == ReleaseOpPending && view.activated[operation.ID] && !working {
+		operation.Status, operation.Reason = string(ReleaseOpAwaitingWorker), awaitingWorkerMessage
 	}
 }

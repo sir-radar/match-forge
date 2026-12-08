@@ -77,6 +77,35 @@ func TestResolutionWorkersRejectBrokenOutput(t *testing.T) {
 	}
 }
 
+func TestResolutionWorkersExpireIdleCloseAndStopOnce(t *testing.T) {
+	starts := 0
+	start := scriptedWorker(t, `while read line; do echo '{"status_code":200,"data":{"ok":true}}'; done`)
+	workers := newResolutionWorkers(2, func() (*resolutionWorker, error) { starts++; return start() })
+
+	// Seed an expired idle worker; take() must stop it and start a fresh one.
+	expired, err := start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired.started = time.Now().Add(-resolutionWorkerLifetime - time.Minute)
+	workers.idle <- expired
+
+	result, err := workers.run(context.Background(), []byte(`{}`))
+	if err != nil || result.StatusCode != 200 || starts != 1 {
+		t.Fatalf("expired worker not replaced: starts=%d err=%v result=%+v", starts, err, result)
+	}
+	// Stopping twice must be safe and idempotent.
+	expired.stop()
+	expired.stop()
+
+	// Shutdown closes idle workers through CommandSyncRunner.Shutdown.
+	runner := &CommandSyncRunner{active: map[string]*syncRunControl{}, resolutionWorkers: workers}
+	runner.Shutdown(context.Background())
+	if len(workers.idle) != 0 {
+		t.Fatalf("Shutdown left %d idle resolution workers", len(workers.idle))
+	}
+}
+
 type classifiedStub struct {
 	syncRunnerStub
 	result resolutionResult

@@ -906,6 +906,10 @@ func (application *App) listFixtures(response http.ResponseWriter, request *http
 	}
 	location := time.UTC
 	if timezone := request.URL.Query().Get("timezone"); timezone != "" {
+		if timezone == "Local" {
+			application.publicError(response, http.StatusBadRequest, "invalid timezone")
+			return
+		}
 		location, err = time.LoadLocation(timezone)
 		if err != nil {
 			application.publicError(response, http.StatusBadRequest, "invalid timezone")
@@ -985,7 +989,7 @@ func (application *App) forecastInterpretation(response http.ResponseWriter, req
 		return
 	}
 	item, err := application.product.ForecastInterpretation(request.Context(), fixtureID, forecastID)
-	if errors.Is(err, errProductUnavailable) {
+	if errors.Is(err, errProductNotFound) {
 		application.publicError(response, http.StatusNotFound, "forecast not found")
 		return
 	}

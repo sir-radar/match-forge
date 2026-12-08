@@ -31,6 +31,8 @@ var (
 	officialCountryCode    = regexp.MustCompile(`^[A-Z]{2}$`)
 	officialSourceCompCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
 	officialSlugSeparator  = regexp.MustCompile(`[^a-z0-9]+`)
+	officialStatusFilter   = regexp.MustCompile(`^[A-Z_]{3,40}$`)
+	officialPublicHostname = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	errOfficialConflict    = errors.New("official source changed or the action is unavailable in its current state")
 )
 
@@ -263,7 +265,7 @@ func readOfficialFilter(request *http.Request) (officialScopeFilter, error) {
 		Status: query.Get("status"), Query: strings.TrimSpace(query.Get("q")),
 		Publisher: query.Get("publisher"), Page: 1, PageSize: 25,
 	}
-	if filter.Status != "" && !regexp.MustCompile(`^[A-Z_]{3,40}$`).MatchString(filter.Status) {
+	if filter.Status != "" && !officialStatusFilter.MatchString(filter.Status) {
 		return filter, errors.New("invalid status filter")
 	}
 	if filter.Publisher != "" && !officialCode.MatchString(filter.Publisher) {
@@ -575,7 +577,7 @@ func officialHTTPS(raw string) (*url.URL, error) {
 		return nil, errors.New("Use a public HTTPS URL on the default port without credentials or fragments")
 	}
 	host := strings.ToLower(value.Hostname())
-	if !regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(host) {
+	if !officialPublicHostname.MatchString(host) {
 		return nil, errors.New("Use a public DNS hostname, not an IP address")
 	}
 	for _, suffix := range []string{".local", ".localhost", ".internal", ".test", ".invalid", ".example"} {
@@ -1080,6 +1082,12 @@ func (input *officialActionInput) validate() error {
 	if len(input.Note) > 1000 {
 		return errors.New("Keep the note under 1000 characters")
 	}
+	if input.Action == "backfill" && (input.FromDate == "" || input.Date == "") {
+		return errors.New("Historical backfill needs a start and end date")
+	}
+	if _, err := validateSyncDateRange(input.Date, input.FromDate); err != nil {
+		return err
+	}
 	switch input.Action {
 	case "enable", "schedule":
 		if input.IntervalHours < 1 || input.IntervalHours > 720 {
@@ -1089,12 +1097,6 @@ func (input *officialActionInput) validate() error {
 		return input.validateMapping()
 	case "timezone":
 		return input.validateTimezone()
-	case "backfill":
-		if input.FromDate == "" || input.Date == "" {
-			return errors.New("Historical backfill needs a start and end date")
-		}
-		_, err := validateSyncDateRange(input.Date, input.FromDate)
-		return err
 	}
 	return nil
 }

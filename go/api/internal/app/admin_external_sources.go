@@ -123,10 +123,7 @@ func sourceRuntime(ctx context.Context, tx pgx.Tx, codes []string, day time.Time
 	    )
 	    SELECT source.source_code,coalesce(settings.engine,'UNKNOWN'),
 	    coalesce(settings.lifecycle,'UNKNOWN'),settings.approved_version,settings.candidate_version,
-	    coalesce(settings.reviewed_at IS NOT NULL
-	        AND (settings.engine='CUSTOM' OR (settings.engine='DECLARATIVE' AND settings.candidate_version IS NOT NULL))
-	        AND (settings.lifecycle<>'ACTIVE' OR settings.approved_version IS DISTINCT FROM settings.candidate_version)
-	        AND (`+qualifiedExternalTests("settings.source_code", "settings.candidate_version", "settings.reviewed_at")+`),false),
+	    coalesce(`+externalActivationReadySQL("settings")+`,false),
 	    settings.lifecycle='DRAFT' AND settings.candidate_version IS NULL
 	        AND NOT EXISTS (SELECT 1 FROM football.external_source_reviews WHERE source_code=source.source_code)
 	        AND NOT EXISTS (SELECT 1 FROM football.external_source_lifecycle_events WHERE source_code=source.source_code)

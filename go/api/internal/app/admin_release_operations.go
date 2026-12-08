@@ -12,6 +12,33 @@ import (
 	"time"
 )
 
+// ReleaseOpStatus names the lifecycle states of a post-deployment release operation.
+type ReleaseOpStatus string
+
+const (
+	ReleaseOpPending        ReleaseOpStatus = "PENDING"
+	ReleaseOpRunning        ReleaseOpStatus = "RUNNING"
+	ReleaseOpPaused         ReleaseOpStatus = "PAUSED"
+	ReleaseOpBlocked        ReleaseOpStatus = "BLOCKED"
+	ReleaseOpFailed         ReleaseOpStatus = "FAILED"
+	ReleaseOpCompleted      ReleaseOpStatus = "COMPLETED"
+	ReleaseOpCancelled      ReleaseOpStatus = "CANCELLED"
+	ReleaseOpSuperseded     ReleaseOpStatus = "SUPERSEDED"
+	ReleaseOpAwaitingWorker ReleaseOpStatus = "AWAITING_WORKER"
+)
+
+func (status ReleaseOpStatus) IsSettled() bool {
+	return status == ReleaseOpCompleted || status == ReleaseOpCancelled || status == ReleaseOpSuperseded
+}
+
+func (status ReleaseOpStatus) CanPause() bool {
+	return !status.IsSettled()
+}
+
+func (status ReleaseOpStatus) CanRetry() bool {
+	return status == ReleaseOpFailed
+}
+
 // Operation definitions and progress are written by the release agent. The
 // Admin API projects bounded evidence and can request a retry of an issued token.
 type ReleaseOperationDefinition struct {
@@ -167,7 +194,7 @@ type ReleaseOperation struct {
 func (state *releaseState) operation(id string) ReleaseOperation {
 	progress, ok := state.OperationProgress[id]
 	if !ok {
-		progress.Status = "PENDING"
+		progress.Status = string(ReleaseOpPending)
 	}
 	return ReleaseOperation{ReleaseOperationDefinition: state.Operations[id], ReleaseOperationProgress: progress}
 }
@@ -177,7 +204,7 @@ func (state *releaseState) projectOperations() []ReleaseOperation {
 
 	for id := range state.Operations {
 		op := state.operation(id)
-		if op.Status != "COMPLETED" {
+		if ReleaseOpStatus(op.Status) != ReleaseOpCompleted {
 			active = append(active, op)
 		}
 	}
@@ -243,5 +270,5 @@ func operationRetryTarget(root string, form operationRetryRequest) (acknowledged
 	if op.LastRetry == form.RequestID {
 		return true, true
 	}
-	return false, op.Status == "FAILED" && op.RetryToken == form.RequestID
+	return false, ReleaseOpStatus(op.Status).CanRetry() && op.RetryToken == form.RequestID
 }

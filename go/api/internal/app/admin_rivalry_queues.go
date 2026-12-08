@@ -192,18 +192,25 @@ func (application *App) rivalryBulkAction(response http.ResponseWriter, request 
 	if !application.authorizeOwnerChange(response, request, input.Action, input.Confirmed, &input.Reason) {
 		return
 	}
+	ids := slices.Clone(input.RivalryIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	input.RivalryIDs = ids
 	err := store.changeRivalries(request.Context(), input)
-	application.writeRivalryResult(response, map[string]int{"changed": len(input.RivalryIDs)}, err)
+	application.writeRivalryResult(response, map[string]int{"changed": len(ids)}, err)
 }
 
 func (store *PostgresProductStore) changeRivalries(ctx context.Context, input rivalryBulkInput) error {
+	ids := slices.Clone(input.RivalryIDs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	tx, err := store.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	single := rivalryActionInput{Action: input.Action, Reason: input.Reason, Confirmed: input.Confirmed}
-	for _, id := range input.RivalryIDs {
+	for _, id := range ids {
 		if err := changeRivalryInTx(ctx, tx, id, single); err != nil {
 			return fmt.Errorf("%s: %w", id, err)
 		}

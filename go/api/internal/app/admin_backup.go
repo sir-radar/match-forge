@@ -118,7 +118,7 @@ func (runner *CommandSyncRunner) BackupView(ctx context.Context, preview bool) (
 func (runner *CommandSyncRunner) inspectBackup(ctx context.Context, preview bool) (BackupAvailability, error) {
 	var result BackupAvailability
 	var schemaReady bool
-	if err := runner.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM public.goose_db_version WHERE version_id=202611100300 AND is_applied)").Scan(&schemaReady); err != nil {
+	if err := runner.pool.QueryRow(ctx, gooseMigrationAppliedProbe(manualBackupMigration)).Scan(&schemaReady); err != nil {
 		return result, err
 	}
 	if !schemaReady {
@@ -164,7 +164,7 @@ func (runner *CommandSyncRunner) backupHistory(ctx context.Context) ([]SyncRun, 
 		runner.mu.Lock()
 		_, localActive := runner.active[run.ID]
 		runner.mu.Unlock()
-		active = active || localActive || run.Status == "QUEUED" || run.Status == "RUNNING"
+		active = active || localActive || SyncRunStatus(run.Status).IsActive()
 		runs = append(runs, run)
 	}
 	return runs, active, rows.Err()
@@ -177,7 +177,7 @@ func hideBackupDiagnostics(run *SyncRun) {
 	run.LogPath = nil
 	delete(run.Summary, "errors")
 	delete(run.Summary, "capture_evidence")
-	if run.Status == "FAILED" && run.ErrorMessage != nil {
+	if run.Status == string(SyncRunFailed) && run.ErrorMessage != nil {
 		message := "Backup did not finish. Review preflight and retry manually."
 		run.ErrorMessage = &message
 	}
