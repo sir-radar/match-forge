@@ -148,6 +148,7 @@ func requireSoccerwayCooldownHoldsManualRun(t *testing.T, runner *CommandSyncRun
 		    requested_at=clock_timestamp()-interval '2 minutes',
 		    started_at=clock_timestamp()-interval '1 minute',
 		    finished_at=clock_timestamp(),
+		    error_message='rate limited',
 		    summary='{"ended":"SOCCERWAY_HTTP_429","pacing":{"spacing_seconds":60}}'
 		WHERE run_id=$1`, throttled)
 	if err := runner.dispatchSoccerwayManual(ctx, SyncSoccerwayBackfill); err != nil {
