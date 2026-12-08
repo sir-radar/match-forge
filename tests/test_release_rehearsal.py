@@ -349,14 +349,43 @@ def docker(*args: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["docker", *args], capture_output=True, text=True, **kwargs)
 
 
+# Real-mode containers carry the pytest process id: a killed run skips its `finally`,
+# so the next run removes containers whose process is gone, and never a live run's.
+TEST_PID_LABELS = ("matchforge.release-test-pid", "matchforge.release-test-rehearsal-pid")
+
+
+def reap_orphaned_containers() -> list[str]:
+    listing = "".join(
+        docker(
+            "ps", "-a", "--filter", f"label={key}",
+            "--format", f'{{{{.ID}}}} {{{{.Label "{key}"}}}}\n',
+        ).stdout
+        for key in TEST_PID_LABELS
+    )  # fmt: skip
+    orphaned = []
+    for line in listing.splitlines():
+        container, _, pid = line.partition(" ")
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            orphaned.append(container)
+        except (ValueError, PermissionError):
+            continue
+    for container in orphaned:
+        docker("rm", "-f", "--volumes", container)
+    return orphaned
+
+
 @pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
 @pytest.mark.parametrize(("jobs", "fail_parallel"), [(1, False), (4, False), (4, True)])
 def test_real_point_capture_verify_and_rehearsal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int, fail_parallel: bool
 ) -> None:
+    reap_orphaned_containers()
+    source_label, rehearsal_label = (f"{key}={os.getpid()}" for key in TEST_PID_LABELS)
     source = f"matchforge-release-test-{secrets.token_hex(4)}"
     docker(
-        "run", "-d", "--rm", "--network", "none", "--name", source,
+        "run", "-d", "--rm", "--network", "none", "--label", source_label, "--name", source,
         "-e", "POSTGRES_USER=matchforge", "-e", "POSTGRES_DB=football",
         "-e", f"POSTGRES_PASSWORD={secrets.token_hex(8)}", IMAGE, check=True,
     )  # fmt: skip
@@ -412,6 +441,7 @@ def test_real_point_capture_verify_and_rehearsal(
             ],  # noqa: E501
         )
         monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
+        monkeypatch.setattr(type(backups), "rehearsal_label", property(lambda _: rehearsal_label))
         host_cpus, daemon_cpus = os.cpu_count(), docker_cpus()
         if fail_parallel:
             # This case must enter parallel pg_restore to inject a partial write.
