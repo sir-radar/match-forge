@@ -362,6 +362,83 @@ def test_a_later_change_reruns_only_the_tests_it_can_affect(
     assert pr_local_ci.narrowed("tests/a.py", "all") == "tests/a.py"
 
 
+def test_new_tests_and_earlier_failures_rerun_alone_from_the_cheapest_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #891: one added test or one failed test file no longer reruns a whole shard."""
+    runner = reuse_runner(tmp_path)
+    a, b, c = (f"tests/integration/test_{x}.py" for x in "abc")
+    focus = {"storage": f"{a} {b} {c}", "storage-identity": f"{a} {b}"}
+    failed = {
+        "name": "integration-identity",
+        "status": "failure",
+        "failures": [f"{b}::test_one", "python/football/src/x.py: in f"],
+        "commands": 1,
+        "failed_command": 0,
+    }
+    # Older run: the core shard passed on fewer tests; identity failed in one file.
+    earlier_run(
+        runner,
+        "1" * 40,
+        {"go": "success", "integration-core": "success"},
+        integration_focus={"storage": f"{a} {b}", "storage-identity": f"{a} {b}"},
+    )
+    path = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    record = json.loads(path.read_text())
+    record["jobs"].append(failed)
+    record.pop("mac")
+    pr_local_ci.write_evidence(runner.state, record)
+    os.utime(path, (1, 1))
+    # Newer run whose change affects every core test: the cheaper older run wins.
+    earlier_run(
+        runner, "2" * 40, {"integration-core": "success"}, integration_focus=focus, commit="9" * 40
+    )
+    deltas = {
+        "e" * 40: {"plan": ["storage"], "integration_focus": json.dumps({"storage": "none"})},
+    }
+    monkeypatch.setattr(
+        runner,
+        "delta_plan",
+        lambda _w, _c, earlier: deltas.get(
+            earlier, {"plan": ["storage"], "integration_focus": json.dumps(focus)}
+        ),
+    )
+    plan = {
+        "plan": ["go", "storage", "storage-identity"],
+        "numerical": "false",
+        "integration": "true",
+        "go_checks": "false",
+        "integration_focus": json.dumps(focus),
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    key = f"{'c' * 40}-{'1' * 40}"
+    assert runner.partial == {"integration-core": (key, c), "integration-identity": (key, b)}
+    native = dict(runner.jobs(plan)[1])
+    assert native["integration-identity"][-1].startswith(f"INTEGRATION_TESTS='{b}' ")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"failed_command": 0, "commands": 2},  # a later command never ran
+        {"failures": ["go test TestX", "tests/integration/test_b.py::t"]},
+        {"failures": ["setup integration-identity: tests did not run"]},
+        {"failures": ["x.py: lint"]},
+        {"commands": None},  # evidence from before the command was recorded
+    ],
+)
+def test_unattributable_failures_rerun_the_whole_job(change: dict[str, Any]) -> None:
+    job = {
+        "name": "integration-identity",
+        "status": "failure",
+        "failures": ["tests/integration/test_b.py::t"],
+        "commands": 1,
+        "failed_command": 0,
+    }
+    assert pr_local_ci.failed_test_files(job) == {"tests/integration/test_b.py"}
+    assert pr_local_ci.failed_test_files(job | change) is None
+
+
 def test_tampered_or_unclassifiable_evidence_is_never_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1189,3 +1266,69 @@ def test_nightly_records_mains_full_baseline_and_its_failures(
         {"job": "integration-core", "failures": ["test_a"]}
     ]
     assert json.loads((tmp_path / pr_local_ci.NIGHTLY).read_text()) == summary
+
+
+def test_jobs_wait_for_a_running_release_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    state = tmp_path / ".local/release-agent/state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"releases": [{"backup_progress": {"phase": "DUMP_AND_UPLOAD"}}]}))
+    assert runner.release_backing_up()
+    polls: list[float] = []
+
+    def finish(seconds: float) -> None:
+        polls.append(seconds)
+        state.write_text(json.dumps({"releases": [{"backup_progress": {"phase": None}}]}))
+
+    monkeypatch.setattr(pr_local_ci.time, "sleep", finish)
+    clock = iter([0.0, 0.0, 40.0, 40.0])
+    monkeypatch.setattr(pr_local_ci.time, "monotonic", lambda: next(clock))
+    assert runner.yield_to_release() == {"release_wait_seconds": 40.0}
+    assert polls == [pr_local_ci.RELEASE_YIELD_POLL]
+    assert not runner.release_backing_up()
+    state.write_text("not json")
+    assert not runner.release_backing_up()
+
+
+def test_release_yield_is_bounded_per_run(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    state = tmp_path / ".local/release-agent/state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(
+        json.dumps({"releases": [{"backup_progress": {"phase": "RESTORE_REHEARSAL"}}]})
+    )
+    runner.yielded = pr_local_ci.RELEASE_YIELD_SECONDS  # this run already waited its share
+    assert runner.yield_to_release() == {}
+
+
+def test_vitest_runs_only_tests_reaching_changed_web_sources() -> None:
+    def plan(*paths: tuple[str, str, list[str]], mode: str = "pr") -> dict[str, Any]:
+        return {
+            "mode": mode,
+            "paths": [{"status": s, "path": p, "jobs": j} for s, p, j in paths],
+        }
+
+    web = ["browser", "frontend"]
+    narrowed = plan(
+        ("M", "web/lib/sync-labels.ts", web),
+        ("A", "web/components/soccerway.tsx", web),
+        ("M", "web/e2e/data-sync.spec.ts", web),  # Playwright, never Vitest
+        ("M", "docs/ci.md", []),
+    )
+    assert pr_local_ci.vitest_command(narrowed) == (
+        "pnpm exec vitest related --run --passWithNoTests "
+        "'components/soccerway.tsx' 'lib/sync-labels.ts'"
+    )
+    whole = "pnpm test"
+    assert pr_local_ci.vitest_command(narrowed | {"mode": "main"}) == whole
+    for other in (
+        ("M", "web/package.json", web),
+        ("M", "web/vitest.setup.ts", web),
+        ("M", "web/test-fixtures/fixtures.json", web),
+        ("D", "web/lib/old.ts", web),
+        ("M", "go/api/internal/app/routes.go", ["frontend", "go"]),
+    ):
+        assert pr_local_ci.vitest_command(plan(("M", "web/lib/a.ts", web), other)) == whole
+    assert pr_local_ci.vitest_command(plan(("M", "web/e2e/x.spec.ts", web))) == whole

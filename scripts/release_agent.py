@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts import nightly_regression
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
@@ -285,6 +286,9 @@ class Config:
     restore_rehearsal_days: int = 7
     integrity_check_days: int = 7
     ci_window: Path | None = None
+    # A newer merge that supersedes a release after its point was verified reuses that
+    # point while no migration ran since and it is at most this old (0 turns it off).
+    release_point_reuse_minutes: int = 120
 
     @property
     def state_dir(self) -> Path:
@@ -317,6 +321,7 @@ class Config:
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
             ci_window=Path(value["ci_window"]) if value.get("ci_window") else None,
+            release_point_reuse_minutes=int(value.get("release_point_reuse_minutes", 120)),
         )
         paths = (
             config.workspace,
@@ -684,6 +689,11 @@ class Database(Protocol):
     def observe(self) -> dict[str, Any]: ...
 
 
+def migration_digests(paths: list[Path]) -> dict[str, str]:
+    """Version -> SHA-256 of each migration file a rehearsal applied."""
+    return {p.name.split("_", 1)[0]: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
 def with_statement_timeout(url: str, seconds: int) -> str:
     """Add a server-side statement_timeout to a URL or key=value connection string."""
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -879,6 +889,13 @@ class Backups(Protocol):
         migrations: list[Path] | None = None,
     ) -> dict[str, Any]: ...
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]: ...
+    def reuse(
+        self,
+        source: dict[str, Any],
+        requirement: str,
+        migrations: list[Path],
+        progress: Callable[[str], None],
+    ) -> dict[str, Any] | None: ...
 
 
 @dataclass
@@ -1249,6 +1266,46 @@ class ResticBackups:
         except Block as reason:
             point["retention_result"] = {"status": "DEFERRED", "reason": str(reason)}
         timings["retention_seconds"] = elapsed(started)
+        return point
+
+    def reuse(
+        self,
+        source: dict[str, Any],
+        requirement: str,
+        migrations: list[Path],
+        progress: Callable[[str], None],
+    ) -> dict[str, Any] | None:
+        """A copy of a verified release point standing for a newer release, or None.
+
+        The snapshot must still be kept on an available destination. A restore
+        requirement reuses the rehearsal only for byte-identical migrations; any other
+        set restores the stored snapshot again and rehearses these migrations on it.
+        """
+        forgotten = {
+            p.get("snapshot_id") for p in self.catalog()["points"] if p.get("forgotten_at")
+        }
+        target, _skipped = self.available()
+        if (
+            source["snapshot_id"] in forgotten
+            or source.get("repository_id") != target.repository_id
+        ):
+            return None
+        point: dict[str, Any] = json.loads(json.dumps(source))
+        point["timings"] = {}
+        if requirement != "VERIFIED_RESTORE":
+            return point
+        rehearsal = source.get("restore_rehearsal") or {}
+        if rehearsal.get("status") == "PASS" and source.get(
+            "rehearsed_migrations"
+        ) == migration_digests(migrations):
+            return point
+        observed = self.database.observe()
+        needed = 2 * observed["database_bytes"] + self.config.restore_reserve_bytes
+        if shutil.disk_usage(self.config.workspace).free < needed:
+            raise Block("Not enough free space for an isolated restore rehearsal.")
+        point["restore_rehearsal"] = self.verify_and_rehearse(
+            target, point, observed, progress, migrations
+        )
         return point
 
     # -- restore rehearsal -----------------------------------------------------
@@ -2167,6 +2224,8 @@ class Agent:
     config_path: Path | None = None
     launch_agents: Path = field(default_factory=lambda: Path.home() / "Library/LaunchAgents")
     launchctl: Callable[[list[str]], int] | None = None
+    # Starts the nightly regression process; None spawns it detached.
+    nightly_launch: Callable[[list[str]], object] | None = None
 
     @property
     def state_path(self) -> Path:
@@ -2294,7 +2353,31 @@ class Agent:
             )
             self.maintain_build_cache(idle)
             self.maintain_backups(idle)
+            if idle:
+                self.start_nightly_regression()
             return "OK"
+
+    def start_nightly_regression(self) -> None:
+        """Start the owner-authorized nightly full regression of main while idle.
+
+        Only between releases, so it never competes with a backup or migration;
+        scripts.nightly_regression decides authorization, hours and once-per-commit.
+        """
+        if self.config.ci_window is None:
+            return
+        try:
+            main = self.git.run("rev-parse", f"refs/heads/{self.config.branch}")
+            reason = nightly_regression.start(
+                self.config.ci_window, self.git.mirror, main, self.clock(), self.nightly_launch
+            )
+        except Exception as error:  # noqa: BLE001 - CI scheduling must never stop releases
+            reason = f"failed to start: {type(error).__name__}"
+        self.state["nightly_regression"] = {
+            "checked_at": iso(self.clock()),
+            "status": "STARTED" if reason is None else "WAITING",
+            "reason": reason,
+        }
+        self.save()
 
     def undeclared_merges(self, target: str) -> dict[str, int]:
         """Reviewed exemptions from the candidate being deployed (#441).
@@ -3609,16 +3692,22 @@ class Agent:
         self.refresh_target(record)
         self.check_environment(record, {"runtime", "build"})
         record["gates"]["backup"] = "PENDING"
+        migrations = self.rehearsal_migrations(record)
         try:
             with resource_lock(self.config.state_dir, "release-backups") as acquired:
                 if not acquired:
                     raise Block("Waiting for an operation recovery point to finish.")
-                record["backup_point"] = self.backups.create(
-                    record,
-                    requirement,
-                    progress=lambda name: self.backup_phase(record, name),
-                    migrations=self.rehearsal_migrations(record),
-                )
+                point = self.carried_point(record, requirement, migrations)
+                if point is None:
+                    point = self.backups.create(
+                        record,
+                        requirement,
+                        progress=lambda name: self.backup_phase(record, name),
+                        migrations=migrations,
+                    )
+                if requirement == "VERIFIED_RESTORE":
+                    point["rehearsed_migrations"] = migration_digests(migrations)
+                record["backup_point"] = point
         except Block:
             record["gates"]["backup"] = "BLOCKED"
             raise
@@ -3626,9 +3715,62 @@ class Agent:
         record["gates"]["backup"] = "PASS"
         point = record["backup_point"]
         detail = f"Release point {point['snapshot_id'][:12]} verified."
+        if origin := point.get("carried_from"):
+            detail += f" Carried over from superseded release {origin}; no new capture."
         if fallback := (point.get("restore_rehearsal") or {}).get("fallback"):
             detail += f" {fallback} Rehearsal passed with a fresh serial restore."
         self.event(record, "BACKUP_VERIFIED", detail)
+
+    def carried_point(
+        self, record: dict[str, Any], requirement: str, migrations: list[Path]
+    ) -> dict[str, Any] | None:
+        """The verified point of the release this one superseded, when it still protects it.
+
+        A newer merge arriving after a release verified its point used to discard
+        the point and capture, upload and restore the same database again. The point
+        is reused only while it stands for the database this release migrates: no
+        migration ran since its capture, it is at most ``release_point_reuse_minutes``
+        old, its snapshot is still kept, and no added migration is destructive or
+        incompatible with the serving build (those always get a fresh point). A
+        restore requirement reuses the rehearsal only for byte-identical migrations;
+        otherwise the stored snapshot is restored again and these migrations are
+        rehearsed on it, skipping only the capture.
+        """
+        limit = self.config.release_point_reuse_minutes
+        effects = record.get("migration_effects") or {}
+        added = [effects.get(str(v)) for v in record.get("added_migrations", [])]
+        if limit <= 0 or any(
+            not e or e.get("effect") == "DESTRUCTIVE" or not e.get("previous_build_compatible")
+            for e in added
+        ):
+            return None
+        earlier = next(
+            (
+                r
+                for r in reversed(self.state["releases"])
+                if r is not record and (r.get("backup_point") or {}).get("verified_at")
+            ),
+            None,
+        )
+        # Only a release this one includes (a newer merge took over before it migrated).
+        if earlier is None or earlier.get("state") not in {"PENDING", "SUPERSEDED"}:
+            return None
+        try:
+            self.git.run("merge-base", "--is-ancestor", earlier["sha"], record["sha"])
+        except subprocess.CalledProcessError:
+            return None
+        source = earlier["backup_point"]
+        age = self.clock() - parse_time(source["captured_at"])
+        if age > timedelta(minutes=limit) or source.get("applied_migrations") != (
+            self.database.applied()
+        ):
+            return None
+        point = self.backups.reuse(
+            source, requirement, migrations, lambda name: self.backup_phase(record, name)
+        )
+        if point is not None:
+            point.update(carried_from=earlier["release_id"], carried_at=iso(self.clock()))
+        return point
 
     def backup_phase(self, record: dict[str, Any], name: str | None) -> None:
         """Record which phase of the backup gate is running, and how long each took.

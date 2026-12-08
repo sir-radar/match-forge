@@ -201,6 +201,17 @@ ci-nonblocking-on:
 # End CI_NONBLOCKING now and revoke its signature; signed local CI applies again.
 ci-nonblocking-off:
 	@$(CI_MODE) nonblocking-off
+# Standing, non-expiring owner authorization for the nightly full regression of
+# main, started by the release agent while idle (scripts/nightly_regression.py).
+# Without SIGNATURE it writes the exact message for the owner to sign.
+NIGHTLY := $(TOOL_ENV); uv run --locked python -m scripts.nightly_regression --state "$(CI_WINDOW_STATE)"
+.PHONY: nightly-authorize nightly-revoke nightly-status
+nightly-authorize:
+	@$(NIGHTLY) authorize --reason "$(REASON)" $(if $(SIGNATURE),--signature "$(SIGNATURE)")
+nightly-revoke:
+	@$(NIGHTLY) revoke
+nightly-status:
+	@$(NIGHTLY) status
 # Restore the snapshotted hosted CI requirement and workflows now.
 github-ci-on:
 	@$(CI_MODE) on

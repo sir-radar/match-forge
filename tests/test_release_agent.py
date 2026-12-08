@@ -7,6 +7,7 @@ no operating service, database or network is touched.
 
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -34,6 +35,7 @@ from scripts.release_agent import (
     Retry,
     ScriptBuilder,
     check_outcome,
+    iso,
     launchd_jobs,
     load_environment,
     wal_rate,
@@ -267,6 +269,9 @@ class FakeBackups:
         self.maintained: list[bool] = []
         self.rehearsed: list[str] = []
         self.migration_rehearsal: dict[str, Any] | None = None
+        # Set to a clock and an applied-migration reader to make verified, reusable points.
+        self.verified: tuple[Callable[[], datetime], Callable[[], list[int]]] | None = None
+        self.reused: list[tuple[str, str]] = []
 
     def create(
         self,
@@ -294,7 +299,22 @@ class FakeBackups:
         }
         if self.migration_rehearsal is not None:
             point["restore_rehearsal"] = {"migrations": self.migration_rehearsal}
+        if self.verified is not None:
+            clock, applied = self.verified
+            point.update(
+                captured_at=iso(clock()), verified_at=iso(clock()), applied_migrations=applied()
+            )
         return point
+
+    def reuse(
+        self,
+        source: dict[str, Any],
+        requirement: str,
+        migrations: list[Path],
+        progress: Callable[[str], None],
+    ) -> dict[str, Any] | None:
+        self.reused.append((source["snapshot_id"], requirement))
+        return dict(source)
 
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         self.maintained.append(idle)
@@ -2221,3 +2241,53 @@ def test_a_mother_pr_merge_registers_every_child_declaration(harness: Harness) -
     record = harness.record(sha)
     assert record["state"] != "BLOCKED", record.get("blocked_reason")
     assert record["operation_ids"] == [operation["id"]]
+
+
+def test_superseding_merge_reuses_the_verified_release_point(harness: Harness) -> None:
+    """A newer merge after the point was verified no longer captures the database again."""
+    harness.backups.verified = (lambda: harness.now, harness.database.applied)
+    harness.backups.phases = ["DUMP_AND_UPLOAD"]
+    merged: list[str] = []
+
+    def newer_merge(_phase: str) -> None:
+        if not merged:
+            merged.append(harness.merge())
+
+    harness.backups.on_phase = newer_merge
+    path = "infrastructure/migrations/202611200100_example.sql"
+    first = harness.merge({path: ADDITIVE})
+    harness.cycle()
+    harness.backups.on_phase = lambda _phase: None
+    harness.cycle()
+    second = harness.record(merged[0])
+    assert harness.record(first)["state"] == "SUPERSEDED"
+    assert harness.backups.created == [(first, "VERIFIED_CHECKSUM")]
+    assert harness.backups.reused == [("f" * 64, "VERIFIED_CHECKSUM")]
+    assert second["backup_point"]["carried_from"] == harness.record(first)["release_id"]
+    assert harness.state()["running"]["sha"] == merged[0]
+
+
+def test_old_points_are_captured_again(harness: Harness) -> None:
+    limit = timedelta(minutes=harness.config.release_point_reuse_minutes + 1)
+    harness.backups.verified = (lambda: harness.now - limit, harness.database.applied)
+    harness.backups.phases = ["DUMP_AND_UPLOAD"]
+    merged: list[str] = []
+
+    def newer_merge(_phase: str) -> None:
+        if not merged:
+            merged.append(harness.merge())
+
+    harness.backups.on_phase = newer_merge
+    first = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    harness.cycle()
+    harness.cycle()
+    assert harness.backups.reused == []
+    assert [sha for sha, _ in harness.backups.created] == [first, merged[0]]
+
+
+def test_idle_agent_records_why_the_nightly_regression_waits(harness: Harness) -> None:
+    window = harness.config.workspace / ".local/ci-window"
+    window.mkdir(mode=0o700)
+    harness.config = dataclasses.replace(harness.config, ci_window=window)
+    harness.cycle()
+    assert harness.state()["nightly_regression"]["reason"] == "not authorized"

@@ -46,6 +46,11 @@ INTERNET_JOBS = frozenset({"browser", "integration-live"})
 # merge-tree --write-tree needs Git 2.38+. Homebrew's Git on the operating host
 # is older and first on the release agent's PATH; the system Git is current.
 GIT = "/usr/bin/git"
+# A release backup or restore rehearsal ran 1.5-2x slower beside CI jobs (Dec 2026
+# release ledger). Jobs about to start wait for one to finish, for at most this long
+# in total per run, so a steady stream of releases can never starve verification.
+RELEASE_YIELD_SECONDS = 60 * 60
+RELEASE_YIELD_POLL = 30
 # Plan job → integration shard used by `make integration-check`.
 SHARDS = {
     "storage": "core",
@@ -67,11 +72,22 @@ RECOVERY_TESTS = (
 # Classifier comparisons spent searching earlier authenticated runs for reusable
 # job results. Every record is screened; the most relevant are compared first.
 REUSE_COMPARISONS = 40
+# Classifier runs (about 7 s each) spent finding the cheapest reusable result per job.
+MAX_DELTAS = 8
+BIG = 10**9
+FAILURE_CAP = 500
 # Plan jobs whose shard ci_selection can narrow to a focused integration test list.
 FOCUSED_SHARDS = ("storage", "storage-identity", "storage-recovery", "live")
 # Plan flags that add commands to a job: a reused result must have run them too.
 FLAGS = ("numerical", "integration", "go_checks", "go_database")
 FOCUS_LIST = re.compile(r"[A-Za-z0-9_./ -]+")
+# Web sources Vitest can follow through its import graph (`vitest related`). Any
+# other changed path that selects the frontend (configuration, lockfile, fixtures
+# read from disk, deletions, non-web inputs) runs the whole Vitest suite.
+VITEST_SOURCE = re.compile(
+    r"web/(?:app|components|hooks|lib|test-utils)/[A-Za-z0-9_./()\[\]@-]+\.(?:tsx?|jsx?|css)"
+)
+PLAYWRIGHT_SPEC = re.compile(r"web/e2e/.+")
 # Jobs whose build outputs later jobs in the same checkout use.
 PRODUCERS = {
     "go": frozenset(f"integration-{shard}" for shard in SHARDS.values()),
@@ -117,7 +133,7 @@ def failure_signatures(text: str) -> list[str]:
             if matched:
                 found.add(matched.expand(replacement).strip())
                 break
-    return sorted(found)[:500]
+    return sorted(found)[:FAILURE_CAP]
 
 
 # A pytest run that reached its summary: some test executed and reported.
@@ -191,6 +207,63 @@ def narrowed(current: str, changed: str) -> str:
     if current == "all":
         return changed
     return " ".join(sorted(set(current.split()) & set(changed.split()))) or "none"
+
+
+def reusable_scope(earlier: str, current: str) -> bool:
+    """An earlier focused run can stand in for part of this selection, with the
+    tests it did not cover rerun; it cannot stand in for a whole-suite selection."""
+    return earlier == "all" or current != "all"
+
+
+# A pytest failure line ("FAILED path::test" or a collection "ERROR path").
+TEST_FAILURE = re.compile(r"^((?:tests|python/football/tests)/[A-Za-z0-9_./-]+\.py)(?:::\S*)?$")
+# Failures that are not one test's: setup, migrations, Go, Rust, browser specs.
+WHOLE_JOB_FAILURES = ("setup ", "migration ", "go test ", "rust test ", "playwright ")
+
+
+def failed_test_files(job: dict[str, Any]) -> set[str] | None:
+    """The test files a failed job's pytest step reported, when nothing else failed.
+
+    Only a failure of the job's last command counts (an earlier command's failure
+    left later commands unrun), only pytest test failures name files, and a capped
+    failure list may hide others. Anything else is not attributable: None.
+    """
+    failures = job.get("failures") or []
+    commands = job.get("commands")
+    if (
+        not isinstance(commands, int)
+        or job.get("failed_command") != commands - 1
+        or not failures
+        or len(failures) >= FAILURE_CAP
+        or any(str(f).startswith(WHOLE_JOB_FAILURES) for f in failures)
+    ):
+        return None
+    files = {m.group(1) for f in failures if (m := TEST_FAILURE.match(str(f)))}
+    return files or None
+
+
+def vitest_command(plan: dict[str, Any]) -> str:
+    """Vitest for this plan: only tests that import a changed web source, or all.
+
+    Narrows on a pull request when every changed path that selects the frontend is
+    an added or modified web source; Playwright specs never run under Vitest.
+    """
+    paths = plan.get("paths")
+    if plan.get("mode") != "pr" or not isinstance(paths, list):
+        return "pnpm test"
+    sources = []
+    for entry in paths:
+        path = str(entry.get("path", ""))
+        if "frontend" not in entry.get("jobs", ()) or PLAYWRIGHT_SPEC.fullmatch(path):
+            continue
+        if entry.get("status") not in ("A", "M") or not VITEST_SOURCE.fullmatch(path):
+            return "pnpm test"
+        sources.append(path.removeprefix("web/"))
+    if not sources:
+        return "pnpm test"
+    return "pnpm exec vitest related --run --passWithNoTests " + " ".join(
+        f"'{source}'" for source in sorted(sources)
+    )
 
 
 def describe(plan: dict[str, Any]) -> str:
@@ -326,6 +399,7 @@ class Runner:
         # The signed record rewritten after every job, so an interrupted run resumes.
         self.checkpoint: dict[str, Any] | None = None
         self.lock = threading.Lock()
+        self.yielded = 0.0  # seconds this run has waited for release backups
 
     # -- setup -----------------------------------------------------------
     def prepare_mirror(self) -> None:
@@ -467,10 +541,12 @@ class Runner:
         if name in self.reused:
             self.record(name, "reused", 0.0, self.reused[name])
             return
-        started = time.monotonic()
+        waited = self.yield_to_release()
+        started, at = time.monotonic(), 0
         try:
             with (log.parent / f"{log.stem}.{name}.log").open("w") as handle:
-                for command in commands:
+                for index, command in enumerate(commands):
+                    at = index
                     handle.write(f"$ {command}\n")
                     handle.flush()
                     self.shell(work, command, internet=name in INTERNET_JOBS, log=handle)
@@ -480,9 +556,52 @@ class Runner:
             text = (log.parent / f"{log.stem}.{name}.log").read_text(errors="replace")
             seconds = time.monotonic() - started
             failures = setup_failures(name, text) + failure_signatures(text)
-            self.record(name, "failure", seconds, str(error), failures)
+            # Which command failed: the commands after it never ran.
+            self.record(
+                name,
+                "failure",
+                seconds,
+                str(error),
+                failures,
+                commands=len(commands),
+                failed_command=at,
+                **waited,
+            )
             return
-        self.record(name, "success", time.monotonic() - started)
+        self.record(name, "success", time.monotonic() - started, **waited)
+
+    def release_backing_up(self) -> bool:
+        """Whether the operating release agent is capturing or rehearsing a release point."""
+        try:
+            state = json.loads((self.workspace / ".local/release-agent/state.json").read_text())
+        except (OSError, ValueError):
+            return False
+        return any(
+            (r.get("backup_progress") or {}).get("phase")
+            for r in state.get("releases", [])[-5:]
+            if isinstance(r, dict)
+        )
+
+    def yield_to_release(self) -> dict[str, Any]:
+        """Let a running release backup finish before starting another heavy job.
+
+        Bounded per run: after RELEASE_YIELD_SECONDS of waiting in total, jobs start
+        regardless, so neither releases nor a stale state file can starve CI.
+        """
+        started = time.monotonic()
+        while (
+            not self.stop.is_set()
+            and self.yielded + time.monotonic() - started < RELEASE_YIELD_SECONDS
+            and self.release_backing_up()
+        ):
+            time.sleep(RELEASE_YIELD_POLL)
+        waited = round(time.monotonic() - started, 1)
+        with self.lock:
+            self.yielded += waited
+        if waited >= RELEASE_YIELD_POLL:
+            LOG.info("Waited %.0fs for a release backup before starting a job.", waited)
+            return {"release_wait_seconds": waited}
+        return {}
 
     def record(
         self,
@@ -491,10 +610,12 @@ class Runner:
         seconds: float,
         detail: str = "",
         failures: list[str] | None = None,
+        **extra: Any,
     ) -> None:
         result = {"name": name, "status": status, "seconds": round(seconds, 1), "detail": detail}
         if failures is not None:
             result["failures"] = failures
+        result.update(extra)
         with self.lock:
             self.results.append(result)
             if self.checkpoint is not None:
@@ -589,44 +710,53 @@ class Runner:
         focus = integration_focus(plan)
         needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
         shard_jobs = {f"integration-{SHARDS[job]}": job for job in FOCUSED_SHARDS}
+        current = {"python": tests} | {name: focus[job] for name, job in shard_jobs.items()}
+        # name -> (cost, evidence key, tests to rerun or None for a whole reuse). Each
+        # job keeps the cheapest candidate, not the first one that had a result.
+        best: dict[str, tuple[int, str, str | None]] = {}
         candidates = self.reuse_candidates({key for key in FLAGS if plan.get(key) == "true"})
+        deltas = 0
         for base, tree, record in candidates[:REUSE_COMPARISONS]:
-            if needed <= set(self.reused) | set(self.partial):
+            settled = set(self.reused) | {n for n, (cost, _k, _r) in best.items() if cost == 0}
+            if needed <= settled or deltas >= MAX_DELTAS:
                 break
             if (base, tree) == (self.base, self.tree):
                 self.resume(key_for(base, tree), record, needed)
                 continue
-            done = (
-                {
-                    job["name"]
-                    for job in record.get("jobs", ())
-                    if job["status"] == "success" and job["name"] not in UNREUSABLE
-                }
-                - set(self.reused)
-                - set(self.partial)
-            )
-            if "python" in done and not python_tests_cover(
-                record.get("python_tests", "all"), tests
-            ):
-                done.discard("python")
-            # A focused shard result stands only for the integration tests it ran.
-            earlier = integration_focus(record)
-            done -= {
-                name
-                for name, job in shard_jobs.items()
-                if not python_tests_cover(earlier[job], focus[job])
+            earlier_tests = {"python": record.get("python_tests", "all")} | {
+                name: integration_focus(record)[job] for name, job in shard_jobs.items()
             }
-            if not done & needed:
+            usable = self.usable_jobs(record, needed - settled, current, earlier_tests)
+            if not usable:
                 continue
+            deltas += 1
             try:
                 delta = self.delta_plan(work, commit, record["commit"])
             except (OSError, ValueError, subprocess.SubprocessError):
                 continue
-            for name in done & needed:
-                self.adopt(name, key_for(base, tree), plan, delta)
-        plan["python_tests_run"] = self.partial.get("python", ("", tests))[1]
+            key = key_for(base, tree)
+            for name, failed in usable.items():
+                proposal = self.proposal(name, plan, delta, earlier_tests.get(name), failed)
+                if proposal is not None and proposal[0] < best.get(name, (BIG, "", None))[0]:
+                    best[name] = (proposal[0], key, proposal[1])
+        self.adopt(best, plan)
+
+    def adopt(self, best: dict[str, tuple[int, str, str | None]], plan: dict[str, Any]) -> None:
+        """Take each job's cheapest proposal and record what this run still executes."""
+        for name, (_cost, key, rerun) in best.items():
+            if name in self.reused:
+                continue
+            if rerun is None:
+                self.reused[name] = key
+            else:
+                self.partial[name] = (key, rerun)
+        focus = integration_focus(plan)
+        plan["python_tests_run"] = self.partial.get(
+            "python", ("", plan.get("python_tests", "all"))
+        )[1]
         plan["integration_focus_run"] = {
-            job: self.partial.get(name, ("", focus[job]))[1] for name, job in shard_jobs.items()
+            job: self.partial.get(f"integration-{SHARDS[job]}", ("", focus[job]))[1]
+            for job in FOCUSED_SHARDS
         }
         # A job that runs needs the build outputs its producer leaves in this checkout.
         running = {result_name(job) for job in plan["plan"]} - set(self.reused)
@@ -649,25 +779,82 @@ class Runner:
             elif job["status"] == "reused" and job.get("detail"):
                 self.reused[name] = str(job["detail"])  # the evidence it came from
 
-    def adopt(self, name: str, key: str, plan: dict[str, Any], delta: dict[str, Any]) -> None:
-        """Reuse an earlier job result whole, or rerun only what the later change affects.
+    @staticmethod
+    def usable_jobs(
+        record: dict[str, Any],
+        open_jobs: set[str],
+        current: dict[str, str],
+        earlier_tests: dict[str, str],
+    ) -> dict[str, set[str]]:
+        """An earlier run's jobs that can stand in for part of this run: job -> the test
+        files that failed in it (empty for a success). A failed Python or shard job
+        counts when its failures are attributable to named test files."""
+        usable: dict[str, set[str]] = {}
+        for job in record.get("jobs", ()):
+            name = job["name"]
+            if name not in open_jobs or name in UNREUSABLE:
+                continue
+            failed: set[str] | None = None
+            if job["status"] == "success":
+                failed = set()
+            elif job["status"] == "failure" and name in current:
+                failed = failed_test_files(job)
+            if failed is None:
+                continue
+            if name in current and not reusable_scope(earlier_tests[name], current[name]):
+                continue
+            usable[name] = failed
+        return usable
+
+    def proposal(
+        self,
+        name: str,
+        plan: dict[str, Any],
+        delta: dict[str, Any],
+        earlier: str | None,
+        failed: set[str],
+    ) -> tuple[int, str | None] | None:
+        """What reusing an earlier result costs: (files to rerun, tests or None if whole).
 
         `delta` is the plan for the change from the earlier merge tree to this one. A
-        job it omits would produce the same result. A Python or shard job it selects
-        reruns just the earlier-verified tests the change can affect.
+        job it omits, with nothing new to run and nothing failed, keeps its result
+        whole. A Python or shard job reruns only the earlier-verified tests the change
+        can affect, the tests the earlier run did not cover, and the test files that
+        failed in it; every other test's earlier pass stands.
         """
-        if name not in {result_name(job) for job in delta["plan"]}:
-            self.reused[name] = key
-        elif name == "python":
-            tests = plan.get("python_tests", "all")
-            self.partial[name] = (key, narrowed(tests, delta.get("python_tests", "all")))
+        changed = name in {result_name(job) for job in delta["plan"]}
+        if name == "python":
+            tests, affected = plan.get("python_tests", "all"), delta.get("python_tests", "all")
         elif job := {f"integration-{SHARDS[j]}": j for j in FOCUSED_SHARDS}.get(name):
-            rerun = narrowed(integration_focus(plan)[job], integration_focus(delta)[job])
-            go_suites = job == "storage" and delta.get("go_database") == "true"
-            if rerun == "none" and not go_suites:
-                self.reused[name] = key  # no affected test and no Go suite to rerun
-            else:
-                self.partial[name] = (key, rerun)
+            tests, affected = integration_focus(plan)[job], integration_focus(delta)[job]
+            rerun = narrowed(tests, affected) if changed else "none"
+            # A shard reruns for its affected tests, or for the Go database suites.
+            changed = job == "storage" and delta.get("go_database") == "true"
+            return self.cost(tests, rerun, earlier, failed, changed)
+        else:
+            return (0, None) if not changed else None
+        return self.cost(
+            tests, narrowed(tests, affected) if changed else "none", earlier, failed, changed
+        )
+
+    @staticmethod
+    def cost(
+        tests: str, rerun: str, earlier: str | None, failed: set[str], changed: bool
+    ) -> tuple[int, str | None] | None:
+        """Files to rerun: affected, not covered earlier, or failed earlier."""
+        if tests == "none" and not changed:
+            return (0, None)
+        if rerun == "all":
+            return None  # nothing narrower than the whole selection
+        extra = set(failed)
+        if earlier not in (None, "all") and tests != "all":
+            extra |= set(tests.split()) - set(str(earlier).split())
+        if tests != "all":
+            extra &= set(tests.split())  # a failed test this run does not select is moot
+        files = sorted(set(rerun.split()) - {"none"} | extra)
+        if not files and not changed:
+            return (0, None)
+        return (max(1, len(files)), " ".join(files) or "none")
 
     def reproduction_plan(self, jobs: list[str]) -> list[str]:
         """The full plan's jobs a targeted baseline reruns, with the builds they need."""
@@ -747,7 +934,9 @@ class Runner:
             + (["make lint-migrations"] if flag["integration"] else [])
             + (["make format-check-go lint-go test-go"] if flag["go_checks"] else []),
             "rust": ["make format-check-rust lint-rust test-rust build-rust"],
-            "frontend": ["cd web && pnpm lint && pnpm typecheck && pnpm test && pnpm build"],
+            "frontend": [
+                f"cd web && pnpm lint && pnpm typecheck && {vitest_command(plan)} && pnpm build"
+            ],
             "browser": ["cd web && pnpm test:e2e"],
         }
         selected.add("baseline")

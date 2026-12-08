@@ -97,12 +97,35 @@ main and scheduled runs. Local CI logs the plan before any job starts: selected
 jobs, each shard's test count and every full-scope reason (`path: owner -> scope`),
 also written to the run's `.plan.txt` and recorded in its evidence.
 
-Signed local CI evidence records each shard's list; a shard result is reused only
-for a later run whose list it covers, and an unexecuted test is never reported as
-passed. When `main` advances, the run classifies the change from the earlier
-merge tree: a job it does not select is reused whole, and a Python or shard job
-it selects reruns only the earlier-verified tests the change can affect (recorded
-as `partial` in the evidence).
+Signed local CI evidence records each shard's list, and an unexecuted test is
+never reported as passed. When `main` advances or the branch changes, the run
+classifies the change from the earlier merge tree: a job it does not select is
+reused whole, and a Python or shard job reruns only (recorded as `partial` in the
+evidence):
+
+- the earlier-verified tests the change can affect;
+- tests the earlier run did not cover, such as a newly added or registered test;
+- test files that failed in the earlier run. A failed job counts only when its
+  last command failed with named pytest failures; setup, migration, Go, Rust and
+  browser failures, or a capped failure list, rerun the whole job.
+
+On a pull request whose frontend inputs are all added or modified web sources
+(`app`, `components`, `hooks`, `lib`, `test-utils`), Vitest runs only the tests
+that import them (`vitest related`); configuration, lockfile, fixture files read
+from disk, deletions and non-web inputs run the whole suite. Lint, type checks
+and the build always cover the whole app. Playwright specs exercise the running
+app rather than importing it, so the browser job has no dependency graph and
+runs whole; so do the Go (about 24 s) and Rust (about 16 s) unit suites, where
+selection would cost about what it saves.
+
+A focused result never stands in for a whole-suite selection. Each job takes the
+cheapest of up to eight compared runs, not the first that had a result.
+
+A job about to start waits while the release agent captures or rehearses a
+release point (an open `backup_progress` phase). One run waits at most an hour
+in total, so a stream of releases cannot starve verification; each wait is
+recorded as `release_wait_seconds`. Backups ran 1.5 to 2 times slower beside CI
+jobs.
 
 #### PR-delta verification
 
@@ -132,9 +155,17 @@ against `HEAD`. `BASE` and `HEAD` still verify explicit commits.
   or targeted (`JOBS=`) record blocks, as does a missing job.
 
 The comprehensive regression runs overnight instead of on every pull request.
-While local CI is the CI (`ZERO_SPEND_CI_WINDOW`), the delivery service starts
-`pr_local_ci nightly` for the current `main` once per main commit, between 01:00
-and 05:59 host time and only while no pull request verification is running. It
+The release agent starts `pr_local_ci nightly` for the current `main` once per
+main commit, between 01:00 and 05:59 host time, only while it is idle (no
+release, backup or migration), and only under the owner's standing
+`NIGHTLY_REGRESSION` authorization ([`scripts/nightly_regression.py`](../scripts/nightly_regression.py)).
+The authorization does not expire: the owner signs it once with
+`make nightly-authorize REASON="..."` (which writes the message to sign, then
+accepts `SIGNATURE=<file>.sig`) and ends it with `make nightly-revoke`, which
+also blocks replaying that signature. `make nightly-status` shows it and the
+last result; the agent's `nightly_regression` state says why a night did not
+start. It replaces the retired delivery controller and the expired
+zero-spend CI window, which had kept the nightly run from ever starting. It
 is main's signed full baseline (every job, every integration test), so it also
 serves the pre-existing-failure comparison. A failing or erroring run is written
 to `nightly-regression.json` in the local CI state, and `make agent-status` and
