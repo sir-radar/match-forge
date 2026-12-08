@@ -41,7 +41,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from football.product import fixture_kickoff_authority as kickoff_authority
-from football.product import fixture_reschedule
+from football.product import fixture_reschedule, matchday_integrity
 from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_requalification import PRIORITY_TIER_SQL
 from football.product.fixture_same_day import SERVED
@@ -55,9 +55,11 @@ from football.storage.locks import (
 
 POLICY = "FixtureDateCorrectionV1"
 ACTOR = "system:matchday-date-correction"
-SETTLE_GRACE = timedelta(hours=3)
-LIVE_STALE_GRACE = timedelta(hours=6)
-OBSERVATION_TOLERANCE = timedelta(minutes=15)
+SETTLE_GRACE = matchday_integrity.SETTLE_GRACE
+LIVE_STALE_GRACE = matchday_integrity.RESULT_OVERDUE_AFTER
+OBSERVATION_TOLERANCE = matchday_integrity.OBSERVATION_TOLERANCE
+PROVIDER_FRESHNESS = timedelta(minutes=30)
+DEFAULT_PROVIDER_BUDGET_SECONDS = 30.0
 VALID_SCORE_BASES = frozenset({"REGULATION_90", "EXTRA_TIME", "PENALTY_SHOOTOUT"})
 NON_PLAYED_STATUSES = frozenset({"POSTPONED", "CANCELLED", "ABANDONED"})
 OWNER_REASONS = frozenset(
@@ -116,19 +118,34 @@ ORDER BY o.provider_code,o.provider_match_id,o.observed_at DESC,o.observation_id
 @dataclass
 class _Summary:
     fixtures_examined: int = 0
+    awaiting_results_examined: int = 0
+    suspicious_detected: int = 0
     incorrectly_dated_identified: int = 0
     relocated: int = 0
     duplicates_consolidated: int = 0
+    unconfirmed_resolved: int = 0
     missing_results_recovered: int = 0
     statuses_corrected: int = 0
     confirmed_correct: int = 0
+    inconclusive_unverified: int = 0
     awaiting_evidence: int = 0
     owner_intervention_required: int = 0
+    deferred_work: int = 0
+    remediated_ids: set[UUID] = field(default_factory=set)
+    awaiting_ids: set[UUID] = field(default_factory=set)
+    awaiting_resolved_ids: set[UUID] = field(default_factory=set)
     relocations: list[dict[str, Any]] = field(default_factory=list)
     unresolved_cases: list[dict[str, Any]] = field(default_factory=list)
     affected_dates: set[str] = field(default_factory=set)
     provider_errors: dict[str, str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+
+    def mark_remediated(self, fixture_id: UUID, identity_status: str | None = None) -> None:
+        self.remediated_ids.add(fixture_id)
+        if fixture_id in self.awaiting_ids:
+            self.awaiting_resolved_ids.add(fixture_id)
+        if identity_status and identity_status != "VERIFIED":
+            self.unconfirmed_resolved += 1
 
 
 def _local_day(moment: datetime, zone: ZoneInfo) -> str:
@@ -161,12 +178,15 @@ def _signals(row: dict[str, Any], ruling: dict[str, Any], now: datetime) -> list
     status: str = row["status"]
     if _has_kickoff_conflict(ruling):
         reasons.append("PROVIDER_KICKOFF_DISAGREEMENT")
-    if status == "SCHEDULED" and kickoff <= now - SETTLE_GRACE:
-        reasons.append("STALE_SCHEDULED")
-    elif status in {"LIVE", "HALF_TIME"} and kickoff <= now - LIVE_STALE_GRACE:
-        reasons.append("STUCK_AWAITING_RESULT")
+    if matchday_integrity.is_awaiting_result(status, kickoff, now):
+        if status == "SCHEDULED" and kickoff <= now - SETTLE_GRACE:
+            reasons.append("STALE_SCHEDULED")
+        else:
+            reasons.append("STUCK_AWAITING_RESULT")
     if status == "POSTPONED":
         reasons.append("POSTPONED")
+    if row["identity_status"] != "VERIFIED":
+        reasons.append("UNCONFIRMED_IDENTITY")
     if kickoff_authority.placeholder(kickoff):
         reasons.append("DATE_ONLY_PLACEHOLDER")
     utc_day = kickoff.astimezone(UTC).date()
@@ -177,6 +197,52 @@ def _signals(row: dict[str, Any], ruling: dict[str, Any], now: datetime) -> list
     if row["has_unresolved_kickoff"]:
         reasons.append("UNRESOLVED_KICKOFF_CORRECTION")
     return reasons
+
+
+def _consolidate_reassigned_orphans(
+    connection: Connection[Any],
+    rows: Sequence[dict[str, Any]],
+    zone: ZoneInfo,
+    apply: bool,
+    summary: _Summary,
+) -> set[UUID]:
+    """Consolidate served fixtures with 0 active mappings whose historical mapping moved."""
+    if not rows:
+        return set()
+    by_id = {row["fixture_id"]: row for row in rows}
+    entries = matchday_integrity.consolidate_reassigned_orphans(
+        connection, fixture_ids=list(by_id), apply=apply, actor=ACTOR
+    )
+    consolidated_ids: set[UUID] = set()
+    for entry in entries:
+        member_id: UUID = entry["member_fixture_id"]
+        row = by_id.get(member_id)
+        if row is None or not entry["applied"]:
+            continue
+        old_day = _local_day(entry["old_kickoff_at"], zone)
+        new_day = _local_day(entry["new_kickoff_at"], zone)
+        consolidated_ids.add(member_id)
+        summary.incorrectly_dated_identified += 1
+        summary.duplicates_consolidated += 1
+        summary.mark_remediated(member_id, row["identity_status"])
+        summary.affected_dates.update({old_day, new_day})
+        if len(summary.relocations) < MAX_DETAIL_ITEMS:
+            summary.relocations.append(
+                {
+                    "fixture_id": str(member_id),
+                    "representative_fixture_id": str(entry["representative_fixture_id"]),
+                    "home": row["home_name"],
+                    "away": row["away_name"],
+                    "competition": row["competition_name"],
+                    "old_kickoff_at": entry["old_kickoff_at"].isoformat(),
+                    "new_kickoff_at": entry["new_kickoff_at"].isoformat(),
+                    "old_matchday": old_day,
+                    "new_matchday": new_day,
+                    "authority": matchday_integrity.ORPHAN_RESOLUTION_VERSION,
+                    "action": "CONSOLIDATED",
+                }
+            )
+    return consolidated_ids
 
 
 def _consolidate_reschedule_twins(
@@ -216,6 +282,7 @@ def _consolidate_reschedule_twins(
         consolidated_ids.add(decision.member)
         summary.incorrectly_dated_identified += 1
         summary.duplicates_consolidated += 1
+        summary.mark_remediated(decision.member, row["identity_status"])
         summary.affected_dates.update({old_day, new_day})
         summary.relocations.append(
             {
@@ -252,47 +319,88 @@ def _needs_provider_refresh(
     return False
 
 
+def _soccerway_recently_fetched(connection: Connection[Any], day: date) -> bool:
+    """Return True if a validated Soccerway snapshot for ``day`` is already fresh."""
+    row = connection.execute(
+        """SELECT 1 FROM football.product_provider_refresh_state
+           WHERE provider_code = 'soccerway' AND match_date = %s
+             AND last_succeeded_at >= statement_timestamp() - %s
+           LIMIT 1""",
+        (day, PROVIDER_FRESHNESS),
+    ).fetchone()
+    return row is not None
+
+
+def _can_refresh_soccerway(
+    connection: Connection[Any],
+    data_root: Path | None,
+    summary: _Summary,
+) -> float:
+    """Return remaining provider budget in seconds (<= 0 means do not refresh)."""
+    if data_root is None or os.environ.get("MATCHFORGE_SOCCERWAY_ENABLED") != "true":
+        return 0.0
+    budget_s = float(
+        os.environ.get(
+            "MATCHFORGE_DATE_CORRECTION_PROVIDER_BUDGET_SECONDS",
+            str(DEFAULT_PROVIDER_BUDGET_SECONDS),
+        )
+    )
+    if budget_s <= 0:
+        return 0.0
+    _idle(connection)
+    try:
+        with connection.transaction():
+            permission = provider_permission(connection, "soccerway", "FETCH", channel="MANUAL")
+            if not permission.allows("STAGING_ONLY"):
+                return 0.0
+            return budget_s
+    except ProviderSuspendedError:
+        return 0.0
+    except Exception as error:  # noqa: BLE001
+        summary.provider_errors["soccerway"] = f"{type(error).__name__}: {error}"[:300]
+        return 0.0
+
+
 def _refresh_missing_evidence(
     connection: Connection[Any],
     day: date,
     data_root: Path | None,
     summary: _Summary,
 ) -> bool:
-    """Bounded, permission-checked Soccerway refresh for [day-1, day+1] when DB lacks evidence."""
-    if data_root is None or os.environ.get("MATCHFORGE_SOCCERWAY_ENABLED") != "true":
+    """Bounded, freshness-checked Soccerway refresh for ``day`` and adjacent dates."""
+    budget_s = _can_refresh_soccerway(connection, data_root, summary)
+    if budget_s <= 0:
         return False
-    _idle(connection)
-    try:
-        with connection.transaction():
-            permission = provider_permission(connection, "soccerway", "FETCH", channel="MANUAL")
-        if not permission.allows("STAGING_ONLY"):
-            return False
-    except ProviderSuspendedError:
-        return False
-    except Exception as error:  # noqa: BLE001
-        summary.provider_errors["soccerway"] = f"{type(error).__name__}: {error}"[:300]
-        return False
+    assert data_root is not None
+    started = clock.monotonic()
+    refreshed = False
     try:
         from football.product.cli import _soccerway_sync
         from football.product.soccerway_recovery import acquire_soccerway_fixtures
 
         sync, client = _soccerway_sync(connection, data_root)
-        result = acquire_soccerway_fixtures(
-            sync,
-            client,
-            dates=(day - timedelta(days=1), day + timedelta(days=1)),
-            forced=False,
-        )
-        errors = result.get("errors")
-        if isinstance(errors, dict):
-            for key, message in errors.items():
-                summary.provider_errors[f"soccerway:{key}"] = str(message)[:300]
-        return True
+        for target_day in (day, day - timedelta(days=1), day + timedelta(days=1)):
+            if clock.monotonic() - started >= budget_s:
+                summary.deferred_work += 1
+                break
+            _idle(connection)
+            with connection.transaction():
+                if _soccerway_recently_fetched(connection, target_day):
+                    continue
+            result = acquire_soccerway_fixtures(
+                sync, client, dates=(target_day, target_day), forced=False
+            )
+            refreshed = True
+            errors = result.get("errors")
+            if isinstance(errors, dict):
+                for key, message in errors.items():
+                    summary.provider_errors[f"soccerway:{key}"] = str(message)[:300]
+        return refreshed
     except Exception as error:  # noqa: BLE001
         if connection.info.transaction_status != TransactionStatus.IDLE:
             connection.rollback()
         summary.provider_errors["soccerway"] = f"{type(error).__name__}: {error}"[:300]
-        return False
+        return refreshed
 
 
 def _assess_rows(
@@ -300,20 +408,48 @@ def _assess_rows(
     rows: Sequence[dict[str, Any]],
     now: datetime,
 ) -> list[tuple[dict[str, Any], dict[str, Any], list[str]]]:
-    """Evaluate kickoff authority and anomaly signals for every fixture in batch."""
+    """Evaluate kickoff authority in batch and sort by Awaiting Results priority."""
     if not rows:
         return []
     all_ids = [fid for row in rows for fid in (row["fixture_id"], *(row.get("absorbed") or ()))]
     _idle(connection)
     with connection.transaction():
         member_rows = {m.fixture_id: m for m in kickoff_authority.members(connection, all_ids)}
-        evaluated: list[tuple[dict[str, Any], dict[str, Any], list[str]]] = []
-        for row in rows:
-            ids = [row["fixture_id"], *(row.get("absorbed") or ())]
-            members = [member_rows[fid] for fid in ids if fid in member_rows]
-            survivor = member_rows[row["fixture_id"]]
-            ruling = kickoff_authority.decide(connection, members, survivor)
-            evaluated.append((row, ruling, _signals(row, ruling, now)))
+        groups = [
+            (
+                [
+                    member_rows[fid]
+                    for fid in (row["fixture_id"], *(row.get("absorbed") or ()))
+                    if fid in member_rows
+                ],
+                member_rows[row["fixture_id"]],
+            )
+            for row in rows
+        ]
+        rulings = kickoff_authority.decide_batch(connection, groups)
+
+    evaluated: list[tuple[dict[str, Any], dict[str, Any], list[str]]] = []
+    for row, ruling in zip(rows, rulings, strict=True):
+        evaluated.append((row, ruling, _signals(row, ruling, now)))
+
+    def _sort_key(
+        item: tuple[dict[str, Any], dict[str, Any], list[str]],
+    ) -> tuple[int, int, datetime, UUID]:
+        row, ruling, signals = item
+        tier = matchday_integrity.classify_priority(
+            row["status"],
+            row["kickoff_at"],
+            row["identity_status"],
+            now,
+            home_score=row["home_score"],
+            away_score=row["away_score"],
+            has_conflict=_has_kickoff_conflict(ruling) or bool(row["has_unresolved_kickoff"]),
+            has_suspicious=bool(signals),
+        )
+        actionable_rank = 0 if ruling["status"] == kickoff_authority.ACCEPTED else 1
+        return (tier, actionable_rank, row["kickoff_at"], row["fixture_id"])
+
+    evaluated.sort(key=_sort_key)
     return evaluated
 
 
@@ -426,6 +562,7 @@ def _recover_verified_result_or_status(
         if apply:
             _write_recovered_final(connection, row, chosen)
         summary.missing_results_recovered += 1
+        summary.mark_remediated(row["fixture_id"], row["identity_status"])
         if row["status"] != "FINISHED":
             summary.statuses_corrected += 1
         return
@@ -435,6 +572,7 @@ def _recover_verified_result_or_status(
         if apply:
             _write_recovered_status(connection, row["fixture_id"], str(chosen[3]), chosen[8])
         summary.statuses_corrected += 1
+        summary.mark_remediated(row["fixture_id"], row["identity_status"])
 
 
 def _write_recovered_final(
@@ -526,6 +664,7 @@ def _apply_relocation(
             )
             return
     summary.relocated += 1
+    summary.mark_remediated(fixture_id, row["identity_status"])
     summary.affected_dates.update({old_day, new_day})
     if len(summary.relocations) < MAX_DETAIL_ITEMS:
         summary.relocations.append(
@@ -562,6 +701,7 @@ def _try_consolidate_destination(
     """
     if not apply:
         summary.duplicates_consolidated += 1
+        summary.mark_remediated(row["fixture_id"], row["identity_status"])
         old_day, new_day = _local_day(row["kickoff_at"], zone), _local_day(target, zone)
         summary.affected_dates.update({old_day, new_day})
         return True
@@ -572,6 +712,7 @@ def _try_consolidate_destination(
     if consolidated:
         old_day, new_day = _local_day(row["kickoff_at"], zone), _local_day(target, zone)
         summary.duplicates_consolidated += 1
+        summary.mark_remediated(row["fixture_id"], row["identity_status"])
         summary.affected_dates.update({old_day, new_day})
         if len(summary.relocations) < MAX_DETAIL_ITEMS:
             summary.relocations.append(
@@ -632,9 +773,9 @@ def _process_assessed_fixture(
         summary.confirmed_correct += 1
         _recover_verified_result_or_status(connection, row, row["kickoff_at"], now, apply, summary)
         return
-    # INCONCLUSIVE: distinguish missing-result/postponed without replacement from genuine conflicts.
+    # INCONCLUSIVE: never count as confirmed_correct; distinguish unverified vs actionable.
     if not signals:
-        summary.confirmed_correct += 1
+        summary.inconclusive_unverified += 1
         _recover_verified_result_or_status(connection, row, row["kickoff_at"], now, apply, summary)
         return
     if _has_kickoff_conflict(ruling):
@@ -650,7 +791,10 @@ def _process_assessed_fixture(
         )
         return
     # Missing results or postponed status alone never move a fixture or create a conflict.
+    before_remediated = len(summary.remediated_ids)
     _recover_verified_result_or_status(connection, row, row["kickoff_at"], now, apply, summary)
+    if len(summary.remediated_ids) > before_remediated:
+        return
     reason = (
         "POSTPONED_NO_REPLACEMENT_DATE"
         if "POSTPONED" in signals
@@ -659,6 +803,24 @@ def _process_assessed_fixture(
         else signals[0]
     )
     _record_unresolved_case(connection, row, ruling, reason, apply, summary, persist_ledger=False)
+
+
+def _run_assessed(
+    connection: Connection[Any],
+    assessed: Sequence[tuple[dict[str, Any], dict[str, Any], list[str]]],
+    zone: ZoneInfo,
+    now: datetime,
+    apply: bool,
+    summary: _Summary,
+) -> None:
+    for row, ruling, signals in assessed:
+        try:
+            _process_assessed_fixture(connection, row, ruling, signals, zone, now, apply, summary)
+        except (ValueError, psycopg.errors.OperationalError) as error:
+            if connection.info.transaction_status != TransactionStatus.IDLE:
+                connection.rollback()
+            summary.errors.append(f"{row['fixture_id']}: {str(error).splitlines()[0][:200]}")
+            summary.awaiting_evidence += 1
 
 
 def correct_matchday_dates(
@@ -679,40 +841,93 @@ def correct_matchday_dates(
     summary = _Summary(affected_dates={day.isoformat()})
 
     rows = _load_matchday_fixtures(connection, start, end)
-    summary.fixtures_examined = len(rows)
-    report("loaded", {"fixtures_examined": len(rows)})
-
-    consolidated = _consolidate_reschedule_twins(connection, rows, zone, apply, summary)
-    remaining = [row for row in rows if row["fixture_id"] not in consolidated]
-    report("reschedule_twins", {"consolidated": len(consolidated)})
-
     now = datetime.now(UTC)
+    summary.fixtures_examined = len(rows)
+    summary.awaiting_ids = {
+        row["fixture_id"]
+        for row in rows
+        if matchday_integrity.is_awaiting_result(row["status"], row["kickoff_at"], now)
+    }
+    summary.awaiting_results_examined = len(summary.awaiting_ids)
+    report(
+        "loaded",
+        {
+            "fixtures_examined": len(rows),
+            "awaiting_results_examined": summary.awaiting_results_examined,
+        },
+    )
+
+    orphans = _consolidate_reassigned_orphans(connection, rows, zone, apply, summary)
+    remaining = [row for row in rows if row["fixture_id"] not in orphans]
+    same_day_twins: set[UUID] = set()
+    awaiting_remaining = [
+        row["fixture_id"] for row in remaining if row["fixture_id"] in summary.awaiting_ids
+    ]
+    for item in matchday_integrity.consolidate_awaiting_same_day_twins(
+        connection, awaiting_remaining, apply=apply, actor=ACTOR
+    ):
+        survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
+        for fid in item["fixture_ids"]:
+            if fid != survivor and fid in summary.awaiting_ids:
+                same_day_twins.add(fid)
+                summary.duplicates_consolidated += 1
+                summary.mark_remediated(fid)
+    remaining = [row for row in remaining if row["fixture_id"] not in same_day_twins]
+    consolidated = _consolidate_reschedule_twins(connection, remaining, zone, apply, summary)
+    remaining = [row for row in remaining if row["fixture_id"] not in consolidated]
+    report(
+        "reschedule_twins",
+        {
+            "orphans_consolidated": len(orphans),
+            "same_day_twins_consolidated": len(same_day_twins),
+            "reschedule_consolidated": len(consolidated),
+        },
+    )
+
+    # DB-first: evaluate in batch and apply all immediately verified corrections BEFORE any
+    # external provider call so verified fixes commit fast and never wait on slow fetches.
     assessed = _assess_rows(connection, remaining, now)
+    summary.suspicious_detected = (
+        sum(1 for _r, _u, sigs in assessed if sigs) + len(orphans) + len(consolidated)
+    )
+    immediate = [
+        item
+        for item in assessed
+        if item[1]["status"] in {kickoff_authority.ACCEPTED, kickoff_authority.CONFIRMED}
+    ]
+    deferred_candidates = [
+        item
+        for item in assessed
+        if item[1]["status"] not in {kickoff_authority.ACCEPTED, kickoff_authority.CONFIRMED}
+    ]
+    _run_assessed(connection, immediate, zone, now, apply, summary)
+
     if (
         query_providers
-        and _needs_provider_refresh(assessed)
+        and _needs_provider_refresh(deferred_candidates)
         and _refresh_missing_evidence(connection, day, data_root, summary)
     ):
-        refreshed_rows = _load_matchday_fixtures(connection, start, end)
-        refreshed_map = {row["fixture_id"]: row for row in refreshed_rows}
-        remaining = [
-            refreshed_map[row["fixture_id"]]
-            for row in remaining
-            if row["fixture_id"] in refreshed_map
+        deferred_ids = {row["fixture_id"] for row, _r, _s in deferred_candidates}
+        refreshed_rows = [
+            r
+            for r in _load_matchday_fixtures(connection, start, end)
+            if r["fixture_id"] in deferred_ids
         ]
-        assessed = _assess_rows(connection, remaining, datetime.now(UTC))
+        new_orphans = _consolidate_reassigned_orphans(
+            connection, refreshed_rows, zone, apply, summary
+        )
+        refreshed_rows = [r for r in refreshed_rows if r["fixture_id"] not in new_orphans]
+        new_resched = _consolidate_reschedule_twins(
+            connection, refreshed_rows, zone, apply, summary
+        )
+        refreshed_rows = [r for r in refreshed_rows if r["fixture_id"] not in new_resched]
+        deferred_candidates = _assess_rows(connection, refreshed_rows, datetime.now(UTC))
         report("provider_refresh", {"provider_errors": len(summary.provider_errors)})
 
-    for row, ruling, signals in assessed:
-        try:
-            _process_assessed_fixture(connection, row, ruling, signals, zone, now, apply, summary)
-        except (ValueError, psycopg.errors.OperationalError) as error:
-            if connection.info.transaction_status != TransactionStatus.IDLE:
-                connection.rollback()
-            summary.errors.append(f"{row['fixture_id']}: {str(error).splitlines()[0][:200]}")
-            summary.awaiting_evidence += 1
+    _run_assessed(connection, deferred_candidates, zone, datetime.now(UTC), apply, summary)
 
     _idle(connection)
+    remaining_actionable = summary.awaiting_evidence + summary.owner_intervention_required
     return {
         "status": "COMPLETED",
         "policy_version": POLICY,
@@ -721,14 +936,22 @@ def correct_matchday_dates(
         "timezone": timezone,
         "window": [start.isoformat(), end.isoformat()],
         "fixtures_examined": summary.fixtures_examined,
+        "awaiting_results_examined": summary.awaiting_results_examined,
+        "awaiting_results_resolved": len(summary.awaiting_resolved_ids),
+        "suspicious_detected": summary.suspicious_detected,
         "incorrectly_dated_identified": summary.incorrectly_dated_identified,
         "relocated": summary.relocated,
         "duplicates_consolidated": summary.duplicates_consolidated,
+        "unconfirmed_resolved": summary.unconfirmed_resolved,
         "missing_results_recovered": summary.missing_results_recovered,
         "statuses_corrected": summary.statuses_corrected,
         "confirmed_correct": summary.confirmed_correct,
+        "inconclusive_unverified": summary.inconclusive_unverified,
         "awaiting_evidence": summary.awaiting_evidence,
         "owner_intervention_required": summary.owner_intervention_required,
+        "remaining_actionable": remaining_actionable,
+        "deferred_work": summary.deferred_work,
+        "unique_fixtures_remediated": len(summary.remediated_ids),
         "duration_ms": round((clock.monotonic() - started) * 1000),
         "relocations": summary.relocations,
         "unresolved_cases": summary.unresolved_cases,

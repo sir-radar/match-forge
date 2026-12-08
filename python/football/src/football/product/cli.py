@@ -213,6 +213,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    integrity_sweep = commands.add_parser(
+        "remediate-matchday-integrity",
+        help="Bounded system-wide remediation of reassigned orphans and retained observations",
+    )
+    integrity_sweep.add_argument(
+        "--limit",
+        type=int,
+        default=500,
+        help="maximum fixtures per bounded pass (default: 500)",
+    )
+    integrity_sweep.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report eligible cases without modifying fixtures",
+    )
     duplicate_submit = commands.add_parser(
         "duplicate-submit", help="Execute a queued Mark as Duplicate submit or reverse operation"
     )
@@ -714,6 +729,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-results",
         "resolve-duplicates",
         "correct-fixture-dates",
+        "remediate-matchday-integrity",
         "duplicate-submit",
         "fixture-deletion",
         "soccerway-backfill",
@@ -1357,6 +1373,9 @@ def _refresh_scores(
 
         return run
 
+    from football.product.score_refresh import prepare_matchday_scores
+
+    prepass = prepare_matchday_scores(connection, window)
     steps = [(name, isolated(name, step)) for name, step in _recovery_steps(args, window)]
     if any(name == "api_football" for name, _ in steps):
         # Load API-Football's forecasting dependencies while the others fetch.
@@ -1364,7 +1383,7 @@ def _refresh_scores(
     results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
-    summary = refresh_summary(connection, window, results, errors)
+    summary = refresh_summary(connection, window, results, errors, prepass=prepass)
     summary["identity_reconciliation"] = identity_reconciliation
     return summary
 
@@ -1389,11 +1408,18 @@ def _resolve_duplicates(
     connection.commit()
     result = {**result, "kickoff_reassessment": _reassess_kickoffs(connection, args, bool(minutes))}
     if minutes:
-        from football.product import fixture_deletion
+        from football.product import fixture_deletion, matchday_integrity
 
+        orphan_sweep = matchday_integrity.consolidate_reassigned_orphans(
+            connection, fixture_ids=None, limit=500, apply=True, actor="system:nightly-orphan-sweep"
+        )
         connection.commit()
         result = {
             **result,
+            "reassigned_orphan_sweep": {
+                "examined": len(orphan_sweep),
+                "consolidated": sum(1 for item in orphan_sweep if item["applied"]),
+            },
             "governed_deletion": fixture_deletion.run_cycle(
                 connection, args.data_root, budget=timedelta(minutes=minutes)
             ),
@@ -1445,6 +1471,19 @@ def _correct_fixture_dates(
     )
 
 
+def _remediate_matchday_integrity(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Bounded system-wide remediation of reassigned orphans and retained observations."""
+    from football.product import matchday_integrity
+
+    return matchday_integrity.sweep_system_wide(
+        connection,
+        limit=getattr(args, "limit", 500),
+        apply=not getattr(args, "dry_run", False),
+    )
+
+
 def _fixture_deletion(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1489,6 +1528,9 @@ _DATA_OPERATIONS: dict[
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "remediate-matchday-integrity": lambda connection, args: _remediate_matchday_integrity(
+        connection, args
+    ),
     "duplicate-submit": lambda connection, args: _duplicate_submit(connection, args),
     "fixture-deletion": lambda connection, args: _fixture_deletion(connection, args),
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),

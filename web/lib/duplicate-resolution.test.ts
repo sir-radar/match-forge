@@ -61,6 +61,36 @@ describe("fixture date correction", () => {
     );
   });
 
+  it("reports awaiting results resolved and inconclusive unverified separately from confirmed correct", () => {
+    const run = parseFixtureDateCorrection({
+      run_id: "d-2", status: "SUCCEEDED", date: "2026-12-05", timezone: "Africa/Lagos", reused: false,
+      result: {
+        status: "COMPLETED",
+        fixtures_examined: 10,
+        awaiting_results_examined: 3,
+        awaiting_results_resolved: 2,
+        incorrectly_dated_identified: 2,
+        relocated: 1,
+        duplicates_consolidated: 1,
+        missing_results_recovered: 0,
+        statuses_corrected: 0,
+        confirmed_correct: 5,
+        inconclusive_unverified: 2,
+        awaiting_evidence: 1,
+        owner_intervention_required: 0,
+        duration_ms: 800,
+        relocations: [],
+        unresolved_cases: [],
+        affected_dates: ["2026-12-05"],
+        provider_errors: {},
+        errors: [],
+      },
+    });
+    expect(fixtureDateCorrectionMessage(run)).toBe(
+      "10 examined · 2/3 awaiting results resolved · 2 wrong-day identified · 1 relocated · 1 consolidated · 5 confirmed correct · 2 unverified · 1 awaiting evidence · 0.8 s",
+    );
+  });
+
   it("reports running, failed and invalid runs safely", () => {
     expect(fixtureDateCorrectionMessage(parseFixtureDateCorrection({ run_id: "d", status: "RUNNING", date: "2026-12-08", timezone: "UTC", reused: true }))).toMatch(/already being checked/);
     expect(fixtureDateCorrectionMessage(parseFixtureDateCorrection({ run_id: "d", status: "FAILED", date: "2026-12-08", timezone: "UTC" }))).toMatch(/could not finish/);

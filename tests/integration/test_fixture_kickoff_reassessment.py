@@ -397,3 +397,63 @@ def test_matchday_date_correction_consolidates_destination_twin_and_holds_confli
         c, SATURDAY.date(), "UTC", apply=True, query_providers=False
     )
     assert [row[0] for row in _ledger(c, conflicted)] == ["UNRESOLVED"]
+
+
+def test_reassigned_mapping_orphan_consolidated_and_inconclusive_never_confirmed(
+    c: Connection[Any],
+) -> None:
+    from football.product import fixture_date_correction as date_correction
+    from football.product import score_refresh
+
+    from tests.integration.test_fixture_same_event import BODO, LUDOGORETS
+
+    # 1. Reassigned-mapping orphan (exact Bayern/Paderborn & Polonia Bytom pattern):
+    # PROVISIONAL SCHEDULED fixture on SATURDAY whose ONLY mapping was closed (valid_to set)
+    # and reassigned to a VERIFIED FINISHED twin on SUNDAY (even with split team identity).
+    orphan = _fixture(
+        c, 40, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=False, provider=PROVIDER_A
+    )
+    real_twin = _fixture(
+        c, 41, BODO, LUDOGORETS, SUNDAY, score=(1, 0), verified=True, provider=PROVIDER_B
+    )
+    c.execute(
+        """UPDATE football.match_provider_mappings
+           SET valid_to = %s
+           WHERE match_id = %s AND provider_id = %s AND provider_match_id = '40'""",
+        (SATURDAY - timedelta(days=1), orphan, PROVIDER_A),
+    )
+    _native(c, real_twin, PROVIDER_A, "40")
+
+    # 2. Fixture with no active mappings and no reassigned mapping -> INCONCLUSIVE, never confirmed.
+    unmapped = _fixture(
+        c, 42, SPURS_A, BODO, SATURDAY, score=(0, 0), verified=True, provider=PROVIDER_A
+    )
+    c.execute(
+        "UPDATE football.match_provider_mappings SET valid_to = %s WHERE match_id = %s",
+        (SATURDAY - timedelta(days=2), unmapped),
+    )
+    c.commit()
+
+    result = date_correction.correct_matchday_dates(
+        c, SATURDAY.date(), "UTC", apply=True, query_providers=False
+    )
+    assert result["awaiting_results_examined"] == 1
+    assert result["awaiting_results_resolved"] == 1
+    assert result["duplicates_consolidated"] == 1
+    assert result["confirmed_correct"] == 0
+    assert result["inconclusive_unverified"] == 1
+
+    resolved = c.execute(
+        """SELECT representative_fixture_id, resolution_version
+           FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id = %s AND active AND resolution_status = 'DUPLICATE_RESOLVED'""",
+        (orphan,),
+    ).fetchone()
+    assert resolved == (real_twin, "ReassignedMappingOrphanV1")
+
+    # Score refresh prepass is idempotent on already-resolved matchdays.
+    prep = score_refresh.prepare_matchday_scores(
+        c, score_refresh.matchday_window(SATURDAY.date(), "UTC")
+    )
+    assert prep["awaiting_results_examined"] == 0
+    assert prep["duplicates_consolidated"] == 0
