@@ -473,8 +473,10 @@ Waiters are served first come, first served: each holds a ticket in
 ticket whose process died is removed. Each slot holder gets an equal share of the
 CPUs (`cpus / slots`) for Cargo, Go, uv and pytest workers, so two heavy jobs
 never oversubscribe the host; under elevated pressure the share is halved.
-Nothing blocks for good: after `MATCHFORGE_HEAVY_MAX_WAIT` seconds (default 1800)
-the job runs anyway with half its share. Every admission (label, wait, slot count,
+A stuck slot holder cannot block the queue for good: after `MATCHFORGE_HEAVY_MAX_WAIT`
+seconds (default 1800) the head of the queue may borrow the single overflow slot
+(`heavy-jobs/overflow/`) and run with half its share. The wait limit never overrides
+memory pressure, and at most one job runs beyond the slot count. Every admission (label, wait, slot count,
 outcome) is appended to `heavy-jobs/waits.jsonl`, which rotates at about 1 MB.
 Release copies and the operating checkout never wait and keep the whole host.
 Nested targets reuse their parent's slot.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections.abc import Sequence
@@ -139,6 +140,30 @@ def test_worktree_job_waits_for_a_slot_then_runs_without_approval(
             priority=False,
         )
     assert code == 0 and clock.now >= 30
+    waits = (gate_env / "waits.jsonl").read_text().splitlines()
+    assert json.loads(waits[-1])["outcome"] == "overflow"
+
+
+@pytest.mark.parametrize(("level", "overflow_held"), [(4, False), (1, True)])
+def test_an_overdue_job_never_passes_memory_pressure_or_a_held_overflow_slot(
+    gate_env: Path, monkeypatch, level: int, overflow_held: bool
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_HEAVY_MAX_WAIT", "10")
+    clock = Clock()
+    with hr.slot(gate_env, 2), contextlib.ExitStack() as stack:
+        if overflow_held:
+            stack.enter_context(hr.slot(gate_env / hr.OVERFLOW, 1))
+        with pytest.raises(StopIteration):  # the fake host runs out of readings first
+            hr.gate(
+                ["true"],
+                label="test-go",
+                run=fake_host(level, [(0, 0)] * 40),
+                sleep=clock.sleep,
+                clock=clock,
+                execute=lambda c, e: pytest.fail("ran past the gate"),
+                priority=False,
+            )
+    assert clock.now > 10
 
 
 def test_release_copies_never_wait(gate_env: Path) -> None:

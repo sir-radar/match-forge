@@ -238,6 +238,7 @@ def cpu_share(cpus: int, slots: int, *, pressure: bool = False, overdue: bool = 
 
 
 QUEUE = "queue"
+OVERFLOW = "overflow"
 WAIT_LOG = "waits.jsonl"
 WAIT_LOG_LIMIT = 1_000_000
 
@@ -310,17 +311,24 @@ def gate(
             free = count - len(held_slots(directory, count))
             ahead = 0 if priority else queue_position(directory, ticket)
             turn = priority or ahead < free
-            with slot(directory, count) if turn else contextlib.nullcontext() as handle:
-                waited = round(clock() - started, 1)
-                overdue = not priority and waited >= max_wait
-                if (handle is not None and reason is None) or priority or overdue:
-                    if overdue:
+            waited = round(clock() - started, 1)
+            overdue = not priority and waited >= max_wait
+            with contextlib.ExitStack() as stack:
+                handle = stack.enter_context(slot(directory, count)) if turn else None
+                # After max_wait the head of the queue may borrow the single overflow slot,
+                # but never past memory pressure: the wait limit bounds slot starvation
+                # (a stuck holder), not the host's hard memory limit.
+                spare = handle is None and overdue and reason is None and ahead == 0
+                if spare:
+                    handle = stack.enter_context(slot(directory / OVERFLOW, 1))
+                if priority or (handle is not None and reason is None):
+                    if spare:
                         print(
-                            f"heavy-job gate: ran {label} after waiting {max_wait:g}s"
-                            " with half its CPU share",
+                            f"heavy-job gate: ran {label} in the overflow slot after waiting"
+                            f" {max_wait:g}s, with half its CPU share",
                             file=sys.stderr,
                         )
-                    outcome = "slot" if handle else ("priority" if priority else "overdue")
+                    outcome = "overflow" if spare else ("slot" if handle else "priority")
                     record_wait(
                         directory,
                         {
@@ -334,7 +342,7 @@ def gate(
                     )
                     ticket.unlink(missing_ok=True)
                     return _run_held(
-                        command, label, memory, execute, count, overdue=overdue, priority=priority
+                        command, label, memory, execute, count, overdue=spare, priority=priority
                     )
             why = reason or (
                 f"all {count} heavy-job slots are in use"
