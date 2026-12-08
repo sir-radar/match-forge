@@ -83,6 +83,7 @@ MAX_CLUSTERS = 400
 
 _FIXTURES = """
 SELECT f.fixture_id,f.kickoff_at,f.competition_id,m.season_id,
+       f.status,f.identity_status,f.home_score,f.away_score,
        football.product_competition_root(f.competition_id) AS root,
        {home} AS home,{away} AS away,f.home_team_id,f.away_team_id,
        home.name AS home_name,away.name AS away_name,

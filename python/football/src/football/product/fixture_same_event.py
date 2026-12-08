@@ -570,9 +570,14 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
         and member.representative_fixture_id in ids
         and member.representative_fixture_id != member.fixture_id
     ]
-    if resolved and len(resolved) == len(ordered) - 1:
+    chosen = representative(ordered)
+    if (
+        resolved
+        and len(resolved) == len(ordered) - 1
+        and all(member.representative_fixture_id == chosen.fixture_id for member in resolved)
+    ):
         result["classification"] = RESOLVED
-        result["representative_fixture_id"] = str(resolved[0].representative_fixture_id)
+        result["representative_fixture_id"] = str(chosen.fixture_id)
         return result
     result["round_structure_rule_version"] = RoundStructure.rule_version
     conflicts, reviews = _conflicts(ordered, facts), _reviews(ordered, facts)
@@ -583,36 +588,94 @@ def classify(members: Sequence[Member], facts: Facts) -> dict[str, Any]:
         result["classification"], result["reasons"] = REVIEW_REQUIRED, reviews
         return result
     result["classification"] = AUTO_ELIGIBLE
-    result["representative_fixture_id"] = str(representative(ordered).fixture_id)
+    result["representative_fixture_id"] = str(chosen.fixture_id)
     return result
 
 
+PRIMARY_AUTHORITY_PROVIDER = "soccerway"
+
+
+def survivor_core_rank(member: Member, single_owned: bool) -> tuple[bool, bool, bool, bool]:
+    """Core evidence rank that an earlier provisional decision must never downgrade."""
+    return (
+        member.status not in FINAL_STATUSES,
+        not member.has_history,
+        member.identity_status != "VERIFIED",
+        single_owned and not member.holds_predictions,
+    )
+
+
+def survivor_rank(
+    member: Member, single_owned: bool
+) -> tuple[bool, bool, bool, bool, bool, int, bool, str]:
+    """Deterministic evidence-driven survivor ranking with Soccerway as primary authority."""
+    return (
+        *survivor_core_rank(member, single_owned),
+        PRIMARY_AUTHORITY_PROVIDER not in member.providers,
+        -len(member.providers),
+        not bool(member.round_name),
+        str(member.fixture_id),
+    )
+
+
+def recommendation_reasons(chosen: Member, members: Sequence[Member]) -> list[str]:
+    """Explain why ``chosen`` is recommended over the other members of the cluster."""
+    others = [member for member in members if member.fixture_id != chosen.fixture_id]
+    if not others:
+        return ["CANONICAL_STABILITY"]
+    reasons: list[str] = []
+    if chosen.status in FINAL_STATUSES and any(m.status not in FINAL_STATUSES for m in others):
+        reasons.append("FINAL_RESULT")
+    if chosen.has_history and any(not m.has_history for m in others):
+        reasons.append("EXISTING_HISTORY")
+    if chosen.identity_status == "VERIFIED" and any(
+        m.identity_status != "VERIFIED" for m in others
+    ):
+        reasons.append("VERIFIED_IDENTITY")
+    if chosen.holds_predictions and any(not m.holds_predictions for m in others):
+        reasons.append("HOLDS_PREDICTIONS")
+    if PRIMARY_AUTHORITY_PROVIDER in chosen.providers and any(
+        PRIMARY_AUTHORITY_PROVIDER not in m.providers for m in others
+    ):
+        reasons.append("SOCCERWAY_AUTHORITY")
+    if len(chosen.providers) > min(len(m.providers) for m in others):
+        reasons.append("MORE_PROVIDER_MAPPINGS")
+    if chosen.round_name and any(not m.round_name for m in others):
+        reasons.append("COMPLETE_ROUND")
+    if any(
+        m.resolution_status == "DUPLICATE_RESOLVED"
+        and m.representative_fixture_id == chosen.fixture_id
+        for m in others
+    ):
+        reasons.append("EXISTING_CANONICAL_SURVIVOR")
+    return reasons or ["CANONICAL_STABILITY"]
+
+
 def representative(members: Sequence[Member]) -> Member:
-    """Keep an accepted representative, otherwise prefer qualified prediction ownership.
+    """Keep an accepted representative when still eligible and un-downgraded,
+    otherwise choose by verified evidence, prediction ownership and Soccerway authority.
 
     Final results and available history take precedence so changing which copy
     serves cannot remove those facts. Prediction counts do not confer authority.
     """
-    ids = {member.fixture_id for member in members}
-    for member in members:
-        if member.resolution_status == "DUPLICATE_RESOLVED" and (
-            member.representative_fixture_id in ids - {member.fixture_id}
-        ):
-            return next(m for m in members if m.fixture_id == member.representative_fixture_id)
     verified = [member for member in members if member.identity_status == "VERIFIED"] or list(
         members
     )
-    owned = [member for member in verified if member.holds_predictions]
-    return min(
-        verified,
-        key=lambda m: (
-            m.status not in FINAL_STATUSES,
-            not m.has_history,
-            len(owned) == 1 and not m.holds_predictions,
-            -len(m.providers),
-            str(m.fixture_id),
-        ),
-    )
+    single_owned = sum(1 for member in verified if member.holds_predictions) == 1
+    best = min(verified, key=lambda member: survivor_rank(member, single_owned))
+    eligible_by_id = {member.fixture_id: member for member in verified}
+    for member in members:
+        rep_id = member.representative_fixture_id
+        if (
+            member.resolution_status == "DUPLICATE_RESOLVED"
+            and rep_id is not None
+            and rep_id != member.fixture_id
+            and rep_id in eligible_by_id
+        ):
+            existing = eligible_by_id[rep_id]
+            if survivor_core_rank(existing, single_owned) <= survivor_core_rank(best, single_owned):
+                return existing
+    return best
 
 
 def _side_teams(members: Sequence[Member], side: str) -> dict[UUID, list[Member]]:

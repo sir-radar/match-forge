@@ -20,13 +20,17 @@ import (
 
 type resolutionStub struct {
 	syncRunnerStub
-	calls int
-	input resolutionRequest
+	calls  int
+	input  resolutionRequest
+	result *resolutionResult
 }
 
 func (runner *resolutionStub) Resolution(_ context.Context, input resolutionRequest) (resolutionResult, error) {
 	runner.calls++
 	runner.input = input
+	if runner.result != nil {
+		return *runner.result, nil
+	}
 	return resolutionResult{StatusCode: 200, Data: json.RawMessage(`{"items":[]}`)}, nil
 }
 func TestResolutionReadProtectionAndStrictInputs(t *testing.T) {
