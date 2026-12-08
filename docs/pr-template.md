@@ -133,20 +133,15 @@ State:
 - whether a breaking change exists;
 - how consumers were migrated.
 
-## Tests Added or Updated
+## Test Footprint
 
-List meaningful coverage, such as:
+Paste the `make test-footprint` summary. Delivery requires this section when the branch adds a test file, removes tests or adds an unconditional skip ([docs/testing.md](testing.md#test-footprint)). For each new file or removal, say in a line:
 
-- unit tests;
-- property/invariant tests;
-- integration tests;
-- migration tests;
-- leakage tests;
-- serialization round-trip tests;
-- deterministic/reproducibility tests;
-- concurrency/retry tests.
+- the behavior protected, or no longer needing protection;
+- the existing coverage considered;
+- the expected execution-time effect.
 
-Explain what the tests prove.
+Coverage beyond the [risk-based minimum](testing.md#risk-based-verification) names the failure mode it catches.
 
 ## Verification Performed
 

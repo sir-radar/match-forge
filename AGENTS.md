@@ -499,10 +499,24 @@ Do not claim reproducibility merely because the command can be rerun. Verify the
 
 Use red-green-refactor for behavior changes where practical:
 
-1. Write a focused failing test.
+1. Write a focused failing test, or extend an existing one.
 2. Implement the smallest complete change.
 3. Refactor without changing behavior.
-4. Add boundary, regression, property, integration, and failure coverage.
+4. Add only the boundary, regression, integration or failure coverage the change's risk requires.
+
+### Test governance
+
+The goal is the most meaningful defect detection from the smallest sufficient suite. Test count and coverage percentage are not achievements.
+
+1. Every test protects a behavioral contract, invariant, regression or credible failure mode.
+2. Look for existing coverage first. Extend or reuse a suitable test, fixture or helper before adding one.
+3. Add the minimum coverage proportional to the change's risk ([risk table](docs/testing.md#risk-based-verification)). Do not test every function, branch or speculative scenario by default.
+4. Assert observable behavior, not implementation details. Do not test standard-library behavior, trivial accessors, mock call sequences without contractual meaning, or the same fact twice.
+5. Create a test file only when no existing file fits. Cover a behavior at a second layer only when that layer catches a different material failure.
+6. Remove or consolidate tests a later change made redundant, in the same PR.
+7. Never delete a failing test, weaken an assertion, add a skip, or change discovery or coverage settings to get past verification.
+
+A PR that adds a test file, removes tests or adds a skip explains it in the PR's Test Footprint section; `make test-footprint` reports the change and delivery checks it ([docs/testing.md](docs/testing.md#test-footprint)).
 
 Use the repository's configured cyclomatic complexity threshold.
 

@@ -50,6 +50,8 @@ make agent-status                 # registrations, modes, branches, PRs, latest 
 make agent-start TASK="<task>" SCOPE=single|multi   # register or resume; prints the delivery mode
 ```
 
+Run `make agent-start` inside the task's own worktree (below), never in the shared primary checkout: the registration cache is per checkout, and `agent-start` refuses a different `TASK` in a checkout that already holds one, so two sessions are never delivered as one task. Create the worktree from `origin/main`; if the task is then `INTEGRATION`, run `git switch --detach origin/$(make -s agent-base)` in it before the first commit.
+
 A registration is an open Issue labelled `agent-task` whose body holds `task`, `mode`, `scope`, `status`, `branch`, `pr`, `integration_branch` and `mother_pr`; its latest activity is the Issue's update time. `make agent-start` remembers the Issue in the worktree's ignored `.local/agent-task.json` (or set `MATCHFORGE_AGENT_TASK=<n>`), so a restarted session resumes it. Record meaningful checkpoints with `make agent-checkpoint NOTE="…" [STATUS=… BRANCH=… PR=…]`; this also keeps the registration active. Finish with `make agent-done`.
 
 Before implementing, check the registrations and open PRs for the same or overlapping work. Resume or adopt an equivalent change rather than duplicating it, and drop yours once an equivalent one has merged.

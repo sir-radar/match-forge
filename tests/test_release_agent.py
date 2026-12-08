@@ -1469,16 +1469,17 @@ def test_every_merge_after_the_serving_release_has_a_declaration_or_exemption() 
         ["git", "-C", str(root), "cat-file", "-e", f"{serving}^{{commit}}"]
     ).returncode:
         pytest.skip("The serving release commit is unavailable in this clone.")
-    for sha in run("rev-list", "--first-parent", f"{serving}..HEAD").split():
-        if len(run("rev-list", "--parents", "-n", "1", sha).split()) < 3:
-            continue  # the branch's own commits; its PR adds a declaration
+    # Merges only: the branch's own commits are covered by its PR's declaration.
+    for sha in run("rev-list", "--first-parent", "--merges", f"{serving}..HEAD").split():
         if sha in release_operations.UNDECLARED_MERGES:
             continue
-        base = run("rev-parse", f"{sha}^1")
-        for path in release_operations.changed_manifests(run, base, sha):
-            release_operations.parse_manifest(
-                run("show", f"{sha}:{path}"), release_operations.git_migrations(run, sha)
-            )
+        for path in release_operations.changed_manifests(run, f"{sha}^1", sha):
+            raw = run("show", f"{sha}:{path}")
+            # Only declared operations name migrations; reading the tree for every
+            # merge made this test grow with history (63 s at 359 merges).
+            listed = json.loads(raw).get("operations") if raw.lstrip().startswith("{") else 1
+            migrations = release_operations.git_migrations(run, sha) if listed else set()
+            release_operations.parse_manifest(raw, migrations)
 
 
 # -- environment validation ---------------------------------------------------------

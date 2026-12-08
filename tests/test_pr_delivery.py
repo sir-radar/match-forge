@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 
+from scripts.check_test_footprint import check_description, footprint
 from scripts.pr_assessment import (
     REPOSITORY,
     Blocked,
@@ -186,6 +187,37 @@ def test_conflict_names_exact_paths(tmp_path: Path) -> None:
     git(tmp_path, "switch", "main")
     upstream = commit(tmp_path, "common.txt", "other branch\n")
     assert "common.txt" in GitTree(tmp_path).conflicts(upstream, head)
+
+
+def test_test_footprint_requires_an_explanation_only_for_new_files_removals_and_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = setup_git(tmp_path)
+    (tmp_path / "tests").mkdir()
+    existing = commit(tmp_path, "tests/test_a.py", "def test_one():\n    pass\n")
+    monkeypatch.chdir(tmp_path)
+    explained = "## Test Footprint\n\nNew file protects the retry contract; none existed.\n"
+    added = footprint(base, existing)
+    assert added["files_added"] == ["tests/test_a.py"]
+    assert check_description("## Summary\n\nx\n", added)
+    assert not check_description(explained, added)
+    extended = commit(
+        tmp_path, "tests/test_a.py", "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n"
+    )
+    grown = footprint(existing, extended)
+    assert grown["languages"]["python"]["cases_added"] == 1
+    assert not grown["explanation_required"]
+    skipped = commit(
+        tmp_path,
+        "tests/test_a.py",
+        "import pytest\n\n\ndef test_one():\n    pass\n\n\n"
+        "@pytest.mark.skip\ndef test_two():\n    pass\n",
+    )
+    assert footprint(extended, skipped)["skips_added"]
+    removed = commit(tmp_path, "tests/test_a.py", "def test_one():\n    pass\n")
+    shrunk = footprint(skipped, removed)
+    assert shrunk["cases_removed_in"] == ["tests/test_a.py (1)"]
+    assert check_description("", shrunk) and not check_description(explained, shrunk)
 
 
 def test_owner_signature_is_exact_and_independent(tmp_path: Path) -> None:

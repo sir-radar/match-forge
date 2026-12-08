@@ -13,6 +13,7 @@ __pycache__/
 *.egg-info/
 coverage.xml
 .coverage
+.coverage.*
 htmlcov/
 web/next-env.d.ts
 target/

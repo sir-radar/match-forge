@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import json
 import os
 import re
 import subprocess
@@ -210,15 +211,70 @@ def held_slots(directory: Path, count: int) -> list[str]:
     return held
 
 
+def fan_out(env: dict[str, str], jobs: int) -> dict[str, str]:
+    """Cap compiler and pytest fan-out at ``jobs`` unless the caller chose it."""
+    value = str(max(1, jobs))
+    env = dict(env)
+    env.setdefault("CARGO_BUILD_JOBS", value)
+    if "-p=" not in env.get("GOFLAGS", ""):
+        env["GOFLAGS"] = f"{env.get('GOFLAGS', '')} -p={value}".strip()
+    env.setdefault("UV_CONCURRENT_BUILDS", value)
+    if "PYTEST_XDIST_AUTO_NUM_WORKERS" in env:  # make test-coverage's -n auto
+        workers = int(env["PYTEST_XDIST_AUTO_NUM_WORKERS"] or value)
+        env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(max(1, min(workers, int(value))))
+    return env
+
+
 def reduced_parallelism(env: dict[str, str], cpus: int) -> dict[str, str]:
     """Halve compiler fan-out while memory is tight, unless the caller chose it."""
-    jobs = str(max(1, cpus // 4))
-    env = dict(env)
-    env.setdefault("CARGO_BUILD_JOBS", jobs)
-    if "-p=" not in env.get("GOFLAGS", ""):
-        env["GOFLAGS"] = f"{env.get('GOFLAGS', '')} -p={jobs}".strip()
-    env.setdefault("UV_CONCURRENT_BUILDS", jobs)
-    return env
+    return fan_out(env, cpus // 4)
+
+
+def cpu_share(cpus: int, slots: int, *, pressure: bool = False, overdue: bool = False) -> int:
+    """A heavy job's equal share of the CPUs, so slot holders do not oversubscribe the
+    host; halved under memory pressure or when the job runs without a slot."""
+    share = max(1, cpus // max(1, slots))
+    return max(1, share // 2) if pressure or overdue else share
+
+
+QUEUE = "queue"
+OVERFLOW = "overflow"
+WAIT_LOG = "waits.jsonl"
+WAIT_LOG_LIMIT = 1_000_000
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def queue_position(directory: Path, ticket: Path) -> int:
+    """Waiters ahead of ``ticket``; tickets of processes that died are removed."""
+    ahead = 0
+    for path in sorted((directory / QUEUE).glob("*.ticket")):
+        if path == ticket:
+            return ahead
+        pid = _int(path.stem.rsplit("-", 1)[-1])
+        if pid is None or not _alive(pid):
+            path.unlink(missing_ok=True)  # an abandoned wait never blocks the queue
+            continue
+        ahead += 1
+    return ahead
+
+
+def record_wait(directory: Path, entry: dict[str, object]) -> None:
+    """Append one gate outcome; the log keeps at most about two megabytes."""
+    path = directory / WAIT_LOG
+    with contextlib.suppress(OSError):
+        if path.exists() and path.stat().st_size > WAIT_LOG_LIMIT:
+            path.replace(path.with_suffix(".jsonl.1"))
+        with path.open("a") as handle:
+            handle.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 def gate(
@@ -240,26 +296,65 @@ def gate(
     started = clock()
     said = None
     directory = state_root() / "heavy-jobs"
-    while True:
-        memory, swapping = sample(run, 1.0, sleep)
-        count = default_slots(memory)
-        if not priority and release_data_job_running(run) and count > 1:
-            count -= 1
-        reason = None if priority else under_pressure(memory, swapping)
-        with slot(directory, count) as handle:
-            if handle is not None and reason is None:
-                return _run_held(command, label, memory, execute)
-            if priority or clock() - started >= max_wait:
-                if not priority:
-                    print(
-                        f"heavy-job gate: ran {label} after waiting {max_wait:g}s", file=sys.stderr
+    (directory / QUEUE).mkdir(parents=True, exist_ok=True)
+    # First come, first served: a waiter takes a slot only when no older live waiter
+    # could take it, so a steady stream of new jobs cannot starve it.
+    ticket = directory / QUEUE / f"{time.time_ns():020d}-{os.getpid()}.ticket"
+    ticket.touch()
+    try:
+        while True:
+            memory, swapping = sample(run, 1.0, sleep)
+            count = default_slots(memory)
+            if not priority and release_data_job_running(run) and count > 1:
+                count -= 1
+            reason = None if priority else under_pressure(memory, swapping)
+            free = count - len(held_slots(directory, count))
+            ahead = 0 if priority else queue_position(directory, ticket)
+            turn = priority or ahead < free
+            waited = round(clock() - started, 1)
+            overdue = not priority and waited >= max_wait
+            with contextlib.ExitStack() as stack:
+                handle = stack.enter_context(slot(directory, count)) if turn else None
+                # After max_wait the head of the queue may borrow the single overflow slot,
+                # but never past memory pressure: the wait limit bounds slot starvation
+                # (a stuck holder), not the host's hard memory limit.
+                spare = handle is None and overdue and reason is None and ahead == 0
+                if spare:
+                    handle = stack.enter_context(slot(directory / OVERFLOW, 1))
+                if priority or (handle is not None and reason is None):
+                    if spare:
+                        print(
+                            f"heavy-job gate: ran {label} in the overflow slot after waiting"
+                            f" {max_wait:g}s, with half its CPU share",
+                            file=sys.stderr,
+                        )
+                    outcome = "overflow" if spare else ("slot" if handle else "priority")
+                    record_wait(
+                        directory,
+                        {
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                            "label": label,
+                            "waited": waited,
+                            "slots": count,
+                            "outcome": outcome,
+                            "cwd": os.getcwd(),
+                        },
                     )
-                return _run_held(command, label, memory, execute)
-        why = reason or f"all {count} heavy-job slots are in use"
-        if why != said:
-            print(f"heavy-job gate: {label} waits: {why}", file=sys.stderr)
-            said = why
-        sleep(5.0)
+                    ticket.unlink(missing_ok=True)
+                    return _run_held(
+                        command, label, memory, execute, count, overdue=spare, priority=priority
+                    )
+            why = reason or (
+                f"all {count} heavy-job slots are in use"
+                if free <= 0
+                else f"{ahead} earlier job(s) waiting"
+            )
+            if why != said:
+                print(f"heavy-job gate: {label} waits: {why}", file=sys.stderr)
+                said = why
+            sleep(5.0)
+    finally:
+        ticket.unlink(missing_ok=True)
 
 
 def _run_held(
@@ -267,11 +362,18 @@ def _run_held(
     label: str,
     memory: Memory,
     execute: Callable[[list[str], dict[str, str]], int],
+    slots: int = 1,
+    *,
+    overdue: bool = False,
+    priority: bool = False,
 ) -> int:
     env = dict(os.environ)
     env[HELD_ENV] = label
-    if memory.pressure_level is not None and memory.pressure_level >= 2:
-        env = reduced_parallelism(env, os.cpu_count() or 4)
+    pressure = memory.pressure_level is not None and memory.pressure_level >= 2
+    cpus = os.cpu_count() or 4
+    if priority:  # releases keep the whole host unless memory is tight
+        return execute(command, reduced_parallelism(env, cpus) if pressure else env)
+    env = fan_out(env, cpu_share(cpus, slots, pressure=pressure, overdue=overdue))
     return execute(command, env)
 
 

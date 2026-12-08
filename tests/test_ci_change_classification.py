@@ -455,7 +455,10 @@ SERVICES_TARGETS = (
     [
         pytest.param(MAKEFILE + SERVICES_TARGETS, FULL, True, id="pr-337-new-operations-targets"),
         pytest.param(
-            edit_makefile("--ignore=tests/integration\n", "--ignore=tests/integration -q\n"),
+            edit_makefile(
+                "--ignore=tests/integration -n auto\n",
+                "--ignore=tests/integration -n auto -q\n",
+            ),
             {"python"},
             False,
             id="python-recipe",

@@ -5,13 +5,14 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.request import Request
 
 import pytest
@@ -177,6 +178,12 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     )
     with pytest.raises(ValueError):
         runner.jobs(plan | {"integration_tests": "x;rm"})
+    # The policy job's suites are not run a second time by the unit job.
+    both = plan | {"plan": [*plan["plan"], "policy"], "python_tests": "all"}
+    assert "--ignore=tests/test_pr_delivery.py" in dict(runner.jobs(both)[0])["python"][-1]
+    listed = both | {"python_tests": "tests/test_pr_delivery.py tests/test_x.py"}
+    assert dict(runner.jobs(listed)[0])["python"][-1].endswith("'not numerical' tests/test_x.py")
+    assert "--ignore" not in dict(runner.jobs(plan | {"python_tests": "all"})[0])["python"][-1]
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
     assert str(state.resolve()) in profile and "Keychains" in profile
@@ -185,6 +192,71 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     assert "(deny network-outbound)" not in browser
     assert '(deny network-outbound (remote ip "localhost:55433"))' in browser
     assert "com.apple.SecurityServer" in browser
+
+
+def test_concurrent_jobs_get_separate_temporary_directories(tmp_path: Path) -> None:
+    # pytest keeps three pytest-<n> trees per TMPDIR: a shared one let a shard
+    # delete the files of a job still running.
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": []})
+    )
+    runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+    seen: list[Path] = []
+
+    def shell(work: Path, command: str, **options: object) -> None:
+        tmp = cast(Path, options["tmp"])
+        assert tmp.is_dir() and runner.environment(tmp)["TMPDIR"] == str(tmp)
+        seen.append(tmp)
+
+    runner.shell = shell  # type: ignore[method-assign]
+    (state / "runs").mkdir()
+    for name in ("python", "integration-core"):
+        runner.job(tmp_path, name, ["true"], state / "runs" / "key")
+    assert len(set(seen)) == 2 and not any(path.exists() for path in seen)
+
+
+def test_integration_shards_run_concurrently_except_the_server_wide_core_shard(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    (state / "runs").mkdir(parents=True)
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": "/usr/bin:/bin", "protected_ports": []})
+    )
+    runner = pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
+    started: list[str] = []
+    shells: list[str] = []
+    together = threading.Barrier(2, timeout=10)  # breaks if the shards ran one by one
+
+    def job(work: Path, name: str, commands: list[str], log: Path) -> None:
+        started.append(name)
+        if name in ("integration-identity", "integration-recovery"):
+            together.wait()
+
+    runner.job = job  # type: ignore[method-assign]
+    runner.shell = lambda work, command, **options: shells.append(command)  # type: ignore[method-assign]
+    lane = [
+        (name, ["true"])
+        for name in (
+            "go",
+            "rust",
+            "integration-recovery",
+            "integration-core",
+            "integration-identity",
+        )
+    ]
+    runner.run_lane(tmp_path, lane, state / "runs" / "key")
+    # Core sizes every database on the server, so it runs before its siblings start.
+    assert started[:3] == ["go", "rust", "integration-core"] and len(started) == 5
+    assert shells == ["./scripts/compose.sh up -d --wait"]
+    _, shards = pr_local_ci.split_shards(lane)
+    assert [name for name, _ in shards] == [
+        "integration-identity",
+        "integration-core",
+        "integration-recovery",
+    ]
 
 
 def reuse_runner(tmp_path: Path) -> pr_local_ci.Runner:
@@ -501,6 +573,10 @@ def test_targeted_python_tests_and_reproduction_plan(tmp_path: Path) -> None:
     commands = dict(targeted[0])["python"]
     assert commands[-1].endswith("pytest -q -m 'not numerical' tests/test_a.py tests/test_b.py")
     assert not any("test-coverage" in command for command in commands)
+    many = " ".join(f"tests/test_{n}.py" for n in range(pr_local_ci.PARALLEL_FROM))
+    wide = dict(runner.jobs(plan | {"python_tests": many})[0])["python"][-1]
+    assert "host_resources.py gate --label test-python" in wide
+    assert wide.endswith(f"pytest -q -n auto -m 'not numerical' {many}")
     assert dict(runner.jobs(plan | {"python_tests": "none"})[0])["python"][-1] == (
         "make build-python"
     )
@@ -1189,3 +1265,29 @@ def test_nightly_records_mains_full_baseline_and_its_failures(
         {"job": "integration-core", "failures": ["test_a"]}
     ]
     assert json.loads((tmp_path / pr_local_ci.NIGHTLY).read_text()) == summary
+
+
+def test_cleanup_removes_only_stacks_left_by_killed_verification_runs(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    (work / "abc123").mkdir(parents=True)
+    calls = tmp_path / "calls"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = ps ]; then\n'
+        f"  printf 'mf-wt-abc-1\\t{work}/abc123\\n'\n"
+        f"  printf 'mf-wt-gone-2\\t{work}/gone\\n'\n"
+        f"  printf 'mf-wt-dev-3\\t{tmp_path}/worktrees/dev\\n'\n"
+        "  printf 'football-forecasting\\t/srv/operating\\n'\n"
+        f'else echo "$@" >> {calls}; fi\n'
+    )
+    docker.chmod(0o755)
+    assert pr_local_ci.reap_stacks(work, docker=str(docker)) == [
+        "stack:mf-wt-abc-1",
+        "stack:mf-wt-gone-2",
+    ]
+    assert calls.read_text().splitlines() == [
+        "compose --project-name mf-wt-abc-1 down --volumes --remove-orphans",
+        "compose --project-name mf-wt-gone-2 down --volumes --remove-orphans",
+    ]
+    assert pr_local_ci.reap_stacks(work, docker=str(tmp_path / "missing")) == []

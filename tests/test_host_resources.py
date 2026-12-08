@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import contextlib
+import json
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -87,6 +90,15 @@ class Clock:
 def gate_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MATCHFORGE_STATE_ROOT", str(tmp_path))
     monkeypatch.delenv(hr.HELD_ENV, raising=False)
+    # make test-coverage sets it for its own workers; gate tests choose it themselves.
+    # A caller's fan-out (an outer make or gate) must not leak into these tests.
+    for name in (
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+        "GOFLAGS",
+        "CARGO_BUILD_JOBS",
+        "UV_CONCURRENT_BUILDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "1")
     return tmp_path / "heavy-jobs"
 
@@ -135,6 +147,30 @@ def test_worktree_job_waits_for_a_slot_then_runs_without_approval(
             priority=False,
         )
     assert code == 0 and clock.now >= 30
+    waits = (gate_env / "waits.jsonl").read_text().splitlines()
+    assert json.loads(waits[-1])["outcome"] == "overflow"
+
+
+@pytest.mark.parametrize(("level", "overflow_held"), [(4, False), (1, True)])
+def test_an_overdue_job_never_passes_memory_pressure_or_a_held_overflow_slot(
+    gate_env: Path, monkeypatch, level: int, overflow_held: bool
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_HEAVY_MAX_WAIT", "10")
+    clock = Clock()
+    with hr.slot(gate_env, 2), contextlib.ExitStack() as stack:
+        if overflow_held:
+            stack.enter_context(hr.slot(gate_env / hr.OVERFLOW, 1))
+        with pytest.raises(StopIteration):  # the fake host runs out of readings first
+            hr.gate(
+                ["true"],
+                label="test-go",
+                run=fake_host(level, [(0, 0)] * 40),
+                sleep=clock.sleep,
+                clock=clock,
+                execute=lambda c, e: pytest.fail("ran past the gate"),
+                priority=False,
+            )
+    assert clock.now > 10
 
 
 def test_release_copies_never_wait(gate_env: Path) -> None:
@@ -165,6 +201,9 @@ def test_elevated_pressure_reduces_compiler_fan_out(gate_env: Path) -> None:
         priority=False,
     )
     assert envs[0]["CARGO_BUILD_JOBS"] and "-p=" in envs[0]["GOFLAGS"]
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS" not in envs[0]
+    workers = hr.reduced_parallelism({"PYTEST_XDIST_AUTO_NUM_WORKERS": "6"}, 8)
+    assert workers["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"  # pytest workers too
 
 
 def test_a_release_backup_reserves_a_slot(gate_env: Path, monkeypatch) -> None:
@@ -194,3 +233,41 @@ def test_status_host_section_never_fails_the_command(monkeypatch: pytest.MonkeyP
     assert operating_services.host_lines(Path("/missing.json")) == [
         "  host resources unavailable: docker unavailable"
     ]
+
+
+def test_older_waiters_go_first_and_abandoned_tickets_never_block(gate_env: Path) -> None:
+    queue = gate_env / hr.QUEUE
+    queue.mkdir(parents=True)
+    dead = queue / "00000000000000000001-999999.ticket"  # a crashed waiter
+    dead.touch()
+    older = queue / f"00000000000000000002-{os.getppid()}.ticket"  # a live earlier waiter
+    older.touch()
+    mine = queue / f"00000000000000000003-{os.getpid()}.ticket"
+    mine.touch()
+    assert hr.queue_position(gate_env, mine) == 1 and not dead.exists()
+    older.unlink()
+    assert hr.queue_position(gate_env, mine) == 0
+
+
+def test_each_slot_gets_an_equal_cpu_share_and_waits_are_logged(
+    gate_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_HEAVY_SLOTS", "2")
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "6")
+    monkeypatch.setattr(hr.os, "cpu_count", lambda: 8)
+    envs: list[dict[str, str]] = []
+    clock = Clock()
+    hr.gate(
+        ["true"],
+        label="test-coverage",
+        run=fake_host(1, [(0, 0)] * 2),
+        sleep=clock.sleep,
+        clock=clock,
+        execute=lambda c, e: envs.append(e) or 0,
+        priority=False,
+    )
+    assert envs[0]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "4" and "-p=4" in envs[0]["GOFLAGS"]
+    assert hr.cpu_share(8, 2, overdue=True) == 2
+    logged = json.loads((gate_env / hr.WAIT_LOG).read_text().splitlines()[-1])
+    assert logged["label"] == "test-coverage" and logged["outcome"] == "slot"
+    assert not list((gate_env / hr.QUEUE).glob("*.ticket"))

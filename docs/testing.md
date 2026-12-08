@@ -26,9 +26,36 @@ Improve structure without altering proven behavior.
 
 ### Extend
 
-Add boundary, regression, property, integration, and failure coverage exposed by the implementation.
+Add only the boundary, regression, property, integration or failure coverage the change's risk requires ([risk-based verification](#risk-based-verification)). Extend an existing test before writing a new one.
 
 Tests should normally be committed with the production behavior they prove.
+
+## Risk-based verification
+
+[AGENTS.md, Test governance](../AGENTS.md#test-governance) holds the rules. This table is the minimum sufficient verification per change; add more only for a named failure mode.
+
+| Change | Minimum sufficient verification |
+| --- | --- |
+| Documentation | No new automated tests |
+| Cosmetic UI | Existing checks or focused visual verification |
+| Simple configuration | Validation of that configuration |
+| Behavior-preserving refactor | The existing affected tests |
+| Bug fix | One meaningful regression case, preferably in an existing test |
+| New business logic | Focused behavioral tests |
+| Database migration | Migration compatibility and data integrity (`tests/integration/test_migration_<version>.py`) |
+| Critical architecture | The affected unit or integration contracts |
+| Provider or fixture reconciliation | Identity, evidence, authority and integrity |
+| Prediction mapping or settlement | Immutability, correctness and data preservation |
+| Security or authorization | Meaningful positive and negative cases |
+| Concurrency or recovery | Credible race, interruption, retry and recovery paths |
+
+These contracts keep their tests whatever the table says: canonical identity, temporal integrity, migrations, provider governance, authorization, external prediction immutability, settlement, data preservation, and concurrency and recovery.
+
+## Test footprint
+
+`make test-footprint [BASE=origin/main]` compares the branch with its merge base and reports, per language, test files and test cases added and removed and new unconditional skips. Delivery (`scripts/pr_delivery.py deliver`, through `scripts/check_test_footprint.py`) refuses a PR description without a `## Test Footprint` section when the branch adds a test file, removes a test case or file, or adds an unconditional skip. The section says, briefly, what behavior the change protects or no longer needs to protect, which existing coverage was considered, and the expected execution-time effect. There is no cap on test count; the report makes growth and deletions visible to review.
+
+Remove redundant tests as part of ordinary work: when a change makes a test duplicate another, or retires the behavior a test protects, delete it in that PR and say so in the section.
 
 ## Testing layers
 

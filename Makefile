@@ -129,9 +129,14 @@ test-rust:
 test-go:
 	@$(TOOL_ENV); cd go/api && $(HEAVY) go test ./...
 
-# Runs the unit suite once and fails below the floor in pyproject.toml.
+# Runs the unit suite once and fails below the floor in pyproject.toml. The suite is
+# subprocess- and Git-bound: six workers took it from 1,116 s to 382 s (#949). The
+# heavy-job gate lowers the worker count while memory pressure is elevated.
+PYTEST_WORKERS ?= 6
 test-coverage:
-	@$(TOOL_ENV); $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration
+	@$(TOOL_ENV); uv run coverage erase
+	@$(TOOL_ENV); PYTEST_XDIST_AUTO_NUM_WORKERS=$(PYTEST_WORKERS) $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration -n auto
+	@$(TOOL_ENV); uv run coverage combine -q
 	@$(TOOL_ENV); uv run coverage report --skip-covered
 
 build: build-python build-rust build-go
@@ -170,6 +175,11 @@ architecture-check:
 
 docs-check:
 	@python3 scripts/check_docs.py
+
+# AGENTS.md, Test governance: make test-footprint [BASE=origin/main] [BODY=<PR description>]
+.PHONY: test-footprint
+test-footprint:
+	@python3 -m scripts.check_test_footprint --base "$(or $(BASE),origin/main)" $(if $(BODY),--body-file "$(BODY)")
 
 # Issue #411 (docs/git-delivery.md, "Issue closure"). Read-only unless APPLY=1.
 # make issue-links-check PR=<number> | BODY=<file>

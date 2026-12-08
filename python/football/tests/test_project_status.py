@@ -159,12 +159,6 @@ def test_sprint_2_failure_rejects_phase_3_authorization(tmp_path: Path) -> None:
         validate_project_status(status_path, repository_root)
 
 
-def test_phase_3_research_authorization_matches_owner_decision(tmp_path: Path) -> None:
-    repository_root, status_path = _write_repository(tmp_path)
-
-    validate_project_status(status_path, repository_root)
-
-
 def test_phase_3_research_requires_a_recorded_decision(tmp_path: Path) -> None:
     repository_root, status_path = _write_repository(tmp_path)
     status = _read_json(status_path)
