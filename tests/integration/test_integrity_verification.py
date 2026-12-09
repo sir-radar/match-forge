@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,13 +20,17 @@ from psycopg import Connection
 from scripts.backup_recovery import verify_artifact_readers
 from tests.integration.test_team_identity_correction import isolated_database
 
-DATABASE_URL = os.environ["TEST_DATABASE_URL"]
+
+@pytest.fixture(scope="module")
+def _integrity_database() -> Iterator[str]:
+    with isolated_database() as url:
+        yield url
 
 
 @pytest.fixture
-def connection() -> Iterator[Connection[Any]]:
+def connection(_integrity_database: str) -> Iterator[Connection[Any]]:
     with (
-        psycopg.connect(DATABASE_URL) as database_connection,
+        psycopg.connect(_integrity_database) as database_connection,
         database_connection.transaction(force_rollback=True),
     ):
         yield database_connection
