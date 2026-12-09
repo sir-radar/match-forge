@@ -133,6 +133,36 @@ def _env_timeout_ms(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def ensure_bounded_timeouts(
+    connection: Connection[Any],
+    *,
+    lock_timeout_ms: int | None = None,
+    statement_timeout_ms: int | None = None,
+) -> None:
+    """Apply default transaction-local timeouts when the caller left them unbounded."""
+    lock_ms = (
+        lock_timeout_ms
+        if lock_timeout_ms is not None
+        else _env_timeout_ms("MATCHFORGE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS)
+    )
+    stmt_ms = (
+        statement_timeout_ms
+        if statement_timeout_ms is not None
+        else _env_timeout_ms(
+            "MATCHFORGE_CRITICAL_STATEMENT_TIMEOUT_MS", DEFAULT_CRITICAL_STATEMENT_TIMEOUT_MS
+        )
+    )
+    with connection.cursor(row_factory=tuple_row) as cursor:
+        row = cursor.execute(
+            "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+        ).fetchone()
+        assert row is not None
+        if row[0] == "0":
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", (f"{lock_ms}ms",))
+        if row[1] == "0":
+            cursor.execute("SELECT set_config('statement_timeout', %s, true)", (f"{stmt_ms}ms",))
+
+
 @contextmanager
 def bounded_critical_section(
     connection: Connection[Any],
