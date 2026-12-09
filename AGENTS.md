@@ -646,18 +646,21 @@ Verification is focused (owner directive of 6 December 2026). Before opening a
 PR run the unit and integration tests the change affects (`make local-ci` with
 no arguments, which integrates `origin/main` and renumbers out-of-order
 migrations first; `python3 scripts/ci_selection.py <base> pr --explain` lists
-them), not full integration shards. When `main` moves, rerun `make local-ci`
-rather than restarting from scratch: it reuses unchanged signed results, resumes
-interrupted runs and verifies only the new delta
-([PR-delta verification](docs/ci.md#pr-delta-verification)). Signed local CI runs exactly that plan, including
+them), not full integration shards or `make local-ci-full`. `make local-ci`
+runs concurrently across independent worktrees, omits unaffected subsystems
+and environment setups, and reuses compatible signed evidence per job. When
+`main` moves, rerun `make local-ci` rather than restarting from scratch: it
+reuses unchanged signed results, resumes interrupted runs and verifies only the
+new delta ([PR-delta verification](docs/ci.md#pr-delta-verification)). Signed local CI runs exactly that plan, including
 compilation, `release-safety` and migration checks, and its success satisfies
 the merge requirement for standalone, child and mother PRs alike. Go,
 migrations, storage, scripts, contracts and release paths select their affected
 tests per shard; a shard runs in full only where the impact cannot be
 determined, and the plan names each such reason before jobs start. Never narrow
 them by hand, never report an unexecuted test as passed, and keep writing regression
-tests. The comprehensive regression of `main` runs overnight
-([Focused integration verification](docs/ci.md#focused-integration-verification)).
+tests. The comprehensive regression (`make local-ci-full` / nightly) runs overnight
+or on explicit owner request, isolated at low heavy-job priority so routine
+development proceeds ([Focused integration verification](docs/ci.md#focused-integration-verification)).
 When `make agent-status` or the session start reports `NIGHTLY REGRESSION`,
 investigate and fix it before other work, in its own PR.
 
@@ -886,9 +889,9 @@ docs/engineering/code-intelligence.md
 
 - Review the Makefile's dependency graph before choosing validation commands.
 - Never independently run targets already covered by a planned aggregate command.
-- For comprehensive validation, prefer a single `make check integration` invocation. Routine PRs use focused verification instead ([Pull request delivery](#pull-request-delivery)).
+- Use `make local-ci` (automatic change-aware verification) for routine PR and delivery verification; reserve `make local-ci-full` and `make check integration` for scheduled nightly regression, explicit owner requests, or exceptional system-wide verification.
 - During development, run only relevant checks for modified files.
-- Run comprehensive validation once after the final code changes.
+- Run change-aware `make local-ci` once after the final code changes (reusing valid signed evidence for unaffected jobs).
 - Do not repeat successful tests unless relevant code changes or a failure requires it.
 - Never skip required validation or release gates just to save tokens.
 

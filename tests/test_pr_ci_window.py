@@ -305,7 +305,7 @@ def test_reuses_only_unaffected_successful_jobs_with_their_producers(
     }
     earlier_run(runner, "1" * 40, jobs)
     earlier_run(runner, "2" * 40, {"rust": "success"}, runner="0" * 64)  # other runner
-    earlier_run(runner, "3" * 40, {"rust": "success"}, flags=[])  # fewer commands ran
+    earlier_run(runner, "3" * 40, {"go": "success"}, flags=[])  # missing go's integration flag
     earlier_run(runner, "4" * 40, {"rust": "success"}, host="elsewhere")
     monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": ["python"]})
     plan = {
@@ -323,6 +323,31 @@ def test_reuses_only_unaffected_successful_jobs_with_their_producers(
     }
     runner.job(tmp_path, "rust", ["false"], tmp_path / "run")
     assert runner.results[-1]["status"] == "reused"
+
+
+def test_per_job_flag_reuse_does_not_invalidate_unrelated_subsystems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    # Earlier run had no flags at all, yet rust and frontend have no flag-gated commands.
+    earlier_run(
+        runner,
+        "1" * 40,
+        {"rust": "success", "frontend": "success", "python": "success", "go": "success"},
+        flags=[],
+    )
+    monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": []})
+    plan = {
+        "plan": ["rust", "frontend", "python", "go", "storage"],
+        "numerical": "true",
+        "integration": "true",
+        "go_checks": "true",
+        "go_database": "true",
+    }
+    runner.reuse(tmp_path, "f" * 40, plan)
+    key = f"{'c' * 40}-{'1' * 40}"
+    assert runner.reused == {"rust": key, "frontend": key}
+    assert "python" not in runner.reused and "go" not in runner.reused
 
 
 def test_focused_shard_results_stand_only_for_the_tests_they_ran(
@@ -1290,4 +1315,134 @@ def test_cleanup_removes_only_stacks_left_by_killed_verification_runs(tmp_path: 
         "compose --project-name mf-wt-abc-1 down --volumes --remove-orphans",
         "compose --project-name mf-wt-gone-2 down --volumes --remove-orphans",
     ]
+    # Active worktrees are never torn down while their verification run is running.
+    calls.write_text("")
+    assert pr_local_ci.reap_stacks(work, docker=str(docker), active={"abc123"}) == [
+        "stack:mf-wt-gone-2"
+    ]
     assert pr_local_ci.reap_stacks(work, docker=str(tmp_path / "missing")) == []
+
+
+def test_dependencies_skip_unaffected_environments(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    (runner.state / "runs").mkdir()
+    ran: list[str] = []
+    runner.shell = lambda _w, cmd, **_kw: ran.append(cmd)  # type: ignore[method-assign]
+    log = runner.state / "runs" / "key"
+
+    # Documentation-only: zero environment setup commands run.
+    runner.dependencies(tmp_path, {"plan": []}, log)
+    assert ran == [] and runner.results[-1]["status"] == "not_run"
+
+    # Frontend-only, Go-only, Rust-only: none run uv sync --locked.
+    for plan_jobs, expected_cmd in [
+        (["frontend"], "cd web && pnpm install --frozen-lockfile --prefer-offline"),
+        (["go"], "(cd go/api && go mod download)"),
+        (["rust"], "cargo fetch --locked"),
+    ]:
+        ran.clear()
+        runner.dependencies(tmp_path, {"plan": plan_jobs}, log)
+        assert ran == [expected_cmd]
+
+
+def test_full_regression_resumes_only_interrupted_exact_tree_and_runs_isolated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    assert runner.environment()["TMPDIR"] == str(runner.run_tmp)
+    full_runner = pr_local_ci.Runner(runner.state, tmp_path, "a" * 40, "b" * 40, full=True)
+    assert full_runner.environment()["MATCHFORGE_HEAVY_LOW_PRIORITY"] == "1"
+
+    # Unrelated finished evidence must never satisfy a --full run.
+    earlier_run(runner, "1" * 40, {"rust": "success", "frontend": "success"})
+    monkeypatch.setattr(full_runner, "delta_plan", lambda *_: {"plan": []})
+    full_runner.tree = "2" * 40
+    # Interrupted running checkpoint of exact (base, tree) resumes finished jobs.
+    pr_local_ci.write_evidence(
+        full_runner.state,
+        {
+            "version": pr_local_ci.EVIDENCE_VERSION,
+            "base": "a" * 40,
+            "tree": "2" * 40,
+            "head": "b" * 40,
+            "commit": "e" * 40,
+            "status": "running",
+            "plan": ["rust", "frontend"],
+            "flags": [],
+            "jobs": [{"name": "rust", "status": "success"}],
+            "runner": pr_local_ci.runner_digest(),
+            "config": pr_local_ci.config_digest(full_runner.state),
+            "host": os.uname().nodename,
+        },
+    )
+    existing = pr_local_ci.read_evidence(full_runner.state, "a" * 40, "2" * 40)
+    assert existing and existing["status"] == "running"
+    full_runner.resume(pr_local_ci.key_for("a" * 40, "2" * 40), existing, {"rust", "frontend"})
+    assert full_runner.reused == {"rust": f"{'a' * 40}-{'2' * 40}"}
+
+
+def test_concurrent_verify_and_clean_do_not_serialize_or_delete_active_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    for key, value in (("user.email", "t@example.invalid"), ("user.name", "T")):
+        git(repo, "config", key, value)
+    (repo / "README.md").write_text("# Base\n")
+    base = commit(repo)
+    (repo / "README.md").write_text("# One\n")
+    head1 = commit(repo)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", base], check=True)
+    (repo / "README.md").write_text("# Two\n")
+    head2 = commit(repo)
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    (state / "config.json").write_text(
+        json.dumps({"workspace": str(tmp_path), "path": os.environ["PATH"], "protected_ports": []})
+    )
+    (state / "evidence.key").write_text(os.urandom(32).hex())
+    (state / "evidence.key").chmod(0o600)
+    (state / "locks").mkdir(mode=0o700)
+
+    barrier = threading.Barrier(2, timeout=10)
+
+    def concurrent_run(self: pr_local_ci.Runner) -> dict[str, Any]:
+        self.prepare_mirror()
+        barrier.wait()  # deadlocks if a global lock serializes verify()
+        return {
+            "version": pr_local_ci.EVIDENCE_VERSION,
+            "base": self.base,
+            "tree": pr_local_ci.merge_tree(self.mirror, self.base, self.head),
+            "head": self.head,
+            "status": "success",
+            "plan": [],
+            "jobs": [],
+        }
+
+    monkeypatch.setattr(pr_local_ci.Runner, "run", concurrent_run)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(pr_local_ci.verify, state, repo / ".git", base, head1)
+        f2 = pool.submit(pr_local_ci.verify, state, repo / ".git", base, head2)
+        r1, r2 = f1.result(), f2.result()
+    assert r1 and r1["status"] == "success" and r2 and r2["status"] == "success"
+
+    # Active worktrees and their tmp directories survive clean(state).
+    active_work = state / "work" / "active-99999"
+    stale_work = state / "work" / "stale-11111"
+    active_tmp = state / "tmp" / "run-99999"
+    stale_tmp = state / "tmp" / "run-11111"
+    for d in (active_work, stale_work, active_tmp, stale_tmp):
+        d.mkdir(parents=True)
+        os.utime(d, (1, 1))
+    lock_handle = pr_local_ci.locked(state / "locks" / "work-active-99999.lock", wait=False)
+    assert lock_handle is not None
+    try:
+        removed = pr_local_ci.clean(state)
+    finally:
+        lock_handle.close()
+    assert active_work.exists() and active_tmp.exists()
+    assert not stale_work.exists() and not stale_tmp.exists()
+    assert set(removed) >= {"stale-11111", "run-11111"}
