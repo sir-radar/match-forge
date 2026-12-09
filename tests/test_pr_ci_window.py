@@ -1456,3 +1456,26 @@ def test_concurrent_verify_and_clean_do_not_serialize_or_delete_active_state(
     removed_after = pr_local_ci.clean(state)
     assert not legacy_work.exists() and not legacy_tmp.exists()
     assert set(removed_after) >= {"legacy-22222", "legacy-tmp-22222"}
+
+
+def test_policy_job_uses_xdist_gate_and_failure_signatures_normalize_coverage(
+    tmp_path: Path,
+) -> None:
+    runner = reuse_runner(tmp_path)
+    python_lane = dict(
+        runner.jobs(
+            {"plan": ["policy"], "numerical": "false", "integration": "false", "go_checks": "false"}
+        )[0]
+    )
+    assert "host_resources.py gate --label test-policy" in python_lane["policy"][-1]
+    assert "pytest -q -n auto" in python_lane["policy"][-1]
+
+    signatures = pr_local_ci.failure_signatures(
+        "/Users/radar/Developer/match-forge/.local/ci-window/checkouts/4808f433d864-37074/"
+        ".venv/lib/python3.13/site-packages/coverage/control.py:967: CoverageWarning: No data\n"
+        "Coverage failure: total of 61 is less than fail-under=62\n"
+    )
+    assert signatures == [
+        ".venv/lib/python3.13/site-packages/coverage/control.py: CoverageWarning: No data",
+        "Coverage failure: total of 61 is less than fail-under=62",
+    ]

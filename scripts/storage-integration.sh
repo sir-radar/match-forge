@@ -85,8 +85,21 @@ goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
 goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
 if [ "$#" -gt 0 ]; then
 	[ "$focused" -eq 0 ] || printf 'Focused run: %s integration test file(s) in shard %s\n' "$#" "$shard"
-	DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
-	uv run pytest -q "$@"
+	workers=${INTEGRATION_PYTEST_WORKERS:-${PYTEST_XDIST_AUTO_NUM_WORKERS:-4}}
+	if [ "$#" -ge 4 ] && [ "$workers" -gt 1 ] 2>/dev/null; then
+		if [ "$workers" -gt "$#" ]; then
+			workers=$#
+		fi
+		worker_exports=$(uv run python -m tests.integration.database_isolation clone-workers "$TEST_DATABASE_URL" "$workers")
+		set -a
+		eval "$worker_exports"
+		set +a
+		MATCHFORGE_INTEGRATION_WORKER_DBS=1 DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
+		uv run pytest -q -n "$workers" --dist loadfile "$@"
+	else
+		DATABASE_URL="$TEST_DATABASE_URL" FOOTBALL_DATA_ROOT="$TEST_DATA_ROOT" \
+		uv run pytest -q "$@"
+	fi
 else
 	printf 'Focused run: no affected integration tests in shard %s; migrations applied\n' "$shard"
 fi

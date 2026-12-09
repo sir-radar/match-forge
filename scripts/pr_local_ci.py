@@ -111,6 +111,8 @@ FAILURE_LINES = (
     (re.compile(r"^(?:FAILED|ERROR) (\S+)"), r"\1"),
     (re.compile(r"^--- FAIL: (\S+)"), r"go test \1"),
     (re.compile(r"^test (\S+) \.\.\. FAILED$"), r"rust test \1"),
+    (re.compile(r"^(Coverage failure: total of \d+ is less than fail-under=\d+)$"), r"\1"),
+    (re.compile(r"^.*?/(\.venv/\S+\.py):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
     (re.compile(r"^(\S+\.\w+):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
     (re.compile(r"^.*goose run: ERROR (\S+?):"), r"migration \1"),
     (re.compile(r"^\s*\[(\w+)\] › (\S+?):\d+:\d+ › (.+?)\s*$"), r"playwright [\1] \2 › \3"),
@@ -868,6 +870,7 @@ class Runner:
                 "python -m scripts.check_architecture_boundaries"
             )
         unit_commands = Runner.unit_commands(plan, selected, flag["numerical"])
+        gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
         commands = {
             "baseline": baseline,
             "policy": [
@@ -875,7 +878,9 @@ class Runner:
                 "command -v shellcheck >/dev/null || echo 'NOTE: shellcheck unavailable'",
                 "actionlint -pyflakes=",
                 # Older trees predate some suites; run every listed suite that exists.
-                f"{uv} pytest -q $(for f in {POLICY_TESTS}; do [ ! -e $f ] || echo $f; done)",
+                f"PYTEST_XDIST_AUTO_NUM_WORKERS=4 {gate} --label test-policy -- "
+                f"{uv} pytest -q -n auto "
+                f"$(for f in {POLICY_TESTS}; do [ ! -e $f ] || echo $f; done)",
             ],
             "python": [
                 "make format-check-python lint-python project-status-check",

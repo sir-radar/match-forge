@@ -105,3 +105,16 @@ def test_every_integration_test_runs_under_the_harness() -> None:
         for path, shard in listed.items()
         if Path(path).name.startswith("test_migration_")
     )
+
+
+def test_multiple_prepared_worker_databases_are_accepted() -> None:
+    multi = IsolationPolicy(
+        TOKEN, "7679", frozenset({5, 16384, 900}), frozenset({"7679:777"}), "7679:900,7679:901"
+    )
+    assert (
+        multi.rejection(identity(oid=901, self_authoritative=True, comment=marker_for(TOKEN)))
+        is None
+    )
+    assert "authoritative" in (
+        multi.rejection(identity(oid=902, self_authoritative=True, comment=marker_for(TOKEN))) or ""
+    )

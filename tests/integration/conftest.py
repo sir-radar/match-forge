@@ -21,6 +21,21 @@ from tests.integration.database_isolation import (
     install,
 )
 
+if os.environ.get("MATCHFORGE_INTEGRATION_WORKER_DBS") == "1" and (
+    _worker := os.environ.get("PYTEST_XDIST_WORKER")
+):
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    for _var in ("TEST_DATABASE_URL", "DATABASE_URL"):
+        if _url := os.environ.get(_var):
+            _dbname = conninfo_to_dict(_url).get("dbname")
+            if isinstance(_dbname, str) and _dbname:
+                os.environ[_var] = make_conninfo(_url, dbname=f"{_dbname}_{_worker}")
+    if _data_root := os.environ.get("FOOTBALL_DATA_ROOT"):
+        _worker_root = Path(_data_root) / _worker
+        _worker_root.mkdir(parents=True, exist_ok=True)
+        os.environ["FOOTBALL_DATA_ROOT"] = str(_worker_root)
+
 try:
     _POLICY = IsolationPolicy.from_environment()
     guard_urls(_POLICY)
