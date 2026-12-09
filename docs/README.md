@@ -32,7 +32,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [Artifact and publication boundaries](architecture/artifact-boundaries.md)
 - [Data Provider Control and Integrity Center](architecture/provider-integrity-center.md): design for the mandatory V3 deliverable (provider controls, enforcement, integrity assessment, incidents, remediation, Admin pages, acceptance rows and PR order)
 - [Explicit owner and dependency register](governance/ownership-and-dependencies.md)
-- [Source acquisition](source-acquisition.md), [competition rules](competition-rules.md)
+- [Source acquisition](source-acquisition.md) (including the [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard)), [competition rules](competition-rules.md)
 - Ingestion and storage: [canonical ingestion](canonical-ingestion.md), [event datasets](event-datasets.md), [data validation](data-validation.md), [ingestion reports](ingestion-reports.md), [kickoff claims](kickoff-claims.md), [lifecycle claims](lifecycle-claims.md), [recovery](recovery.md), [CLI](cli.md)
 - [Entity crosswalk summary](entity-crosswalk-summary.md)
 

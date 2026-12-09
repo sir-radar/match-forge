@@ -226,6 +226,75 @@ oriented team names and score, and pass the existing same-event contradiction
 checks. The resolution retains the provider mappings and historical forecasts.
 
 
+## Hybrid provider acquisition standard
+
+Hybrid acquisition is the default permanent standard for all existing and future
+MatchForge provider integrations whenever a provider supports multiple viable,
+permitted acquisition pathways. Do not default to a single acquisition method
+when additional pathways can improve coverage, accuracy, reliability,
+verification, or automatic recovery.
+
+Single-path acquisition is acceptable only when alternative pathways are
+unavailable, unsuitable, or provide no meaningful additional value. Apply this
+standard to every future provider integration and progressively to existing
+providers during relevant remediation, expansion, or redesign. Do not initiate
+an unnecessary system-wide provider redesign solely to retrofit working
+providers.
+
+### Pathways to evaluate
+
+When integrating, upgrading, expanding, or investigating any provider, evaluate
+all available and permitted acquisition pathways:
+
+- direct APIs and structured data feeds;
+- HTML and embedded structured data extraction (for example JSON-LD,
+  `__NEXT_DATA__`, or embedded script payloads);
+- rendered website extraction using browser automation;
+- sitemaps, archives, and competition discovery routes;
+- other reliable provider-specific acquisition mechanisms.
+
+### Multi-pathway operating rules
+
+Where multiple viable pathways exist for a provider:
+
+- Use the fastest reliable pathway for routine synchronization.
+- Use supplementary pathways for coverage verification, missing-data recovery,
+  and discrepancy investigation.
+- Automatically compare and reconcile data across the provider's available
+  pathways.
+- Recover additional available data rather than relying on assumptions or
+  incomplete observations.
+- Keep original raw bytes, source URLs, acquisition pathway metadata,
+  observation times, and native identifiers.
+- Deduplicate observations across pathways under the provider's native identity.
+- Never treat multiple pathways from the same provider (or same provider family,
+  such as Soccerway and Flashscore) as independent sources of corroboration.
+- Respect provider permissions, quotas, rate limits, `robots.txt`, and technical
+  access controls (never bypass authentication, CAPTCHAs, paywalls, or anti-bot
+  protections).
+- Keep supplementary pathways from unnecessarily slowing routine
+  synchronization by using separate lanes, schedules, or bounded request
+  budgets.
+- Reuse shared acquisition, normalization, reconciliation, and recovery
+  infrastructure wherever practical.
+
+### Provider onboarding and remediation
+
+Before implementing any new provider integration, and whenever an existing
+provider undergoes significant remediation, expansion, or redesign:
+
+1. Investigate all viable, permitted acquisition pathways.
+2. Compare completeness, accuracy, reliability, performance, and operating cost
+   across pathways.
+3. Determine whether hybrid acquisition adds coverage, verification, or recovery
+   value.
+4. Document the selected acquisition strategy and rationale in the provider's
+   entry or section in this document.
+5. Explicitly justify any decision to use only a single acquisition pathway.
+6. Verify automatic fallback and cross-path reconciliation where multiple
+   pathways are supported.
+7. Establish measurable acquisition and mapping acceptance criteria.
+
 ## Official publisher discovery
 
 The [official source catalogue](../config/official-source-catalog.json) records
@@ -670,11 +739,16 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
 
 Use the existing provider-specific command or capability port rather than adding
-a second acquisition engine. Before enabling a new provider, establish its native
-resource/schema contract, actual credentials and coverage, runtime policy,
-immutable retention/provenance and normalization support. Unknown support stays
-unknown. Resource capabilities and source registrations do not by themselves
-admit identities, complete a season or qualify forecasting markets.
+a second acquisition engine; a single provider engine should support multiple
+acquisition pathways when needed. Before enabling a new provider or materially
+redesigning an existing one, complete the evaluation, strategy documentation,
+fallback/reconciliation checks, and measurable acceptance criteria required by
+the [Hybrid provider acquisition standard](#hybrid-provider-acquisition-standard),
+and establish its native resource/schema contract, actual credentials and
+coverage, runtime policy, immutable retention/provenance, and normalization
+support. Unknown support stays unknown. Resource capabilities and source
+registrations do not by themselves admit identities, complete a season, or
+qualify forecasting markets.
 
 For measurements, count retrieved resources, parsed records, admitted identities,
 eligible history and newly available forecasts separately. Live background-worker
