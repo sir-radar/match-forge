@@ -669,6 +669,32 @@ class RetainedLeaguePages:
         cached = cached_response(self.sync, f"match-page-{match_id}", freshness=timedelta(hours=6))
         return cached if isinstance(cached, FotmobResponse) else None
 
+    def load_sitemap_leagues(self) -> list[dict[str, Any]] | None:
+        cached = cached_response(self.sync, "sitemap-leagues", freshness=timedelta(hours=24))
+        if isinstance(cached, FotmobResponse) and isinstance(cached.data, Mapping):
+            leagues = cached.data.get("leagues")
+            if isinstance(leagues, list):
+                return [item for item in leagues if isinstance(item, dict)]
+        return None
+
+    def store_sitemap_leagues(self, leagues: list[dict[str, Any]]) -> None:
+        import hashlib
+        import json
+
+        payload = {"leagues": leagues}
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        response = FotmobResponse(
+            resource_url="https://www.fotmob.com/sitemap/en/leagues.xml",
+            fetched_at=datetime.now(UTC),
+            sha256=hashlib.sha256(raw).hexdigest(),
+            raw=raw,
+            data=payload,
+            acquisition_method="SITEMAP",
+        )
+        snapshot = self.sync._record_response("sitemap-leagues", response)
+        record_history_check(self.sync.connection, "fotmob", "sitemap-leagues", snapshot)
+        self.sync.connection.commit()
+
     def store_match(self, match_id: str, response: FotmobResponse) -> None:
         resource = f"match-page-{match_id}"
         snapshot = self.sync._record_response(resource, response)

@@ -40,8 +40,16 @@ class OperationalProviderSync(
         # Local import: provider_history_scopes imports this module.
         from football.product.provider_history_scopes import RetainedLeaguePages
 
-        client.attach_page_cache(RetainedLeaguePages(self))
+        pages = RetainedLeaguePages(self)
+        client.attach_page_cache(pages)
         try:
+            if client._access_approved and pages.load_sitemap_leagues() is None:
+                try:
+                    discovered = client.discover_sitemap_leagues()
+                    if discovered:
+                        pages.store_sitemap_leagues(discovered)
+                except Exception:
+                    pass
             result = self._fotmob_dates(
                 client, from_date, through_date, details_limit, live_details_limit, competition_id
             )

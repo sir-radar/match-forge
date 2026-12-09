@@ -1163,9 +1163,30 @@ def _fotmob_web_options(
                GROUP BY resolved.id ORDER BY sum(resolved.weight) DESC, resolved.id""",
             {"day": day},
         ).fetchall()
-        return [str(row[0]) for row in rows]
+        known = [str(row[0]) for row in rows]
+        seen = set(known)
+        sitemap_row = connection.execute(
+            """SELECT resource.sha256, snapshot.manifest_path
+               FROM football.source_snapshots snapshot
+               JOIN football.providers provider ON provider.id = snapshot.provider_id
+               JOIN football.source_resources resource ON resource.source_snapshot_id = snapshot.id
+                 AND resource.provider_path = 'sitemap-leagues'
+               WHERE provider.code = 'fotmob' AND snapshot.source_identity = 'sitemap-leagues'
+                 AND snapshot.status = 'validated'
+               ORDER BY snapshot.acquired_at DESC LIMIT 1"""
+        ).fetchone()
+        if sitemap_row is not None:
+            extra = _rotating_sitemap_league_ids(connection, seen, day)
+            known.extend(extra)
+        return known
 
-    return {
+    from football.providers.fotmob_browser import (
+        fetch_league_via_browser,
+        fetch_match_via_browser,
+    )
+
+    browser_enabled = os.environ.get("MATCHFORGE_FOTMOB_BROWSER_FALLBACK", "true") != "false"
+    options: dict[str, Any] = {
         "acquisition": os.environ.get("MATCHFORGE_FOTMOB_ACQUISITION", "auto").strip() or "auto",
         "web_transport": UrllibHttpTransport(
             user_agent="MatchForge/0.1 approved-provider-adapter",
@@ -1177,6 +1198,40 @@ def _fotmob_web_options(
         "web_league_ids": league_ids,
         "web_max_leagues": int(os.environ.get("MATCHFORGE_FOTMOB_WEB_MAX_LEAGUES", "200")),
     }
+    if browser_enabled:
+        options["browser_league_fetcher"] = fetch_league_via_browser
+        options["browser_match_fetcher"] = fetch_match_via_browser
+    return options
+
+
+def _rotating_sitemap_league_ids(
+    connection: psycopg.Connection[Any], seen: set[str], day: date
+) -> list[str]:
+    """Rotate through sitemap-discovered leagues not yet in the matchday active set."""
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.product.provider_history_scopes import RetainedLeaguePages
+
+    sync = OperationalProviderSync(connection, "fotmob")
+    discovered = RetainedLeaguePages(sync).load_sitemap_leagues() or []
+    cooling = {
+        str(r[0]).removeprefix("league-page-")
+        for r in connection.execute(
+            """SELECT resource_name FROM football.product_provider_history_discovery
+               WHERE provider_code = 'fotmob' AND resource_name LIKE 'league-page-%'
+                 AND last_error IS NOT NULL AND next_attempt_at > clock_timestamp()"""
+        ).fetchall()
+    }
+    candidates = [
+        str(item["league_id"])
+        for item in discovered
+        if item.get("league_id")
+        and str(item["league_id"]) not in seen
+        and str(item["league_id"]) not in cooling
+    ]
+    if not candidates:
+        return []
+    offset = (day.toordinal() * 40) % len(candidates)
+    return candidates[offset:] + candidates[:offset]
 
 
 def _pitchapi_live_settings() -> dict[str, Any]:
