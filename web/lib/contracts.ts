@@ -491,6 +491,27 @@ export type HistoricalCoverage = {
   api_football_requests_used: number;
   api_football_remaining: number;
   api_football_exhausted: boolean;
+  provider_matchdays?: ProviderMatchdayCoverage[];
+};
+export type ProviderMatchdayCoverage = {
+  provider: string;
+  matchday: string;
+  source_count: number | null;
+  acquired_count: number;
+  mapped_count: number;
+  unique_contribution: number;
+  missing_count: number;
+  canonical_missing_count: number;
+  recoverable_gaps: number;
+  coverage_pct: number;
+  acquisition_pct: number | null;
+  mapping_pct: number | null;
+  admission_blockers: string[];
+  enumeration_status: string;
+  last_successful_at: string | null;
+  last_duration_seconds: number | null;
+  request_failures: number;
+  recovery_progress: string;
 };
 export type ProviderConfiguration = {
   history_sync_enabled?: boolean;
@@ -1167,6 +1188,31 @@ function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
       api_football_requests_used: numeric(coverage.api_football_requests_used, "api_football_requests_used"),
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
+      ...(coverage.provider_matchdays == null ? {} : { provider_matchdays: array(coverage.provider_matchdays, "provider_matchdays").map(parseProviderMatchdayCoverage) }),
+  };
+}
+
+function parseProviderMatchdayCoverage(value: unknown): ProviderMatchdayCoverage {
+  const item = object(value, "provider_matchday");
+  return {
+    provider: text(item.provider, "provider"),
+    matchday: text(item.matchday, "matchday"),
+    source_count: item.source_count == null ? null : integer(item.source_count, "source_count", 0),
+    acquired_count: integer(item.acquired_count, "acquired_count", 0),
+    mapped_count: integer(item.mapped_count, "mapped_count", 0),
+    unique_contribution: integer(item.unique_contribution, "unique_contribution", 0),
+    missing_count: integer(item.missing_count, "missing_count", 0),
+    canonical_missing_count: item.canonical_missing_count === undefined ? 0 : integer(item.canonical_missing_count, "canonical_missing_count", 0),
+    recoverable_gaps: item.recoverable_gaps === undefined ? integer(item.missing_count, "missing_count", 0) : integer(item.recoverable_gaps, "recoverable_gaps", 0),
+    coverage_pct: numeric(item.coverage_pct, "coverage_pct"),
+    acquisition_pct: item.acquisition_pct == null ? null : numeric(item.acquisition_pct, "acquisition_pct"),
+    mapping_pct: item.mapping_pct == null ? null : numeric(item.mapping_pct, "mapping_pct"),
+    admission_blockers: array(item.admission_blockers ?? [], "admission_blockers").map((v, i) => text(v, `admission_blockers[${i}]`)),
+    enumeration_status: text(item.enumeration_status, "enumeration_status"),
+    last_successful_at: nullableText(item.last_successful_at, "last_successful_at"),
+    last_duration_seconds: item.last_duration_seconds == null ? null : numeric(item.last_duration_seconds, "last_duration_seconds"),
+    request_failures: integer(item.request_failures, "request_failures", 0),
+    recovery_progress: text(item.recovery_progress, "recovery_progress"),
   };
 }
 

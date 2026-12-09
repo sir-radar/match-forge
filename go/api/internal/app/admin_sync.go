@@ -233,20 +233,24 @@ type Coverage struct {
 }
 
 type ProviderMatchdayCoverage struct {
-	Provider            string     `json:"provider"`
-	Matchday            string     `json:"matchday"`
-	SourceCount         int        `json:"source_count"`
-	AcquiredCount       int        `json:"acquired_count"`
-	MappedCount         int        `json:"mapped_count"`
-	UniqueContribution  int        `json:"unique_contribution"`
-	MissingCount        int        `json:"missing_count"`
-	CoveragePct         float64    `json:"coverage_pct"`
-	AdmissionBlockers   []string   `json:"admission_blockers"`
-	EnumerationStatus   string     `json:"enumeration_status"`
-	LastSuccessfulAt    *time.Time `json:"last_successful_at"`
-	LastDurationSeconds *float64   `json:"last_duration_seconds"`
-	RequestFailures     int        `json:"request_failures"`
-	RecoveryProgress    string     `json:"recovery_progress"`
+	Provider              string     `json:"provider"`
+	Matchday              string     `json:"matchday"`
+	SourceCount           *int       `json:"source_count"`
+	AcquiredCount         int        `json:"acquired_count"`
+	MappedCount           int        `json:"mapped_count"`
+	UniqueContribution    int        `json:"unique_contribution"`
+	MissingCount          int        `json:"missing_count"`
+	CanonicalMissingCount int        `json:"canonical_missing_count"`
+	RecoverableGaps       int        `json:"recoverable_gaps"`
+	CoveragePct           float64    `json:"coverage_pct"`
+	AcquisitionPct        *float64   `json:"acquisition_pct"`
+	MappingPct            *float64   `json:"mapping_pct"`
+	AdmissionBlockers     []string   `json:"admission_blockers"`
+	EnumerationStatus     string     `json:"enumeration_status"`
+	LastSuccessfulAt      *time.Time `json:"last_successful_at"`
+	LastDurationSeconds   *float64   `json:"last_duration_seconds"`
+	RequestFailures       int        `json:"request_failures"`
+	RecoveryProgress      string     `json:"recovery_progress"`
 }
 
 type ProviderHistoryProgress struct {
@@ -1615,6 +1619,19 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			LEFT JOIN fixture_providers fp ON fp.match_id = obs.canonical_fixture_id
 			GROUP BY obs.provider_code, obs.matchday
 		),
+		canonical_missing AS (
+			SELECT p.code AS provider_code,
+			       (f.kickoff_at AT TIME ZONE 'UTC')::date::text AS matchday,
+			       count(*) FILTER (WHERE m.match_id IS NULL) AS canonical_missing_count
+			FROM football.product_effective_fixtures f
+			CROSS JOIN (VALUES ('soccerway'), ('fotmob'), ('pitchapi'), ('api_football')) AS p(code)
+			JOIN football.providers prov ON prov.code = p.code
+			LEFT JOIN football.match_provider_mappings m
+			  ON m.match_id = f.fixture_id AND m.provider_id = prov.id AND m.valid_to IS NULL
+			WHERE f.kickoff_at >= CURRENT_DATE - interval '7 days'
+			  AND f.kickoff_at < CURRENT_DATE + interval '8 days'
+			GROUP BY p.code, (f.kickoff_at AT TIME ZONE 'UTC')::date
+		),
 		latest_runs AS (
 			SELECT DISTINCT ON (sync_type)
 			       CASE sync_type
@@ -1631,11 +1648,13 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		)
-		SELECT a.provider_code, a.matchday, a.acquired_count, a.acquired_count,
+		SELECT a.provider_code, a.matchday, NULL::integer, a.acquired_count,
 		       a.mapped_count, a.unique_contribution, a.missing_count,
+		       COALESCE(cm.canonical_missing_count, 0),
 		       COALESCE(a.blockers[1:5], ARRAY[]::text[]),
 		       r.finished_at, r.duration_sec, COALESCE(r.request_failures, 0)
 		FROM agg a
+		LEFT JOIN canonical_missing cm ON cm.provider_code = a.provider_code AND cm.matchday = a.matchday
 		LEFT JOIN latest_runs r ON r.provider_code = a.provider_code
 		ORDER BY a.matchday DESC, a.provider_code
 	`)
@@ -1654,6 +1673,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			&item.MappedCount,
 			&item.UniqueContribution,
 			&item.MissingCount,
+			&item.CanonicalMissingCount,
 			&item.AdmissionBlockers,
 			&item.LastSuccessfulAt,
 			&item.LastDurationSeconds,
@@ -1668,8 +1688,15 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 }
 
 func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
+	item.RecoverableGaps = item.MissingCount + item.CanonicalMissingCount
+	if item.SourceCount != nil && *item.SourceCount > 0 {
+		pct := float64(item.AcquiredCount) * 100.0 / float64(*item.SourceCount)
+		item.AcquisitionPct = &pct
+	}
 	if item.AcquiredCount > 0 {
-		item.CoveragePct = float64(item.MappedCount) * 100.0 / float64(item.AcquiredCount)
+		pct := float64(item.MappedCount) * 100.0 / float64(item.AcquiredCount)
+		item.CoveragePct = pct
+		item.MappingPct = &pct
 	}
 	if item.RequestFailures == 0 && item.MissingCount == 0 {
 		item.EnumerationStatus = "VERIFIED_COMPLETE"
