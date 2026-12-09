@@ -321,10 +321,11 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
   if (!integrity) return null;
   const holds = Object.entries(integrity.active_holds_by_reason).sort((a, b) => b[1] - a[1]);
   const discovery = Object.entries(integrity.discovery_by_reason).sort((a, b) => b[1] - a[1]);
+  const enrichment = Object.entries(integrity.enrichment_by_category ?? {}).sort((a, b) => b[1] - a[1]);
   const timings = Object.entries(integrity.latest_timing_seconds ?? {});
   return <section className="coverage-panel" aria-labelledby="soccerway-integrity-summary">
     <header><h2 id="soccerway-integrity-summary">Soccerway integrity</h2></header>
-    <div className="grid gap-3 px-3 pb-3 text-xs md:grid-cols-3">
+    <div className="grid gap-3 px-3 pb-3 text-xs md:grid-cols-4">
       <div>
         <h3 className="mb-1 font-medium">Active holds</h3>
         {holds.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
@@ -335,6 +336,12 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
         <h3 className="mb-1 font-medium">Discovery status</h3>
         {discovery.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
           {discovery.slice(0, 8).map(([reason, count]) => <li key={reason}>{reason}: {countLabel(count)}</li>)}
+        </ul>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Match enrichment</h3>
+        {enrichment.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {enrichment.map(([kind, count]) => <li key={kind}>{kind}: {countLabel(count)}</li>)}
         </ul>}
       </div>
       <div>

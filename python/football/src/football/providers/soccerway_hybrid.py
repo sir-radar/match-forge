@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
+import re
 import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
@@ -22,7 +24,11 @@ from football.product.official_source_browser import (
     _PublicHosts,
 )
 from football.providers.pitchapi import PitchApiFixture
-from football.providers.soccerway import SoccerwayResponse, embedded_soccerway_schedule
+from football.providers.soccerway import (
+    SoccerwayResponse,
+    _embedded_feed,
+    embedded_soccerway_schedule,
+)
 
 PATHWAY_DIRECT_FEED = "DIRECT_FEED"
 PATHWAY_HTML_EMBEDDED = "HTML_EMBEDDED"
@@ -153,6 +159,69 @@ def reconcile_cross_path(
     return list(by_id.values()), discrepancies, recovered
 
 
+_CANONICAL_LINK_RE = re.compile(
+    r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\']([^"\']+)["\']', re.IGNORECASE
+)
+_H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.IGNORECASE | re.DOTALL)
+_BREADCRUMB_RE = re.compile(
+    r'<[^>]+class=["\'][^"\']*breadcrumb[^"\']*["\'][^>]*>(.*?)</(?:nav|ol|ul|div)>',
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedCompetitionEvidence:
+    url: str
+    canonical_url: str | None
+    heading: str | None
+    breadcrumbs: tuple[str, ...]
+
+
+def extract_rendered_competition_evidence(html: str, url: str) -> RenderedCompetitionEvidence:
+    """Extract visible canonical URL, heading, and breadcrumbs from a Soccerway page."""
+    canonical_match = _CANONICAL_LINK_RE.search(html)
+    canonical_url = html_lib.unescape(canonical_match.group(1).strip()) if canonical_match else None
+    h1_match = _H1_RE.search(html)
+    heading = (
+        " ".join(html_lib.unescape(_TAG_RE.sub(" ", h1_match.group(1))).split())
+        if h1_match
+        else None
+    )
+    crumbs: list[str] = []
+    bc_match = _BREADCRUMB_RE.search(html)
+    if bc_match:
+        for part in re.split(r"</(?:li|a|span)>|[›»]", bc_match.group(1)):
+            cleaned = " ".join(html_lib.unescape(_TAG_RE.sub(" ", part)).split())
+            if cleaned and cleaned not in crumbs:
+                crumbs.append(cleaned)
+    return RenderedCompetitionEvidence(
+        url=url,
+        canonical_url=canonical_url or None,
+        heading=heading or None,
+        breadcrumbs=tuple(crumbs),
+    )
+
+
+def _extract_embedded_feeds(html_raw: bytes) -> tuple[str, ...]:
+    """Extract embedded fixtures/results feeds from Soccerway HTML bytes."""
+    feeds: list[str] = []
+    parsed = embedded_soccerway_schedule(html_raw)
+    if parsed is not None:
+        feed_text, _complete = parsed
+        if feed_text:
+            feeds.append(feed_text)
+    html_text = html_raw.decode("utf-8", errors="ignore")
+    for section in ("results", "fixtures"):
+        try:
+            feed = _embedded_feed(html_text, section)
+        except ValueError:
+            continue
+        if feed and feed not in feeds:
+            feeds.append(feed)
+    return tuple(feeds)
+
+
 def _capture_rendered_responses(
     page: Any,
     url: str,
@@ -195,7 +264,7 @@ def _capture_rendered_responses(
         page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_MS)
     page.wait_for_timeout(SETTLE_MS)
     html_raw = page.content().encode("utf-8")
-    feeds = embedded_soccerway_schedule(html_raw.decode("utf-8", errors="ignore"))
+    feeds = _extract_embedded_feeds(html_raw)
     if feeds:
         captured.append(
             SoccerwayResponse(

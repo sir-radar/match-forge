@@ -237,6 +237,9 @@ type Coverage struct {
 type SoccerwayIntegritySummary struct {
 	ActiveHoldsByReason     map[string]int         `json:"active_holds_by_reason"`
 	DiscoveryByReason       map[string]int         `json:"discovery_by_reason"`
+	EnrichmentByCategory    map[string]int         `json:"enrichment_by_category,omitempty"`
+	RichMatchSucceeded      int                    `json:"rich_match_succeeded,omitempty"`
+	RichMatchErrored        int                    `json:"rich_match_errored,omitempty"`
 	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
 	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
 	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
@@ -1592,8 +1595,9 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 
 func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) (*SoccerwayIntegritySummary, error) {
 	summary := &SoccerwayIntegritySummary{
-		ActiveHoldsByReason: map[string]int{},
-		DiscoveryByReason:   map[string]int{},
+		ActiveHoldsByReason:  map[string]int{},
+		DiscoveryByReason:    map[string]int{},
+		EnrichmentByCategory: map[string]int{},
 	}
 	holdRows, err := runner.pool.Query(ctx, `
 		SELECT COALESCE(reason, 'unknown'), count(*)
@@ -1636,6 +1640,38 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 		summary.DiscoveryByReason[reason] = count
 	}
 	if err := discRows.Err(); err != nil {
+		return nil, err
+	}
+
+	enrichRows, err := runner.pool.Query(ctx, `
+		SELECT resource_type, count(DISTINCT canonical_fixture_id)
+		FROM football.product_uncontested_provider_resources
+		WHERE provider_code = 'soccerway'
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer enrichRows.Close()
+	for enrichRows.Next() {
+		var resourceType string
+		var count int
+		if err := enrichRows.Scan(&resourceType, &count); err != nil {
+			return nil, err
+		}
+		summary.EnrichmentByCategory[resourceType] = count
+	}
+	if err := enrichRows.Err(); err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE last_success_at IS NOT NULL),
+		       count(*) FILTER (WHERE last_error IS NOT NULL)
+		FROM football.product_provider_refresh_state
+		WHERE provider_code = 'soccerway' AND resource_name LIKE 'rich-match:%'
+	`).Scan(&summary.RichMatchSucceeded, &summary.RichMatchErrored)
+	if err != nil {
 		return nil, err
 	}
 

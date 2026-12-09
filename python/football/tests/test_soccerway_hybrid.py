@@ -141,3 +141,45 @@ def test_try_browser_competition_fallback_activates_and_recovers(
     assert run.hybrid.browser_activations == 2
     assert run.hybrid.browser_successes == 1
     assert run.hybrid.pathway_used == PATHWAY_BROWSER_RENDERED
+
+
+def test_extract_embedded_feeds_unpacks_schedule_tuple_and_results() -> None:
+    from football.providers.soccerway import SoccerwayResponse, normalize_soccerway_matches
+    from football.providers.soccerway_hybrid import _extract_embedded_feeds
+
+    feed_body = (
+        "SA÷1¬~ZA÷ENGLAND: Premier League¬ZEE÷comp1¬ZB÷198¬ZY÷England¬ZL÷/england/premier-league/¬~"
+        "AA÷m123¬AD÷1796839200¬AB÷1¬CR÷1¬AC÷1¬AE÷Arsenal¬AF÷Chelsea¬PX÷h1¬PY÷a1¬~"
+    )
+    html = (
+        f'<html><head><link rel="canonical" href="https://www.soccerway.com/england/premier-league/fixtures/"></head>'
+        f"<body><script>cjs.initialFeeds['fixtures'] = {{data: `{feed_body}`}};</script>"
+        f"<div>Showing <span>1</span> of <span>1</span></div></body></html>"
+    ).encode()
+    feeds = _extract_embedded_feeds(html)
+    assert len(feeds) == 1
+    assert isinstance(feeds[0], str)
+    resp = SoccerwayResponse(
+        resource_url="https://www.soccerway.com/england/premier-league/fixtures/",
+        fetched_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        sha256="x",
+        raw=html,
+        content_type="text/html",
+        feeds=feeds,
+    )
+    rows = normalize_soccerway_matches(resp, {})
+    assert [r.provider_match_id for r in rows] == ["m123"]
+
+
+def test_extract_rendered_competition_evidence() -> None:
+    from football.providers.soccerway_hybrid import extract_rendered_competition_evidence
+
+    html = (
+        '<html><head><link rel="canonical" href="https://www.soccerway.com/england/premier-league/"></head>'
+        '<body><nav class="breadcrumb"><a>Football</a><a>England</a></nav>'
+        "<h1>Premier League 2026/2027</h1></body></html>"
+    )
+    ev = extract_rendered_competition_evidence(html, "https://www.soccerway.com/england/premier-league/")
+    assert ev.canonical_url == "https://www.soccerway.com/england/premier-league/"
+    assert ev.heading == "Premier League 2026/2027"
+    assert ev.breadcrumbs == ("Football", "England")
