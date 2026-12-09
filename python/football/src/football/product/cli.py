@@ -1439,11 +1439,19 @@ def _repair_coverage_gaps(
     """Replay eligible held observations and discover unmatched external fixtures."""
     from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
     from football.product.mapping_convergence import converge_all_providers
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.product.operational_support import SyncCounts
+    from football.product.soccerway_recovery import repair_soccerway_mappings
 
+    sw_sync = OperationalProviderSync(
+        connection, data_root, provider_code="soccerway", season_calendar_inference=True
+    )
+    sw_repair = repair_soccerway_mappings(sw_sync, SyncCounts(), limit=25)
     convergence = converge_all_providers(connection, data_root, limit=200)
     external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
     connection.commit()
     return {
+        "soccerway_repair": sw_repair,
         "mapping_convergence": convergence,
         "external_discovery": external_discovery,
     }

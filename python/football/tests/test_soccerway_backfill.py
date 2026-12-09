@@ -445,3 +445,42 @@ def test_day_completeness_entry_distinguishes_complete_vs_gaps() -> None:
     assert gapped["status"] == "COMPLETED_WITH_GAPS"
     assert gapped["missing"] == 2
     assert _sync_run_status(gapped_counts, [], ["2026-12-09"]) == "COMPLETED_WITH_GAPS"
+
+
+def test_mapping_convergence_lookahead_and_held_replay(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import mapping_convergence
+
+    assert mapping_convergence.CONVERGENCE_LOOKAHEAD.days >= 365
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.side_effect = [
+        [("sw_live_1", 1, 1)],  # _HELD_REPLAY_CANDIDATES
+        [("sw_live_1", "comp_1", "h_1", "a_1", "Home", "Away")],  # _SOURCES
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=False
+    )
+    sync.reconcile_retained_observation = MagicMock(return_value=uuid4())  # type: ignore[method-assign]
+
+    result = mapping_convergence.replay_held_observations(sync, limit=10)
+    assert result == {"due": 1, "attempted": 1, "bound": 1, "held": 0}
+    assert sync.season_calendar_inference is False
+
+
+def test_fixture_discovery_targets_orders_by_priority_tier(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        ("england/premier-league", "comp1", datetime(2026, 12, 9, 15, 0, tzinfo=UTC), True)
+    ]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    targets = soccerway_recovery._fixture_discovery_targets(sync)
+    assert len(targets) == 1
+    assert targets[0].route == "england/premier-league"
+    sql = connection.execute.call_args.args[0]
+    assert "priority_tier" in sql
+    assert "external_prediction_effective" in sql
