@@ -165,31 +165,57 @@ def converge_all_providers(
     if lock is None or not lock[0]:
         return {"version": CONVERGENCE_VERSION, "skipped": "CONCURRENT_PASS"}
     try:
-        providers = [
-            str(row[0])
-            for row in connection.execute(
-                """SELECT p.code FROM football.providers p WHERE EXISTS (
-                       SELECT 1 FROM football.product_provider_fixture_observations o
-                       WHERE o.provider_code=p.code) ORDER BY p.code"""
-            ).fetchall()
-        ]
+        providers_rows = connection.execute(
+            """SELECT p.code, r.last_attempt_at
+               FROM football.providers p
+               LEFT JOIN football.product_provider_refresh_state r
+                 ON r.provider_code = p.code
+                AND r.resource_name = 'convergence-run:' || p.code
+               WHERE EXISTS (
+                   SELECT 1 FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = p.code
+               )
+               ORDER BY (p.code = 'soccerway') DESC, r.last_attempt_at ASC NULLS FIRST, p.code"""
+        ).fetchall()
         connection.commit()
-        deadline = datetime.now(UTC) + budget
         result: dict[str, Any] = {"version": CONVERGENCE_VERSION, "providers": {}}
-        for code in providers:
+        active_providers: list[str] = []
+        for row in providers_rows:
+            code = str(row[0])
+            permission = provider_permission(connection, code, "CANONICAL")
+            connection.commit()
+            if not permission.allows("FULL"):
+                result["providers"][code] = {"skipped": f"CANONICAL_{permission.level}"}
+                continue
+            active_providers.append(code)
+        deadline = datetime.now(UTC) + budget
+        for idx, code in enumerate(active_providers):
             remaining = deadline - datetime.now(UTC)
             if remaining <= timedelta(0):
                 result["providers"][code] = {"skipped": "BUDGET"}
                 continue
+            rem_count = len(active_providers) - idx
+            if code == "soccerway" and rem_count > 1:
+                slice_budget = max(remaining * 0.4, remaining / rem_count)
+            else:
+                slice_budget = remaining / rem_count
             sync = OperationalProviderSync(connection, data_root, provider_code=code)
             try:
-                result["providers"][code] = converge_provider_mappings(
-                    sync, limit=limit, budget=remaining
+                provider_result = converge_provider_mappings(
+                    sync, limit=limit, budget=slice_budget
                 )
+                provider_result["budget_allocated_seconds"] = round(
+                    slice_budget.total_seconds(), 3
+                )
+                result["providers"][code] = provider_result
+                _record_attempt(sync, code, None, prefix="convergence-run:")
             except Error as error:
                 # One provider's failure never stops the others.
                 connection.rollback()
-                result["providers"][code] = {"error": f"{type(error).__name__}: {error}"[:300]}
+                result["providers"][code] = {
+                    "error": f"{type(error).__name__}: {error}"[:300],
+                    "budget_allocated_seconds": round(slice_budget.total_seconds(), 3),
+                }
         return result
     finally:
         connection.execute("SELECT pg_advisory_unlock(hashtextextended(%s,0))", (CONVERGENCE_LOCK,))
@@ -211,6 +237,7 @@ def converge_provider_mappings(
         return {"version": CONVERGENCE_VERSION, "skipped": f"CANONICAL_{permission.level}"}
     started = datetime.now(UTC)
     deadline = started + budget
+    proposal_deadline = started + (budget * 0.6)
     proposals = sync.connection.execute(
         _PROPOSALS,
         {
@@ -231,7 +258,7 @@ def converge_provider_mappings(
     bound = declined = 0
     reasons: dict[str, int] = {}
     for source in sources:
-        if datetime.now(UTC) >= deadline:
+        if datetime.now(UTC) >= proposal_deadline:
             break
         native = str(source[0])
         try:

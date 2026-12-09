@@ -14,13 +14,13 @@ from football.product.competition_geography import (
         ("api_football", "39", "England", "England"),  # domestic league
         ("api_football", "45", "England", "England"),  # domestic cup
         ("api_football", "40", "England", "England"),  # lower division
-        ("api_football", "850", "World", "World"),  # international qualifier
-        ("api_football", "10", "World", "World"),  # national-team friendly
-        ("api_football", "2", "World", "World"),  # continental clubs
-        ("api_football", "667", "World", "World"),  # club friendly, any venue
+        ("api_football", "850", "World", "International"),  # international qualifier
+        ("api_football", "10", "World", "International"),  # national-team friendly
+        ("api_football", "2", "World", "International"),  # continental clubs
+        ("api_football", "667", "World", "International"),  # club friendly, any venue
         ("api_football", "friendly-tournament", "France", "France"),
         ("openfootball", "ar.1", "World", "Argentina"),  # legacy identity country
-        ("openfootball", "uefa.cl", "World", "World"),
+        ("openfootball", "uefa.cl", "World", "International"),
         ("openfootball", "cn.1", "World", "China"),
         ("football_data_uk", "CZE", "Czech Republic", "Czech Republic"),
         ("football_data_uk", "SC1", "World", "Scotland"),
@@ -43,8 +43,8 @@ def test_provider_country_codes_are_display_metadata_only() -> None:
     assert country_name("MAR") == "Morocco"
     assert country_name("IRN") == "Iran"
     assert country_name("ENG") == "England"
-    assert country_name("INT") == "World"
-    assert country_name("INT-2") == "World"
+    assert country_name("INT") == "International"
+    assert country_name("INT-2") == "International"
     assert country_name("UNKNOWN") is None
     assert country_name(None) is None
 
@@ -66,7 +66,7 @@ def test_provider_country_codes_are_display_metadata_only() -> None:
         ("SOUTH AMERICA", ("South America", "South America")),
         ("NORTH & CENTRAL AMERICA", ("North & Central America", "North/Central America")),
         ("AUSTRALIA & OCEANIA", ("Oceania", "Oceania")),
-        ("International", ("World", "World")),
+        ("International", ("International", "World")),
         ("Unknown", (None, None)),
     ],
 )

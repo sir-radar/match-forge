@@ -394,6 +394,7 @@ class GitHubCLI:
         self.required = required or ("Deterministic checks",)
         self.branch = branch
         self.passed_attempts: dict[tuple[str, int, int], CIResult] = {}
+        self._agent_tasks_cache: list[dict[str, Any]] | None = None
 
     attempts = 3
     timeout_seconds = 15
@@ -528,14 +529,47 @@ class GitHubCLI:
                 and pull.get("base", {}).get("ref") == self.branch
             ):
                 head = pull["head"]
-                return {
+                result: dict[str, Any] = {
                     "number": pull["number"],
                     "merged_at": pull["merged_at"],
                     "url": pull["html_url"],
                     "head_ref": head["ref"],
                     "head_sha": head["sha"],
                 }
+                if title := pull.get("title"):
+                    result["title"] = title
+                if body := pull.get("body"):
+                    result["body"] = body
+                if labels := sorted(
+                    label["name"]
+                    for label in (pull.get("labels") or ())
+                    if isinstance(label, dict) and label.get("name")
+                ):
+                    result["labels"] = labels
+                return result
         return None
+
+    def agent_task_registrations(self) -> list[dict[str, Any]]:
+        """Read open/recent agent-task registrations; missing metadata never blocks."""
+        if self._agent_tasks_cache is not None:
+            return self._agent_tasks_cache
+        from scripts import agent_tasks
+
+        try:
+            issues = self.api(
+                f"repos/{self.repository}/issues?labels=agent-task&state=all&per_page=100"
+            )
+        except (Retry, OSError, ValueError, KeyError, TypeError):
+            return []
+        registrations: list[dict[str, Any]] = []
+        for issue in issues if isinstance(issues, list) else ():
+            if not isinstance(issue, dict):
+                continue
+            parsed = agent_tasks.parse(issue.get("body"))
+            if parsed is not None:
+                registrations.append(parsed | {"issue_number": issue.get("number")})
+        self._agent_tasks_cache = registrations
+        return registrations
 
 
 def check_outcome(runs: list[dict[str, Any]], required: tuple[str, ...]) -> tuple[str, str]:
@@ -2311,12 +2345,97 @@ class Agent:
         except ValueError as error:
             raise Block(f"Invalid undeclared-merge exemptions in {target[:12]}: {error}") from error
 
-    def operations_for_merge(
-        self, merge: dict[str, Any], undeclared: dict[str, int] | None = None
-    ) -> list[dict[str, Any]]:
+    def _agent_task_registrations(self) -> list[dict[str, Any]]:
+        reader = getattr(self.github, "agent_task_registrations", None)
+        if reader is None:
+            return []
+        try:
+            return list(reader())
+        except Exception:  # noqa: BLE001 - missing registration metadata falls back to PR/Git signals
+            return []
+
+    def _child_merge_count(self, sha: str) -> int:
+        try:
+            out = self.git.run(
+                "rev-list", "--count", "--merges", "--first-parent", f"{sha}^1..{sha}^2"
+            )
+            return int(out)
+        except (ValueError, subprocess.CalledProcessError):
+            return 0
+
+    def detect_mother_pr_for_merge(self, merge: dict[str, Any]) -> dict[str, Any]:
+        return operations.detect_mother_pr(
+            merge.get("pull_request"),
+            self._agent_task_registrations(),
+            child_merge_count=self._child_merge_count(merge["sha"]),
+        )
+
+    def _live_operation_progress(self, definitions: dict[str, Any]) -> dict[str, Any]:
+        progress = dict(self.state.get("operation_progress", {}))
+        for key in definitions:
+            disk = operations.read_status(self.config.state_dir, key)
+            if disk.get("status") in operations.SETTLED or key not in progress:
+                progress[key] = disk
+        return progress
+
+    def resolve_merge_operations(
+        self,
+        merge: dict[str, Any],
+        undeclared: dict[str, int] | None = None,
+        existing_definitions: dict[str, Any] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
         sha = merge["sha"]
         if not self.git.show(sha, "scripts/release_operations.py"):
-            return []
+            return [], None
+        detection = self.detect_mother_pr_for_merge(merge)
+        if detection["is_mother_pr"]:
+            try:
+                base = self.git.run("rev-parse", f"{sha}^1")
+                migrations = operations.git_migrations(self.git.run, sha)
+                paths, manifest_blockers = operations.mother_pr_manifest_changes(
+                    self.git.run, base, sha
+                )
+                manifests = [(path, self.git.show(sha, path) or "") for path in paths]
+            except (ValueError, subprocess.CalledProcessError) as error:
+                exemption = {
+                    "applied": False,
+                    "pr_number": detection["pr_number"],
+                    "head_ref": detection["head_ref"],
+                    "task_issue": detection["task_issue"],
+                    "detection_signals": detection["signals"],
+                    "reason": detection["reason"],
+                    "manifests_inspected": 0,
+                    "ignored_none_manifests": 0,
+                    "skipped_operations": [],
+                    "deferred_operations": [],
+                    "blockers": [
+                        {"code": "GIT_INSPECTION_FAILED", "detail": str(error), "manifest": ""}
+                    ],
+                    "evaluated_at": iso(self.clock()),
+                }
+                return [], exemption
+            known = (
+                self.state.get("operations", {})
+                if existing_definitions is None
+                else existing_definitions
+            )
+            progress = self._live_operation_progress(known)
+            pr_number = (merge.get("pull_request") or {}).get("number") or 0
+            accepted, summary = operations.resolve_mother_pr_operations(
+                sha, pr_number, manifests, migrations, known, progress, manifest_blockers
+            )
+            exemption = {
+                "applied": not bool(summary["blockers"]),
+                "pr_number": detection["pr_number"],
+                "head_ref": detection["head_ref"],
+                "task_issue": detection["task_issue"],
+                "detection_signals": detection["signals"],
+                "reason": detection["reason"],
+                **summary,
+                "evaluated_at": iso(self.clock()),
+            }
+            return accepted, exemption
+
         exempt = operations.UNDECLARED_MERGES if undeclared is None else undeclared
         if sha in exempt:
             if exempt[sha] != merge["pull_request"]["number"]:
@@ -2324,7 +2443,7 @@ class Agent:
                     f"Undeclared-merge exemption for {sha[:12]} names PR #{exempt[sha]},"
                     f" not the merged PR #{merge['pull_request']['number']}."
                 )
-            return []  # Reviewed: no post-deployment operation (#448).
+            return [], None  # Reviewed: no post-deployment operation (#448).
         try:
             base = self.git.run("rev-parse", f"{sha}^1")
             migrations = operations.git_migrations(self.git.run, sha)
@@ -2344,12 +2463,47 @@ class Agent:
         return [
             operations.bind_origin(operation, sha, merge["pull_request"]["number"])
             for operation in declared
-        ]
+        ], None
+
+    def operations_for_merge(
+        self, merge: dict[str, Any], undeclared: dict[str, int] | None = None
+    ) -> list[dict[str, Any]]:
+        entries, exemption = self.resolve_merge_operations(merge, undeclared)
+        if exemption is not None and exemption["blockers"]:
+            first = exemption["blockers"][0]
+            raise Block(
+                f"Mother PR #{exemption.get('pr_number')} safeguard blocked: {first['detail']}"
+            )
+        return entries
 
     def register_operations(self, target: dict[str, Any], included: list[dict[str, Any]]) -> None:
         definitions = self.state.setdefault("operations", {})
         undeclared = self.undeclared_merges(target["sha"])
-        by_sha = {merge["sha"]: self.operations_for_merge(merge, undeclared) for merge in included}
+        working_definitions = dict(definitions)
+        by_sha: dict[str, list[dict[str, Any]]] = {}
+        exemptions: dict[str, dict[str, Any]] = {}
+        for merge in included:
+            entries, exemption = self.resolve_merge_operations(
+                merge, undeclared, existing_definitions=working_definitions
+            )
+            by_sha[merge["sha"]] = entries
+            if exemption is not None:
+                exemptions[merge["sha"]] = exemption
+                if exemption["blockers"]:
+                    target["mother_pr_exemption"] = exemption
+                    self.event(
+                        target,
+                        "MOTHER_PR_EXEMPTION_BLOCKED",
+                        f"Mother PR #{exemption.get('pr_number')} blocked:"
+                        f" {exemption['blockers'][0]['detail']}",
+                    )
+                    self.save()
+                    raise Block(
+                        f"Mother PR #{exemption.get('pr_number')} safeguard blocked:"
+                        f" {exemption['blockers'][0]['detail']}"
+                    )
+            for entry in entries:
+                working_definitions[entry["id"]] = entry
         entries = [entry for declared in by_sha.values() for entry in declared]
         try:
             combined = operations.merge_definitions(definitions, entries)
@@ -2359,6 +2513,20 @@ class Agent:
         for origin in self.state["releases"]:
             if origin["sha"] in by_sha:
                 origin["operation_ids"] = [entry["id"] for entry in by_sha[origin["sha"]]]
+            if origin["sha"] in exemptions:
+                origin["mother_pr_exemption"] = exemptions[origin["sha"]]
+        if exemptions:
+            latest_exemption = exemptions.get(target["sha"]) or exemptions[included[-1]["sha"]]
+            target["mother_pr_exemption"] = latest_exemption
+            self.event(
+                target,
+                "MOTHER_PR_EXEMPTION_APPLIED",
+                f"Applied automatic mother PR exemption for"
+                f" PR #{latest_exemption.get('pr_number')}:"
+                f" {len(latest_exemption['deferred_operations'])} deferred,"
+                f" {len(latest_exemption['skipped_operations'])} skipped,"
+                f" {latest_exemption['ignored_none_manifests']} NONE ignored.",
+            )
         target["operation_ids"] = [entry["id"] for entry in entries]
 
     def open_handlers(self) -> set[str]:
@@ -2541,6 +2709,8 @@ class Agent:
                     }
                     self.wake_worker()
         operations.update_milestones(self.state, self.config.state_dir)
+        if self.open_handlers():
+            self.wake_worker()
 
     def deployment_paused(self) -> bool:
         # A directory entry is the hold. Even an unreadable or malformed marker holds
@@ -3908,6 +4078,8 @@ class Agent:
             f"{reason} Rolled back to {previous[:12]}; database writes and compatible"
             " migrations kept.",
         )
+        if self.open_handlers():
+            self.wake_worker()
 
     # -- recovery observations ----------------------------------------------
 

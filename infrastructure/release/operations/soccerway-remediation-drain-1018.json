@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "soccerway-remediation-drain-1018",
+      "handler": "result-recovery-drain@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Execute retrospective Soccerway result recovery drain and external prediction settlement after Programme #1018 deploys.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261122160000"],
+      "depends_on": [],
+      "issues": [1018]
+    }
+  ]
+}

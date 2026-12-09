@@ -492,6 +492,22 @@ export type HistoricalCoverage = {
   api_football_remaining: number;
   api_football_exhausted: boolean;
   provider_matchdays?: ProviderMatchdayCoverage[];
+  soccerway_integrity?: SoccerwayIntegritySummary;
+};
+export type SoccerwayIntegritySummary = {
+  active_holds_by_reason: Record<string, number>;
+  discovery_by_reason: Record<string, number>;
+  enrichment_by_category?: Record<string, number>;
+  rich_match_succeeded?: number;
+  rich_match_errored?: number;
+  coach_observations?: number;
+  teams_with_coach?: number;
+  distinct_coaches?: number;
+  coach_conflicts?: number;
+  coach_backlog_lineups?: number;
+  latest_timing_seconds?: Record<string, number>;
+  latest_convergence?: Record<string, unknown>;
+  latest_hybrid_acquisition?: Record<string, unknown>;
 };
 export type ProviderMatchdayCoverage = {
   provider: string;
@@ -1189,6 +1205,34 @@ function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
       ...(coverage.provider_matchdays == null ? {} : { provider_matchdays: array(coverage.provider_matchdays, "provider_matchdays").map(parseProviderMatchdayCoverage) }),
+      ...(coverage.soccerway_integrity == null ? {} : { soccerway_integrity: parseSoccerwayIntegrity(coverage.soccerway_integrity) }),
+  };
+}
+
+function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
+  const item = object(value, "soccerway_integrity");
+  const parseCounts = (raw: unknown, label: string): Record<string, number> => {
+    const rec = object(raw ?? {}, label);
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      out[k] = numeric(v, `${label}.${k}`);
+    }
+    return out;
+  };
+  return {
+    active_holds_by_reason: parseCounts(item.active_holds_by_reason, "active_holds_by_reason"),
+    discovery_by_reason: parseCounts(item.discovery_by_reason, "discovery_by_reason"),
+    ...(item.enrichment_by_category == null ? {} : { enrichment_by_category: parseCounts(item.enrichment_by_category, "enrichment_by_category") }),
+    ...(item.rich_match_succeeded == null ? {} : { rich_match_succeeded: numeric(item.rich_match_succeeded, "rich_match_succeeded") }),
+    ...(item.rich_match_errored == null ? {} : { rich_match_errored: numeric(item.rich_match_errored, "rich_match_errored") }),
+    ...(item.coach_observations == null ? {} : { coach_observations: numeric(item.coach_observations, "coach_observations") }),
+    ...(item.teams_with_coach == null ? {} : { teams_with_coach: numeric(item.teams_with_coach, "teams_with_coach") }),
+    ...(item.distinct_coaches == null ? {} : { distinct_coaches: numeric(item.distinct_coaches, "distinct_coaches") }),
+    ...(item.coach_conflicts == null ? {} : { coach_conflicts: numeric(item.coach_conflicts, "coach_conflicts") }),
+    ...(item.coach_backlog_lineups == null ? {} : { coach_backlog_lineups: numeric(item.coach_backlog_lineups, "coach_backlog_lineups") }),
+    ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
+    ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
+    ...(item.latest_hybrid_acquisition == null ? {} : { latest_hybrid_acquisition: object(item.latest_hybrid_acquisition, "latest_hybrid_acquisition") }),
   };
 }
 

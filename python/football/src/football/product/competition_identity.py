@@ -209,7 +209,14 @@ def normalize_canonical_competition(
     # If the raw country was generic 'World'/'International' but the competition name
     # carries a specific confederation, keep continent/scope aligned where unambiguous.
     confederation = extract_confederation(stripped_name)
-    if scope == "World" and confederation in {"uefa", "caf", "afc", "conmebol", "concacaf", "ofc"}:
+    if scope == "International" and confederation in {
+        "uefa",
+        "caf",
+        "afc",
+        "conmebol",
+        "concacaf",
+        "ofc",
+    }:
         conf_scopes = {
             "uefa": ("Europe", "Europe"),
             "caf": ("Africa", "Africa"),

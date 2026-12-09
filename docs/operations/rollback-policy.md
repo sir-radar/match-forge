@@ -783,6 +783,19 @@ CI is optional since #446, so the release agent is the first to notice a
 missing declaration: it blocks that merge and every release containing it.
 If the block comes after the API was paused for a migration, the agent restarts
 the previous API before blocking (#448). A merged PR cannot gain a declaration
+
+Mother PRs (identified automatically from `INTEGRATION` programme registrations,
+`mother-pr`/`integration-authorized` labels, integration PR body metadata, or
+`integration/` branches with child merges) receive a permanent deployment-engine
+exemption: `NONE` declarations are ignored, completed/settled/obsolete
+operations are skipped with completion evidence preserved, overlapping
+declarations are deduplicated, and outstanding non-critical operations are
+deferred and queued automatically after deployment. Deployment cutovers take
+priority over interruptible background operations, suspending live detached jobs
+into `WAITING_FOR_CUTOVER` and resuming them automatically after deployment.
+Malformed declarations, mutated manifests, cyclic/broken dependencies, and
+schema/migration safety checks remain blocking safeguards and are surfaced on
+Admin Releases.
 afterwards, so a reviewed entry in
 `infrastructure/release/undeclared-merges.json` is the only exemption. Each
 entry names the merge SHA, its PR number and the reviewed reason. The agent

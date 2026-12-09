@@ -409,3 +409,44 @@ func TestReleaseStreamWaitExitsOnAppShutdown(t *testing.T) {
 		t.Fatal("release stream wait did not end on shutdown")
 	}
 }
+
+func TestReleaseProjectionIncludesMotherPRExemption(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	raw := fmt.Sprintf(`{
+  "updated_at": "2026-12-09T20:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r1", "verified": true, "migration_version": 20261207183414, "deployed_at": "2026-12-09T19:59:00Z"},
+  "agent": {"last_cycle_at": "2026-12-09T20:00:00Z", "remote": "AVAILABLE", "message": ""},
+  "recovery": {"pitr": "DISABLED"},
+  "releases": [
+    {
+      "release_id": "r1",
+      "sha": "%[1]s",
+      "kind": "MERGE",
+      "state": "SUCCEEDED",
+      "step": "VERIFY",
+      "gates": {"ci": "PASS", "backup": "PASS", "migration": "NOT_REQUIRED", "service": "PASS", "recovery": "PASS"},
+      "mother_pr_exemption": {
+        "applied": true,
+        "pr_number": 1019,
+        "head_ref": "integration/1018-soccerway-integrity-perf-coverage",
+        "task_issue": 1018,
+        "detection_signals": ["programme_registration", "mother_pr_label"],
+        "manifests_inspected": 10,
+        "ignored_none_manifests": 9,
+        "skipped_operations": [{"id": "old-op", "handler": "verify-migration-ledger@1", "reason": "ALREADY_COMPLETED", "detail": "Preserved COMPLETED operation old-op.", "manifest": "infrastructure/release/operations/old.json"}],
+        "deferred_operations": [{"id": "soccerway-remediation-drain-1018", "handler": "result-recovery-drain@1", "classification": "AUTOMATIC", "purpose": "Drain recovery", "manifest": "infrastructure/release/operations/drain.json"}],
+        "evaluated_at": "2026-12-09T19:58:00Z"
+      }
+    }
+  ]
+}`, serving)
+	view := projectReleases([]byte(raw), serving, time.Date(2026, 12, 9, 20, 0, 30, 0, time.UTC))
+	if view.LatestMerged == nil || view.LatestMerged.MotherPRExemption == nil {
+		t.Fatalf("expected mother_pr_exemption on latest merged release: %+v", view.LatestMerged)
+	}
+	exemption := view.LatestMerged.MotherPRExemption
+	if !exemption.Applied || *exemption.PRNumber != 1019 || exemption.IgnoredNoneManifests != 9 ||
+		len(exemption.SkippedOperations) != 1 || len(exemption.DeferredOperations) != 1 {
+		t.Fatalf("unexpected mother_pr_exemption: %+v", exemption)
+	}
+}

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -663,6 +662,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 row.away_team_name, candidate[6], aliases_by_team.get(candidate[3], frozenset())
             )
         ]
+        if len(exact) > 1:
+            exact = self._collapse_duplicate_candidates(exact)
         evidence = {
             "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
             "kickoff_tolerance_seconds": int(self.kickoff_tolerance.total_seconds()),
@@ -715,6 +716,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
         return None
 
+    def _collapse_duplicate_candidates(
+        self, exact: Sequence[Sequence[Any]]
+    ) -> list[Sequence[Any]]:
+        """Collapse already-resolved duplicate members to their active representative."""
+        candidate_ids = [cast(UUID, item[0]) for item in exact]
+        reps = active_representative_map(self.connection, candidate_ids)
+        if not reps:
+            return list(exact)
+        by_id = {cast(UUID, item[0]): item for item in exact}
+        unique_reps = {reps.get(cid, cid) for cid in candidate_ids}
+        if len(unique_reps) != 1:
+            return list(exact)
+        rep_id = next(iter(unique_reps))
+        if rep_id in by_id:
+            return [by_id[rep_id]]
+        return list(exact)
+
     def _trusted_competitions_for_row(self, row: FixtureObservation) -> set[UUID]:
         rows = self.connection.execute(
             """SELECT mapping.competition_id
@@ -739,16 +757,62 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         team_ids = sorted({cast(UUID, c[2]) for c in nearby} | {cast(UUID, c[3]) for c in nearby})
         if not team_ids:
             return {}
-        by_team: dict[UUID, set[str]] = defaultdict(set)
-        for tid, alias in self.connection.execute(
-            """SELECT team_id, normalized_name
-               FROM football.product_effective_team_aliases
-               WHERE team_id = ANY(%s)""",
-            (team_ids,),
-        ).fetchall():
-            if alias:
-                by_team[cast(UUID, tid)].add(str(alias))
-        return {tid: frozenset(names) for tid, names in by_team.items()}
+        cache: dict[UUID, frozenset[str]] | None = getattr(self, "_team_alias_cache", None)
+        missing = [tid for tid in team_ids if cache is None or tid not in cache]
+        if missing:
+            by_team: dict[UUID, set[str]] = {tid: set() for tid in missing}
+            for tid, alias in self.connection.execute(
+                """WITH direct AS (
+                       SELECT a.team_id AS effective_team_id, a.normalized_name
+                       FROM football.product_team_aliases a
+                       LEFT JOIN football.providers p ON p.code = a.provider_code
+                       LEFT JOIN football.team_provider_mappings m
+                         ON m.provider_id = p.id
+                        AND m.provider_team_id = a.provider_team_id
+                        AND m.valid_to IS NULL
+                       WHERE a.team_id = ANY(%s)
+                         AND (
+                             m.id IS NULL
+                             OR COALESCE(
+                                 football.product_team_identity_at(m.id, statement_timestamp()),
+                                 a.team_id
+                             ) = a.team_id
+                         )
+                   ),
+                   redirected AS (
+                       SELECT DISTINCT m.provider_id, m.provider_team_id,
+                              football.product_team_identity_at(
+                                  m.id, statement_timestamp()
+                              ) AS effective_team_id
+                       FROM football.product_identity_admissions ia
+                       JOIN football.team_provider_mappings m ON m.id = ia.mapping_id
+                       WHERE ia.entity_type = 'team'
+                         AND ia.canonical_id = ANY(%s)
+                         AND ia.disposition IN ('ORIGIN_ANCHOR', 'CROSSWALK')
+                         AND m.valid_to IS NULL
+                   ),
+                   red_aliases AS (
+                       SELECT r.effective_team_id, a.normalized_name
+                       FROM redirected r
+                       JOIN football.providers p ON p.id = r.provider_id
+                       JOIN football.product_team_aliases a
+                         ON a.provider_code = p.code AND a.provider_team_id = r.provider_team_id
+                       WHERE r.effective_team_id = ANY(%s)
+                   )
+                   SELECT effective_team_id, normalized_name FROM direct
+                   UNION
+                   SELECT effective_team_id, normalized_name FROM red_aliases""",
+                (missing, missing, missing),
+            ).fetchall():
+                if alias:
+                    by_team[cast(UUID, tid)].add(str(alias))
+            if cache is not None:
+                for tid, names in by_team.items():
+                    cache[tid] = frozenset(names)
+            else:
+                return {tid: frozenset(names) for tid, names in by_team.items() if names}
+        assert cache is not None
+        return {tid: cache[tid] for tid in team_ids if cache.get(tid)}
 
     def _fixture_parent(self, fixture_id: UUID) -> UUID | None:
         parent = self.connection.execute(
@@ -2463,6 +2527,37 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "rule": "own_provisional_native_copy_at_revised_kickoff",
             },
         )
+
+
+def active_representative_map(
+    connection: Any, fixture_ids: Sequence[UUID]
+) -> dict[UUID, UUID]:
+    """Resolve active duplicate members to their terminal representative, cycle-safe."""
+    if not fixture_ids:
+        return {}
+    rows = connection.execute(
+        """WITH RECURSIVE chain(start_id, current_id, depth, path) AS (
+               SELECT r.member_fixture_id, r.representative_fixture_id, 1,
+                      ARRAY[r.member_fixture_id, r.representative_fixture_id]
+               FROM football.fixture_identity_resolutions r
+               WHERE r.member_fixture_id = ANY(%s) AND r.active
+               UNION ALL
+               SELECT c.start_id, r.representative_fixture_id, c.depth + 1,
+                      c.path || r.representative_fixture_id
+               FROM chain c
+               JOIN football.fixture_identity_resolutions r
+                 ON r.member_fixture_id = c.current_id AND r.active
+               WHERE c.depth < 10
+                 AND r.representative_fixture_id <> c.current_id
+                 AND NOT (r.representative_fixture_id = ANY(c.path))
+           )
+           SELECT DISTINCT ON (c.start_id) c.start_id, c.current_id
+           FROM chain c
+           JOIN football.product_fixtures f ON f.fixture_id = c.current_id
+           ORDER BY c.start_id, c.depth DESC""",
+        (list(fixture_ids),),
+    ).fetchall()
+    return {cast(UUID, member): cast(UUID, rep) for member, rep in rows}
 
 
 def settle_reissued_natives(connection: Any) -> int:

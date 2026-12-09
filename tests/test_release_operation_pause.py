@@ -322,3 +322,61 @@ def test_a_wait_without_progress_keeps_the_last_problem(
     worker.save("op", {"status": "PENDING", "failure": failure})
     worker.run_next(worker.agent.load())
     assert status(worker, "op")["failure"] == failure
+
+
+def test_cutover_suspends_running_detached_job_and_resumes_after_deployment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "soccerway-remediation-drain-1018"
+    op = {
+        "id": key,
+        "handler": "result-recovery-drain@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Drain recovery",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": [],
+    }
+    cutover = {"state": "DEPLOYING", "step": "DEPLOY", "operation_conflict": True}
+    worker = stub_worker(tmp_path, serving_state(op, releases=[cutover]))
+    jobs = Jobs(worker, monkeypatch)
+    live_job = {
+        "job_id": "job-1",
+        "pid": 4242,
+        "started_at": NOW.isoformat(),
+        "release_sha": "a" * 40,
+    }
+    jobs.alive = True
+    monkeypatch.setattr(worker, "current_job", lambda op_id: dict(live_job))
+    worker.save(
+        key,
+        {
+            "status": "RUNNING",
+            "job": dict(live_job),
+            "retry_attempts": 1,
+            "stages": {"RECOVERY": {"status": "RUNNING"}},
+        },
+    )
+
+    worker.run_next(worker.agent.load())
+    suspended = status(worker, key)
+    assert suspended["status"] == "WAITING_FOR_CUTOVER"
+    assert suspended["suspended_for_cutover"] is True
+    assert suspended["suspended_status"] == "RUNNING"
+    assert suspended["last_job"]["stopped_for_cutover"] is True
+    assert suspended["retry_attempts"] == 1
+    assert suspended["stages"] == {"RECOVERY": {"status": "RUNNING"}}
+
+    # Deployment finishes: worker automatically resumes from the preserved state.
+    cutover["state"] = "SUCCEEDED"
+    jobs.alive = False
+    monkeypatch.setattr(worker, "current_job", lambda op_id: None)
+    monkeypatch.setattr(worker, "run_operation", lambda *args: False)
+    worker.run_next(worker.agent.load())
+    resumed = status(worker, key)
+    assert resumed["status"] == "RUNNING"
+    assert "suspended_for_cutover" not in resumed
+    assert resumed["resumed_after_cutover_at"]
+    assert resumed["retry_attempts"] == 1
+    assert resumed["stages"] == {"RECOVERY": {"status": "RUNNING"}}

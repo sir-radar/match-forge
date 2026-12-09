@@ -323,6 +323,11 @@ def build_parser() -> argparse.ArgumentParser:
         "soccerway-fixtures",
         help="current, upcoming or selected-date Soccerway fixtures on their own lane",
     )
+    soccerway_fixtures.add_argument(
+        "--incremental",
+        action="store_true",
+        help="acquire yesterday, today and tomorrow only for routine fast ticks",
+    )
     soccerway_backfill.add_argument("--full-history", action="store_true")
     soccerway_backfill.add_argument(
         "--manual",
@@ -1526,13 +1531,21 @@ def _remediate_matchday_integrity(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
     """Bounded system-wide remediation of reassigned orphans and retained observations."""
-    from football.product import matchday_integrity
+    from football.product import coach_enrichment, matchday_integrity, soccerway_details
 
-    return matchday_integrity.sweep_system_wide(
-        connection,
-        limit=getattr(args, "limit", 500),
-        apply=not getattr(args, "dry_run", False),
+    limit = getattr(args, "limit", 500)
+    apply = not getattr(args, "dry_run", False)
+    result = matchday_integrity.sweep_system_wide(connection, limit=limit, apply=apply)
+    backfill = (
+        soccerway_details.backfill_soccerway_coach_observations(connection, limit=min(limit, 500))
+        if apply
+        else {"checked": 0, "inserted": 0}
     )
+    result["coach_enrichment"] = {
+        "backfill": backfill,
+        "audit": coach_enrichment.audit_coach_identity_integrity(connection),
+    }
+    return result
 
 
 def _fixture_deletion(
@@ -1750,7 +1763,13 @@ def _soccerway_fixtures(
     sync, client = _soccerway_sync(connection, args.data_root)
     _with_progress(sync, args.database_url)
     sync.progress("Acquiring Soccerway fixtures")
-    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    acquisition = acquire_soccerway_fixtures(
+        sync,
+        client,
+        dates=dates,
+        forced=dates is not None,
+        incremental=bool(getattr(args, "incremental", False)),
+    )
     return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
 
 

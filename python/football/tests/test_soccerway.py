@@ -119,3 +119,16 @@ def test_match_feed_uses_its_own_project_and_provider(project: int, valid: bool)
         with pytest.raises(ValueError):
             source.statistics(page)
         assert not calls
+
+
+def test_check_listing_day_allows_adjacent_utc_spillover() -> None:
+    from datetime import date
+
+    from football.providers.soccerway import _check_listing_day
+
+    requested = date(2026, 12, 9)
+    _check_listing_day(datetime(2026, 12, 9, 20, 0, tzinfo=UTC), requested)
+    _check_listing_day(datetime(2026, 12, 10, 1, 30, tzinfo=UTC), requested)
+    _check_listing_day(datetime(2026, 12, 8, 23, 30, tzinfo=UTC), requested)
+    with pytest.raises(ValueError, match="outside requested UTC date"):
+        _check_listing_day(datetime(2026, 12, 11, 0, 0, tzinfo=UTC), requested)
