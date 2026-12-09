@@ -33,7 +33,7 @@ describe("MarketReadinessAdmin", () => {
   it("offers readable competitions and seasons instead of UUID inputs", () => {
     vi.stubGlobal("fetch", vi.fn());
     render(<MarketReadinessAdmin initialScopes={scopes} />);
-    expect(screen.getByRole("option", { name: "Premier League · England" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "England — Premier League" })).toBeInTheDocument();
     expect(screen.queryByText(/UUID/)).not.toBeInTheDocument();
     expect(seasonLabel(competitions[0].seasons[0])).toBe("2026/27");
     expect(seasonLabel(competitions[0].seasons[1])).toBe("Season with unknown dates");
@@ -61,7 +61,7 @@ describe("MarketReadinessAdmin", () => {
     await waitFor(() => expect(screen.queryByText(/Showing/)).not.toBeInTheDocument());
     release();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    expect(screen.getByRole("option", { name: "Premier League · England" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "England — Premier League" })).toBeInTheDocument();
   });
 
   it("classifies readiness without implying approval and keeps technical status in details", async () => {

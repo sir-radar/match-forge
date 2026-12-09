@@ -35,8 +35,7 @@ from uuid import UUID
 from psycopg import Error
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name
-from football.product.domain import team_category as category
+from football.product.domain import normalize_team_name, team_category
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -50,6 +49,8 @@ from football.product.season_identity import SEASON_CALENDAR_SUPERSESSION_VERSIO
 from football.product.soccerway_discovery import ALIGNMENT_RETRY, record_discovery
 from football.providers.pitchapi import PitchApiFixture
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+
+category = team_category
 
 if TYPE_CHECKING:
     from psycopg import Connection

@@ -230,7 +230,7 @@ describe("FixtureExplorer", () => {
   it("renders the dense fixture list and expands the match inline", async () => {
     render(<FixtureExplorer initialDate="2026-09-29" />);
     const row = await screen.findByRole("button", { name: /Arsenal.*Chelsea/s });
-    expect(screen.getByText("England — Premier League")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "England — Premier League" })).toBeInTheDocument();
     expect(row).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(row);
     expect(row).toHaveAttribute("aria-expanded", "true");

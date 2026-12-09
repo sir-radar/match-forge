@@ -469,9 +469,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
         gap_dates = sorted(
             day_key for day_key, info in days_completeness.items() if info["status"] != "COMPLETE"
         )
-        run_status = _sync_run_status(counts, geography["invalid_snapshots"], gap_dates)
         acquisition = {
-            "status": run_status,
+            "status": _sync_run_status(counts, geography["invalid_snapshots"], gap_dates),
             **counts.to_dict(),
         }
         counts.add(recovery_counts)
@@ -481,7 +480,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 "status": "COMPLETED_WITH_ERRORS" if recovery_counts.failed else "COMPLETED",
                 **recovery_counts.to_dict(),
             },
-            "status": run_status,
+            "status": _sync_run_status(counts, geography["invalid_snapshots"], gap_dates),
             "provider": self.provider_code,
             "from_date": from_date.isoformat(),
             "through_date": through_date.isoformat(),

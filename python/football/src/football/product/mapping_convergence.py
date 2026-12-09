@@ -316,6 +316,18 @@ eligible AS (
             WHERE s.provider_code = %(provider)s AND s.provider_match_id = l.provider_match_id
               AND s.state IN ('CONTRADICTED', 'ACCEPTED')
         )
+      AND NOT EXISTS (
+            SELECT 1 FROM football.product_provider_refresh_state c
+            WHERE c.provider_code = %(provider)s
+              AND c.resource_name = 'convergence:' || l.provider_match_id
+              AND c.failed_requests > 0
+              AND c.last_attempt_at >= COALESCE((SELECT at FROM changed), '-infinity'::timestamptz)
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.product_fixtures f
+                  WHERE f.identity_status = 'VERIFIED'
+                    AND f.updated_at > c.last_attempt_at
+              )
+        )
       AND (
           r.provider_code IS NULL
           OR r.next_attempt_at <= statement_timestamp()

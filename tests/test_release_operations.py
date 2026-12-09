@@ -788,9 +788,19 @@ def test_kickoff_verification_keeps_blockers_and_waits_for_refresh(
     assert progress["status"] == "COMPLETED"
 
 
-class FakeWritableConnection(FakeConnection):
-    def execute(self, *_: object) -> None:
+class _FakeEmptyResult:
+    rowcount = 0
+
+    def fetchall(self) -> list[object]:
+        return []
+
+    def fetchone(self) -> None:
         return None
+
+
+class FakeWritableConnection(FakeConnection):
+    def execute(self, *_: object) -> _FakeEmptyResult:
+        return _FakeEmptyResult()
 
     def commit(self) -> None:
         return None
