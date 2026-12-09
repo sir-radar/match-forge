@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -19,17 +18,23 @@ from scripts.recovery_dispositions import record_dispositions as record_correcti
 from scripts.recovery_files import registered_files
 from scripts.source_manifest_bindings import Binding, SourceManifestBindingError, record_bindings
 from tests.integration.legacy_rows import legacy_path_digest
+from tests.integration.test_team_identity_correction import isolated_database
 
-DATABASE_URL = os.environ["TEST_DATABASE_URL"]
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 APPROVAL = Approval("owner decision", NOW, "a" * 40)
 EVIDENCE = ("evidence.json", "1" * 64)
 
 
+@pytest.fixture(scope="module")
+def _bindings_database() -> Iterator[str]:
+    with isolated_database() as url:
+        yield url
+
+
 @pytest.fixture
-def connection() -> Iterator[Connection[Any]]:
+def connection(_bindings_database: str) -> Iterator[Connection[Any]]:
     with (
-        psycopg.connect(DATABASE_URL) as database_connection,
+        psycopg.connect(_bindings_database) as database_connection,
         database_connection.transaction(force_rollback=True),
     ):
         yield database_connection
