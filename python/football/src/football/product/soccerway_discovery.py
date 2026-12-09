@@ -7,6 +7,8 @@ from uuid import UUID
 from psycopg import Connection
 
 ALIGNMENT_RETRY = timedelta(days=3)
+URGENT_BACKOFF_CAP = timedelta(hours=6)
+UPCOMING_BACKOFF_CAP = timedelta(days=1)
 DISCOVERY_BACKOFF_CAP = timedelta(days=30)
 RETRY_BACKOFF_CAP = timedelta(days=14)
 
@@ -27,7 +29,11 @@ def discovery_disposition(reason: str) -> str:
     return DISCOVERY_DISPOSITIONS.get(reason, "RETRY_SCHEDULED")
 
 
-def _retry_cap(reason: str) -> timedelta:
+def _retry_cap(reason: str, kickoff: datetime, attempted: datetime) -> timedelta:
+    if attempted - timedelta(hours=6) <= kickoff <= attempted + timedelta(days=2):
+        return URGENT_BACKOFF_CAP
+    if kickoff > attempted + timedelta(days=2):
+        return UPCOMING_BACKOFF_CAP
     disposition = discovery_disposition(reason)
     if disposition in {"AWAITING_EVIDENCE", "SOURCE_UNAVAILABLE"}:
         return DISCOVERY_BACKOFF_CAP
@@ -42,6 +48,23 @@ def record_discovery(
     retry_in: timedelta,
 ) -> None:
     terminal = {"MAPPED", "PROVEN_SEPARATE", "TERMINALLY_REJECTED", "IRRECOVERABLE"}
+    params = []
+    for fixture, kickoff, reason, native_ids in diagnostics:
+        cap = _retry_cap(reason, kickoff, attempted)
+        initial_delay = min(retry_in, cap)
+        params.append(
+            (
+                fixture,
+                kickoff,
+                attempted,
+                None if reason in terminal else attempted + initial_delay,
+                reason,
+                snapshot,
+                native_ids,
+                cap,
+                initial_delay,
+            )
+        )
     with connection.cursor() as cursor:
         cursor.executemany(
             """INSERT INTO football.product_soccerway_fixture_discovery AS prior (
@@ -70,18 +93,5 @@ def record_discovery(
                        THEN prior.candidate_provider_match_ids
                        ELSE EXCLUDED.candidate_provider_match_ids END
                WHERE prior.last_attempt_at<=EXCLUDED.last_attempt_at""",
-            [
-                (
-                    fixture,
-                    kickoff,
-                    attempted,
-                    None if reason in terminal else attempted + retry_in,
-                    reason,
-                    snapshot,
-                    native_ids,
-                    _retry_cap(reason),
-                    retry_in,
-                )
-                for fixture, kickoff, reason, native_ids in diagnostics
-            ],
+            params,
         )

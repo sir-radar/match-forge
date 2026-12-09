@@ -720,3 +720,55 @@ def test_select_unique_provider_candidate_prefers_soccerway() -> None:
         _select_unique_provider_candidate([sw, ("soccerway", "sw2")], ["soccerway", "fotmob"])
         is None
     )
+
+    sw_t = (
+        "soccerway",
+        "sw1",
+        None,
+        None,
+        None,
+        "A",
+        "B",
+        datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
+    )
+    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 11, 15, 0, tzinfo=UTC))
+    assert _select_unique_provider_candidate([sw_t, fm_t], ["soccerway", "fotmob"]) is None
+
+
+def test_discovery_retry_cap_is_urgency_sensitive() -> None:
+    from datetime import timedelta
+
+    from football.product.soccerway_discovery import _retry_cap
+
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now, now) == timedelta(hours=6)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now + timedelta(days=5), now) == timedelta(days=1)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now - timedelta(days=5), now) == timedelta(days=30)
+    assert _retry_cap("CANONICAL_HISTORY_COLLISION", now - timedelta(days=5), now) == timedelta(
+        days=14
+    )
+
+
+def test_cli_soccerway_fixtures_passes_incremental(tmp_path: Any, monkeypatch: Any) -> None:
+    import argparse
+    from unittest.mock import MagicMock
+
+    from football.product import cli
+
+    captured: list[bool] = []
+    monkeypatch.setattr(cli, "_soccerway_sync", lambda *_a, **_kw: (MagicMock(), MagicMock()))
+    monkeypatch.setattr(cli, "_with_progress", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        cli,
+        "acquire_soccerway_fixtures",
+        lambda *_a, **kw: captured.append(bool(kw.get("incremental"))) or {},
+    )
+    args = argparse.Namespace(
+        database_url="postgresql://test",
+        data_root=tmp_path,
+        date=None,
+        from_date=None,
+        incremental=True,
+    )
+    cli._soccerway_fixtures(MagicMock(), args)
+    assert captured == [True]

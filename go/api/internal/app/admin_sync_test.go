@@ -950,3 +950,28 @@ func TestSoccerwayIntegritySummaryJSON(t *testing.T) {
 		t.Fatalf("unexpected decoded integrity summary: %+v", decoded.SoccerwayIntegrity)
 	}
 }
+
+func TestSoccerwayFixturesIncrementalArgs(t *testing.T) {
+	hasArg := func(args []string, target string) bool {
+		for _, a := range args {
+			if a == target {
+				return true
+			}
+		}
+		return false
+	}
+	incArgs, err := syncCommandArgs(SyncRequest{Type: SyncSoccerwayFixtures, Incremental: true})
+	if err != nil {
+		t.Fatalf("incremental syncCommandArgs: %v", err)
+	}
+	if !hasArg(incArgs, "--incremental") {
+		t.Fatalf("expected --incremental in args, got %v", incArgs)
+	}
+	scopedArgs, err := syncCommandArgs(SyncRequest{Type: SyncSoccerwayFixtures, Incremental: true, Date: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("scoped syncCommandArgs: %v", err)
+	}
+	if hasArg(scopedArgs, "--incremental") {
+		t.Fatalf("expected no --incremental when date is set, got %v", scopedArgs)
+	}
+}

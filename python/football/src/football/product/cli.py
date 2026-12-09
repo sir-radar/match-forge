@@ -323,6 +323,11 @@ def build_parser() -> argparse.ArgumentParser:
         "soccerway-fixtures",
         help="current, upcoming or selected-date Soccerway fixtures on their own lane",
     )
+    soccerway_fixtures.add_argument(
+        "--incremental",
+        action="store_true",
+        help="acquire yesterday, today and tomorrow only for routine fast ticks",
+    )
     soccerway_backfill.add_argument("--full-history", action="store_true")
     soccerway_backfill.add_argument(
         "--manual",
@@ -1729,7 +1734,13 @@ def _soccerway_fixtures(
     sync, client = _soccerway_sync(connection, args.data_root)
     _with_progress(sync, args.database_url)
     sync.progress("Acquiring Soccerway fixtures")
-    acquisition = acquire_soccerway_fixtures(sync, client, dates=dates, forced=dates is not None)
+    acquisition = acquire_soccerway_fixtures(
+        sync,
+        client,
+        dates=dates,
+        forced=dates is not None,
+        incremental=bool(getattr(args, "incremental", False)),
+    )
     return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
 
 

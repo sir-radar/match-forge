@@ -711,15 +711,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
     ) -> list[Sequence[Any]]:
         """Collapse already-resolved duplicate members to their active representative."""
         candidate_ids = [cast(UUID, item[0]) for item in exact]
-        reps = {
-            cast(UUID, member): cast(UUID, rep)
-            for member, rep in self.connection.execute(
-                """SELECT member_fixture_id, representative_fixture_id
-                   FROM football.fixture_identity_resolutions
-                   WHERE member_fixture_id = ANY(%s) AND active""",
-                (candidate_ids,),
-            ).fetchall()
-        }
+        reps = active_representative_map(self.connection, candidate_ids)
         if not reps:
             return list(exact)
         by_id = {cast(UUID, item[0]): item for item in exact}
@@ -2411,6 +2403,36 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 "rule": "own_provisional_native_copy_at_revised_kickoff",
             },
         )
+
+
+def active_representative_map(
+    connection: Any, fixture_ids: Sequence[UUID]
+) -> dict[UUID, UUID]:
+    """Resolve active duplicate members to their terminal representative, cycle-safe."""
+    if not fixture_ids:
+        return {}
+    rows = connection.execute(
+        """WITH RECURSIVE chain(start_id, current_id, depth, path) AS (
+               SELECT r.member_fixture_id, r.representative_fixture_id, 1,
+                      ARRAY[r.member_fixture_id, r.representative_fixture_id]
+               FROM football.fixture_identity_resolutions r
+               WHERE r.member_fixture_id = ANY(%s) AND r.active
+               UNION ALL
+               SELECT c.start_id, r.representative_fixture_id, c.depth + 1,
+                      c.path || r.representative_fixture_id
+               FROM chain c
+               JOIN football.fixture_identity_resolutions r
+                 ON r.member_fixture_id = c.current_id AND r.active
+               WHERE c.depth < 10
+                 AND r.representative_fixture_id <> c.current_id
+                 AND NOT (r.representative_fixture_id = ANY(c.path))
+           )
+           SELECT DISTINCT ON (start_id) start_id, current_id
+           FROM chain
+           ORDER BY start_id, depth DESC""",
+        (list(fixture_ids),),
+    ).fetchall()
+    return {cast(UUID, member): cast(UUID, rep) for member, rep in rows}
 
 
 def settle_reissued_natives(connection: Any) -> int:
