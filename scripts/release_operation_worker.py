@@ -1635,7 +1635,12 @@ class Worker:
         # Before a replan (never between a plan and its batches) the days the merges can
         # settle are reassessed first; while a plan still has units its batches go first
         # (7 December 2026: an 850-day resweep held 2,216 eligible merges for 1h40m).
-        replanning = (stale and not starved) or not cycle.get("eligible")
+        # An in-flight backup job or verified backup already belongs to this cycle's
+        # batch; finish it before replanning even if the plan aged past TEAM_PLAN_MAX_AGE
+        # while the backup ran (9 December 2026: a 6h-old plan preempted a running
+        # backup job and abandoned its verified snapshot).
+        has_backup = bool(progress.get("backup_job") or progress.get("backup_evidence"))
+        replanning = (stale and not starved and not has_backup) or not cycle.get("eligible")
         if replanning and self.reassess_duplicates(key, directory, progress):
             return False
         if replanning:
@@ -1831,9 +1836,15 @@ class Worker:
         sweep = progress.setdefault("duplicate_sweep", {})
         started = sweep.get("history_started_at")
         if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
+            self.team_stage(
+                key, progress, "prepare", "Preparing: discovering duplicate fixture days."
+            )
             sweep["name_refold"] = self.refold_names()
             sweep["season_identity"] = self.reconcile_seasons()
             with self.connect() as db:
+                # Full-history candidate discovery scans every fixture; under host load
+                # it outlived the 15-second default (9 December 2026).
+                db.execute("SET statement_timeout = '10min'")
                 found = matchday_duplicates.history_candidate_days(db)
             queued = {date.fromisoformat(day) for day in progress.get("duplicate_days") or []}
             progress["duplicate_days"] = [
@@ -1844,6 +1855,12 @@ class Worker:
         queue: list[str] = progress.get("duplicate_days") or []
         if not queue:
             return False
+        self.team_stage(
+            key,
+            progress,
+            "prepare",
+            f"Preparing: reassessing {len(queue)} duplicate fixture days.",
+        )
         left = self.timeout - (time.monotonic() - self.started) - 600
         deadline = time.monotonic() + min(DUPLICATE_SWEEP_BUDGET.total_seconds(), max(left, 60))
         totals: dict[str, int] = dict(sweep.get("totals") or {})
