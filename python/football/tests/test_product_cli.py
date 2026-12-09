@@ -681,8 +681,17 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
 ) -> None:
     from unittest.mock import MagicMock
 
-    from football.product import external_prediction_recovery, mapping_convergence
+    from football.product import (
+        external_prediction_recovery,
+        mapping_convergence,
+        soccerway_recovery,
+    )
 
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "repair_soccerway_mappings",
+        lambda _sync, _counts, limit=25: {"checked": 2, "applied": 1, "limit": limit},
+    )
     monkeypatch.setattr(
         mapping_convergence,
         "converge_all_providers",
@@ -696,6 +705,7 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
     connection = MagicMock()
     summary = cli._repair_coverage_gaps(connection, tmp_path)
     assert summary == {
+        "soccerway_repair": {"checked": 2, "applied": 1, "limit": 25},
         "mapping_convergence": {"bound": 3, "limit": 200},
         "external_discovery": {"matched": 2, "limit": 50},
     }

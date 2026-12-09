@@ -1882,7 +1882,20 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                SELECT m.provider_competition_id,min(f.kickoff_at) AS first,
                       bool_or(f.kickoff_at>=date_trunc('day',statement_timestamp(),'UTC')
                               AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED',
-                                               'SUSPENDED','POSTPONED')) AS upcoming
+                                               'SUSPENDED','POSTPONED')) AS upcoming,
+                      min(CASE
+                          WHEN f.status IN ('LIVE','HALF_TIME','INTERRUPTED') THEN 1
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 2
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
+                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 4
+                          WHEN EXISTS (
+                              SELECT 1 FROM football.external_prediction_effective ep
+                              WHERE ep.effective_fixture_id=f.fixture_id
+                          ) THEN 5
+                          ELSE 6
+                      END) AS priority_tier
                FROM mapped m JOIN football.product_fixtures f USING (competition_id)
                WHERE NOT EXISTS (
                      SELECT 1 FROM football.match_provider_mappings b
@@ -1903,11 +1916,12 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
            LEFT JOIN football.product_provider_refresh_state fixtures
              ON fixtures.provider_code=%(provider)s
             AND fixtures.resource_name='competition-fixtures:'||r.route
-           ORDER BY CASE WHEN g.upcoming
+           ORDER BY g.priority_tier ASC,
+                    CASE WHEN g.upcoming
                          THEN least(coalesce(results.last_attempt_at,'-infinity'),
                                     coalesce(fixtures.last_attempt_at,'-infinity'))
                          ELSE coalesce(results.last_attempt_at,'-infinity') END,
-                    g.upcoming DESC,g.first,r.route""",
+                    g.first,r.route""",
         {"provider": PROVIDER},
     ).fetchall()
     sync.connection.commit()
