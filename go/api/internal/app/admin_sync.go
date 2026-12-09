@@ -202,33 +202,51 @@ type HistoryQueueProgress struct {
 }
 
 type Coverage struct {
-	ProviderHistory         []ProviderHistoryProgress `json:"provider_history"`
-	EligibleHistory         int                       `json:"eligible_history"`
-	ExcludedHistory         int                       `json:"excluded_history"`
-	ProvisionalFixtures     int                       `json:"provisional_fixtures"`
-	VerifiedProviderMatches int                       `json:"verified_provider_matches"`
-	IdentityConflicts       int                       `json:"identity_conflicts"`
-	HistoricalMatches       int                       `json:"historical_matches"`
-	CompetitionsWithHistory int                       `json:"competitions_with_history"`
-	TeamsWithTenMatches     int                       `json:"teams_with_10_matches"`
-	TeamsBelowTenMatches    int                       `json:"teams_below_10_matches"`
-	ScheduledFixtures       int                       `json:"scheduled_fixtures"`
-	ForecastAvailable       int                       `json:"forecast_available"`
-	NotEnoughHistory        int                       `json:"not_enough_history"`
-	ForecastRefreshPending  int                       `json:"forecast_refresh_pending"`
-	ForecastRefreshComplete int                       `json:"forecast_refresh_complete"`
-	MappingFailures         int                       `json:"mapping_failures"`
-	SourceConflicts         int                       `json:"source_conflicts"`
-	MissingLiveScores       int                       `json:"missing_live_scores"`
-	FotMobMapped            int                       `json:"fotmob_mapped"`
-	FotMobUnmapped          int                       `json:"fotmob_unmapped"`
-	PitchAPIMapped          int                       `json:"pitchapi_mapped"`
-	PitchAPIUnmapped        int                       `json:"pitchapi_unmapped"`
-	FotMobHistory           int                       `json:"fotmob_history"`
-	PitchAPIHistory         int                       `json:"pitchapi_history"`
-	APIQuotaRequestsUsed    int                       `json:"api_football_requests_used"`
-	APIQuotaRemaining       int                       `json:"api_football_remaining"`
-	APIQuotaExhausted       bool                      `json:"api_football_exhausted"`
+	ProviderHistory         []ProviderHistoryProgress  `json:"provider_history"`
+	EligibleHistory         int                        `json:"eligible_history"`
+	ExcludedHistory         int                        `json:"excluded_history"`
+	ProvisionalFixtures     int                        `json:"provisional_fixtures"`
+	VerifiedProviderMatches int                        `json:"verified_provider_matches"`
+	IdentityConflicts       int                        `json:"identity_conflicts"`
+	HistoricalMatches       int                        `json:"historical_matches"`
+	CompetitionsWithHistory int                        `json:"competitions_with_history"`
+	TeamsWithTenMatches     int                        `json:"teams_with_10_matches"`
+	TeamsBelowTenMatches    int                        `json:"teams_below_10_matches"`
+	ScheduledFixtures       int                        `json:"scheduled_fixtures"`
+	ForecastAvailable       int                        `json:"forecast_available"`
+	NotEnoughHistory        int                        `json:"not_enough_history"`
+	ForecastRefreshPending  int                        `json:"forecast_refresh_pending"`
+	ForecastRefreshComplete int                        `json:"forecast_refresh_complete"`
+	MappingFailures         int                        `json:"mapping_failures"`
+	SourceConflicts         int                        `json:"source_conflicts"`
+	MissingLiveScores       int                        `json:"missing_live_scores"`
+	FotMobMapped            int                        `json:"fotmob_mapped"`
+	FotMobUnmapped          int                        `json:"fotmob_unmapped"`
+	PitchAPIMapped          int                        `json:"pitchapi_mapped"`
+	PitchAPIUnmapped        int                        `json:"pitchapi_unmapped"`
+	FotMobHistory           int                        `json:"fotmob_history"`
+	PitchAPIHistory         int                        `json:"pitchapi_history"`
+	APIQuotaRequestsUsed    int                        `json:"api_football_requests_used"`
+	APIQuotaRemaining       int                        `json:"api_football_remaining"`
+	APIQuotaExhausted       bool                       `json:"api_football_exhausted"`
+	ProviderMatchdays       []ProviderMatchdayCoverage `json:"provider_matchdays,omitempty"`
+}
+
+type ProviderMatchdayCoverage struct {
+	Provider            string     `json:"provider"`
+	Matchday            string     `json:"matchday"`
+	SourceCount         int        `json:"source_count"`
+	AcquiredCount       int        `json:"acquired_count"`
+	MappedCount         int        `json:"mapped_count"`
+	UniqueContribution  int        `json:"unique_contribution"`
+	MissingCount        int        `json:"missing_count"`
+	CoveragePct         float64    `json:"coverage_pct"`
+	AdmissionBlockers   []string   `json:"admission_blockers"`
+	EnumerationStatus   string     `json:"enumeration_status"`
+	LastSuccessfulAt    *time.Time `json:"last_successful_at"`
+	LastDurationSeconds *float64   `json:"last_duration_seconds"`
+	RequestFailures     int        `json:"request_failures"`
+	RecoveryProgress    string     `json:"recovery_progress"`
 }
 
 type ProviderHistoryProgress struct {
@@ -1547,7 +1565,124 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 		return coverage, err
 	}
 	coverage.ProviderHistory, err = runner.historyProgress(ctx)
+	if err != nil {
+		return coverage, err
+	}
+	coverage.ProviderMatchdays, err = runner.providerMatchdayCoverage(ctx)
 	return coverage, err
+}
+
+func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) ([]ProviderMatchdayCoverage, error) {
+	rows, err := runner.pool.Query(ctx, `
+		WITH obs AS (
+			SELECT o.provider_code,
+			       (o.kickoff_at AT TIME ZONE 'UTC')::date AS matchday,
+			       o.provider_match_id,
+			       d.disposition,
+			       d.reason,
+			       o.canonical_fixture_id
+			FROM football.product_provider_fixture_observations o
+			LEFT JOIN football.native_latest_mapping_decisions d
+			  ON d.provider_code = o.provider_code AND d.provider_match_id = o.provider_match_id
+			WHERE o.kickoff_at >= CURRENT_DATE - interval '7 days'
+			  AND o.kickoff_at < CURRENT_DATE + interval '8 days'
+			  AND o.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+		),
+		fixture_providers AS (
+			SELECT m.match_id, count(DISTINCT p.code) AS provider_count
+			FROM football.match_provider_mappings m
+			JOIN football.providers p ON p.id = m.provider_id
+			WHERE m.valid_to IS NULL
+			GROUP BY m.match_id
+		),
+		agg AS (
+			SELECT obs.provider_code,
+			       obs.matchday::text AS matchday,
+			       count(DISTINCT obs.provider_match_id) AS acquired_count,
+			       count(DISTINCT obs.provider_match_id) FILTER (
+			           WHERE obs.disposition IN ('AUTO_ACCEPTED', 'MANUAL_ACCEPTED')
+			       ) AS mapped_count,
+			       count(DISTINCT obs.provider_match_id) FILTER (
+			           WHERE obs.canonical_fixture_id IS NOT NULL AND fp.provider_count = 1
+			       ) AS unique_contribution,
+			       count(DISTINCT obs.provider_match_id) FILTER (
+			           WHERE obs.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+			       ) AS missing_count,
+			       array_remove(array_agg(DISTINCT obs.reason) FILTER (
+			           WHERE obs.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+			       ), NULL) AS blockers
+			FROM obs
+			LEFT JOIN fixture_providers fp ON fp.match_id = obs.canonical_fixture_id
+			GROUP BY obs.provider_code, obs.matchday
+		),
+		latest_runs AS (
+			SELECT DISTINCT ON (sync_type)
+			       CASE sync_type
+			           WHEN 'SOCCERWAY_FIXTURES' THEN 'soccerway'
+			           WHEN 'FOTMOB_SYNC' THEN 'fotmob'
+			           WHEN 'PITCHAPI_SYNC' THEN 'pitchapi'
+			           ELSE 'api_football'
+			       END AS provider_code,
+			       finished_at,
+			       EXTRACT(EPOCH FROM (finished_at - started_at))::double precision AS duration_sec,
+			       COALESCE((summary->>'failed')::integer, 0) AS request_failures
+			FROM football.product_sync_runs
+			WHERE status = 'SUCCEEDED'
+			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
+			ORDER BY sync_type, finished_at DESC
+		)
+		SELECT a.provider_code, a.matchday, a.acquired_count, a.acquired_count,
+		       a.mapped_count, a.unique_contribution, a.missing_count,
+		       COALESCE(a.blockers[1:5], ARRAY[]::text[]),
+		       r.finished_at, r.duration_sec, COALESCE(r.request_failures, 0)
+		FROM agg a
+		LEFT JOIN latest_runs r ON r.provider_code = a.provider_code
+		ORDER BY a.matchday DESC, a.provider_code
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProviderMatchdayCoverage{}
+	for rows.Next() {
+		var item ProviderMatchdayCoverage
+		if err := rows.Scan(
+			&item.Provider,
+			&item.Matchday,
+			&item.SourceCount,
+			&item.AcquiredCount,
+			&item.MappedCount,
+			&item.UniqueContribution,
+			&item.MissingCount,
+			&item.AdmissionBlockers,
+			&item.LastSuccessfulAt,
+			&item.LastDurationSeconds,
+			&item.RequestFailures,
+		); err != nil {
+			return nil, err
+		}
+		populateProviderMatchdayDerived(&item)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
+	if item.AcquiredCount > 0 {
+		item.CoveragePct = float64(item.MappedCount) * 100.0 / float64(item.AcquiredCount)
+	}
+	if item.RequestFailures == 0 && item.MissingCount == 0 {
+		item.EnumerationStatus = "VERIFIED_COMPLETE"
+		item.RecoveryProgress = "COMPLETE"
+		return
+	}
+	if item.RequestFailures > 0 {
+		item.EnumerationStatus = "INCOMPLETE_SOURCE_ENUMERATION"
+		item.RecoveryProgress = "RETRY_DUE"
+		return
+	}
+	item.EnumerationStatus = "VERIFIED_COMPLETE"
+	item.RecoveryProgress = "REPLAY_ELIGIBLE"
 }
 
 func (runner *CommandSyncRunner) historyProgress(ctx context.Context) ([]ProviderHistoryProgress, error) {
