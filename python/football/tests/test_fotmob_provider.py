@@ -629,6 +629,8 @@ def test_web_daily_preserves_season_label_and_country_code() -> None:
     assert response.data["leagues"][0]["ccode"] == "ENG"
     rows = normalize_daily_matches(response)
     assert rows[0].season_label == "2026/2027"
+    assert rows[0].country_code == "ENG"
+    assert "country_code" not in rows[0].to_dict()
 
 
 def test_prefetch_web_leagues_deduplicates_and_serves_cached_days() -> None:
@@ -649,3 +651,150 @@ def test_prefetch_web_leagues_deduplicates_and_serves_cached_days() -> None:
     client.matches_by_date(date(2026, 10, 9))
     client.matches_by_date(date(2026, 10, 10))
     assert len(web.calls) == 2
+
+
+def test_discover_sitemap_leagues_parses_index_and_shards() -> None:
+    class SitemapWeb:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            if url.endswith("/sitemap/en/leagues.xml"):
+                return (
+                    b"<sitemapindex><sitemap><loc>https://www.fotmob.com/sitemap/en/leagues/1.xml"
+                    b"</loc></sitemap></sitemapindex>"
+                )
+            return (
+                b"<urlset>"
+                b"<url><loc>https://www.fotmob.com/leagues/47/overview/premier-league?season=2025%2F2026</loc></url>"
+                b"<url><loc>https://www.fotmob.com/leagues/47/overview/premier-league?season=2024%2F2025</loc></url>"
+                b"<url><loc>https://www.fotmob.com/leagues/87/overview/laliga</loc></url>"
+                b"</urlset>"
+            )
+
+    client = FotmobClient(
+        access_approved=True,
+        acquisition="web",
+        web_transport=SitemapWeb(),
+        web_min_interval_seconds=0.0,
+    )
+    leagues = client.discover_sitemap_leagues()
+    assert leagues == [
+        {"league_id": "47", "slug": "premier-league", "seasons": ["2025/2026", "2024/2025"]},
+        {"league_id": "87", "slug": "laliga", "seasons": []},
+    ]
+    assert client.acquisition.sitemap_leagues_discovered == 2
+
+
+def test_infer_season_from_league_page_matches_id_or_kickoff() -> None:
+    from football.providers.fotmob import infer_season_from_league_page
+
+    page = league_page(47, [match(501)], season="2026/2027")
+    assert (
+        infer_season_from_league_page(page, datetime(2026, 10, 9, 20, 0, tzinfo=UTC), "501")
+        == "2026/2027"
+    )
+    assert (
+        infer_season_from_league_page(page, datetime(2026, 10, 10, 12, 0, tzinfo=UTC), "999")
+        == "2026/2027"
+    )
+    assert (
+        infer_season_from_league_page(page, datetime(2024, 1, 1, 12, 0, tzinfo=UTC), "999")
+        is None
+    )
+
+
+def test_browser_extraction_reactive_fallback_and_reconciliation() -> None:
+    from football.product.official_source_browser import Document
+    from football.providers.fotmob_browser import (
+        extract_dom_league_summary,
+        fetch_league_via_browser,
+        fetch_match_via_browser,
+        reconcile_fotmob_pathways,
+    )
+
+    sample_league = league_page(47, [match(601), match(602)], season="2026/2027")
+    html = (
+        b"<html><head><title>Premier League</title></head><body>"
+        b"<h1>Premier League</h1>"
+        b'<select><option>2026/2027</option><option>2025/2026</option></select>'
+        b'<a href="/matches/a-vs-b/601">Match 601</a>'
+        b'<a href="/matches/c-vs-d/603">Match 603</a>'
+        b'<script id="__NEXT_DATA__" type="application/json">'
+        + json.dumps({"props": {"pageProps": sample_league}}).encode()
+        + b"</script></body></html>"
+    )
+    dom = extract_dom_league_summary(html)
+    assert dom["heading"] == "Premier League"
+    assert dom["seasons"] == ["2026/2027", "2025/2026"]
+    assert dom["visible_match_ids"] == ["601", "603"]
+
+    browser_resp = fetch_league_via_browser(
+        "47",
+        render_fn=lambda _url: [
+            Document("https://www.fotmob.com/leagues/47", "RENDER", "text/html", html)
+        ],
+    )
+    assert browser_resp.acquisition_method == "BROWSER_DOM"
+    base_league = league_page(47, [match(601)], season="2026/2027")
+    base_league["allAvailableSeasons"] = ["2026/2027"]
+    reconciled = reconcile_fotmob_pathways(
+        base_league,
+        browser_resp.data,  # type: ignore[arg-type]
+        entity_type="league",
+    )
+    assert reconciled["recovered"]["extra_match_ids"] == ["602", "603"]
+    assert reconciled["recovered"]["extra_seasons"] == ["2025/2026"]
+
+    # Reactive fallback triggers on Path B payload error, not on 404 stage IDs
+    class BrokenWeb:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            return b"<html><body>No Next Data</body></html>"
+
+    client = FotmobClient(
+        access_approved=True,
+        acquisition="web",
+        web_transport=BrokenWeb(),
+        web_min_interval_seconds=0.0,
+        browser_league_fetcher=lambda lid, _s: browser_resp,
+        browser_match_fetcher=lambda mid: fetch_match_via_browser(
+            mid,
+            render_fn=lambda _u: [
+                Document(
+                    f"https://www.fotmob.com/match/{mid}",
+                    "RENDER",
+                    "text/html",
+                    (
+                        b'<script id="__NEXT_DATA__" type="application/json">'
+                        + json.dumps(
+                            {"props": {"pageProps": match_page(int(mid), 47, 47)}}
+                        ).encode()
+                        + b"</script>"
+                    ),
+                )
+            ],
+        ),
+    )
+    res = client.league(47)
+    assert res.acquisition_method == "BROWSER_DOM"
+    assert client.acquisition.browser_activations == 1
+    assert client.acquisition.browser_successes == 1
+    mres = client.match_details(601)
+    assert mres.acquisition_method == "BROWSER_DOM"
+    assert client.acquisition.browser_activations == 2
+
+
+def test_fotmob_discovery_helpers() -> None:
+    from football.product.fotmob_discovery import _league_response_as_daily, _matching_league_rows
+    from football.providers.fotmob import FotmobResponse
+
+    page = league_page(47, [match(701)], season="2026/2027")
+    page["details"]["country"] = "ENG"
+    resp = FotmobResponse(
+        resource_url="https://www.fotmob.com/leagues/47",
+        fetched_at=datetime(2026, 10, 9, 12, 0, tzinfo=UTC),
+        sha256="a" * 64,
+        raw=b"{}",
+        data=page,
+    )
+    rows = normalize_daily_matches(_league_response_as_daily(resp, "47"))
+    assert len(rows) == 1 and rows[0].country_code == "ENG"
+    assert len(_matching_league_rows(rows, datetime(2026, 10, 9, 20, 0, tzinfo=UTC))) == 1
+    assert len(_matching_league_rows(rows, datetime(2026, 10, 20, 20, 0, tzinfo=UTC))) == 0
