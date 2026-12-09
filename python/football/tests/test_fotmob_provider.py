@@ -881,3 +881,27 @@ def test_extract_fotmob_enrichment_preserves_zero_vs_none_and_completeness() -> 
     sched = extract_fotmob_enrichment({"content": {}}, match_status="SCHEDULED")
     assert sched["completeness"]["categories"]["statistics"] == "AWAITING_PUBLICATION"
     assert sched["completeness"]["completeness_pct"] is None
+
+
+def test_extract_fotmob_coaches_folds_accents_and_skips_missing() -> None:
+    from football.product.domain import stable_id
+    from football.product.fotmob_details import extract_fotmob_coaches
+
+    payload = {
+        "content": {
+            "lineup": {
+                "homeTeam": {
+                    "formation": "4-3-3",
+                    "coach": {"id": 9101, "name": "José Mourinho"},
+                },
+                "awayTeam": {"formation": "4-4-2"},
+            }
+        }
+    }
+    coaches = extract_fotmob_coaches(payload)
+    assert len(coaches) == 1
+    assert coaches[0]["side"] == "home"
+    assert coaches[0]["native_coach_id"] == "9101"
+    assert coaches[0]["canonical_coach_id"] == stable_id("coach", "fotmob", "9101")
+    assert coaches[0]["normalized_name"] == "jose mourinho"
+    assert coaches[0]["formation"] == "4-3-3"

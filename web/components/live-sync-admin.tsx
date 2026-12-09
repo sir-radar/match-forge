@@ -290,6 +290,7 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
             <th className="py-1.5 pr-3">Source total</th>
             <th className="py-1.5 pr-3">Acquired</th>
             <th className="py-1.5 pr-3">Mapped</th>
+            <th className="py-1.5 pr-3">Enriched</th>
             <th className="py-1.5 pr-3">Canonical missing</th>
             <th className="py-1.5 pr-3">Recoverable gaps</th>
             <th className="py-1.5 pr-3">Blockers</th>
@@ -304,6 +305,7 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
             <td className="py-1.5 pr-3">{row.source_count === null ? "Unknown" : countLabel(row.source_count)}</td>
             <td className="py-1.5 pr-3">{countLabel(row.acquired_count)}{row.acquisition_pct !== null ? ` (${row.acquisition_pct.toFixed(0)}%)` : ""}</td>
             <td className="py-1.5 pr-3">{countLabel(row.mapped_count)}{row.mapping_pct !== null ? ` (${row.mapping_pct.toFixed(0)}%)` : ""}</td>
+            <td className="py-1.5 pr-3">{countLabel(row.enriched_count ?? 0)}{row.stats_coverage_pct != null ? ` (${row.stats_coverage_pct.toFixed(0)}%)` : ""}{(row.coach_observations ?? 0) > 0 ? ` · ${countLabel(row.coach_observations ?? 0)} coaches` : ""}</td>
             <td className="py-1.5 pr-3">{countLabel(row.canonical_missing_count)}</td>
             <td className="py-1.5 pr-3">{countLabel(row.recoverable_gaps)}</td>
             <td className="py-1.5 pr-3">{row.admission_blockers.length > 0 ? row.admission_blockers.join(", ") : "None"}</td>

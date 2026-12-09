@@ -425,6 +425,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    for name in ("fotmob-enrich-backfill", "fotmob-backlog-remediate", "fotmob-coach-backfill"):
+        fm_cmd = commands.add_parser(name)
+        fm_cmd.add_argument("--limit", type=int, default=50)
+        fm_cmd.add_argument(
+            "--data-root",
+            type=Path,
+            default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+        )
     for name in ("fotmob-sync", "pitchapi-sync"):
         provider_sync = commands.add_parser(name)
         provider_sync.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
@@ -725,6 +733,9 @@ def main(argv: list[str] | None = None) -> int:
             "provider-mapping-review": _run_provider_mapping_review,
             "external-binding-review": _run_external_binding_review,
             "recover-external-bindings": _run_external_binding_recovery,
+            "fotmob-enrich-backfill": _run_fotmob_remediation_command,
+            "fotmob-backlog-remediate": _run_fotmob_remediation_command,
+            "fotmob-coach-backfill": _run_fotmob_remediation_command,
         }[args.command](args)
     if args.command == "development-provider-preview":
         return _run_development_provider_preview(args)
@@ -1212,7 +1223,8 @@ def _rotating_sitemap_league_ids(
     from football.product.operational_provider_sync import OperationalProviderSync
     from football.product.provider_history_scopes import RetainedLeaguePages
 
-    sync = OperationalProviderSync(connection, "fotmob")
+    data_root = Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data"))
+    sync = OperationalProviderSync(connection, data_root, provider_code="fotmob")
     discovered = RetainedLeaguePages(sync).load_sitemap_leagues() or []
     cooling = {
         str(r[0]).removeprefix("league-page-")
@@ -1526,12 +1538,63 @@ def _repair_coverage_gaps(
     sw_repair = repair_soccerway_mappings(sw_sync, SyncCounts(), limit=25)
     convergence = converge_all_providers(connection, data_root, limit=200)
     external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
+    fotmob_remediation: dict[str, object] = {}
+    if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
+        from football.product.fotmob_details import (
+            audit_fotmob_coach_integrity,
+            backfill_fotmob_coach_observations,
+            recover_fotmob_details,
+            remediate_fotmob_backlog,
+        )
+        from football.product.fotmob_discovery import discover_fixture_first
+
+        fm_sync = OperationalProviderSync(
+            connection, data_root, provider_code="fotmob", season_calendar_inference=True
+        )
+        fm_client = _live_fotmob_client(connection, yield_to_live=True)
+        fotmob_remediation = {
+            "backlog": remediate_fotmob_backlog(fm_sync, limit=50),
+            "fixture_discovery": discover_fixture_first(fm_sync, fm_client, limit=25),
+            "enrichment": recover_fotmob_details(fm_sync, fm_client, limit=25),
+            "coach_backfill": backfill_fotmob_coach_observations(connection, limit=200),
+            "coach_audit": audit_fotmob_coach_integrity(connection),
+        }
     connection.commit()
     return {
         "soccerway_repair": sw_repair,
         "mapping_convergence": convergence,
         "external_discovery": external_discovery,
+        "fotmob_remediation": fotmob_remediation,
     }
+
+
+def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
+    from football.product.fotmob_details import (
+        audit_fotmob_coach_integrity,
+        backfill_fotmob_coach_observations,
+        recover_fotmob_details,
+        remediate_fotmob_backlog,
+    )
+    from football.product.operational_provider_sync import OperationalProviderSync
+
+    summary: dict[str, Any]
+    with psycopg.connect(args.database_url) as connection:
+        sync = OperationalProviderSync(
+            connection, args.data_root, provider_code="fotmob", season_calendar_inference=True
+        )
+        if args.command == "fotmob-enrich-backfill":
+            summary = recover_fotmob_details(
+                sync, _live_fotmob_client(connection), limit=args.limit
+            )
+        elif args.command == "fotmob-backlog-remediate":
+            summary = remediate_fotmob_backlog(sync, limit=args.limit)
+        else:
+            summary = {
+                "backfill": backfill_fotmob_coach_observations(connection, limit=args.limit),
+                "audit": audit_fotmob_coach_integrity(connection),
+            }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
 
 
 def _reassess_kickoffs(

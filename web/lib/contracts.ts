@@ -512,6 +512,9 @@ export type ProviderMatchdayCoverage = {
   last_duration_seconds: number | null;
   request_failures: number;
   recovery_progress: string;
+  enriched_count?: number;
+  coach_observations?: number;
+  stats_coverage_pct?: number | null;
 };
 export type ProviderConfiguration = {
   history_sync_enabled?: boolean;
@@ -1213,6 +1216,9 @@ function parseProviderMatchdayCoverage(value: unknown): ProviderMatchdayCoverage
     last_duration_seconds: item.last_duration_seconds == null ? null : numeric(item.last_duration_seconds, "last_duration_seconds"),
     request_failures: integer(item.request_failures, "request_failures", 0),
     recovery_progress: text(item.recovery_progress, "recovery_progress"),
+    ...(item.enriched_count === undefined ? {} : { enriched_count: integer(item.enriched_count, "enriched_count", 0) }),
+    ...(item.coach_observations === undefined ? {} : { coach_observations: integer(item.coach_observations, "coach_observations", 0) }),
+    ...(item.stats_coverage_pct === undefined ? {} : { stats_coverage_pct: item.stats_coverage_pct == null ? null : numeric(item.stats_coverage_pct, "stats_coverage_pct") }),
   };
 }
 
