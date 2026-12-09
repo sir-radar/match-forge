@@ -27,7 +27,7 @@ from football.product.fixture_same_day import REVERSED, SERVED
 from football.storage.locks import (
     FIXTURE_CROSSWALK_LOCK,
     IDENTITY_ADMISSION_LOCK,
-    acquire_locks,
+    bounded_critical_section,
 )
 
 # Authoritative backend play-window threshold matching go/api/internal/app/product.go
@@ -462,8 +462,11 @@ def consolidate_reassigned_orphans(
             continue
         try:
             _idle(connection)
-            with connection.transaction():
-                acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+            with bounded_critical_section(
+                connection,
+                (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+                operation="reassigned_orphan_consolidation",
+            ):
                 connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
                 written = _write_orphan_resolution(
                     connection, member_id, rep_id, first["rep_competition_id"], evidence

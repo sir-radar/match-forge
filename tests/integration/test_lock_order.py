@@ -862,3 +862,33 @@ def test_existing_exclusive_identity_ownership_keeps_constant_lock_count(
         ).fetchone()[0]
         assert set(ledger["held"]) == {"product-identity-admission"}
         assert ledger["held"]["product-identity-admission"]["shared"] is False
+
+
+def test_bounded_critical_section_gives_up_on_a_stalled_lock_holder() -> None:
+    from football.storage.locks import IDENTITY_ADMISSION_LOCK, bounded_critical_section
+    from psycopg.pq import TransactionStatus
+
+    url = os.environ["TEST_DATABASE_URL"]
+    with (
+        psycopg.connect(url, autocommit=True) as holder,
+        psycopg.connect(url, autocommit=True) as waiter,
+    ):
+        with holder.transaction():
+            acquire_locks(holder, (IDENTITY_ADMISSION_LOCK,))
+            started = monotonic()
+            with (
+                pytest.raises(psycopg.errors.LockNotAvailable),
+                bounded_critical_section(
+                    waiter, (IDENTITY_ADMISSION_LOCK,), lock_timeout_ms=150, operation="test"
+                ),
+            ):
+                pytest.fail("critical section entered while the lock was held")
+            assert monotonic() - started < 2
+        # The holder committed: the same waiter now enters, and neither timeout outlives it.
+        with bounded_critical_section(
+            waiter, (IDENTITY_ADMISSION_LOCK,), lock_timeout_ms=150, operation="test"
+        ):
+            assert waiter.execute("SHOW lock_timeout").fetchone() == ("150ms",)
+        assert waiter.info.transaction_status == TransactionStatus.IDLE
+        assert waiter.execute("SHOW lock_timeout").fetchone() == ("0",)
+        assert waiter.execute("SHOW statement_timeout").fetchone() == ("0",)

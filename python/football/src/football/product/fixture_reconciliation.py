@@ -223,8 +223,12 @@ def reconcile_product_fixtures(
         repaired_unknown_season_result = cursor.fetchone()
         assert repaired_unknown_season_result is not None
         repaired_unknown_season_fixtures = int(repaired_unknown_season_result[0])
-        # After duplicates and seasons settle, so a fixture they resolve is not promoted.
-        requalified = requalify_provisional_fixtures(connection)
+        # Runs after duplicates and seasons settle, so a fixture they resolve is not promoted.
+        # The caller's transaction holds IDENTITY_ADMISSION_LOCK, so one short page only; the
+        # urgent-identity pass drains the backlog outside the lock.
+        requalified = requalify_provisional_fixtures(
+            connection, limit=50, max_pages=1, budget_seconds=1.5
+        )
     return len(pairs) + same_event + repaired_unknown_season_fixtures + requalified
 
 

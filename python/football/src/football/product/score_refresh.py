@@ -28,7 +28,7 @@ from football.product.result_recovery import RESOLVED
 from football.storage.locks import (
     FIXTURE_CROSSWALK_LOCK,
     IDENTITY_ADMISSION_LOCK,
-    acquire_locks,
+    bounded_critical_section,
 )
 
 # Recovery outcomes the matchday summary reports by name; any other unresolved
@@ -152,8 +152,11 @@ def _apply_one_relocation(
         return (1, 0) if consolidated else (0, 0)
     try:
         _idle(connection)
-        with connection.transaction():
-            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        with bounded_critical_section(
+            connection,
+            (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+            operation="score_refresh_relocate",
+        ):
             connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
             kickoff_authority.apply(
                 connection,

@@ -13,14 +13,21 @@ import pytest
 from football.product.api_football import ApiFootballClient, ApiResponse
 from football.product.domain import sha256_json, stable_id
 from football.product.fixture_reconciliation import reconcile_product_fixtures
-from football.product.fixture_requalification import RESOLUTION_VERSION
+from football.product.fixture_requalification import (
+    RESOLUTION_VERSION,
+    _promote,
+    find_candidates,
+    requalify_provisional_unlocked,
+)
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import _fotmob_season_rows
 from football.product.sync import ProductSync
 from football.providers.fotmob import FotmobResponse
 from psycopg import Connection
+from psycopg.pq import TransactionStatus
 
 from tests.integration.test_operational_provider_sync import _seed_schedule_crosswalks
+from tests.integration.test_team_identity_correction import isolated_database
 
 KICKOFF = datetime(2021, 3, 6, 15, tzinfo=UTC)
 HOME, AWAY = (31001, "Requalify Home"), (31002, "Requalify Away")
@@ -227,3 +234,26 @@ def test_scoped_requalification_leaves_neighbouring_fixtures_alone(tmp_path: Pat
         reconcile_product_fixtures(connection, fixture_ids=(fixture,))
         assert _state(connection, fixture)[0] == "VERIFIED"
         assert _state(connection, neighbour) == ("PROVISIONAL", None, None)
+
+
+def test_unlocked_requalification_discovers_without_a_transaction_and_skips_stale_rows(
+    tmp_path: Path,
+) -> None:
+    """Discovery holds no lock; promotion revalidates the row under the lock."""
+    with isolated_database() as url, psycopg.connect(url, autocommit=True) as connection:
+        with connection.transaction():
+            _, fixture = _provisional_fixture(connection, tmp_path)
+            _decide_teams(connection, fixture, "schedule_corroborated_new_club_v1")
+        (stale,) = find_candidates(connection)
+        assert connection.info.transaction_status == TransactionStatus.IDLE
+
+        assert requalify_provisional_unlocked(connection) == [fixture]
+        assert _state(connection, fixture) == ("VERIFIED", "UNIQUE", RESOLUTION_VERSION)
+
+        # A row found before another worker resolved the fixture is not promoted again.
+        with connection.transaction():
+            assert _promote(connection, stale) is False
+        assert connection.execute(
+            "SELECT count(*) FROM football.fixture_identity_resolutions WHERE member_fixture_id=%s",
+            (fixture,),
+        ).fetchone() == (1,)
