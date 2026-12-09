@@ -35,6 +35,7 @@ Any unresolved required issue returns the task to implementation or owner review
 - Are provider observations traceable to exact sources?
 - Was raw provider data kept immutable?
 - Was any unknown provider value silently coerced?
+- Did any new or significantly changed provider integration evaluate all viable pathways under the [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard) and justify any single-path choice?
 
 ## Point-in-time safety
 

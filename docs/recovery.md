@@ -11,8 +11,9 @@ Reports bind a policy version, code Git SHA, and dependency-lock checksum. They
 are evidence, not a backup implementation: operators must populate them from
 an actual restore and integrity run, and historical artifacts remain immutable.
 
-Recovery across providers follows the standing [research acquisition policy](source-acquisition.md#project-use-policy)
-and its source-specific access register. Search retained resources before new
+Recovery across providers follows the standing [research acquisition policy](source-acquisition.md#project-use-policy),
+its [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard)
+for multi-path verification and cross-path reconciliation, and its source-specific access register. Search retained resources before new
 requests. New factual evidence cannot replace a missing checksum-registered
 original or backdate a newly recovered observation. Use existing identity,
 fixture and file-recovery owners for evidence-complete cases. Before cleanup,

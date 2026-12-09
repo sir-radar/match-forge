@@ -134,7 +134,11 @@ For offline inspection, `uv run --locked python -m football.providers.native.cli
 The standing [provider-wide acquisition policy](source-acquisition.md#project-use-policy)
 applies to all current and future adapters. Its access register distinguishes
 configured acquisition paths from retained research pages and unimplemented
-candidates. Provider-specific clients, normalization and shared work ownership
+candidates. Under the [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard),
+multi-pathway providers default to hybrid acquisition (a fast reliable path for
+routine sync plus supplementary paths for verification and recovery,
+deduplicated under one provider identity and never counted as independent
+corroboration). Provider-specific clients, normalization and shared work ownership
 remain in place; a broad research authorization does not imply runtime cutover
 or common support for every resource type.
 

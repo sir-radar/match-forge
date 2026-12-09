@@ -43,6 +43,7 @@
 - Use transactions, uniqueness constraints, and safe concurrency controls for operations requiring atomicity. Do not rely on application-only checks to enforce critical database invariants.
 - Preserve [accepted external settlements](architecture.md#external-settlement-integrity) in migrations, provider integrations and recovery jobs. Keep accepted outcomes visible while evidence is reviewed. A verified canonical correction may append a revision only when the market outcome changes. Cover affected write paths and readers with PostgreSQL regression tests.
 - Preserve provider provenance, original values, stable MatchForge identities, and traceable mappings. Never silently resolve cross-provider identities by fuzzy names or discard unknown values.
+- For new provider integrations and significant provider remediations or expansions, follow the [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard).
 - Preserve point-in-time eligibility and the separation of `football_cutoff`, `knowledge_cutoff`, and `knowledge_mode`. Never let future outcomes, same-kickoff results, or current-state shortcuts contaminate historical forecasts.
 - Do not introduce duplicate authoritative stores, untracked derived state, silent schema coercion, or destructive data cleanup without the required decision and evidence.
 
