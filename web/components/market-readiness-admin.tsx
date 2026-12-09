@@ -7,6 +7,7 @@ import { useResource } from "@/hooks/use-resource";
 import { useCoalesced } from "@/hooks/use-live-events";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { TableScroll } from "@/components/table-scroll";
+import { formatCompetitionDisplayName } from "@/lib/competition-display";
 import styles from "./market-readiness-admin.module.css";
 
 // Market Readiness shows whether qualified data exists to evaluate each market.
@@ -68,7 +69,7 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
         <label>Find competition<input type="search" value={search} placeholder="e.g. Premier League England" onChange={(event) => { searchRequest.current?.abort(); setSearch(event.target.value); lookup(); }} /></label>
         <label>Competition<select required value={competitionId} onChange={(event) => setCompetitionId(event.target.value)}>
           <option value="">Choose a competition</option>
-          {competitions.map((item) => <option key={item.competition_id} value={item.competition_id}>{item.name}{item.country ? ` · ${item.country}` : ""}</option>)}
+          {competitions.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)}</option>)}
         </select></label>
         <label>Season<select required value={seasonId} disabled={!competition} onChange={(event) => setSeasonId(event.target.value)}>
           {(competition?.seasons ?? []).map((season) => <option key={season.season_id} value={season.season_id}>{seasonLabel(season)}</option>)}

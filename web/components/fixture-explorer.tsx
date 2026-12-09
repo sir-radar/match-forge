@@ -14,6 +14,7 @@ import { LiveUpdateStatus } from "@/components/live-update-status";
 import { Icon } from "@/components/icon";
 import { DEFAULT_FIXTURE_FILTERS, STATUS_FILTERS, filterFixtureGroups, matchesStatus, pendingResultLabel } from "@/lib/fixture-filters";
 import { FixtureFilters } from "@/components/fixture-filters";
+import { formatCompetitionDisplayName } from "@/lib/competition-display";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateButton } from "@/components/fixture-duplicates";
@@ -175,7 +176,7 @@ function FixtureGroupView({ group, groupIndex, possibleDuplicates, expanded, set
   const headingId = useId();
   const occurrences = new Map<string, number>();
   return <section className="fixture-group" aria-labelledby={headingId}>
-    <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{metadataLabel(group.competition.country, "Country")} — {group.competition.name}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
+    <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{formatCompetitionDisplayName(group.competition.country, group.competition.name)}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
     <div className="fixture-columns" aria-hidden="true"><span>Status / time</span><span>Fixture identity</span><span>Score</span><span>Probabilistic 3-way</span><span>Poisson model xG</span><span>Inspect</span></div>
     {group.fixtures.map((fixture) => {
       const occurrence = occurrences.get(fixture.id) ?? 0;
@@ -281,7 +282,6 @@ function Scorers({ fixture, side }: { fixture: Fixture; side: "HOME" | "AWAY" })
   return <small className="goal-scorers">{[...grouped].map(([name, minutes]) => `${name} ${minutes.join(", ")}`).join(" · ")}</small>;
 }
 
-function metadataLabel(value: string, kind: string) { return value.trim().toUpperCase() === "UNKNOWN" ? `${kind} unavailable` : value; }
 function timeLabel(value: string) { if (isDateOnlyKickoff(value)) return "TBC"; return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)); }
 function availabilityLabel(value: string) { return value === "NOT_ENOUGH_HISTORY" ? "Not enough history" : value === "SOURCE_DATA_INCOMPLETE" ? "Source incomplete" : value === "TEMPORARILY_UNAVAILABLE" ? "Temporarily unavailable" : "Forecast unavailable"; }
 function fixtureCount(groups: FixtureGroup[] | null) { return groups?.reduce((total, group) => total + group.fixtures.length, 0) ?? "—"; }
