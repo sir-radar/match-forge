@@ -85,76 +85,85 @@ class OperationalObservationMixin(OperationalIdentityMixin):
     ) -> list[tuple[FixtureObservation, UUID | None]]:
         resolved: list[tuple[FixtureObservation, UUID | None]] = []
         self._load_geographic_scopes()
-        unchanged = self._refresh_unchanged_mapped_observations(rows) if len(rows) > 1 else {}
-        unchanged_held = (
-            self._refresh_unchanged_held_observations(rows, unchanged) if len(rows) > 1 else set()
-        )
-        self._release_row_transaction()
-        for index, row in enumerate(rows):
-            if index in unchanged:
-                resolved.append((row, unchanged[index]))
-                counts.skipped += 1
-                counts.matched += 1
-                continue
-            if index in unchanged_held:
-                resolved.append((row, None))
-                counts.skipped += 1
-                counts.unmatched += 1
-                continue
+        team_alias_cache: dict[UUID, frozenset[str]] = {}
+        self._team_alias_cache = team_alias_cache
+        try:
+            unchanged = self._refresh_unchanged_mapped_observations(rows) if len(rows) > 1 else {}
+            unchanged_held = (
+                self._refresh_unchanged_held_observations(rows, unchanged)
+                if len(rows) > 1
+                else set()
+            )
+            self._last_unchanged_held = {rows[i].provider_match_id for i in unchanged_held}
             self._release_row_transaction()
-            try:
-                created = inserted = matched = updated = history_inserted = 0
-                unmatched = skipped = 0
-                with self.connection.transaction():
-                    acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
-                    fixture_id = self._resolve_fixture(row, snapshot_id)
-                    if fixture_id is None and create_missing:
-                        fixture_id = self._create_provider_scoped_fixture(row, snapshot_id)
-                        created = int(fixture_id is not None)
-                    observation_inserted = self._store_observation(row, snapshot_id, fixture_id)
-                    inserted = int(observation_inserted)
-                    skipped = int(not observation_inserted)
-                    if fixture_id is None:
-                        unmatched = 1
+            for index, row in enumerate(rows):
+                if index in unchanged:
+                    resolved.append((row, unchanged[index]))
+                    counts.skipped += 1
+                    counts.matched += 1
+                    continue
+                if index in unchanged_held:
+                    resolved.append((row, None))
+                    counts.skipped += 1
+                    counts.unmatched += 1
+                    continue
+                self._release_row_transaction()
+                try:
+                    created = inserted = matched = updated = history_inserted = 0
+                    unmatched = skipped = 0
+                    with self.connection.transaction():
+                        acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+                        fixture_id = self._resolve_fixture(row, snapshot_id)
+                        if fixture_id is None and create_missing:
+                            fixture_id = self._create_provider_scoped_fixture(row, snapshot_id)
+                            created = int(fixture_id is not None)
+                        observation_inserted = self._store_observation(row, snapshot_id, fixture_id)
+                        inserted = int(observation_inserted)
+                        skipped = int(not observation_inserted)
+                        if fixture_id is None:
+                            unmatched = 1
+                        else:
+                            matched = 1
+                            updated = self._update_canonical_fixture(row, fixture_id, snapshot_id)
+                            self._reconcile_retained_members(row, fixture_id, snapshot_id)
+                            admitted = self._admit_history(row, fixture_id, snapshot_id)
+                            if admitted is None:
+                                self._count_held_history(counts, defer_identity_conflicts)
+                            history_inserted = admitted or 0
+                            if created:
+                                # A new fixture meets the real match it repeats in this commit.
+                                resolve_new_fixtures(self.connection, (fixture_id,))
+                                self._team_alias_cache.clear()
+                    resolved.append((row, fixture_id))
+                    counts.canonical_fixtures_created += created
+                    counts.inserted += inserted
+                    counts.skipped += skipped
+                    counts.unmatched += unmatched
+                    counts.matched += matched
+                    counts.updated += updated
+                    counts.history_inserted += history_inserted
+                except (Error, ValueError) as error:
+                    reason = str(error).splitlines()[0]
+                    self._record_failed_observation(row, snapshot_id, reason)
+                    if reason == NATIVE_COLLISION or (
+                        defer_identity_conflicts
+                        and isinstance(error, RaiseException)
+                        and reason == IDENTITY_CONFLICT
+                    ):
+                        # A refused second native is recorded with its reason and held,
+                        # never a failed acquisition (V3 R08_ID).
+                        held = (
+                            NATIVE_COLLISION
+                            if reason == NATIVE_COLLISION
+                            else IDENTITY_CONFLICT_BLOCKED
+                        )
+                        deferred = counts.deferred_reasons
+                        deferred[held] = deferred.get(held, 0) + 1
                     else:
-                        matched = 1
-                        updated = self._update_canonical_fixture(row, fixture_id, snapshot_id)
-                        self._reconcile_retained_members(row, fixture_id, snapshot_id)
-                        admitted = self._admit_history(row, fixture_id, snapshot_id)
-                        if admitted is None:
-                            self._count_held_history(counts, defer_identity_conflicts)
-                        history_inserted = admitted or 0
-                        if created:
-                            # A new fixture meets the real match it repeats in this commit.
-                            resolve_new_fixtures(self.connection, (fixture_id,))
-                resolved.append((row, fixture_id))
-                counts.canonical_fixtures_created += created
-                counts.inserted += inserted
-                counts.skipped += skipped
-                counts.unmatched += unmatched
-                counts.matched += matched
-                counts.updated += updated
-                counts.history_inserted += history_inserted
-            except (Error, ValueError) as error:
-                reason = str(error).splitlines()[0]
-                self._record_failed_observation(row, snapshot_id, reason)
-                if reason == NATIVE_COLLISION or (
-                    defer_identity_conflicts
-                    and isinstance(error, RaiseException)
-                    and reason == IDENTITY_CONFLICT
-                ):
-                    # A refused second native is recorded with its reason and held,
-                    # never a failed acquisition (V3 R08_ID).
-                    held = (
-                        NATIVE_COLLISION
-                        if reason == NATIVE_COLLISION
-                        else IDENTITY_CONFLICT_BLOCKED
-                    )
-                    deferred = counts.deferred_reasons
-                    deferred[held] = deferred.get(held, 0) + 1
-                else:
-                    counts.failed += 1
-                    counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+                        counts.failed += 1
+                        counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1
+        finally:
+            self._team_alias_cache.clear()
         return resolved
 
     def _refresh_unchanged_mapped_observations(
@@ -240,14 +249,14 @@ class OperationalObservationMixin(OperationalIdentityMixin):
             self._release_row_transaction()
         return matched
 
-    def _refresh_unchanged_held_observations(
-        self, rows: Sequence[FixtureObservation], already_matched: Mapping[int, UUID]
-    ) -> set[int]:
-        """Fast-path unchanged held observations when no identity or fixture changed since."""
-        pending = [(index, row) for index, row in enumerate(rows) if index not in already_matched]
-        if not pending:
-            return set()
+    def _eligible_unchanged_held_natives(
+        self, pending: Sequence[tuple[int, FixtureObservation]]
+    ) -> set[str]:
         match_ids = sorted({row.provider_match_id for _, row in pending})
+        comp_ids = sorted(
+            {row.provider_competition_id for _, row in pending if row.provider_competition_id}
+        )
+        pending_comp = {row.provider_match_id: row.provider_competition_id for _, row in pending}
         min_kickoff = min(row.kickoff_at for _, row in pending) - self.kickoff_tolerance
         max_kickoff = max(row.kickoff_at for _, row in pending) + self.kickoff_tolerance
         change_row = self.connection.execute(
@@ -258,13 +267,28 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                    (SELECT max(greatest(decided_at, reversed_at))
                     FROM football.competition_identity_redirects),
                    (SELECT max(decided_at) FROM football.provider_admission_decisions
-                    WHERE provider_code = %(provider)s),
-                   (SELECT max(updated_at) FROM football.product_fixtures
-                    WHERE kickoff_at BETWEEN %(min_k)s AND %(max_k)s)
+                    WHERE provider_code = %(provider)s)
                )""",
-            {"provider": self.provider_code, "min_k": min_kickoff, "max_k": max_kickoff},
+            {"provider": self.provider_code},
         ).fetchone()
-        latest_change = change_row[0] if change_row is not None else None
+        latest_identity_change = change_row[0] if change_row is not None else None
+        comp_updates: dict[str, Any] = {}
+        if comp_ids:
+            comp_updates = {
+                str(comp_id): updated_at
+                for comp_id, updated_at in self.connection.execute(
+                    """SELECT m.provider_competition_id, max(f.updated_at)
+                       FROM football.competition_provider_mappings m
+                       JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+                       JOIN football.product_fixtures f ON f.competition_id = m.competition_id
+                       WHERE m.valid_to IS NULL
+                         AND m.provider_competition_id = ANY(%s)
+                         AND f.kickoff_at BETWEEN %s AND %s
+                       GROUP BY 1""",
+                    (self.provider_code, comp_ids, min_kickoff, max_kickoff),
+                ).fetchall()
+                if updated_at is not None
+            }
         held_rows = self.connection.execute(
             """SELECT provider_match_id, observed_at
                FROM football.native_latest_mapping_decisions
@@ -274,11 +298,27 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                  AND observed_at >= statement_timestamp() - interval '6 hours'""",
             (self.provider_code, match_ids),
         ).fetchall()
-        eligible_natives = {
-            str(native)
-            for native, obs_at in held_rows
-            if latest_change is None or obs_at >= latest_change
-        }
+        eligible: set[str] = set()
+        for native, obs_at in held_rows:
+            native_str = str(native)
+            comp_change = comp_updates.get(pending_comp.get(native_str, ""))
+            latest_change = (
+                max(latest_identity_change, comp_change)
+                if latest_identity_change is not None and comp_change is not None
+                else (latest_identity_change if comp_change is None else comp_change)
+            )
+            if latest_change is None or obs_at >= latest_change:
+                eligible.add(native_str)
+        return eligible
+
+    def _refresh_unchanged_held_observations(
+        self, rows: Sequence[FixtureObservation], already_matched: Mapping[int, UUID]
+    ) -> set[int]:
+        """Fast-path unchanged held observations when no identity or fixture changed since."""
+        pending = [(index, row) for index, row in enumerate(rows) if index not in already_matched]
+        if not pending:
+            return set()
+        eligible_natives = self._eligible_unchanged_held_natives(pending)
         if not eligible_natives:
             return set()
         candidates: list[tuple[int, tuple[str, str]]] = []
@@ -443,10 +483,9 @@ class OperationalObservationMixin(OperationalIdentityMixin):
 
     @staticmethod
     def _count_held_history(counts: SyncCounts, defer: bool) -> None:
-        """Count a held admission as the whole-row refusal was counted before."""
+        """Count a history hold separately from whole-row fixture holds."""
         if defer:
-            reason = IDENTITY_CONFLICT_BLOCKED
-            counts.deferred_reasons[reason] = counts.deferred_reasons.get(reason, 0) + 1
+            counts.history_held += 1
         else:
             counts.failed += 1
             reason = IDENTITY_CONFLICT

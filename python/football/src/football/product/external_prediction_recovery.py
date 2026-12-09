@@ -1181,6 +1181,31 @@ def _matching_retained_observations(
     ]
 
 
+def _select_unique_provider_candidate(
+    candidates: list[tuple[Any, ...]],
+    allowed_providers: list[str],
+) -> tuple[Any, ...] | None:
+    """Return the unique candidate from the highest-priority provider that has one."""
+    from datetime import timedelta
+
+    by_provider: dict[str, list[tuple[Any, ...]]] = {}
+    for candidate in candidates:
+        by_provider.setdefault(str(candidate[0]), []).append(candidate)
+    unique_matches = [
+        matches[0]
+        for provider in allowed_providers
+        if (matches := by_provider.get(provider)) and len(matches) == 1
+    ]
+    if not unique_matches:
+        return None
+    kickoffs = [
+        row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)
+    ]
+    if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=2):
+        return None
+    return unique_matches[0]
+
+
 def discover_unmatched_external_fixtures(
     connection: Connection[Any],
     data_root: Path,
@@ -1228,10 +1253,11 @@ def discover_unmatched_external_fixtures(
             connection, allowed_providers, prediction_date, home_norm, away_norm
         )
         connection.commit()
-        if len(candidates) != 1:
+        selected = _select_unique_provider_candidate(candidates, allowed_providers)
+        if selected is None:
             missing_dates.add(prediction_date.isoformat())
             continue
-        provider_code = str(candidates[0][0])
+        provider_code = str(selected[0])
         sync = syncs.get(provider_code)
         if sync is None:
             sync = OperationalProviderSync(
@@ -1244,7 +1270,7 @@ def discover_unmatched_external_fixtures(
         try:
             with connection.transaction():
                 fixture_id = sync.reconcile_retained_observation(
-                    candidates[0][1:], create_missing=True
+                    selected[1:], create_missing=True
                 )
             if fixture_id is not None:
                 admitted += 1

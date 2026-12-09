@@ -172,6 +172,43 @@ type ReleaseIncludedMerge struct {
 	CIWorkflow  ReleaseCIWorkflow  `json:"ci_workflow"`
 }
 
+type ReleaseExemptionSkippedOperation struct {
+	ID       string `json:"id"`
+	Handler  string `json:"handler"`
+	Reason   string `json:"reason"`
+	Detail   string `json:"detail"`
+	Manifest string `json:"manifest"`
+}
+
+type ReleaseExemptionDeferredOperation struct {
+	ID             string `json:"id"`
+	Handler        string `json:"handler"`
+	Classification string `json:"classification"`
+	Purpose        string `json:"purpose"`
+	Manifest       string `json:"manifest"`
+}
+
+type ReleaseExemptionBlocker struct {
+	Code     string `json:"code"`
+	Detail   string `json:"detail"`
+	Manifest string `json:"manifest"`
+}
+
+type ReleaseMotherPRExemption struct {
+	Applied              bool                                `json:"applied"`
+	PRNumber             *int                                `json:"pr_number,omitempty"`
+	HeadRef              string                              `json:"head_ref,omitempty"`
+	TaskIssue            *int                                `json:"task_issue,omitempty"`
+	DetectionSignals     []string                            `json:"detection_signals,omitempty"`
+	Reason               string                              `json:"reason,omitempty"`
+	ManifestsInspected   int                                 `json:"manifests_inspected"`
+	IgnoredNoneManifests int                                 `json:"ignored_none_manifests"`
+	SkippedOperations    []ReleaseExemptionSkippedOperation  `json:"skipped_operations,omitempty"`
+	DeferredOperations   []ReleaseExemptionDeferredOperation `json:"deferred_operations,omitempty"`
+	Blockers             []ReleaseExemptionBlocker           `json:"blockers,omitempty"`
+	EvaluatedAt          string                              `json:"evaluated_at,omitempty"`
+}
+
 type ReleaseRecord struct {
 	OperationsState           string   `json:"operations_state,omitempty"`
 	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
@@ -179,8 +216,9 @@ type ReleaseRecord struct {
 	ServiceDeployedAt     string             `json:"service_deployed_at,omitempty"`
 	OperationsCompletedAt string             `json:"operations_completed_at,omitempty"`
 	RolloutState          string             `json:"rollout_state,omitempty"`
-	OperationIDs          []string           `json:"operation_ids,omitempty"`
-	Operations            []ReleaseOperation `json:"operations,omitempty"`
+	OperationIDs          []string                   `json:"operation_ids,omitempty"`
+	Operations            []ReleaseOperation         `json:"operations,omitempty"`
+	MotherPRExemption     *ReleaseMotherPRExemption  `json:"mother_pr_exemption,omitempty"`
 
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`

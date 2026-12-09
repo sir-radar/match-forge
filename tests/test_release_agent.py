@@ -120,6 +120,7 @@ class FakeGitHub:
         self.attempts: dict[str, int] = {}
         self.pulls_unavailable: set[str] = set()
         self.unmerged: set[str] = set()  # GitHub does not yet report the merged PR.
+        self.pull_overrides: dict[str, dict[str, Any]] = {}
 
     def checks(self, sha: str) -> CIResult:
         if not self.available:
@@ -140,7 +141,7 @@ class FakeGitHub:
             "url": f"https://github.com/example/repo/pull/{sha[:4]}",
             "head_ref": f"ft/{sha[:8]}",
             "head_sha": git(self.origin.root, "rev-parse", f"{sha}^2"),
-        }
+        } | self.pull_overrides.get(sha, {})
 
 
 class FakeBuilder:
@@ -2222,3 +2223,74 @@ def test_a_mother_pr_merge_registers_every_child_declaration(harness: Harness) -
     record = harness.record(sha)
     assert record["state"] != "BLOCKED", record.get("blocked_reason")
     assert record["operation_ids"] == [operation["id"]]
+
+
+def test_mother_pr_exemption_deploys_ignores_none_and_defers_outstanding_operations(
+    harness: Harness,
+) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    drain_op = {
+        "id": "soccerway-remediation-drain-1018",
+        "handler": "result-recovery-drain@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Execute retrospective Soccerway result recovery drain.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": [],
+        "issues": [1018],
+    }
+    required = {"version": 1, "classification": "REQUIRED", "operations": [drain_op]}
+    files: dict[str, str] = {
+        "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+        "infrastructure/migrations/20261122160000_recovery.sql": ADDITIVE,
+        f"{DECLARATIONS}/soccerway-remediation-drain-1018.json": json.dumps(required),
+    }
+    for index in range(1, 10):
+        files[f"{DECLARATIONS}/soccerway-child-pr{index}-1018.json"] = NONE_DECLARATION
+
+    sha = harness.merge(files)
+    # Mark the merged PR with mother-pr metadata (like PR #1019).
+    harness.github.pull_overrides[sha] = {
+        "head_ref": "integration/1018-soccerway-integrity-perf-coverage",
+        "labels": ["mother-pr"],
+        "body": "Integration branch for task #1018. Child PRs merge here.",
+    }
+
+    state = harness.cycle()
+    record = harness.record(sha)
+    assert state["running"]["sha"] == sha
+    assert record["state"] == "SUCCEEDED"
+    assert record["operation_ids"] == ["soccerway-remediation-drain-1018"]
+    exemption = record["mother_pr_exemption"]
+    assert exemption["applied"] is True
+    assert exemption["manifests_inspected"] == 10
+    assert exemption["ignored_none_manifests"] == 9
+    assert [op["id"] for op in exemption["deferred_operations"]] == [
+        "soccerway-remediation-drain-1018"
+    ]
+    assert "soccerway-remediation-drain-1018" in state["operation_activation"]
+    assert (harness.config.state_dir / "operation-wake").exists()
+
+
+def test_mother_pr_malformed_declaration_blocks_with_safeguard_details(harness: Harness) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+            f"{DECLARATIONS}/bad-child.json": "{malformed",
+        }
+    )
+    harness.github.pull_overrides[sha] = {
+        "head_ref": "integration/999-bad",
+        "labels": ["mother-pr"],
+    }
+
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    exemption = record["mother_pr_exemption"]
+    assert exemption["applied"] is False
+    assert exemption["blockers"][0]["code"] == "MALFORMED_DECLARATION"
