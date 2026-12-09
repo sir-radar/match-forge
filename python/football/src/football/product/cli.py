@@ -1192,6 +1192,7 @@ def _fotmob_web_options(
             user_agent="MatchForge/0.1 approved-provider-adapter",
             accept="text/html",
             compressed=True,
+            keep_alive=True,
             request_guard=budget.before_request,
             http_error_observer=budget.record_http_error,
         ),
