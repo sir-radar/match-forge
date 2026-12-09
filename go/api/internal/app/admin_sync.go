@@ -243,6 +243,8 @@ type SoccerwayIntegritySummary struct {
 	CoachObservations       int                    `json:"coach_observations,omitempty"`
 	TeamsWithCoach          int                    `json:"teams_with_coach,omitempty"`
 	DistinctCoaches         int                    `json:"distinct_coaches,omitempty"`
+	CoachConflicts          int                    `json:"coach_conflicts,omitempty"`
+	CoachBacklogLineups     int                    `json:"coach_backlog_lineups,omitempty"`
 	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
 	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
 	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
@@ -1683,6 +1685,28 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 		FROM football.product_coach_observations
 		WHERE provider = 'soccerway'
 	`).Scan(&summary.CoachObservations, &summary.TeamsWithCoach, &summary.DistinctCoaches)
+	if err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT (
+		    SELECT count(*) FROM (
+		        SELECT team_id, effective_at
+		        FROM football.product_coach_observations
+		        GROUP BY 1, 2
+		        HAVING count(DISTINCT coach_id) > 1
+		    ) c
+		), (
+		    SELECT count(*)
+		    FROM football.product_uncontested_provider_resources r
+		    WHERE r.provider_code = 'soccerway' AND r.resource_type = 'LINEUPS'
+		      AND NOT EXISTS (
+		          SELECT 1 FROM football.product_coach_observations c
+		          WHERE c.source_checksum = r.source_checksum AND c.provider = 'soccerway'
+		      )
+		)
+	`).Scan(&summary.CoachConflicts, &summary.CoachBacklogLineups)
 	if err != nil {
 		return nil, err
 	}

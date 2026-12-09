@@ -1531,13 +1531,21 @@ def _remediate_matchday_integrity(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
     """Bounded system-wide remediation of reassigned orphans and retained observations."""
-    from football.product import matchday_integrity
+    from football.product import coach_enrichment, matchday_integrity, soccerway_details
 
-    return matchday_integrity.sweep_system_wide(
-        connection,
-        limit=getattr(args, "limit", 500),
-        apply=not getattr(args, "dry_run", False),
+    limit = getattr(args, "limit", 500)
+    apply = not getattr(args, "dry_run", False)
+    result = matchday_integrity.sweep_system_wide(connection, limit=limit, apply=apply)
+    backfill = (
+        soccerway_details.backfill_soccerway_coach_observations(connection, limit=min(limit, 500))
+        if apply
+        else {"checked": 0, "inserted": 0}
     )
+    result["coach_enrichment"] = {
+        "backfill": backfill,
+        "audit": coach_enrichment.audit_coach_identity_integrity(connection),
+    }
+    return result
 
 
 def _fixture_deletion(

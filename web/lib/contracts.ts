@@ -503,6 +503,8 @@ export type SoccerwayIntegritySummary = {
   coach_observations?: number;
   teams_with_coach?: number;
   distinct_coaches?: number;
+  coach_conflicts?: number;
+  coach_backlog_lineups?: number;
   latest_timing_seconds?: Record<string, number>;
   latest_convergence?: Record<string, unknown>;
   latest_hybrid_acquisition?: Record<string, unknown>;
@@ -1226,6 +1228,8 @@ function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
     ...(item.coach_observations == null ? {} : { coach_observations: numeric(item.coach_observations, "coach_observations") }),
     ...(item.teams_with_coach == null ? {} : { teams_with_coach: numeric(item.teams_with_coach, "teams_with_coach") }),
     ...(item.distinct_coaches == null ? {} : { distinct_coaches: numeric(item.distinct_coaches, "distinct_coaches") }),
+    ...(item.coach_conflicts == null ? {} : { coach_conflicts: numeric(item.coach_conflicts, "coach_conflicts") }),
+    ...(item.coach_backlog_lineups == null ? {} : { coach_backlog_lineups: numeric(item.coach_backlog_lineups, "coach_backlog_lineups") }),
     ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
     ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
     ...(item.latest_hybrid_acquisition == null ? {} : { latest_hybrid_acquisition: object(item.latest_hybrid_acquisition, "latest_hybrid_acquisition") }),
