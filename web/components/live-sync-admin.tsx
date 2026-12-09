@@ -342,6 +342,9 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
         {timings.length === 0 ? <p>No timings recorded</p> : <ul className="space-y-0.5">
           {timings.map(([phase, sec]) => <li key={phase}>{phase}: {sec.toFixed(2)}s</li>)}
         </ul>}
+        {integrity.latest_hybrid_acquisition && <p className="mt-1 text-muted-foreground">
+          Pathway: {String(integrity.latest_hybrid_acquisition.pathway_used ?? "DIRECT_FEED")} · Browser activations: {String(integrity.latest_hybrid_acquisition.browser_activations ?? 0)}
+        </p>}
       </div>
     </div>
   </section>;

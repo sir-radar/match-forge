@@ -499,6 +499,7 @@ export type SoccerwayIntegritySummary = {
   discovery_by_reason: Record<string, number>;
   latest_timing_seconds?: Record<string, number>;
   latest_convergence?: Record<string, unknown>;
+  latest_hybrid_acquisition?: Record<string, unknown>;
 };
 export type ProviderMatchdayCoverage = {
   provider: string;
@@ -1215,6 +1216,7 @@ function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
     discovery_by_reason: parseCounts(item.discovery_by_reason, "discovery_by_reason"),
     ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
     ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
+    ...(item.latest_hybrid_acquisition == null ? {} : { latest_hybrid_acquisition: object(item.latest_hybrid_acquisition, "latest_hybrid_acquisition") }),
   };
 }
 

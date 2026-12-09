@@ -7,10 +7,12 @@ from uuid import UUID
 from psycopg import Connection
 
 ALIGNMENT_RETRY = timedelta(days=3)
-URGENT_BACKOFF_CAP = timedelta(hours=6)
+LIVE_BACKOFF_CAP = timedelta(minutes=30)
+URGENT_BACKOFF_CAP = timedelta(hours=2)
 UPCOMING_BACKOFF_CAP = timedelta(days=1)
 DISCOVERY_BACKOFF_CAP = timedelta(days=30)
 RETRY_BACKOFF_CAP = timedelta(days=14)
+_URGENT_STATUSES = frozenset({"LIVE", "HALF_TIME", "INTERRUPTED"})
 
 DISCOVERY_DISPOSITIONS: dict[str, str] = {
     "MAPPED": "AUTO_RESOLVED",
@@ -29,7 +31,20 @@ def discovery_disposition(reason: str) -> str:
     return DISCOVERY_DISPOSITIONS.get(reason, "RETRY_SCHEDULED")
 
 
-def _retry_cap(reason: str, kickoff: datetime, attempted: datetime) -> timedelta:
+def _retry_cap(
+    reason: str,
+    kickoff: datetime,
+    attempted: datetime,
+    *,
+    status: str | None = None,
+    missing_result: bool = False,
+) -> timedelta:
+    if (
+        status in _URGENT_STATUSES
+        or missing_result
+        or (attempted - timedelta(hours=4) <= kickoff <= attempted + timedelta(hours=2))
+    ):
+        return LIVE_BACKOFF_CAP
     if attempted - timedelta(hours=6) <= kickoff <= attempted + timedelta(days=2):
         return URGENT_BACKOFF_CAP
     if kickoff > attempted + timedelta(days=2):
