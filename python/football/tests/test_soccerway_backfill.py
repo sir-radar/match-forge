@@ -528,3 +528,251 @@ def test_ingest_observations_skips_unchanged_held_observations(tmp_path: Any) ->
     assert counts.skipped == 2
     assert counts.unmatched == 2
     sync._resolve_fixture.assert_not_called()
+
+
+def test_team_aliases_for_candidates_uses_indexed_query_and_cache(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    t1, t2 = uuid4(), uuid4()
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        (t1, "home fc"),
+        (t2, "away utd"),
+    ]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._team_alias_cache = {}
+    nearby = [(uuid4(), datetime(2026, 12, 9, 18, 0, tzinfo=UTC), t1, t2)]
+
+    first = sync._team_aliases_for_candidates(nearby)
+    second = sync._team_aliases_for_candidates(nearby)
+
+    assert first == {t1: frozenset({"home fc"}), t2: frozenset({"away utd"})}
+    assert second == first
+    assert connection.execute.call_count == 1
+    sql = str(connection.execute.call_args.args[0])
+    assert "product_effective_team_aliases" not in sql
+    assert "product_team_aliases" in sql
+
+
+def test_count_held_history_does_not_inflate_deferred_fixture_holds() -> None:
+    from football.product.soccerway_recovery import _admission_counts
+
+    counts = SyncCounts(fetched=10, matched=9, unmatched=1)
+    OperationalProviderSync._count_held_history(counts, defer=True)
+
+    summary = _admission_counts(counts)
+    assert counts.history_held == 1
+    assert summary["mapped"] == 9
+    assert summary["held"] == 1
+    assert summary["mapped"] + summary["held"] + summary["failed"] == summary["fetched"]
+
+
+def test_admit_skips_fallback_for_unchanged_held_rows(tmp_path: Any, monkeypatch: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import soccerway_recovery
+    from football.providers.pitchapi import PitchApiFixture
+
+    row_unchanged = PitchApiFixture(
+        provider_match_id="sw_unchanged",
+        provider_competition_id="comp_1",
+        provider_home_team_id="h_1",
+        provider_away_team_id="a_1",
+        home_team_name="Home 1",
+        away_team_name="Away 1",
+        kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+        status="SCHEDULED",
+        provider_status="1",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        provider_competition_name="TEST: League",
+    )
+    row_changed = PitchApiFixture(
+        provider_match_id="sw_changed",
+        provider_competition_id="comp_1",
+        provider_home_team_id="h_2",
+        provider_away_team_id="a_2",
+        home_team_name="Home 2",
+        away_team_name="Away 2",
+        kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+        status="SCHEDULED",
+        provider_status="1",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        provider_competition_name="TEST: League",
+    )
+
+    sync = OperationalProviderSync(MagicMock(), tmp_path, provider_code="soccerway")
+    sync._last_unchanged_held = {"sw_unchanged"}
+    sync._ingest_observations = MagicMock(  # type: ignore[method-assign]
+        return_value=[(row_unchanged, None), (row_changed, None)]
+    )
+    fallback_calls: list[str] = []
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "_admit_mapped_season_fallback",
+        lambda _run, row, _snap: fallback_calls.append(row.provider_match_id),
+    )
+    run = soccerway_recovery._Run(sync, MagicMock(), SyncCounts(), {}, set(), {}, {}, admit=True)
+    soccerway_recovery._admit(run, [row_unchanged, row_changed], uuid4())
+
+    assert fallback_calls == ["sw_changed"]
+
+
+def test_converge_all_providers_prioritizes_soccerway_and_prevents_starvation(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from football.product import mapping_convergence
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = (True,)
+    connection.execute.return_value.fetchall.return_value = [
+        ("soccerway", None),
+        ("fotmob", None),
+        ("pitchapi", None),
+    ]
+    monkeypatch.setattr(
+        mapping_convergence,
+        "provider_permission",
+        lambda _conn, code, _scope: SimpleNamespace(
+            allows=lambda _lvl: code != "pitchapi",
+            level="SUSPENDED" if code == "pitchapi" else "FULL",
+        ),
+    )
+    called_order: list[tuple[str, float]] = []
+
+    def fake_converge(
+        sync: OperationalProviderSync,
+        *,
+        limit: int = 200,
+        budget: timedelta = timedelta(seconds=60),
+    ) -> dict[str, Any]:
+        called_order.append((sync.provider_code, budget.total_seconds()))
+        return {"version": "ProviderMappingConvergenceV1", "proposed": 0, "bound": 0}
+
+    monkeypatch.setattr(mapping_convergence, "converge_provider_mappings", fake_converge)
+    monkeypatch.setattr(mapping_convergence, "_record_attempt", lambda *_a, **_kw: None)
+
+    result = mapping_convergence.converge_all_providers(
+        connection, tmp_path, budget=timedelta(seconds=60)
+    )
+
+    assert [c[0] for c in called_order] == ["soccerway", "fotmob"]
+    assert called_order[0][1] >= 24.0
+    assert called_order[1][1] >= 24.0
+    assert result["providers"]["pitchapi"] == {"skipped": "CANONICAL_SUSPENDED"}
+
+
+def test_discovery_dispositions_and_bounded_backoff() -> None:
+    from datetime import timedelta
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product.soccerway_discovery import discovery_disposition, record_discovery
+
+    assert discovery_disposition("MAPPED") == "AUTO_RESOLVED"
+    assert discovery_disposition("NO_VERIFIED_CANDIDATE") == "AWAITING_EVIDENCE"
+    assert discovery_disposition("LISTING_UNAVAILABLE") == "SOURCE_UNAVAILABLE"
+    assert discovery_disposition("CANONICAL_HISTORY_COLLISION") == "RETRY_SCHEDULED"
+
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    now = datetime(2026, 12, 9, 18, 0, tzinfo=UTC)
+    record_discovery(
+        connection,
+        now,
+        [(uuid4(), now, "NO_VERIFIED_CANDIDATE", [])],
+        None,
+        timedelta(days=3),
+    )
+    sql = str(cursor.executemany.call_args.args[0])
+    assert "LEAST(" in sql
+    assert "prior.reason = EXCLUDED.reason" in sql
+
+
+def test_select_unique_provider_candidate_prefers_soccerway() -> None:
+    from football.product.external_prediction_recovery import _select_unique_provider_candidate
+
+    sw = ("soccerway", "sw1")
+    fm = ("fotmob", "fm1")
+    assert _select_unique_provider_candidate([fm, sw], ["soccerway", "fotmob"]) == sw
+    assert (
+        _select_unique_provider_candidate([sw, ("soccerway", "sw2"), fm], ["soccerway", "fotmob"])
+        == fm
+    )
+    assert (
+        _select_unique_provider_candidate([sw, ("soccerway", "sw2")], ["soccerway", "fotmob"])
+        is None
+    )
+
+    sw_t = (
+        "soccerway",
+        "sw1",
+        None,
+        None,
+        None,
+        "A",
+        "B",
+        datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
+    )
+    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 9, 18, 0, tzinfo=UTC))
+    assert _select_unique_provider_candidate([sw_t, fm_t], ["soccerway", "fotmob"]) is None
+
+
+def test_discovery_retry_cap_is_urgency_sensitive() -> None:
+    from datetime import timedelta
+
+    from football.product.soccerway_discovery import _retry_cap
+
+    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now, now, status="LIVE") == timedelta(minutes=30)
+    assert _retry_cap(
+        "NO_VERIFIED_CANDIDATE", now - timedelta(days=1), now, missing_result=True
+    ) == timedelta(minutes=30)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now + timedelta(days=1), now) == timedelta(hours=2)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now + timedelta(days=5), now) == timedelta(days=1)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now - timedelta(days=5), now) == timedelta(days=30)
+    assert _retry_cap("CANONICAL_HISTORY_COLLISION", now - timedelta(days=5), now) == timedelta(
+        days=14
+    )
+
+
+def test_cli_soccerway_fixtures_passes_incremental(tmp_path: Any, monkeypatch: Any) -> None:
+    import argparse
+    from unittest.mock import MagicMock
+
+    from football.product import cli
+
+    captured: list[bool] = []
+    monkeypatch.setattr(cli, "_soccerway_sync", lambda *_a, **_kw: (MagicMock(), MagicMock()))
+    monkeypatch.setattr(cli, "_with_progress", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        cli,
+        "acquire_soccerway_fixtures",
+        lambda *_a, **kw: captured.append(bool(kw.get("incremental"))) or {},
+    )
+    args = argparse.Namespace(
+        database_url="postgresql://test",
+        data_root=tmp_path,
+        date=None,
+        from_date=None,
+        incremental=True,
+    )
+    cli._soccerway_fixtures(MagicMock(), args)
+    assert captured == [True]

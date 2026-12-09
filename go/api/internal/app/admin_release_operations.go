@@ -68,6 +68,8 @@ type ReleaseOperationJob struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	// StoppedForPause marks a job the worker stopped for an Admin pause.
 	StoppedForPause bool `json:"stopped_for_pause,omitempty"`
+	// StoppedForCutover marks a job the worker suspended to prioritize release cutover.
+	StoppedForCutover bool `json:"stopped_for_cutover,omitempty"`
 }
 
 // ReleaseOperationFailure is the worker's last recorded problem: when, a plain

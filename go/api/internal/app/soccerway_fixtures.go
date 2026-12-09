@@ -22,8 +22,12 @@ func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
 	}
 	ticker := time.NewTicker(application.config.SoccerwayFixturesInterval)
 	defer ticker.Stop()
+	tick := 0
 	for {
-		application.startSoccerwayFixtures(ctx, soccerwayFixturesScheduleInitiator)
+		// Run 3 of 4 routine ticks incrementally (yesterday/today/tomorrow) and
+		// every 4th tick over the full lookahead window for comprehensive discovery.
+		application.startSoccerwayFixtures(ctx, soccerwayFixturesScheduleInitiator, tick%4 != 0)
+		tick++
 		select {
 		case <-ctx.Done():
 			return
@@ -34,8 +38,12 @@ func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
 
 // startSoccerwayFixtures starts one acquisition run; a busy lane, a pending
 // migration or a provider that may not fetch now leaves it to the next tick.
-func (application *App) startSoccerwayFixtures(ctx context.Context, initiator string) {
-	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures, Initiator: initiator})
+func (application *App) startSoccerwayFixtures(ctx context.Context, initiator string, incremental bool) {
+	_, err := application.syncRunner.Start(ctx, SyncRequest{
+		Type:        SyncSoccerwayFixtures,
+		Initiator:   initiator,
+		Incremental: incremental,
+	})
 	var conflict syncConflictError
 	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && !errors.As(err, &conflict) &&
 		!routineStartRefusal(err) && ctx.Err() == nil {

@@ -86,6 +86,13 @@ from football.providers.soccerway import (
     normalize_soccerway_matches,
     response_competitions,
 )
+from football.providers.soccerway_hybrid import (
+    PATHWAY_BROWSER_RENDERED,
+    PATHWAY_DIRECT_FEED,
+    HybridPathTelemetry,
+    render_soccerway_fallback,
+    should_activate_browser,
+)
 from football.providers.sources.soccerway import SoccerwaySource
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
@@ -174,6 +181,11 @@ class _Run:
     admit: bool = False
     # True HTTP fetch duration for the latest competition request (excludes DB work).
     last_fetch_seconds: float | None = None
+    fetch_seconds: float = 0.0
+    ingest_seconds: float = 0.0
+    fallback_seconds: float = 0.0
+    seen_match_ids: set[str] = field(default_factory=set)
+    hybrid: HybridPathTelemetry = field(default_factory=HybridPathTelemetry)
 
 
 @dataclass(slots=True)
@@ -282,6 +294,7 @@ def recover_soccerway_results(
         "listings_read": sorted(d.isoformat() for d in run.listings),
         "competitions_read": competitions,
         "corroboration": corroborated,
+        "hybrid_acquisition": run.hybrid.to_dict(),
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
     }
@@ -822,7 +835,9 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
     """The day's listing, read once per run and retained before anything is derived."""
     if listed not in run.listings:
         run.counts.attempted_requests += 1
+        t0 = time.monotonic()
         response = run.client.matches_by_date(listed)
+        run.fetch_seconds += time.monotonic() - t0
         run.counts.successful_requests += 1
         run.listings[listed] = response
         _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
@@ -879,16 +894,59 @@ def _read_competition(
         raise
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
-        error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
-        run.errors[resource] = f"{type(failure).__name__}: {error}"
-        run.counts.failed += 1
-        if isinstance(failure, (ProviderFetchError, OSError)):
-            run.counts.attempted_requests += 1
         incomplete = isinstance(failure, SoccerwayIncomplete)
-        key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
-        run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
+        recovered_ok, fallback_comp = _try_browser_competition_fallback(
+            run, route, section, resource, incomplete=incomplete
+        )
+        if recovered_ok:
+            competition = fallback_comp
+        else:
+            error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
+            run.errors[resource] = f"{type(failure).__name__}: {error}"
+            run.counts.failed += 1
+            if isinstance(failure, (ProviderFetchError, OSError)):
+                run.counts.attempted_requests += 1
+            key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
+            run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
     _release(run.sync, resource, claimed, fresh_for, error)
     return competition if error is None else None
+
+
+def _try_browser_competition_fallback(
+    run: _Run,
+    route: str,
+    section: str,
+    resource: str,
+    *,
+    incomplete: bool,
+) -> tuple[bool, str | None]:
+    reason = should_activate_browser(
+        primary_failed=not incomplete, enumeration_complete=not incomplete
+    )
+    if reason is None:
+        return False, None
+    run.hybrid.browser_activations += 1
+    run.hybrid.activation_reasons.append(reason)
+    t0 = time.monotonic()
+    responses = render_soccerway_fallback(f"{SoccerwaySource.BASE_URL}{route}/{section}/")
+    elapsed = time.monotonic() - t0
+    run.hybrid.duration_seconds_by_pathway[PATHWAY_BROWSER_RENDERED] = (
+        run.hybrid.duration_seconds_by_pathway.get(PATHWAY_BROWSER_RENDERED, 0.0) + elapsed
+    )
+    if not responses:
+        run.hybrid.browser_failures += 1
+        return False, None
+    for index, response in enumerate(responses):
+        _retain(run, f"{resource}:browser:{index}", response)
+    run.hybrid.browser_successes += 1
+    run.hybrid.pathway_used = PATHWAY_BROWSER_RENDERED
+    named = {
+        c.provider_competition_id
+        for response in responses
+        for c in response_competitions(response)
+    }
+    run.read |= named
+    return True, (min(named) if len(named) == 1 else None)
 
 
 def _reuse_retained_fixtures(
@@ -1049,6 +1107,19 @@ def register_soccerway_routes(sync: OperationalProviderSync, response: Soccerway
         )
 
 
+def _deduplicate_admitted_rows(
+    run: _Run, rows: Sequence[PitchApiFixture]
+) -> Sequence[PitchApiFixture]:
+    if not run.admit:
+        return rows
+    deduped = []
+    for row in rows:
+        if row.provider_match_id not in run.seen_match_ids:
+            run.seen_match_ids.add(row.provider_match_id)
+            deduped.append(row)
+    return deduped
+
+
 def _retain(
     run: _Run, resource: str, response: SoccerwayResponse, *, requested_day: date | None = None
 ) -> None:
@@ -1061,7 +1132,9 @@ def _retain(
     snapshot = sync._record_response(resource, response)
     register_soccerway_routes(sync, response)
     sync.connection.commit()
-    rows = normalize_soccerway_matches(response, run.rejected, requested_day=requested_day)
+    rows = _deduplicate_admitted_rows(
+        run, normalize_soccerway_matches(response, run.rejected, requested_day=requested_day)
+    )
     run.counts.fetched += len(rows)
     if run.bounds is not None:
         for row in rows:
@@ -1097,12 +1170,17 @@ def _admit(run: _Run, rows: Sequence[PitchApiFixture], snapshot: UUID) -> None:
     existing fixture first. Identity conflicts are held with their reason.
     Nothing is ever removed for being absent from a listing.
     """
+    t0 = time.monotonic()
     resolved = run.sync._ingest_observations(
         rows, snapshot, run.counts, create_missing=True, defer_identity_conflicts=True
     )
+    run.ingest_seconds += time.monotonic() - t0
+    unchanged_held = getattr(run.sync, "_last_unchanged_held", ())
+    t1 = time.monotonic()
     for row, fixture_id in resolved:
-        if fixture_id is None:
+        if fixture_id is None and row.provider_match_id not in unchanged_held:
             _admit_mapped_season_fallback(run, row, snapshot)
+    run.fallback_seconds += time.monotonic() - t1
     run.sync.connection.commit()
 
 
@@ -1197,6 +1275,7 @@ def acquire_soccerway_fixtures(
     *,
     dates: tuple[date, date] | None = None,
     forced: bool = False,
+    incremental: bool = False,
 ) -> dict[str, object]:
     """Populate MatchForge from Soccerway's daily listings on their own.
 
@@ -1210,7 +1289,13 @@ def acquire_soccerway_fixtures(
     days: dict[str, dict[str, object]] = {}
     started = time.monotonic()
     first_visible: float | None = None
-    for day in _requested_days(datetime.now(UTC).date(), dates):
+    today = datetime.now(UTC).date()
+    requested = (
+        [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
+        if incremental and dates is None
+        else _requested_days(today, dates)
+    )
+    for day in requested:
         before = _admission_counts(run.counts)
         if run.client.requestable(day):
             try:
@@ -1240,6 +1325,7 @@ def acquire_soccerway_fixtures(
     # For a scoped manual backfill where every listed match was already unchanged,
     # skip system-wide convergence across all providers.
     convergence: dict[str, object]
+    conv_started = time.monotonic()
     if (
         dates is not None
         and run.counts.canonical_fixtures_created == 0
@@ -1254,6 +1340,7 @@ def acquire_soccerway_fixtures(
             # Convergence never fails the listing run; the summary keeps the error.
             sync.connection.rollback()
             convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
+    convergence_seconds = time.monotonic() - conv_started
     if run.counts.canonical_fixtures_created or run.counts.updated:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
@@ -1262,6 +1349,8 @@ def acquire_soccerway_fixtures(
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
     gap_dates = sorted(day for day, info in days.items() if info.get("status") != "COMPLETE")
     overall_status = "COMPLETED" if not gap_dates and not run.errors else "COMPLETED_WITH_GAPS"
+    run.hybrid.discovered_by_pathway[PATHWAY_DIRECT_FEED] = run.counts.fetched
+    run.hybrid.duration_seconds_by_pathway[PATHWAY_DIRECT_FEED] = run.fetch_seconds
     return {
         "mode": "FIXTURE_ACQUISITION",
         "status": overall_status,
@@ -1269,6 +1358,13 @@ def acquire_soccerway_fixtures(
         "from_date": dates[0].isoformat() if dates else None,
         "date": dates[1].isoformat() if dates else None,
         "elapsed_seconds": round(time.monotonic() - started, 3),
+        "timing_seconds": {
+            "source_fetch": round(run.fetch_seconds, 3),
+            "ingest_resolution": round(run.ingest_seconds, 3),
+            "season_fallback": round(run.fallback_seconds, 3),
+            "mapping_convergence": round(convergence_seconds, 3),
+        },
+        "hybrid_acquisition": run.hybrid.to_dict(),
         "seconds_to_first_visible_fixture": (
             None if first_visible is None else round(first_visible, 3)
         ),
@@ -1885,16 +1981,24 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                                                'SUSPENDED','POSTPONED')) AS upcoming,
                       min(CASE
                           WHEN f.status IN ('LIVE','HALF_TIME','INTERRUPTED') THEN 1
+                          WHEN (f.status = 'SCHEDULED'
+                                AND f.kickoff_at < statement_timestamp() - interval '2 hours')
+                               OR (f.status = 'FINISHED'
+                                   AND (f.home_score IS NULL OR f.away_score IS NULL)) THEN 2
                           WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
-                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 2
+                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
                           WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
-                               > (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
-                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 4
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date
+                           AND (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               <= (statement_timestamp() AT TIME ZONE 'UTC')::date + 3 THEN 4
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date + 3 THEN 5
+                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 6
                           WHEN EXISTS (
                               SELECT 1 FROM football.external_prediction_effective ep
                               WHERE ep.effective_fixture_id=f.fixture_id
-                          ) THEN 5
-                          ELSE 6
+                          ) THEN 7
+                          ELSE 8
                       END) AS priority_tier
                FROM mapped m JOIN football.product_fixtures f USING (competition_id)
                WHERE NOT EXISTS (
