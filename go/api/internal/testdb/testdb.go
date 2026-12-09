@@ -103,9 +103,18 @@ func (policy Policy) Rejection(identity Identity) string {
 	label := fmt.Sprintf("database %q (%s)", identity.Name, key)
 	marked := identity.comment() == Marker(policy.Token)
 	// Storage tests run VerifyAuthority against the run's own database, which records it
-	// as authoritative in its own registry. Only that prepared identity, still carrying
-	// this run's marker, is exempt; a copied marker elsewhere is refused.
-	prepared := marked && policy.Prepared != "" && policy.Prepared == key
+	// as authoritative in its own registry. Only that prepared identity (or a worker clone
+	// added by clone-workers), still carrying this run's marker, is exempt; a copied
+	// marker elsewhere is refused.
+	prepared := false
+	if marked && policy.Prepared != "" {
+		for _, candidate := range strings.Split(policy.Prepared, ",") {
+			if candidate != "" && candidate == key {
+				prepared = true
+				break
+			}
+		}
+	}
 	switch {
 	case identity.SelfAuthoritative && !prepared:
 		return label + " is registered as the authoritative operating database"

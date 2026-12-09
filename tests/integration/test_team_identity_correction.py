@@ -924,12 +924,51 @@ def template_database_name(admin: Connection[Any], url: str) -> str:
 # One database per test process migrated to head with goose; every later head
 # database is a byte-identical clone of it instead of a fresh 200+ migration run.
 _HEAD_TEMPLATE: list[str] = []
+_VERSION_TEMPLATES: dict[str, tuple[str, AbstractContextManager[str]]] = {}
+_MAX_VERSION_TEMPLATES = 8
+
+
+def _cleanup_version_template(version: str) -> None:
+    entry = _VERSION_TEMPLATES.pop(version, None)
+    if entry is not None:
+        entry[1].__exit__(None, None, None)
+
+
+def _version_template(version: str) -> str:
+    if version in _VERSION_TEMPLATES:
+        entry = _VERSION_TEMPLATES.pop(version)
+        _VERSION_TEMPLATES[version] = entry
+        return entry[0]
+    ancestors = [cached for cached in _VERSION_TEMPLATES if int(cached) < int(version)]
+    if ancestors:
+        ancestor = max(ancestors, key=int)
+        database = _database(None, _VERSION_TEMPLATES[ancestor][0], "football_template_")
+        url = database.__enter__()
+        _migrate(url, "up-to", version)
+    else:
+        database = _database(version, None, "football_template_")
+        url = database.__enter__()
+        with psycopg.connect(url):
+            pass
+    atexit.register(_cleanup_version_template, version)
+    _VERSION_TEMPLATES[version] = (url, database)
+    if len(_VERSION_TEMPLATES) > _MAX_VERSION_TEMPLATES:
+        oldest = next(iter(_VERSION_TEMPLATES))
+        _, oldest_db = _VERSION_TEMPLATES.pop(oldest)
+        oldest_db.__exit__(None, None, None)
+    return url
 
 
 def _head_template() -> str:
     if not _HEAD_TEMPLATE:
-        database = _database(None, None)
-        url = database.__enter__()
+        if _VERSION_TEMPLATES:
+            highest = max(_VERSION_TEMPLATES, key=int)
+            database = _database(None, _VERSION_TEMPLATES[highest][0])
+            url = database.__enter__()
+            _migrate(url, "up")
+        else:
+            database = _database(None, None)
+            url = database.__enter__()
         # Record ownership with the isolation guard before creating clones.
         with psycopg.connect(url):
             pass
@@ -941,9 +980,11 @@ def _head_template() -> str:
 def isolated_database(
     version: str | None = None, *, template_url: str | None = None
 ) -> AbstractContextManager[str]:
-    if version is None and template_url is None:
-        template_url = _head_template()
-    return _database(version, template_url)
+    if version is not None and template_url is not None:
+        raise ValueError("a template already fixes the migration version")
+    if template_url is None:
+        template_url = _head_template() if version is None else _version_template(version)
+    return _database(None, template_url)
 
 
 def head_database(prefix: str) -> AbstractContextManager[str]:

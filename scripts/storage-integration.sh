@@ -85,7 +85,7 @@ goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
 goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
 if [ "$#" -gt 0 ]; then
 	[ "$focused" -eq 0 ] || printf 'Focused run: %s integration test file(s) in shard %s\n' "$#" "$shard"
-	workers=${INTEGRATION_PYTEST_WORKERS:-${PYTEST_XDIST_AUTO_NUM_WORKERS:-3}}
+	workers=${INTEGRATION_PYTEST_WORKERS:-${PYTEST_XDIST_AUTO_NUM_WORKERS:-2}}
 	if [ "$shard" != live ] && [ "$#" -ge 4 ] && [ "$workers" -gt 1 ] 2>/dev/null; then
 		if [ "$workers" -gt "$#" ]; then
 			workers=$#
