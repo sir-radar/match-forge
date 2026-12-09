@@ -583,6 +583,323 @@ def validate_graph(operations: list[dict[str, Any]], *, partial: bool = False) -
         raise ValueError("Cyclic operation dependencies.") from error
 
 
+INTEGRATION_BODY_RE = re.compile(r"Integration branch for task #(\d+)")
+MOTHER_PR_LABELS = frozenset({"mother-pr", "integration-authorized"})
+
+
+def detect_mother_pr(
+    pull_request: dict[str, Any] | None,
+    registrations: list[dict[str, Any]] | None = None,
+    *,
+    child_merge_count: int = 0,
+    manifest_count: int = 0,
+) -> dict[str, Any]:
+    """Identify a mother PR from programme registration, integration metadata and PR records."""
+    pr = pull_request or {}
+    pr_number = pr.get("number") if isinstance(pr.get("number"), int) else None
+    head_ref = str(pr.get("head_ref") or "")
+    labels = {str(label) for label in (pr.get("labels") or ()) if label}
+    body = str(pr.get("body") or "")
+    signals: list[str] = []
+    task_issue: int | None = None
+
+    for reg in registrations or ():
+        if reg.get("mode") != "INTEGRATION":
+            continue
+        matches_pr = pr_number is not None and str(reg.get("mother_pr") or "") == str(pr_number)
+        matches_branch = bool(head_ref) and reg.get("integration_branch") == head_ref
+        if matches_pr or matches_branch:
+            signals.append("programme_registration")
+            if isinstance(reg.get("issue_number"), int):
+                task_issue = reg["issue_number"]
+            break
+
+    if labels & MOTHER_PR_LABELS:
+        signals.append("mother_pr_label")
+
+    if match := INTEGRATION_BODY_RE.search(body):
+        signals.append("integration_body")
+        if task_issue is None:
+            task_issue = int(match.group(1))
+
+    if head_ref.startswith("integration/") and child_merge_count > 0:
+        signals.append("integration_branch_child_merges")
+
+    is_mother = bool(signals)
+    reason = (
+        f"Detected mother PR via {', '.join(signals)}."
+        if is_mother
+        else "Ordinary single-PR merge (no mother PR signals)."
+    )
+    return {
+        "is_mother_pr": is_mother,
+        "pr_number": pr_number,
+        "head_ref": head_ref or None,
+        "task_issue": task_issue,
+        "signals": signals,
+        "manifest_count": manifest_count,
+        "reason": reason,
+    }
+
+
+def mother_pr_manifest_changes(
+    run: Callable[..., str], base: str, head: str
+) -> tuple[list[str], list[dict[str, str]]]:
+    """List added manifests for a mother PR and record any mutated/invalid manifest as a blocker."""
+    changes = run("diff", "--no-renames", "--name-status", base, head, "--", DECLARATIONS)
+    paths: list[str] = []
+    blockers: list[dict[str, str]] = []
+    for line in changes.splitlines():
+        if not line.strip():
+            continue
+        kind, _, path = line.partition("\t")
+        stem = path.removeprefix(f"{DECLARATIONS}/").removesuffix(".json")
+        if kind != "A" or path != f"{DECLARATIONS}/{stem}.json" or not IDENTIFIER.fullmatch(stem):
+            blockers.append(
+                {
+                    "code": "MUTATED_OR_INVALID_MANIFEST",
+                    "detail": "Merged declarations are immutable and must be valid JSON names.",
+                    "manifest": path,
+                }
+            )
+            continue
+        paths.append(path)
+    return paths, blockers
+
+
+def operation_spec(operation: dict[str, Any]) -> dict[str, Any]:
+    """Functional specification of an operation, independent of origin metadata."""
+    return {
+        "handler": operation["handler"],
+        "classification": operation["classification"],
+        "environment": operation["environment"],
+        "database": operation["database"],
+        "migrations": sorted(operation["migrations"]),
+        "depends_on": sorted(operation["depends_on"]),
+    }
+
+
+def dedupe_signature(operation: dict[str, Any]) -> tuple[Any, ...]:
+    """Canonical signature for deduplicating overlapping operations."""
+    spec = operation_spec(operation)
+    return (
+        spec["handler"],
+        spec["classification"],
+        spec["environment"],
+        spec["database"],
+        tuple(spec["migrations"]),
+        tuple(spec["depends_on"]),
+    )
+
+
+def _completed_ledger_migrations(
+    existing_definitions: dict[str, dict[str, Any]],
+    existing_progress: dict[str, dict[str, Any]],
+) -> set[str]:
+    covered: set[str] = set()
+    for key, op in existing_definitions.items():
+        if (
+            op.get("handler") == LEDGER_HANDLER
+            and existing_progress.get(key, {}).get("status") in SUCCESS
+        ):
+            covered.update(op.get("migrations") or ())
+    return covered
+
+
+def _skip_entry(op: dict[str, Any], path: str, reason: str, detail: str) -> dict[str, str]:
+    return {
+        "id": str(op["id"]),
+        "handler": str(op["handler"]),
+        "reason": reason,
+        "detail": detail,
+        "manifest": path,
+    }
+
+
+def _check_existing_or_obsolete(
+    op: dict[str, Any],
+    path: str,
+    existing_definitions: dict[str, dict[str, Any]],
+    existing_progress: dict[str, dict[str, Any]],
+    completed_ledger: set[str],
+) -> tuple[str, dict[str, str] | None]:
+    key = op["id"]
+    if existing := existing_definitions.get(key):
+        status = existing_progress.get(key, {}).get("status", "PENDING")
+        if status in SETTLED:
+            reason = "ALREADY_COMPLETED" if status in SUCCESS else "ALREADY_SETTLED"
+            return "SKIP", _skip_entry(op, path, reason, f"Preserved {status} operation {key}.")
+        if operation_spec(existing) == operation_spec(op):
+            return "SKIP", _skip_entry(
+                op, path, "ALREADY_REGISTERED", f"Preserved existing {status} operation {key}."
+            )
+        return "BLOCK", {
+            "code": "CONFLICTING_OPERATION",
+            "detail": f"Operation {key} conflicts with an existing registered definition.",
+            "manifest": path,
+        }
+    if op["handler"] == LEDGER_HANDLER and set(op["migrations"]) <= completed_ledger:
+        return "SKIP", _skip_entry(
+            op,
+            path,
+            "OBSOLETE_VERIFIED_MIGRATIONS",
+            "Migrations already verified by a completed ledger operation.",
+        )
+    return "KEEP", None
+
+
+def _merge_issues(target: dict[str, Any], extra: dict[str, Any]) -> None:
+    if not extra.get("issues"):
+        return
+    merged = list(dict.fromkeys([*(target.get("issues") or ()), *extra["issues"]]))
+    target["issues"] = merged[:5]
+
+
+def _parse_mother_manifest(
+    path: str,
+    raw: str,
+    migrations: set[str],
+    sha: str,
+    pr_number: int,
+) -> tuple[list[dict[str, Any]] | None, dict[str, str] | None]:
+    try:
+        entries = parse_manifest(raw, migrations)
+        for entry in entries:
+            if (entry["id"], sha, pr_number) not in REVIEWED_LEGACY_OPERATIONS:
+                validate_new_declaration(entry)
+        return entries, None
+    except ValueError as error:
+        return None, {
+            "code": "MALFORMED_DECLARATION",
+            "detail": f"{path}: {error}",
+            "manifest": path,
+        }
+
+
+def _dedupe_or_accept_mother_op(
+    op: dict[str, Any],
+    path: str,
+    sha: str,
+    pr_number: int,
+    seen_by_id: dict[str, dict[str, Any]],
+    seen_by_sig: dict[tuple[Any, ...], dict[str, Any]],
+    remapped_ids: dict[str, str],
+    skipped: list[dict[str, str]],
+    blockers: list[dict[str, str]],
+    accepted: list[dict[str, Any]],
+    deferred: list[dict[str, str]],
+) -> None:
+    key, sig = op["id"], dedupe_signature(op)
+    if prev := seen_by_id.get(key):
+        if operation_spec(prev) == operation_spec(op):
+            _merge_issues(prev, op)
+            skipped.append(_skip_entry(op, path, "DUPLICATE_OPERATION", f"Duplicate of {key}."))
+        else:
+            blockers.append(
+                {
+                    "code": "CONFLICTING_OPERATION",
+                    "detail": f"Conflicting declarations for operation {key}.",
+                    "manifest": path,
+                }
+            )
+        return
+    if canonical := seen_by_sig.get(sig):
+        remapped_ids[key] = canonical["id"]
+        _merge_issues(canonical, op)
+        skipped.append(
+            _skip_entry(
+                op, path, "OVERLAPPING_OPERATION", f"Overlaps with {canonical['id']}; deduplicated."
+            )
+        )
+        return
+    bound = bind_origin(op, sha, pr_number)
+    seen_by_id[key] = bound
+    seen_by_sig[sig] = bound
+    accepted.append(bound)
+    deferred.append(
+        {
+            "id": key,
+            "handler": bound["handler"],
+            "classification": bound["classification"],
+            "purpose": bound["purpose"],
+            "manifest": path,
+        }
+    )
+
+
+def resolve_mother_pr_operations(
+    sha: str,
+    pr_number: int,
+    manifests: list[tuple[str, str]],
+    migrations: set[str],
+    existing_definitions: dict[str, dict[str, Any]],
+    existing_progress: dict[str, dict[str, Any]],
+    manifest_blockers: list[dict[str, str]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Filter NONE/completed/obsolete/duplicate mother PR ops and surface genuine blockers."""
+    completed_ledger = _completed_ledger_migrations(existing_definitions, existing_progress)
+    skipped: list[dict[str, str]] = []
+    deferred: list[dict[str, str]] = []
+    blockers: list[dict[str, str]] = list(manifest_blockers or ())
+    accepted: list[dict[str, Any]] = []
+    seen_by_id: dict[str, dict[str, Any]] = {}
+    seen_by_sig: dict[tuple[Any, ...], dict[str, Any]] = {}
+    remapped_ids: dict[str, str] = {}
+    ignored_none = 0
+
+    for path, raw in manifests:
+        entries, parse_blocker = _parse_mother_manifest(path, raw, migrations, sha, pr_number)
+        if parse_blocker is not None:
+            blockers.append(parse_blocker)
+            continue
+        if not entries:
+            ignored_none += 1
+            continue
+        for op in entries:
+            disposition, info = _check_existing_or_obsolete(
+                op, path, existing_definitions, existing_progress, completed_ledger
+            )
+            if disposition == "BLOCK" and info is not None:
+                blockers.append(info)
+            elif disposition == "SKIP" and info is not None:
+                skipped.append(info)
+            else:
+                _dedupe_or_accept_mother_op(
+                    op,
+                    path,
+                    sha,
+                    pr_number,
+                    seen_by_id,
+                    seen_by_sig,
+                    remapped_ids,
+                    skipped,
+                    blockers,
+                    accepted,
+                    deferred,
+                )
+
+    for op in accepted if remapped_ids else ():
+        op["depends_on"] = list(
+            dict.fromkeys(remapped_ids.get(dep, dep) for dep in op["depends_on"])
+        )
+    if accepted:
+        try:
+            merged_defs = {**existing_definitions, **{o["id"]: o for o in accepted}}
+            validate_graph(list(merged_defs.values()))
+        except ValueError as error:
+            blockers.append(
+                {"code": "INVALID_DEPENDENCY_GRAPH", "detail": str(error), "manifest": ""}
+            )
+
+    return accepted, {
+        "manifests_inspected": len(manifests),
+        "ignored_none_manifests": ignored_none,
+        "skipped_operations": skipped,
+        "deferred_operations": deferred,
+        "blockers": blockers,
+    }
+
+
 def merge_definitions(known: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
     merged = dict(known)
     for entry in entries:
