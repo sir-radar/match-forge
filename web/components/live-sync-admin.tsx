@@ -343,6 +343,9 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
         {enrichment.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
           {enrichment.map(([kind, count]) => <li key={kind}>{kind}: {countLabel(count)}</li>)}
         </ul>}
+        {(integrity.coach_observations ?? 0) > 0 && <p className="mt-1 text-muted-foreground">
+          Coaches: {countLabel(integrity.distinct_coaches ?? 0)} ({countLabel(integrity.coach_observations ?? 0)} obs)
+        </p>}
       </div>
       <div>
         <h3 className="mb-1 font-medium">Latest sync phases</h3>

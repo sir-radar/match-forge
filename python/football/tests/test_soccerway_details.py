@@ -211,3 +211,42 @@ def test_player_stats_redirect_to_different_event_is_held() -> None:
     result = normalize("player_statistics", body)
     assert result.observations == ()
     assert [f.rule_code for f in result.findings] == ["MF_NORM_RESOURCE_INVALID"]
+
+
+def test_canonical_coach_identity_and_backfill() -> None:
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product.soccerway_details import (
+        backfill_soccerway_coach_observations,
+        canonical_coach_id,
+        normalize_coach_name,
+    )
+
+    assert normalize_coach_name("  José   Mourinho ") == "jose mourinho"
+    assert canonical_coach_id("soccerway", "coach_1") != canonical_coach_id("soccerway", "coach_2")
+    assert canonical_coach_id("soccerway", "  ") is None
+
+    team_id = uuid4()
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        (
+            uuid4(),
+            datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
+            datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+            uuid4(),
+            "a" * 64,
+            {
+                "observations": [
+                    {
+                        "team": {"canonical_id": str(team_id)},
+                        "coach": {"provider_native_id": "sw_c1", "name": "Mikel Arteta"},
+                    }
+                ]
+            },
+        )
+    ]
+    connection.execute.return_value.rowcount = 1
+    result = backfill_soccerway_coach_observations(connection, limit=10)
+    assert result == {"checked": 1, "inserted": 1}
