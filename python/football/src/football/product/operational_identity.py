@@ -10,8 +10,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from football.product.competition_geography import infer_competition_geography
-from football.product.competition_identity import competition_scope
+from football.product.competition_geography import (
+    infer_competition_geography,
+    normalize_geography,
+)
+from football.product.competition_identity import (
+    competition_name_variants,
+    competition_scope,
+    country_slug,
+    names_agree,
+    normalize_canonical_competition,
+)
 from football.product.domain import (
     fixture_identity,
     normalize_team_name,
@@ -1285,7 +1294,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         season_label, season_source = resolved_season
         with self.connection.cursor() as cursor:
             cursor.execute(
-                """SELECT mapping.competition_id
+                """SELECT football.product_competition_root(mapping.competition_id)
                      FROM football.competition_provider_mappings mapping
                      JOIN football.providers provider ON provider.id = mapping.provider_id
                     WHERE provider.code = %s
@@ -1314,32 +1323,22 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             return None
         self._load_geographic_scopes()
         assert self._geographic_scopes is not None
-        geographic_scope = self._geographic_scopes.get(
+        inferred_geo = self._geographic_scopes.get(
             row.provider_competition_id
         ) or infer_competition_geography(self.provider_code, row.provider_competition_name)
-        if metadata is not None and metadata[2] is not None:
-            if geographic_scope is not None and geographic_scope != metadata[2]:
-                # A per-fixture identity conflict, not a run failure: the fixture is
-                # still refused, recorded for review, and the rest of the run proceeds.
-                self._record_mapping_decision(
-                    row,
-                    snapshot_id,
-                    None,
-                    "REVIEW_REQUIRED",
-                    "CONFLICTING_COMPETITION_GEOGRAPHY",
-                    {"provider_scope": geographic_scope, "canonical_scope": metadata[2]},
-                )
-                return None
-            geographic_scope = metadata[2]
-        if geographic_scope is None:
-            self._record_mapping_decision(
-                row,
-                snapshot_id,
-                None,
-                "REVIEW_REQUIRED",
-                "CANONICAL_FIXTURE_GEOGRAPHY_REQUIRED",
-                {},
+        normalized_comp = normalize_canonical_competition(
+            self.provider_code,
+            row.provider_competition_name or "",
+            inferred_geo,
+        )
+        if mapped_competition is None:
+            competition_id, metadata = self._maybe_retarget_verified_competition(
+                row, normalized_comp, competition_id, metadata
             )
+        geographic_scope = self._resolve_competition_geography(
+            row, snapshot_id, metadata, normalized_comp, inferred_geo
+        )
+        if geographic_scope is None:
             return None
         source_season_label = season_label
         season_label = self._admission_season_label(
@@ -1380,9 +1379,28 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                        competition_type, season_label, fixtures_available,
                        results_available, availability_status, source_roles, updated_at,
                        metadata_status, geographic_scope
-                   ) VALUES (%s, %s, 'Unknown', 'Unknown', NULL, 'UNKNOWN', %s, true, %s,
+                   ) VALUES (%s, %s, %s, %s, NULL, 'UNKNOWN', %s, true, %s,
                        'SOURCE_DATA_INCOMPLETE', %s::jsonb, %s, 'PROVISIONAL', %s)
                    ON CONFLICT (competition_id) DO UPDATE SET
+                       name = CASE WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                           THEN football.product_competitions.name
+                           ELSE EXCLUDED.name END,
+                       country = CASE
+                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                               AND lower(football.product_competitions.country) <> 'unknown'
+                           THEN football.product_competitions.country
+                           ELSE COALESCE(
+                               NULLIF(EXCLUDED.country, 'Unknown'),
+                               football.product_competitions.country
+                           ) END,
+                       continent = CASE
+                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                               AND lower(football.product_competitions.continent) <> 'unknown'
+                           THEN football.product_competitions.continent
+                           ELSE COALESCE(
+                               NULLIF(EXCLUDED.continent, 'Unknown'),
+                               football.product_competitions.continent
+                           ) END,
                        geographic_scope = COALESCE(
                            football.product_competitions.geographic_scope,
                            EXCLUDED.geographic_scope),
@@ -1391,7 +1409,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                        )""",
                 (
                     competition_id,
-                    row.provider_competition_name,
+                    normalized_comp.name or row.provider_competition_name,
+                    normalized_comp.country,
+                    normalized_comp.continent,
                     season_label,
                     row.status == "FINISHED" and row.home_score is not None,
                     json.dumps(
@@ -1491,6 +1511,119 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             },
         )
         return fixture_id if created else fixture_id
+
+    def _resolve_competition_geography(
+        self,
+        row: FixtureObservation,
+        snapshot_id: UUID,
+        metadata: Any,
+        normalized_comp: Any,
+        inferred_geo: str | None,
+    ) -> str | None:
+        geographic_scope = normalized_comp.geographic_scope or inferred_geo
+        if metadata is not None and metadata[2] is not None:
+            norm_provider_geo, _ = normalize_geography(geographic_scope)
+            norm_canonical_geo, _ = normalize_geography(metadata[2])
+            if (
+                norm_provider_geo is not None
+                and norm_canonical_geo is not None
+                and norm_provider_geo != norm_canonical_geo
+            ):
+                self._record_mapping_decision(
+                    row,
+                    snapshot_id,
+                    None,
+                    "REVIEW_REQUIRED",
+                    "CONFLICTING_COMPETITION_GEOGRAPHY",
+                    {"provider_scope": norm_provider_geo, "canonical_scope": norm_canonical_geo},
+                )
+                return None
+            geographic_scope = norm_canonical_geo or metadata[2]
+        if geographic_scope is None:
+            self._record_mapping_decision(
+                row,
+                snapshot_id,
+                None,
+                "REVIEW_REQUIRED",
+                "CANONICAL_FIXTURE_GEOGRAPHY_REQUIRED",
+                {},
+            )
+            return None
+        return str(geographic_scope)
+
+    def _maybe_retarget_verified_competition(
+        self,
+        row: FixtureObservation,
+        normalized_comp: Any,
+        competition_id: UUID,
+        metadata: Any,
+    ) -> tuple[UUID, Any]:
+        verified_id = self._resolve_verified_competition(row, normalized_comp)
+        if verified_id is None or verified_id == competition_id:
+            return competition_id, metadata
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT season_label, metadata_status, geographic_scope
+                   FROM football.product_competitions
+                   WHERE competition_id = %s""",
+                (verified_id,),
+            )
+            return verified_id, cursor.fetchone()
+
+    def _resolve_verified_competition(
+        self, row: FixtureObservation, normalized: Any
+    ) -> UUID | None:
+        """Bind an unmapped provider competition to a unique corroborated VERIFIED root."""
+        if not normalized.name:
+            return None
+        target_slug = country_slug(normalized.geographic_scope or normalized.country)
+        row_variants = competition_name_variants(normalized.name, target_slug)
+        if not row_variants:
+            return None
+        if self._verified_competitions is None:
+            self._verified_competitions = self.connection.execute(
+                """SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, '')
+                   FROM football.product_competitions c
+                   WHERE c.metadata_status = 'VERIFIED'
+                     AND NOT football.product_competition_retired(c.competition_id)"""
+            ).fetchall()
+        candidates = self._verified_competitions
+        matched: list[UUID] = []
+        for cid, cname, cgeo in candidates:
+            cslug = country_slug(cgeo)
+            if cslug != target_slug:
+                continue
+            cvariants = competition_name_variants(cname, cslug)
+            if any(names_agree(a, b) for a in row_variants for b in cvariants):
+                matched.append(cid)
+        if len(matched) != 1:
+            return None
+        candidate_id = matched[0]
+        # Corroborate with at least one matching club or exact kickoff fixture in candidate_id
+        # so normalization alone never binds unrelated competitions.
+        home_norm = normalize_team_name(row.home_team_name)
+        away_norm = normalize_team_name(row.away_team_name)
+        corroborated = self.connection.execute(
+            """SELECT 1 FROM football.product_fixtures f
+               JOIN football.product_teams h ON h.team_id = f.home_team_id
+               JOIN football.product_teams a ON a.team_id = f.away_team_id
+               WHERE f.competition_id = %s
+                 AND (lower(h.name) = lower(%s) OR lower(a.name) = lower(%s)
+                      OR f.kickoff_at = %s)
+               LIMIT 1""",
+            (candidate_id, row.home_team_name, row.away_team_name, row.kickoff_at),
+        ).fetchone()
+        if corroborated is None and (home_norm or away_norm):
+            corroborated = self.connection.execute(
+                """SELECT 1 FROM football.product_fixtures f
+                   JOIN football.product_team_aliases ha ON ha.team_id = f.home_team_id
+                   JOIN football.product_team_aliases aa ON aa.team_id = f.away_team_id
+                   WHERE f.competition_id = %s
+                     AND (ha.normalized_name = %s OR aa.normalized_name = %s)
+                   LIMIT 1""",
+                (candidate_id, home_norm, away_norm),
+            ).fetchone()
+        return candidate_id if corroborated is not None else None
 
     def _admission_season_label(
         self,

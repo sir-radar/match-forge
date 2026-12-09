@@ -46,3 +46,93 @@ def _rules(**overrides: object) -> CompetitionRulesV1:
     }
     values.update(overrides)
     return CompetitionRulesV1(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "provider,raw_name,raw_country,exp_name,exp_country,exp_cont,exp_display",
+    [
+        (
+            "soccerway",
+            "ENGLAND: Championship",
+            None,
+            "Championship",
+            "England",
+            "Europe",
+            "England — Championship",
+        ),
+        (
+            "soccerway",
+            "ENGLAND: Women’s FA Cup",
+            None,
+            "Women's FA Cup",
+            "England",
+            "Europe",
+            "England — Women's FA Cup",
+        ),
+        ("soccerway", "SPAIN: LaLiga", None, "LaLiga", "Spain", "Europe", "Spain — LaLiga"),
+        (
+            "soccerway",
+            "EUROPE: UEFA Champions League",
+            "World",
+            "UEFA Champions League",
+            "Europe",
+            "Europe",
+            "Europe — UEFA Champions League",
+        ),
+        (
+            "soccerway",
+            "WORLD: FIFA World Cup",
+            None,
+            "FIFA World Cup",
+            "World",
+            "World",
+            "World — FIFA World Cup",
+        ),
+        ("fotmob", "Serie A", "Italy", "Serie A", "Italy", "Europe", "Italy — Serie A"),
+        (
+            "api_football",
+            "1. Liga",
+            "Czech-Republic",
+            "1. Liga",
+            "Czech Republic",
+            "Europe",
+            "Czech Republic — 1. Liga",
+        ),
+        (
+            "soccerway",
+            "Playoffs: Final",
+            "England",
+            "Playoffs: Final",
+            "England",
+            "Europe",
+            "England — Playoffs: Final",
+        ),
+    ],
+)
+def test_normalize_canonical_competition_contract(
+    provider: str,
+    raw_name: str,
+    raw_country: str | None,
+    exp_name: str,
+    exp_country: str,
+    exp_cont: str,
+    exp_display: str,
+) -> None:
+    from football.product.competition_identity import normalize_canonical_competition
+
+    norm = normalize_canonical_competition(provider, raw_name, raw_country)
+    assert norm.name == exp_name
+    assert norm.country == exp_country
+    assert norm.continent == exp_cont
+    assert norm.display_name == exp_display
+
+
+def test_names_agree_isolates_confederations_and_categories() -> None:
+    from football.product.competition_identity import competition_name_variants, names_agree
+
+    uefa = competition_name_variants("UEFA Champions League", "")
+    caf = competition_name_variants("CAF Champions League", "")
+    women = competition_name_variants("Championship Women", "england")
+    men = competition_name_variants("Championship", "england")
+    assert not any(names_agree(a, b) for a in uefa for b in caf)
+    assert not any(names_agree(a, b) for a in women for b in men)

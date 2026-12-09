@@ -5,6 +5,7 @@ import { ActionButton } from "@/components/external-sources/owner-actions";
 import { Input } from "@/components/ui/input";
 import { postOfficial, scopePath } from "@/lib/official-source-actions";
 import type { OfficialAction, OfficialScope } from "@/lib/official-sources";
+import { formatCompetitionDisplayName } from "@/lib/competition-display";
 
 // Renders the backend's action guidance for one scope. Disabled actions show the
 // backend's reason; the browser never decides eligibility itself.
@@ -107,7 +108,7 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
         <option value="">Not mapped</option>
         {scope.competition_id && !options.some((item) => item.competition_id === scope.competition_id) &&
           <option value={scope.competition_id}>{scope.competition_name ?? scope.competition_id}</option>}
-        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{item.name} · {item.country} · {item.season_label}</option>)}
+        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)} · {item.season_label}</option>)}
       </select>
     </label>
     <label className="grid gap-1 text-sm">Competition code in the resource (CSV Div or football.json code)

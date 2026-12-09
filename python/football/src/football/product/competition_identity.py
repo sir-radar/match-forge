@@ -8,8 +8,10 @@ only proposes canonical competitions for evidence to confirm or reject.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
+from football.product.competition_geography import normalize_geography
 from football.product.domain import fold
 
 WOMEN_WORDS = frozenset(
@@ -83,16 +85,29 @@ class CompetitionNameKey:
 
     words: frozenset[str]
     markers: frozenset[str]
+    confederation: str | None = None
 
 
-def competition_name_key(name: str | None) -> CompetitionNameKey:
+def extract_confederation(text: str | None) -> str | None:
+    """Return the explicit confederation/governing body token in a competition name, if any."""
+    words = re.findall(r"[a-z0-9]+", fold(text or ""))
+    for word in words:
+        if word in _CONFEDERATIONS:
+            return str(word)
+    return None
+
+
+def competition_name_key(
+    name: str | None, *, confederation: str | None = None
+) -> CompetitionNameKey:
     """Key under which equivalent spellings of one competition name agree.
 
     "CAF Women's Champions League" and "CAF Champions League Women" share a key;
     "Serie C Grp. B" and "Serie C - Girone B" share one; men's and women's, or
-    senior and U19, competitions never do.
+    senior and U19, or UEFA and CAF competitions never do.
     """
     markers = competition_markers(name or "")
+    resolved_conf = confederation if confederation is not None else extract_confederation(name)
     words = frozenset(
         _SYNONYMS.get(word, word)
         for word in re.findall(r"[a-z0-9]+", fold(name or ""))
@@ -101,13 +116,13 @@ def competition_name_key(name: str | None) -> CompetitionNameKey:
         and not re.fullmatch(r"u(1[5-9]|2[0-3])|under", word)
         and not (word.isdigit() and f"U{word}" in markers)
     )
-    return CompetitionNameKey(words, markers)
+    return CompetitionNameKey(words, markers, resolved_conf)
 
 
 # A season label printed after a competition name: "2018/19", "2019-20", "2025".
 _SEASON_SUFFIX = re.compile(r"\s+(19|20)\d\d([/-]\d{2,4})?\s*$")
 # A "Country: " or "Country | " prefix some sources print before the name.
-_SCOPE_PREFIX = re.compile(r"^[^|:]+(\||:\s)\s*")
+_SCOPE_PREFIX = re.compile(r"^([^|:]+?)(\s*\|\s*|:\s+)(.+)$")
 _CONFEDERATIONS = frozenset({"conmebol", "uefa", "afc", "caf", "concacaf", "ofc", "fifa"})
 # Words a source may add to or drop from one competition's name.
 _GENERIC_WORDS = frozenset({"copa", "cup", "league", "championship", "trophy", "football"})
@@ -131,13 +146,96 @@ _COUNTRY_ALIASES = {
     "united states": "usa",
     "england": "england",
     "macedonia": "north macedonia",
+    "north macedonia": "north macedonia",
+    "bosnia": "bosnia and herzegovina",
     "cote d ivoire": "ivory coast",
+    "macau": "macao",
 }
 
 
+def strip_validated_geography_prefix(name: str) -> tuple[str, str | None]:
+    """Strip a leading 'Country: ' or 'Country | ' prefix only when the prefix is a valid scope."""
+    text = unicodedata.normalize("NFKC", name).strip()
+    match = _SCOPE_PREFIX.match(text)
+    if not match:
+        return text, None
+    prefix, _, rest = match.groups()
+    scope, _ = normalize_geography(prefix)
+    if scope is None:
+        return text, None
+    cleaned = rest.strip()
+    return (cleaned if cleaned else text), scope
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedCompetition:
+    """Canonical competition metadata derived from provider inputs."""
+
+    name: str
+    country: str
+    continent: str
+    geographic_scope: str | None
+    display_name: str
+    markers: frozenset[str]
+    confederation: str | None
+
+
+def format_competition_display_name(country_or_scope: str | None, name: str) -> str:
+    """Format canonical competition display string: 'Country or scope — Competition name'."""
+    clean_name = " ".join(unicodedata.normalize("NFKC", name).strip().split())
+    if not country_or_scope or country_or_scope.strip().casefold() in {"", "unknown"}:
+        return clean_name
+    clean_geo = " ".join(unicodedata.normalize("NFKC", country_or_scope).strip().split())
+    return f"{clean_geo} — {clean_name}"
+
+
+def normalize_canonical_competition(
+    provider_code: str,
+    raw_name: str,
+    raw_country: str | None = None,
+) -> NormalizedCompetition:
+    """Normalize a provider competition name and geography to the MatchForge canonical standard.
+
+    Preserves meaningful category markers (Women, U19, etc.) and legitimate geographical
+    words inside official names (e.g. 'English Football League', 'Scottish Cup') while
+    stripping validated 'COUNTRY: ' or 'Country | ' prefixes and normalizing typography.
+    """
+    del provider_code
+    text = unicodedata.normalize("NFKC", raw_name or "")
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
+    text = " ".join(text.strip().split())
+    stripped_name, prefix_scope = strip_validated_geography_prefix(text)
+    scope, continent = normalize_geography(prefix_scope or raw_country)
+    # If the raw country was generic 'World'/'International' but the competition name
+    # carries a specific confederation, keep continent/scope aligned where unambiguous.
+    confederation = extract_confederation(stripped_name)
+    if scope == "World" and confederation in {"uefa", "caf", "afc", "conmebol", "concacaf", "ofc"}:
+        conf_scopes = {
+            "uefa": ("Europe", "Europe"),
+            "caf": ("Africa", "Africa"),
+            "afc": ("Asia", "Asia"),
+            "conmebol": ("South America", "South America"),
+            "concacaf": ("North & Central America", "North/Central America"),
+            "ofc": ("Oceania", "Oceania"),
+        }
+        scope, continent = conf_scopes[confederation]
+    country_value = scope or "Unknown"
+    continent_value = continent or "Unknown"
+    display_name = format_competition_display_name(scope, stripped_name)
+    return NormalizedCompetition(
+        name=stripped_name,
+        country=country_value,
+        continent=continent_value,
+        geographic_scope=scope,
+        display_name=display_name,
+        markers=competition_markers(stripped_name),
+        confederation=confederation,
+    )
+
+
 def country_slug(scope: str | None) -> str:
-    """A country as a route segment: ``Czech-Republic`` and ``Czechia`` give
-    ``czech-republic``; international scopes give ``""``."""
+    """A country as a route segment: ``Czech Republic`` and ``Czechia`` give
+    ``czech-republic``; international/world scopes give ``""``."""
     words = competition_scope(scope).replace("-", " ")
     words = _COUNTRY_ALIASES.get(words, words)
     return "" if words in _ANY_SCOPE else words.replace(" ", "-")
@@ -159,12 +257,14 @@ _DEMONYMS = {
 
 def competition_name_variants(name: str | None, country: str = "") -> set[CompetitionNameKey]:
     """Keys of the ways a source may print one competition's name: without its
-    season label, without a "Country:" or "Country |" prefix, without the country
+    season label, without a validated "Country:" or "Country |" prefix, without the country
     (``country``, a route segment) or its adjective leading the name ("Swiss
     Challenge League"), and without a confederation prefix ("CONMEBOL Libertadores")."""
     text = name or ""
-    bare = _SEASON_SUFFIX.sub("", _SCOPE_PREFIX.sub("", text))
+    bare, _ = strip_validated_geography_prefix(text)
+    bare = _SEASON_SUFFIX.sub("", bare)
     words = competition_scope(bare).split()
+    conf = extract_confederation(bare)
     variants = {text, _SEASON_SUFFIX.sub("", text), bare}
     if words and words[0] in _CONFEDERATIONS:
         variants.add(" ".join(words[1:]))
@@ -173,13 +273,19 @@ def competition_name_variants(name: str | None, country: str = "") -> set[Compet
         variants.add(" ".join(words[len(country_words) :]))
     if country and words and _DEMONYMS.get(words[0]) == country:
         variants.add(" ".join(words[1:]))
-    return {key for key in map(competition_name_key, variants) if key.words}
+    return {
+        key
+        for variant in variants
+        if (key := competition_name_key(variant, confederation=conf)).words
+    }
 
 
 def names_agree(left: CompetitionNameKey, right: CompetitionNameKey) -> bool:
-    """One competition's names: the same words and category markers, except for
-    generic words one source adds ("Copa Libertadores", "Libertadores")."""
+    """One competition's names: the same words, category markers, and compatible
+    confederation, except for generic words one source adds."""
     if left.markers != right.markers:
+        return False
+    if left.confederation and right.confederation and left.confederation != right.confederation:
         return False
     if left.words == right.words:
         return True

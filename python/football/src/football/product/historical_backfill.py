@@ -13,6 +13,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.product.competition_geography import canonical_geographic_scope
+from football.product.competition_identity import normalize_canonical_competition
 from football.product.domain import normalize_team_name, sha256_json, stable_id
 from football.product.fixture_deletion import deleted_fixture
 from football.product.historical_manifest import verify_manifest
@@ -540,7 +541,15 @@ class HistoricalBackfillStore:
         )
         mapping_method = "explicit_crosswalk" if candidates else "deterministic"
         provider_id = self._provider_id()
+        normalized_comp = normalize_canonical_competition(
+            self.provider_code, match.competition_name, match.country or "World"
+        )
         with self.connection.cursor() as cursor:
+            root_row = cursor.execute(
+                "SELECT football.product_competition_root(%s)", (competition_id,)
+            ).fetchone()
+            if root_row is not None and root_row[0] is not None:
+                competition_id = cast(UUID, root_row[0])
             cursor.execute(
                 "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
                 (competition_id,),
@@ -551,16 +560,16 @@ class HistoricalBackfillStore:
                     INSERT INTO football.product_competitions (
                         competition_id, name, country, continent, division, competition_type,
                         season_label, results_available, availability_status,
-                        source_roles, updated_at
+                        source_roles, updated_at, geographic_scope
                     ) VALUES (%s, %s, %s, %s, %s, 'LEAGUE', %s, true,
-                        'NO_FIXTURES', %s::jsonb, %s)
+                        'NO_FIXTURES', %s::jsonb, %s, %s)
                     ON CONFLICT (competition_id) DO NOTHING
                     """,
                     (
                         competition_id,
-                        match.competition_name,
-                        match.country or "World",
-                        continent_for_country(match.country),
+                        normalized_comp.name,
+                        normalized_comp.country,
+                        normalized_comp.continent,
                         match.division,
                         match.season,
                         json.dumps(
@@ -573,6 +582,7 @@ class HistoricalBackfillStore:
                             }
                         ),
                         observed_at,
+                        normalized_comp.geographic_scope,
                     ),
                 )
             cursor.execute(

@@ -267,7 +267,15 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 	// zone, never to the next local day (#910).
 	args, windowClause := fixtureDayArgs(filters)
 	query = strings.Replace(query, "/*DAY_WINDOWS*/", windowClause, 1)
-	query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
+	if filters.CompetitionID != "" {
+		var compID pgtype.UUID
+		if err := compID.Scan(filters.CompetitionID); err == nil {
+			args = append(args, compID)
+			query += fmt.Sprintf(" AND pc.competition_id = football.product_competition_root($%d)", len(args))
+		} else {
+			query = addFilter(query, &args, "pc.competition_id::text", filters.CompetitionID)
+		}
+	}
 	query = addFilter(query, &args, "COALESCE(pc.geographic_scope, pc.country)", filters.Country)
 	query = addFilter(query, &args, "pc.continent", filters.Continent)
 	query = addFilter(query, &args, "availability.forecast_availability", filters.ForecastAvailability)

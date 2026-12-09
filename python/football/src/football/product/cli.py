@@ -590,6 +590,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Record the owner switch for unattended merges; refuses while any gate fails",
     )
     add_activation_arguments(team_activation)
+    comp_std = commands.add_parser(
+        "standardize-competitions",
+        help="Canonical competition standardization and consolidation; dry run unless --apply",
+    )
+    comp_std.add_argument("--apply", action="store_true")
+    comp_std.add_argument("--budget-seconds", type=int, default=600)
     historical = commands.add_parser(
         "historical-recovery",
         help="Plan, or with --execute run or resume, the one-time historical recovery",
@@ -702,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         "team-merge-reverse",
         "team-reconciliation",
         "team-reconciliation-activate",
+        "standardize-competitions",
     }:
         return {
             "team-duplicate-census": run_census,
@@ -710,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
             "team-merge-reverse": run_reverse,
             "team-reconciliation": run_worker,
             "team-reconciliation-activate": run_activation,
+            "standardize-competitions": _run_standardize_competitions,
             "identity-backlog": run_backlog,
             "identity-discovery": run_discovery,
             "fixture-same-event": run_same_event,
@@ -777,6 +785,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+def _run_standardize_competitions(args: argparse.Namespace) -> int:
+    from football.product import competition_standardization
+
+    with psycopg.connect(args.database_url) as connection:
+        payload = competition_standardization.run(
+            connection,
+            apply=bool(args.apply),
+            budget=timedelta(seconds=max(1, int(args.budget_seconds))),
+        )
+    print(json.dumps(payload, indent=2, default=str))
     return 0
 
 
