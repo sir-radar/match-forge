@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,15 +107,7 @@ func (policy Policy) Rejection(identity Identity) string {
 	// as authoritative in its own registry. Only that prepared identity (or a worker clone
 	// added by clone-workers), still carrying this run's marker, is exempt; a copied
 	// marker elsewhere is refused.
-	prepared := false
-	if marked && policy.Prepared != "" {
-		for _, candidate := range strings.Split(policy.Prepared, ",") {
-			if candidate != "" && candidate == key {
-				prepared = true
-				break
-			}
-		}
-	}
+	prepared := marked && policy.isPrepared(key)
 	switch {
 	case identity.SelfAuthoritative && !prepared:
 		return label + " is registered as the authoritative operating database"
@@ -126,6 +119,10 @@ func (policy Policy) Rejection(identity Identity) string {
 		return label + " is not marked disposable for this test run"
 	}
 	return ""
+}
+
+func (policy Policy) isPrepared(key string) bool {
+	return policy.Prepared != "" && slices.Contains(strings.Split(policy.Prepared, ","), key)
 }
 
 // createdDuringRun reports a database the Python guard tagged, or one absent before.
