@@ -1429,20 +1429,30 @@ def test_concurrent_verify_and_clean_do_not_serialize_or_delete_active_state(
         r1, r2 = f1.result(), f2.result()
     assert r1 and r1["status"] == "success" and r2 and r2["status"] == "success"
 
-    # Active worktrees and their tmp directories survive clean(state).
-    active_work = state / "work" / "active-99999"
-    stale_work = state / "work" / "stale-11111"
-    active_tmp = state / "tmp" / "run-99999"
-    stale_tmp = state / "tmp" / "run-11111"
-    for d in (active_work, stale_work, active_tmp, stale_tmp):
+    # Active worktrees and their run-tmp directories survive clean(state), and
+    # legacy work/tmp directories are left alone while runner.lock is held.
+    active_work = state / "checkouts" / "active-99999"
+    stale_work = state / "checkouts" / "stale-11111"
+    active_tmp = state / "run-tmp" / "run-99999"
+    stale_tmp = state / "run-tmp" / "run-11111"
+    legacy_work = state / "work" / "legacy-22222"
+    legacy_tmp = state / "tmp" / "legacy-tmp-22222"
+    for d in (active_work, stale_work, active_tmp, stale_tmp, legacy_work, legacy_tmp):
         d.mkdir(parents=True)
         os.utime(d, (1, 1))
     lock_handle = pr_local_ci.locked(state / "locks" / "work-active-99999.lock", wait=False)
-    assert lock_handle is not None
+    legacy_lock = pr_local_ci.locked(state / "locks" / "runner.lock", wait=False)
+    assert lock_handle is not None and legacy_lock is not None
     try:
         removed = pr_local_ci.clean(state)
     finally:
         lock_handle.close()
+        legacy_lock.close()
     assert active_work.exists() and active_tmp.exists()
+    assert legacy_work.exists() and legacy_tmp.exists()
     assert not stale_work.exists() and not stale_tmp.exists()
     assert set(removed) >= {"stale-11111", "run-11111"}
+    # Once runner.lock is released, aged legacy directories are cleaned.
+    removed_after = pr_local_ci.clean(state)
+    assert not legacy_work.exists() and not legacy_tmp.exists()
+    assert set(removed_after) >= {"legacy-22222", "legacy-tmp-22222"}

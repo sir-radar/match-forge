@@ -373,7 +373,7 @@ class Runner:
         self.protected_ports = [int(port) for port in config["protected_ports"]]
         self.mirror = state / "mirror.git"
         self.cache = state / "cache"
-        self.tmp = state / "tmp"
+        self.tmp = state / "run-tmp"
         self.run_tmp = self.tmp
         self.stop = threading.Event()
         self.results: list[dict[str, Any]] = []
@@ -414,7 +414,7 @@ class Runner:
     def checkout(self, tree: str) -> tuple[str, Path]:
         locks = self.state / "locks"
         locks.mkdir(mode=0o700, exist_ok=True)
-        work = self.state / "work" / f"{tree[:12]}-{os.getpid()}"
+        work = self.state / "checkouts" / f"{tree[:12]}-{os.getpid()}"
         self._work_lock = locked(locks / f"work-{work.name}.lock", wait=True)
         self.remove_worktree(work, keep_lock=True)
         with locked(locks / "mirror.lock", wait=True):
@@ -1268,6 +1268,20 @@ def active_worktrees(state: Path) -> set[str]:
     return active
 
 
+def _reap_aged(aged: list[tuple[Path, int]], now: float) -> list[str]:
+    removed: list[str] = []
+    for path, limit in aged:
+        if path.lstat().st_mtime >= now - limit:
+            continue
+        if path.is_dir():
+            # Runs remove their own Compose stack; this only reclaims crashed checkouts.
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        removed.append(path.name)
+    return removed
+
+
 def clean(state: Path) -> list[str]:
     """Reclaim crashed checkouts after five hours and run logs after seven days."""
     locks = state / "locks"
@@ -1279,28 +1293,32 @@ def clean(state: Path) -> list[str]:
     now = time.time()
     with guard:
         active = active_worktrees(state)
-        aged = [(path, 5 * 3600) for path in (state / "work").glob("*") if path.name not in active]
+        aged = [
+            (path, 5 * 3600) for path in (state / "checkouts").glob("*") if path.name not in active
+        ]
         aged += [(path, 7 * 86400) for path in (state / "runs").glob("*.log")]
         aged += [
             (path, 3600)
-            for path in (state / "tmp").glob("*")
+            for path in (state / "run-tmp").glob("*")
             if not any(path.name.endswith(f"-{name.rsplit('-', 1)[-1]}") for name in active)
         ]
-        for path, limit in aged:
-            if path.lstat().st_mtime >= now - limit:
-                continue
-            if path.is_dir():
-                # Runs remove their own Compose stack; this only reclaims crashed checkouts.
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-            removed.append(path.name)
+        removed += _reap_aged(aged, now)
         if (state / "mirror.git").is_dir():
             with locked(locks / "mirror.lock", wait=True):
                 subprocess.run(
                     ["git", f"--git-dir={state / 'mirror.git'}", "worktree", "prune"], check=False
                 )
-        removed += reap_stacks(state / "work", active=active)
+        removed += reap_stacks(state / "checkouts", active=active)
+        # Clean legacy work/ and tmp/ only when no older runner holds runner.lock.
+        legacy = locked(locks / "runner.lock", wait=False)
+        if legacy is not None:
+            try:
+                legacy_aged = [(path, 5 * 3600) for path in (state / "work").glob("*")]
+                legacy_aged += [(path, 3600) for path in (state / "tmp").glob("*")]
+                removed += _reap_aged(legacy_aged, now)
+                removed += reap_stacks(state / "work")
+            finally:
+                legacy.close()
     return removed
 
 
