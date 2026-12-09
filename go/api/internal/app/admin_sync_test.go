@@ -929,3 +929,24 @@ func TestProviderMatchdayDerived(t *testing.T) {
 		t.Fatalf("unexpected incomplete coverage: %+v", incomplete)
 	}
 }
+
+func TestSoccerwayIntegritySummaryJSON(t *testing.T) {
+	cov := Coverage{
+		SoccerwayIntegrity: &SoccerwayIntegritySummary{
+			ActiveHoldsByReason: map[string]int{"no exact canonical candidate": 12},
+			DiscoveryByReason:   map[string]int{"NO_VERIFIED_CANDIDATE": 5},
+			LatestTimingSeconds: map[string]float64{"source_fetch": 1.25},
+		},
+	}
+	raw, err := json.Marshal(cov)
+	if err != nil {
+		t.Fatalf("marshal coverage: %v", err)
+	}
+	var decoded Coverage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal coverage: %v", err)
+	}
+	if decoded.SoccerwayIntegrity == nil || decoded.SoccerwayIntegrity.ActiveHoldsByReason["no exact canonical candidate"] != 12 {
+		t.Fatalf("unexpected decoded integrity summary: %+v", decoded.SoccerwayIntegrity)
+	}
+}

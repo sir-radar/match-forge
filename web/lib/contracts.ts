@@ -492,6 +492,13 @@ export type HistoricalCoverage = {
   api_football_remaining: number;
   api_football_exhausted: boolean;
   provider_matchdays?: ProviderMatchdayCoverage[];
+  soccerway_integrity?: SoccerwayIntegritySummary;
+};
+export type SoccerwayIntegritySummary = {
+  active_holds_by_reason: Record<string, number>;
+  discovery_by_reason: Record<string, number>;
+  latest_timing_seconds?: Record<string, number>;
+  latest_convergence?: Record<string, unknown>;
 };
 export type ProviderMatchdayCoverage = {
   provider: string;
@@ -1189,6 +1196,25 @@ function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
       ...(coverage.provider_matchdays == null ? {} : { provider_matchdays: array(coverage.provider_matchdays, "provider_matchdays").map(parseProviderMatchdayCoverage) }),
+      ...(coverage.soccerway_integrity == null ? {} : { soccerway_integrity: parseSoccerwayIntegrity(coverage.soccerway_integrity) }),
+  };
+}
+
+function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
+  const item = object(value, "soccerway_integrity");
+  const parseCounts = (raw: unknown, label: string): Record<string, number> => {
+    const rec = object(raw ?? {}, label);
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      out[k] = numeric(v, `${label}.${k}`);
+    }
+    return out;
+  };
+  return {
+    active_holds_by_reason: parseCounts(item.active_holds_by_reason, "active_holds_by_reason"),
+    discovery_by_reason: parseCounts(item.discovery_by_reason, "discovery_by_reason"),
+    ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
+    ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
   };
 }
 
