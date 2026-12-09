@@ -67,12 +67,18 @@ class UrllibHttpTransport:
         request_guard: Callable[[], None] | None = None,
         http_error_observer: Callable[[HTTPError], None] | None = None,
         compressed: bool = False,
+        keep_alive: bool = False,
     ) -> None:
         self._user_agent = user_agent
         self._accept = accept
         self._compressed = compressed
         self._request_guard = request_guard
         self._http_error_observer = http_error_observer
+        self._pool: Any = None
+        if keep_alive:
+            import urllib3
+
+            self._pool = urllib3.PoolManager(num_pools=4, maxsize=8, retries=False)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": self._accept, "User-Agent": self._user_agent}
@@ -84,6 +90,17 @@ class UrllibHttpTransport:
         return self.get_response(url, timeout_seconds=timeout_seconds, max_bytes=max_bytes).payload
 
     def get_response(self, url: str, *, timeout_seconds: float, max_bytes: int) -> HttpResponseV1:
+        if self._pool is not None:
+            return self._get_response_pooled(
+                url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
+            )
+        return self._get_response_urllib(
+            url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
+        )
+
+    def _get_response_urllib(
+        self, url: str, *, timeout_seconds: float, max_bytes: int
+    ) -> HttpResponseV1:
         request = Request(url, headers=self._headers())
         for attempt in range(1, _MAX_TRANSPORT_ATTEMPTS + 1):
             if self._request_guard is not None:
@@ -127,7 +144,10 @@ class UrllibHttpTransport:
                     etag=headers.get("ETag"),
                     last_modified=headers.get("Last-Modified"),
                     cache_control=headers.get("Cache-Control"),
-                    headers={"content-type": headers.get("Content-Type") or ""},
+                    headers={
+                        "content-type": headers.get("Content-Type") or "",
+                        **({"age": headers.get("Age")} if headers.get("Age") else {}),
+                    },
                 )
             if retryable and attempt < _MAX_TRANSPORT_ATTEMPTS:
                 sleep(delay)
@@ -138,6 +158,86 @@ class UrllibHttpTransport:
                 f"exception={type(failure).__name__}; http_status={status_text}; {failure}"
             ) from failure
         raise AssertionError("bounded transport retry loop exited unexpectedly")
+
+    def _get_response_pooled(
+        self, url: str, *, timeout_seconds: float, max_bytes: int
+    ) -> HttpResponseV1:
+        import urllib3.exceptions
+
+        for attempt in range(1, _MAX_TRANSPORT_ATTEMPTS + 1):
+            if self._request_guard is not None:
+                self._request_guard()
+            delay = _RETRY_DELAYS_SECONDS[min(attempt, len(_RETRY_DELAYS_SECONDS)) - 1]
+            try:
+                resp = self._pool.request(
+                    "GET",
+                    url,
+                    headers=self._headers(),
+                    timeout=timeout_seconds,
+                    redirect=False,
+                    preload_content=False,
+                )
+            except (urllib3.exceptions.HTTPError, OSError) as error:
+                if attempt < _MAX_TRANSPORT_ATTEMPTS:
+                    sleep(delay)
+                    continue
+                raise ProviderFetchError(
+                    f"provider fetch failed for {url}: attempt "
+                    f"{attempt}/{_MAX_TRANSPORT_ATTEMPTS}; "
+                    f"exception={type(error).__name__}; http_status=none; {error}"
+                ) from error
+            result = self._handle_pooled_response(resp, url, attempt, delay, max_bytes)
+            if result is not None:
+                return result
+        raise AssertionError("bounded transport retry loop exited unexpectedly")
+
+    def _handle_pooled_response(
+        self, resp: Any, url: str, attempt: int, delay: float, max_bytes: int
+    ) -> HttpResponseV1 | None:
+        try:
+            if 300 <= resp.status < 400:
+                raise ProviderFetchError(f"provider redirect refused: {resp.status}")
+            if resp.status >= 400:
+                err = HTTPError(url, resp.status, resp.reason or "", resp.headers, None)
+                if self._http_error_observer is not None:
+                    self._http_error_observer(err)
+                if (
+                    resp.status in _RETRYABLE_HTTP_STATUSES
+                    and attempt < _MAX_TRANSPORT_ATTEMPTS
+                ):
+                    sleep(retry_after_seconds(resp.headers.get("Retry-After")) or delay)
+                    return None
+                raise ProviderFetchError(
+                    f"provider fetch failed for {url}: attempt {attempt}/"
+                    f"{_MAX_TRANSPORT_ATTEMPTS}; exception=HTTPError; http_status={resp.status}"
+                )
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.stream(65536, decode_content=False):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ProviderFetchError(
+                        f"provider resource exceeds {max_bytes} bytes: {url}"
+                    )
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            payload = _decoded_body(raw, resp.headers.get("Content-Encoding"), max_bytes, url)
+            raw_ctype = resp.headers.get("Content-Type") or "application/octet-stream"
+            ctype = raw_ctype.split(";")[0].strip().lower()
+            hdrs = {"content-type": resp.headers.get("Content-Type") or ""}
+            if resp.headers.get("Age"):
+                hdrs["age"] = resp.headers["Age"]
+            return HttpResponseV1(
+                payload=payload,
+                status=resp.status,
+                content_type=ctype,
+                etag=resp.headers.get("ETag"),
+                last_modified=resp.headers.get("Last-Modified"),
+                cache_control=resp.headers.get("Cache-Control"),
+                headers=hdrs,
+            )
+        finally:
+            resp.release_conn()
 
 
 class FootballDataProvider(Protocol):

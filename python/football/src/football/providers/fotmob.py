@@ -103,6 +103,8 @@ class FotmobResponse:
     cache_max_age_seconds: int | None = None
     content_type: str = "application/json"
     acquisition_method: str = API
+    source_freshness_class: str = "UNKNOWN"
+    response_age_seconds: int | None = None
 
 
 @dataclass(slots=True)
@@ -228,6 +230,7 @@ class FotmobClient:
             user_agent="MatchForge/0.1 approved-provider-adapter",
             accept="text/html",
             compressed=True,
+            keep_alive=True,
         )
         self._timeout_seconds = timeout_seconds
         self._max_bytes = max_bytes
@@ -340,34 +343,43 @@ class FotmobClient:
         self.acquisition.sitemap_leagues_discovered = len(result)
         return result
 
-    def _throttled_web_fetch(self, url: str) -> tuple[bytes, str | None]:
+    def _reserve_web_slot(self) -> None:
+        """Reserve the next rate-limited request slot under lock, then sleep outside lock."""
+        wait = 0.0
         with self._web_lock:
+            now = clock.monotonic()
             if self._web_last_request is not None:
-                wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
-                if wait > 0:
-                    clock.sleep(wait)
-            self._web_last_request = clock.monotonic()
+                target = max(now, self._web_last_request + self._web_min_interval)
+                wait = target - now
+                self._web_last_request = target
+            else:
+                self._web_last_request = now
             self.acquisition.web_requests += 1
-        return self._web_fetch(url)
+        if wait > 0:
+            clock.sleep(wait)
+
+    def _throttled_web_fetch(self, url: str) -> tuple[bytes, str | None]:
+        self._reserve_web_slot()
+        raw, cache_control, _ = self._web_fetch_with_age(url)
+        return raw, cache_control
 
     def prefetch_web_leagues(self, days: Sequence[date], *, max_workers: int = 4) -> None:
-        """Prefetch deduplicated FotMob league pages across ``days`` with bounded concurrency."""
+        """Prefetch deduplicated FotMob league pages across ``days`` with incremental caching."""
         if not self._should_prefetch_web(days):
             return
         to_fetch = self._uncached_league_ids(days)
         if not to_fetch:
             return
         workers = max(1, min(max_workers, len(to_fetch)))
-        fetched: list[tuple[str, FotmobResponse | Exception]] = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(self._web_league, lid, None): lid for lid in to_fetch}
             for future in as_completed(futures):
                 lid = futures[future]
                 try:
-                    fetched.append((lid, future.result()))
+                    result: FotmobResponse | Exception = future.result()
                 except (ProviderFetchError, FotmobPayloadError) as error:
-                    fetched.append((lid, error))
-        self._store_prefetched_leagues(fetched)
+                    result = error
+                self._store_prefetched_leagues([(lid, result)])
 
     def _should_prefetch_web(self, days: Sequence[date]) -> bool:
         if not self._access_approved or self._web_league_ids is None or not days:
@@ -456,15 +468,9 @@ class FotmobClient:
         url = f"{_WEB_BASE_URL}{path}"
         if params:
             url += "?" + urlencode(sorted(params.items()))
-        with self._web_lock:
-            if self._web_last_request is not None:
-                wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
-                if wait > 0:
-                    clock.sleep(wait)
-            self._web_last_request = clock.monotonic()
-            self.acquisition.web_requests += 1
+        self._reserve_web_slot()
         try:
-            raw, cache_control = self._web_fetch(url)
+            raw, cache_control, age_seconds = self._web_fetch_with_age(url)
         except ProviderFetchError as error:
             with self._web_lock:
                 self.acquisition.web_failures.append(f"{path}: {str(error)[:200]}")
@@ -475,31 +481,42 @@ class FotmobClient:
             raise ProviderFetchError("FotMob page transport failed") from error
         if len(raw) > self._web_max_bytes:
             raise FotmobPayloadError("FotMob page exceeded configured byte limit")
+        self._last_age_seconds = age_seconds
         return _page_props(raw, path), url, cache_control or ""
 
-    def _web_fetch(self, url: str) -> tuple[bytes, str | None]:
+    def _web_fetch_with_age(self, url: str) -> tuple[bytes, str | None, int | None]:
         if not hasattr(self._web_transport, "get_response"):
             raw = self._web_transport.get(
                 url, timeout_seconds=self._timeout_seconds, max_bytes=self._web_max_bytes
             )
-            return raw, None
+            return raw, None, None
         result = cast(HttpResponseTransport, self._web_transport).get_response(
             url, timeout_seconds=self._timeout_seconds, max_bytes=self._web_max_bytes
         )
-        return result.payload, result.cache_control
+        age_header = result.headers.get("age") or result.headers.get("Age")
+        age = int(age_header) if age_header and age_header.strip().isdigit() else None
+        return result.payload, result.cache_control, age
 
     def _web_response(
         self, url: str, data: Mapping[str, Any], cache_control: str, method: str = WEB_PAGE
     ) -> FotmobResponse:
         raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+        max_age = _cache_max_age(cache_control or None)
+        freshness = (
+            "CACHED_DELAYED"
+            if max_age is not None and max_age >= 300
+            else ("LIVE_CAPABLE" if max_age is not None else "UNKNOWN")
+        )
         return FotmobResponse(
             resource_url=url,
             fetched_at=datetime.now(UTC),
             sha256=hashlib.sha256(raw).hexdigest(),
             raw=raw,
             data=data,
-            cache_max_age_seconds=_cache_max_age(cache_control or None),
+            cache_max_age_seconds=max_age,
             acquisition_method=method,
+            source_freshness_class=freshness,
+            response_age_seconds=getattr(self, "_last_age_seconds", None),
         )
 
     def _try_browser_fallback(

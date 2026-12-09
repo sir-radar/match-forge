@@ -798,3 +798,86 @@ def test_fotmob_discovery_helpers() -> None:
     assert len(rows) == 1 and rows[0].country_code == "ENG"
     assert len(_matching_league_rows(rows, datetime(2026, 10, 9, 20, 0, tzinfo=UTC))) == 1
     assert len(_matching_league_rows(rows, datetime(2026, 10, 20, 20, 0, tzinfo=UTC))) == 0
+
+
+def test_freshness_class_and_age_from_headers() -> None:
+    from football.providers.base import HttpResponseV1
+
+    class CachedWeb:
+        def get_response(
+            self, url: str, *, timeout_seconds: float, max_bytes: int
+        ) -> HttpResponseV1:
+            payload_json = json.dumps({"props": {"pageProps": league_page(47, [match(801)])}})
+            body = (
+                f'<script id="__NEXT_DATA__" type="application/json">{payload_json}</script>'
+            ).encode()
+            return HttpResponseV1(
+                payload=body,
+                status=200,
+                content_type="text/html",
+                etag=None,
+                last_modified=None,
+                cache_control="public, s-maxage=3600",
+                headers={"content-type": "text/html", "age": "142"},
+            )
+
+    client = FotmobClient(
+        access_approved=True,
+        acquisition="web",
+        web_transport=CachedWeb(),
+        web_min_interval_seconds=0.0,
+    )
+    resp = client.league(47)
+    assert resp.source_freshness_class == "CACHED_DELAYED"
+    assert resp.response_age_seconds == 142
+    assert resp.cache_max_age_seconds == 3600
+
+
+def test_extract_fotmob_enrichment_preserves_zero_vs_none_and_completeness() -> None:
+    from football.product.fotmob_details import extract_fotmob_enrichment
+
+    payload = {
+        "general": {"leagueId": 47, "parentLeagueSeason": "2026/2027", "leagueRoundName": "15"},
+        "header": {"status": {"halfTimeScore": "1 - 0", "scoreStr": "2 - 0"}},
+        "content": {
+            "stats": {
+                "Periods": {
+                    "All": {
+                        "stats": [
+                            {
+                                "stats": [
+                                    {"key": "corners", "title": "Corners", "stats": [0, 5]},
+                                    {"key": "expected_goals", "title": "xG", "stats": [1.45, None]},
+                                ]
+                            }
+                        ]
+                    },
+                    "FirstHalf": {
+                        "stats": [
+                            {"stats": [{"key": "corners", "title": "Corners", "stats": [0, 2]}]}
+                        ]
+                    },
+                }
+            },
+            "matchFacts": {
+                "infoBox": {
+                    "Stadium": {"name": "Anfield", "city": "Liverpool"},
+                    "Attendance": 60000,
+                },
+                "events": {"events": [{"type": "Goal", "time": 12}]},
+            },
+            "playerStats": {"999": {"name": "Player A", "teamId": 10}},
+            "lineup": {"homeTeam": {"starters": []}, "awayTeam": {"starters": []}},
+        },
+    }
+    res = extract_fotmob_enrichment(payload, match_status="FINISHED")
+    assert res["statistics"]["FULL_MATCH"]["corners"]["home"] == 0
+    assert res["statistics"]["FULL_MATCH"]["corners"]["away"] == 5
+    assert res["statistics"]["FULL_MATCH"]["expected_goals"]["away"] is None
+    assert res["statistics"]["FIRST_HALF"]["corners"]["home"] == 0
+    assert res["match_info"]["venue"] == "Anfield"
+    assert res["completeness"]["categories"]["statistics"] == "AVAILABLE_ACQUIRED"
+    assert res["completeness"]["categories"]["shots"] == "NOT_PROVIDED"
+    sched = extract_fotmob_enrichment({"content": {}}, match_status="SCHEDULED")
+    assert sched["completeness"]["categories"]["statistics"] == "AWAITING_PUBLICATION"
+    assert sched["completeness"]["completeness_pct"] is None
