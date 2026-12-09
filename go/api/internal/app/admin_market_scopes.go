@@ -15,7 +15,8 @@ import (
 const marketScopesSQL = `
 WITH matched AS (
   SELECT pc.* FROM football.product_competitions pc
-  WHERE EXISTS (SELECT 1 FROM football.seasons s WHERE s.competition_id = pc.competition_id)
+  WHERE NOT football.product_competition_retired(pc.competition_id)
+    AND EXISTS (SELECT 1 FROM football.seasons s WHERE s.competition_id = pc.competition_id)
     AND NOT EXISTS (SELECT 1 FROM unnest(string_to_array(lower($1), ' ')) word
         WHERE word <> '' AND strpos(lower(concat_ws(' ', pc.name, pc.country, pc.geographic_scope)), word) = 0)
 ), shown AS (

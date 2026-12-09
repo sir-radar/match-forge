@@ -82,7 +82,7 @@ func (store *PostgresProductStore) Performances(ctx context.Context, filters Per
 }
 
 func (store *PostgresProductStore) performanceCompetitions(ctx context.Context, filters PerformanceFilters) ([]Performance, error) {
-	query := `SELECT competition_id::text,name,COALESCE(geographic_scope,country),continent FROM football.product_competitions WHERE true`
+	query := `SELECT competition_id::text,name,COALESCE(geographic_scope,country),continent FROM football.product_competitions WHERE NOT football.product_competition_retired(competition_id)`
 	args := []any{}
 	query = addFilter(query, &args, "continent", filters.Continent)
 	query = addFilter(query, &args, "COALESCE(geographic_scope,country)", filters.Country)
@@ -92,7 +92,7 @@ func (store *PostgresProductStore) performanceCompetitions(ctx context.Context, 
 			return nil, err
 		}
 		args = append(args, id)
-		query += fmt.Sprintf(" AND competition_id=$%d", len(args))
+		query += fmt.Sprintf(" AND competition_id=football.product_competition_root($%d)", len(args))
 	}
 	query += ` ORDER BY continent COLLATE "C",COALESCE(geographic_scope,country) COLLATE "C",name COLLATE "C",competition_id`
 	rows, err := store.pool.Query(ctx, query, args...)

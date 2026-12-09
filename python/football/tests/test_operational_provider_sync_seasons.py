@@ -108,16 +108,14 @@ def test_infer_competition_geography_for_soccerway() -> None:
 
     assert infer_competition_geography("soccerway", "ENGLAND: Championship") == "England"
     assert (
-        infer_competition_geography("soccerway", "WORLD: Friendly International Women")
-        == "International"
+        infer_competition_geography("soccerway", "WORLD: Friendly International Women") == "World"
     )
+    assert infer_competition_geography("soccerway", "ASIA: AFC Champions League 2") == "Asia"
     assert (
-        infer_competition_geography("soccerway", "ASIA: AFC Champions League 2") == "International"
+        infer_competition_geography("soccerway", "CZECH REPUBLIC: First League") == "Czech Republic"
     )
-    assert (
-        infer_competition_geography("soccerway", "CZECH REPUBLIC: First League") == "Czech-Republic"
-    )
-    assert infer_competition_geography("fotmob", "ENGLAND: Championship") is None
+    assert infer_competition_geography("fotmob", "ENGLAND: Championship") == "England"
+    assert infer_competition_geography("soccerway", "Playoffs: Final") is None
 
 
 def test_provisional_listing_season_label_infers_only_for_unmapped_competitions(
@@ -246,10 +244,10 @@ def test_soccerway_geography_synonyms_and_team_country_tags() -> None:
 
     assert (
         infer_competition_geography("soccerway", "ANTIGUA & BARBUDA: ABFA Premier League")
-        == "Antigua-And-Barbuda"
+        == "Antigua and Barbuda"
     )
-    assert infer_competition_geography("soccerway", "NORTH MACEDONIA: 1. MFL") == "Macedonia"
-    assert infer_competition_geography("soccerway", "CZECHIA: 1. Liga") == "Czech-Republic"
+    assert infer_competition_geography("soccerway", "NORTH MACEDONIA: 1. MFL") == "North Macedonia"
+    assert infer_competition_geography("soccerway", "CZECHIA: 1. Liga") == "Czech Republic"
     assert normalize_team_name("Al Sadd (Qat)") == "al sadd"
     assert normalize_team_name("Al Ittihad (Sau)") == "al ittihad"
     assert normalize_team_name("Arsenal (W)") == "arsenal w"

@@ -117,6 +117,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             )
             if cursor.rowcount:
                 self._geographic_scopes = None
+                self._verified_competitions = None
         return snapshot_id
 
     def _record_mapping_decision(

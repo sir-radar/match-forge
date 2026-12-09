@@ -6,6 +6,7 @@ import { ActionButton } from "@/components/external-sources/owner-actions";
 import { Input } from "@/components/ui/input";
 import { postEdit, type OfficialEditPlan } from "@/lib/official-source-actions";
 import type { OfficialResourceLink, OfficialSourceState, OfficialWorkspace } from "@/lib/official-sources";
+import { formatCompetitionDisplayName } from "@/lib/competition-display";
 
 // Edit an existing official source. Preview asks the API for the diff, the
 // checks and the effect on status and schedule without writing; Save applies
@@ -254,7 +255,7 @@ function CompetitionPicker({ value, onChange }: { value: string; onChange: (valu
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         <option value="">Not mapped</option>
         {value && !options.some((item) => item.competition_id === value) && <option value={value}>Current mapping ({value.slice(0, 8)}…)</option>}
-        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{item.name} · {item.country} · {item.season_label}</option>)}
+        {options.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)} · {item.season_label}</option>)}
       </select></label>
   </div>;
 }

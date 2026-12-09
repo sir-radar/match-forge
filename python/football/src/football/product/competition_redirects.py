@@ -33,7 +33,14 @@ from zoneinfo import ZoneInfo, available_timezones
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.competition_identity import competition_markers, competition_name_key
+from football.product.competition_identity import (
+    competition_markers,
+    competition_name_key,
+    competition_name_variants,
+    country_slug,
+    names_agree,
+    normalize_canonical_competition,
+)
 from football.product.domain import normalize_team_name
 from football.product.external_match_context import name_form
 from football.product.schedule_corroboration import (
@@ -52,6 +59,8 @@ from football.product.schedule_corroboration import (
 DECISION = "RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1"
 CROSSWALK_RULE = "crosswalk_successor_v1"
 SCHEDULE_RULE = "schedule_corroborated_competition_v1"
+PROVISIONAL_CANONICAL_RULE = "provisional_canonical_match_v1"
+FIXTURELESS_DUPLICATE_RULE = "fixtureless_duplicate_copy_v1"
 # The schedule corroboration competition thresholds (schedule_corroboration.py).
 MIN_ALIGNED_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
@@ -828,10 +837,229 @@ def _group_alignment(
     }
 
 
+_PROVISIONAL_COPIES = """
+SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, ''),
+       count(f.fixture_id), min(f.kickoff_at), max(f.kickoff_at)
+FROM football.product_competitions c
+LEFT JOIN football.product_fixtures f ON f.competition_id = c.competition_id
+WHERE c.metadata_status = 'PROVISIONAL'
+  AND NOT football.product_competition_retired(c.competition_id)
+  AND NOT EXISTS (SELECT 1 FROM football.competition_identity_redirects r
+                  WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id)
+GROUP BY c.competition_id
+ORDER BY count(f.fixture_id) DESC, c.competition_id
+"""
+
+_VERIFIED_ROOTS = """
+SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, ''),
+       count(f.fixture_id) AS fixtures,
+       EXISTS (SELECT 1 FROM football.competition_provider_mappings m
+               JOIN football.providers p ON p.id = m.provider_id
+               WHERE m.competition_id = c.competition_id AND m.valid_to IS NULL
+                 AND p.code = 'soccerway') AS has_soccerway
+FROM football.product_competitions c
+LEFT JOIN football.product_fixtures f ON f.competition_id = c.competition_id
+WHERE c.metadata_status = 'VERIFIED'
+  AND NOT football.product_competition_retired(c.competition_id)
+  AND NOT EXISTS (SELECT 1 FROM football.competition_identity_redirects r
+                  WHERE r.reversed_at IS NULL AND r.competition_id = c.competition_id)
+GROUP BY c.competition_id
+ORDER BY has_soccerway DESC, fixtures DESC, c.competition_id
+"""
+
+_FIXTURELESS_COPIES = """
+SELECT c.competition_id, c.name, COALESCE(c.geographic_scope, c.country, '')
+FROM football.product_competitions c
+WHERE NOT football.product_competition_retired(c.competition_id)
+  AND NOT EXISTS (SELECT 1 FROM football.competition_identity_redirects r
+                  WHERE r.reversed_at IS NULL
+                    AND c.competition_id IN (r.competition_id, r.root_competition_id))
+  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures f
+                  WHERE f.competition_id = c.competition_id)
+  AND NOT EXISTS (SELECT 1 FROM football.product_team_match_history h
+                  WHERE h.competition_id = c.competition_id)
+  AND NOT EXISTS (SELECT 1 FROM football.competition_provider_mappings m
+                  JOIN football.providers p ON p.id = m.provider_id
+                  WHERE m.competition_id = c.competition_id AND m.valid_to IS NULL
+                    AND p.code = ANY(%(sync)s))
+ORDER BY c.competition_id
+"""
+
+
+def _corroborated_small_overlap(connection: Connection[Any], copy_id: UUID, root_id: UUID) -> int:
+    """Count exact-date/kickoff matches sharing a normalized team name between copy and root."""
+    copy_rows = connection.execute(
+        """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date, lower(h.name), lower(a.name)
+           FROM football.product_fixtures f
+           JOIN football.product_teams h ON h.team_id = f.home_team_id
+           JOIN football.product_teams a ON a.team_id = f.away_team_id
+           WHERE f.competition_id = %s""",
+        (copy_id,),
+    ).fetchall()
+    if not copy_rows:
+        return 0
+    root_rows = connection.execute(
+        """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date, lower(h.name), lower(a.name),
+                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
+                        WHERE x.team_id = f.home_team_id),
+                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
+                        WHERE x.team_id = f.away_team_id)
+           FROM football.product_fixtures f
+           JOIN football.product_teams h ON h.team_id = f.home_team_id
+           JOIN football.product_teams a ON a.team_id = f.away_team_id
+           WHERE f.competition_id = %s""",
+        (root_id,),
+    ).fetchall()
+    root_teams: set[str] = set()
+    root_by_day: dict[Any, list[tuple[set[str], set[str]]]] = defaultdict(list)
+    for day, rh, ra, rha, raa in root_rows:
+        h_set = {normalize_team_name(rh), *(rha or ())} - {""}
+        a_set = {normalize_team_name(ra), *(raa or ())} - {""}
+        root_teams |= h_set | a_set
+        root_by_day[day].append((h_set, a_set))
+    matched_fixtures = 0
+    matched_teams = 0
+    for day, ch, ca in copy_rows:
+        nh, na = normalize_team_name(ch), normalize_team_name(ca)
+        if nh in root_teams or na in root_teams:
+            matched_teams += 1
+        for h_set, a_set in root_by_day.get(day, ()):
+            if (nh and nh in h_set) and (na and na in a_set):
+                matched_fixtures += 1
+                break
+    return matched_fixtures if matched_fixtures > 0 else (1 if matched_teams >= 2 else 0)
+
+
+def _verified_roots_by_slug(
+    connection: Connection[Any], *, require_fixtures: bool = False
+) -> dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]]:
+    by_slug: dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]] = defaultdict(list)
+    for vid, vname, vgeo, vfix, has_sw in connection.execute(_VERIFIED_ROOTS).fetchall():
+        if require_fixtures and int(vfix) <= 0:
+            continue
+        norm = normalize_canonical_competition("", vname, vgeo)
+        slug = country_slug(norm.geographic_scope or vgeo)
+        variants = competition_name_variants(norm.name, slug)
+        if variants:
+            by_slug[slug].append((vid, norm.name, vgeo, int(vfix), bool(has_sw), variants))
+    return by_slug
+
+
+def _provisional_redirect(
+    connection: Connection[Any],
+    row: tuple[Any, ...],
+    by_slug: dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]],
+) -> Redirect | None:
+    cid, cname, cgeo, cfix, _min_k, _max_k = row
+    norm = normalize_canonical_competition("", cname, cgeo)
+    slug = country_slug(norm.geographic_scope or cgeo)
+    cvariants = competition_name_variants(norm.name, slug)
+    if not cvariants:
+        return None
+    matching_roots = [
+        item
+        for item in by_slug.get(slug, ())
+        if any(names_agree(a, b) for a in cvariants for b in item[5])
+    ]
+    if not matching_roots:
+        return None
+    if int(cfix) == 0:
+        if len(matching_roots) != 1:
+            return None
+        root_id, root_name, _, _, _, _ = matching_roots[0]
+        return Redirect(
+            cid,
+            root_id,
+            PROVISIONAL_CANONICAL_RULE,
+            {
+                "rule": PROVISIONAL_CANONICAL_RULE,
+                "copy_name": cname,
+                "root_name": root_name,
+                "country_slug": slug,
+                "copy_fixtures": 0,
+            },
+        )
+    corroborated = [
+        (root_id, root_name, rfix, has_sw, overlap)
+        for root_id, root_name, _, rfix, has_sw, _ in matching_roots
+        if rfix > 0 and (overlap := _corroborated_small_overlap(connection, cid, root_id)) > 0
+    ]
+    if len(corroborated) != 1:
+        return None
+    root_id, root_name, rfix, has_sw, overlap = corroborated[0]
+    return Redirect(
+        cid,
+        root_id,
+        PROVISIONAL_CANONICAL_RULE,
+        {
+            "rule": PROVISIONAL_CANONICAL_RULE,
+            "copy_name": cname,
+            "root_name": root_name,
+            "country_slug": slug,
+            "copy_fixtures": int(cfix),
+            "root_fixtures": rfix,
+            "overlap_score": overlap,
+            "has_soccerway": has_sw,
+        },
+    )
+
+
+def provisional_canonical_candidates(connection: Connection[Any]) -> list[Redirect]:
+    """Redirect PROVISIONAL competitions whose normalized identity matches a VERIFIED root."""
+    by_slug = _verified_roots_by_slug(connection)
+    redirects: list[Redirect] = []
+    for row in connection.execute(_PROVISIONAL_COPIES).fetchall():
+        redirect = _provisional_redirect(connection, row, by_slug)
+        if redirect is not None:
+            redirects.append(redirect)
+    return redirects
+
+
+def fixtureless_duplicate_candidates(connection: Connection[Any]) -> list[Redirect]:
+    """Redirect unsynced fixtureless season/duplicate copies to their unique VERIFIED root."""
+    by_slug = _verified_roots_by_slug(connection, require_fixtures=True)
+    redirects: list[Redirect] = []
+    for cid, cname, cgeo in connection.execute(
+        _FIXTURELESS_COPIES, {"sync": list(SYNC_PROVIDERS)}
+    ).fetchall():
+        norm = normalize_canonical_competition("", cname, cgeo)
+        slug = country_slug(norm.geographic_scope or cgeo)
+        cvariants = competition_name_variants(norm.name, slug)
+        if not cvariants:
+            continue
+        matches = [
+            item
+            for item in by_slug.get(slug, ())
+            if item[0] != cid and any(names_agree(a, b) for a in cvariants for b in item[5])
+        ]
+        if len(matches) == 1:
+            root_id, root_name, _, rfix, _, _ = matches[0]
+            redirects.append(
+                Redirect(
+                    cid,
+                    root_id,
+                    FIXTURELESS_DUPLICATE_RULE,
+                    {
+                        "rule": FIXTURELESS_DUPLICATE_RULE,
+                        "copy_name": cname,
+                        "root_name": root_name,
+                        "country_slug": slug,
+                        "root_fixtures": rfix,
+                    },
+                )
+            )
+    return redirects
+
+
 def plan(connection: Connection[Any]) -> list[Redirect]:
     """Read-only: every redirect the rules prove now, one per copy."""
     found: dict[UUID, Redirect] = {}
-    for redirect in [*crosswalk_candidates(connection), *schedule_candidates(connection)]:
+    for redirect in [
+        *crosswalk_candidates(connection),
+        *schedule_candidates(connection),
+        *provisional_canonical_candidates(connection),
+        *fixtureless_duplicate_candidates(connection),
+    ]:
         found.setdefault(redirect.competition, redirect)
     roots = {redirect.root for redirect in found.values()}
     # One level only: a copy that is also another copy's root waits for the next pass.

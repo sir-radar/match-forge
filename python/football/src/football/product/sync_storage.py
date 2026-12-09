@@ -13,10 +13,10 @@ from psycopg.errors import RaiseException
 
 from football.product.api_football import (
     context_capability,
-    continent_for_country,
     fixture_status,
     inferred_division,
 )
+from football.product.competition_identity import normalize_canonical_competition
 from football.product.derived_standings import calculate_standings
 from football.product.domain import (
     fixture_identity,
@@ -93,7 +93,13 @@ class ProductStorageMixin(ProductIdentityMixin):
             country = str(country_data.get("name") or league.get("country") or "World")
             competition_type = str(league.get("type") or "Cup")
             name = str(league["name"])
+            normalized_comp = normalize_canonical_competition(PROVIDER_CODE, name, country)
             with self.connection.cursor() as cursor:
+                root_row = cursor.execute(
+                    "SELECT football.product_competition_root(%s)", (competition_id,)
+                ).fetchone()
+                if root_row is not None and root_row[0] is not None:
+                    competition_id = cast(UUID, root_row[0])
                 cursor.execute(
                     "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
                     (competition_id,),
@@ -111,24 +117,39 @@ class ProductStorageMixin(ProductIdentityMixin):
                         competition_id, name, country, continent, division, competition_type,
                         season_label, fixtures_available, results_available, standings_available,
                         h2h_available, forecast_available, xg_available, team_stats_available,
-                        availability_status, source_roles, updated_at
+                        availability_status, source_roles, updated_at, geographic_scope
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s, %s, true, true, %s,
-                        false, false, false, false, 'NOT_ENOUGH_HISTORY', %s::jsonb, %s
+                        false, false, false, false, 'NOT_ENOUGH_HISTORY', %s::jsonb, %s, %s
                     )
                     ON CONFLICT (competition_id) DO UPDATE SET
-                        name = EXCLUDED.name, country = EXCLUDED.country,
-                        continent = EXCLUDED.continent, division = EXCLUDED.division,
+                        name = CASE WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                            THEN football.product_competitions.name
+                            ELSE EXCLUDED.name END,
+                        country = CASE
+                            WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                                AND lower(football.product_competitions.country) <> 'unknown'
+                            THEN football.product_competitions.country
+                            ELSE EXCLUDED.country END,
+                        continent = CASE
+                            WHEN football.product_competitions.metadata_status = 'VERIFIED'
+                                AND lower(football.product_competitions.continent) <> 'unknown'
+                            THEN football.product_competitions.continent
+                            ELSE EXCLUDED.continent END,
+                        geographic_scope = COALESCE(
+                            football.product_competitions.geographic_scope,
+                            EXCLUDED.geographic_scope),
+                        division = EXCLUDED.division,
                         season_label = EXCLUDED.season_label,
                         standings_available = EXCLUDED.standings_available,
                         source_roles = EXCLUDED.source_roles, updated_at = EXCLUDED.updated_at
                     """,
                     (
                         competition_id,
-                        name,
-                        country,
-                        continent_for_country(country),
-                        inferred_division(name, competition_type),
+                        normalized_comp.name,
+                        normalized_comp.country,
+                        normalized_comp.continent,
+                        inferred_division(normalized_comp.name, competition_type),
                         competition_type.upper(),
                         str(season),
                         bool(current.get("coverage", {}).get("standings")),
@@ -142,6 +163,7 @@ class ProductStorageMixin(ProductIdentityMixin):
                             }
                         ),
                         observed_at,
+                        normalized_comp.geographic_scope,
                     ),
                 )
                 for resource in ("INJURIES", "SUSPENSIONS", "LINEUPS"):
