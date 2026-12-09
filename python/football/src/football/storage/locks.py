@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+import os
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any
@@ -14,6 +18,12 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 
 LOCK_ORDER_SQLSTATE = "MFL01"
+DEFAULT_LOCK_TIMEOUT_MS = 15_000
+DEFAULT_CRITICAL_STATEMENT_TIMEOUT_MS = 15_000
+LOCK_WAIT_WARN_MS = 1_000
+LOCK_HOLD_WARN_MS = 2_000
+
+_logger = logging.getLogger(__name__)
 
 
 class LockOrderError(RuntimeError):
@@ -110,6 +120,70 @@ def lock_fixtures(
         raise
     assert row is not None
     return bool(row[0])
+
+
+def _env_timeout_ms(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+@contextmanager
+def bounded_critical_section(
+    connection: Connection[Any],
+    requests: Iterable[LockRequest],
+    *,
+    lock_timeout_ms: int | None = None,
+    statement_timeout_ms: int | None = None,
+    operation: str = "critical_section",
+) -> Iterator[None]:
+    """Open a bounded transaction with lock/statement timeouts and contention telemetry.
+
+    Ensures no critical section can indefinitely wait on a stalled lock holder or
+    indefinitely hold a shared advisory lock while running a runaway query.
+    """
+    lock_ms = (
+        lock_timeout_ms
+        if lock_timeout_ms is not None
+        else _env_timeout_ms("MATCHFORGE_LOCK_TIMEOUT_MS", DEFAULT_LOCK_TIMEOUT_MS)
+    )
+    stmt_ms = (
+        statement_timeout_ms
+        if statement_timeout_ms is not None
+        else _env_timeout_ms(
+            "MATCHFORGE_CRITICAL_STATEMENT_TIMEOUT_MS", DEFAULT_CRITICAL_STATEMENT_TIMEOUT_MS
+        )
+    )
+    with connection.transaction():
+        connection.execute("SELECT set_config('lock_timeout', %s, true)", (f"{lock_ms}ms",))
+        connection.execute("SELECT set_config('statement_timeout', %s, true)", (f"{stmt_ms}ms",))
+        wait_started = time.monotonic()
+        acquire_locks(connection, requests)
+        acquired_at = time.monotonic()
+        wait_ms = round((acquired_at - wait_started) * 1000)
+        if wait_ms >= LOCK_WAIT_WARN_MS:
+            _logger.warning(
+                "lock contention wait detected: operation=%s wait_ms=%d lock_timeout_ms=%d",
+                operation,
+                wait_ms,
+                lock_ms,
+            )
+        try:
+            yield
+        finally:
+            hold_ms = round((time.monotonic() - acquired_at) * 1000)
+            if hold_ms >= LOCK_HOLD_WARN_MS:
+                _logger.warning(
+                    "long critical section detected: operation=%s hold_ms=%d wait_ms=%d",
+                    operation,
+                    hold_ms,
+                    wait_ms,
+                )
 
 
 def _require_transaction(executor: Connection[Any] | Cursor[Any]) -> Connection[Any]:
