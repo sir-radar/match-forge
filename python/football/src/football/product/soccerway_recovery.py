@@ -86,6 +86,10 @@ from football.providers.soccerway import (
     normalize_soccerway_matches,
     response_competitions,
 )
+from football.providers.soccerway_hybrid import (
+    PATHWAY_DIRECT_FEED,
+    HybridPathTelemetry,
+)
 from football.providers.sources.soccerway import SoccerwaySource
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
@@ -178,6 +182,7 @@ class _Run:
     ingest_seconds: float = 0.0
     fallback_seconds: float = 0.0
     seen_match_ids: set[str] = field(default_factory=set)
+    hybrid: HybridPathTelemetry = field(default_factory=HybridPathTelemetry)
 
 
 @dataclass(slots=True)
@@ -1297,6 +1302,8 @@ def acquire_soccerway_fixtures(
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
     gap_dates = sorted(day for day, info in days.items() if info.get("status") != "COMPLETE")
     overall_status = "COMPLETED" if not gap_dates and not run.errors else "COMPLETED_WITH_GAPS"
+    run.hybrid.discovered_by_pathway[PATHWAY_DIRECT_FEED] = run.counts.fetched
+    run.hybrid.duration_seconds_by_pathway[PATHWAY_DIRECT_FEED] = run.fetch_seconds
     return {
         "mode": "FIXTURE_ACQUISITION",
         "status": overall_status,
@@ -1310,6 +1317,7 @@ def acquire_soccerway_fixtures(
             "season_fallback": round(run.fallback_seconds, 3),
             "mapping_convergence": round(convergence_seconds, 3),
         },
+        "hybrid_acquisition": run.hybrid.to_dict(),
         "seconds_to_first_visible_fixture": (
             None if first_visible is None else round(first_visible, 3)
         ),

@@ -235,10 +235,11 @@ type Coverage struct {
 }
 
 type SoccerwayIntegritySummary struct {
-	ActiveHoldsByReason map[string]int         `json:"active_holds_by_reason"`
-	DiscoveryByReason   map[string]int         `json:"discovery_by_reason"`
-	LatestTimingSeconds map[string]float64     `json:"latest_timing_seconds,omitempty"`
-	LatestConvergence   map[string]interface{} `json:"latest_convergence,omitempty"`
+	ActiveHoldsByReason     map[string]int         `json:"active_holds_by_reason"`
+	DiscoveryByReason       map[string]int         `json:"discovery_by_reason"`
+	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
+	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
+	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
 }
 
 type ProviderMatchdayCoverage struct {
@@ -1638,15 +1639,16 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 		return nil, err
 	}
 
-	var timingRaw, convRaw []byte
+	var timingRaw, convRaw, hybridRaw []byte
 	err = runner.pool.QueryRow(ctx, `
 		SELECT summary->'fixture_acquisition'->'timing_seconds',
-		       summary->'fixture_acquisition'->'mapping_convergence'->'providers'
+		       summary->'fixture_acquisition'->'mapping_convergence'->'providers',
+		       summary->'fixture_acquisition'->'hybrid_acquisition'
 		FROM football.product_sync_runs
 		WHERE sync_type = 'SOCCERWAY_FIXTURES' AND status = 'SUCCEEDED'
 		ORDER BY finished_at DESC
 		LIMIT 1
-	`).Scan(&timingRaw, &convRaw)
+	`).Scan(&timingRaw, &convRaw, &hybridRaw)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -1655,6 +1657,9 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 	}
 	if len(convRaw) > 0 && string(convRaw) != "null" {
 		_ = json.Unmarshal(convRaw, &summary.LatestConvergence)
+	}
+	if len(hybridRaw) > 0 && string(hybridRaw) != "null" {
+		_ = json.Unmarshal(hybridRaw, &summary.LatestHybridAcquisition)
 	}
 	return summary, nil
 }
