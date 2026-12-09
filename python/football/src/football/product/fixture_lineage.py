@@ -190,7 +190,102 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
 ORDER BY r.member_fixture_id
 """
 
-_ALL_FINALS = _UNCONSOLIDATED_FINALS.format(scope="", filter="")
+_TEAM_MERGE_CTES = """
+WITH canonical_root AS MATERIALIZED (
+    SELECT DISTINCT ON (d.absorbed_team_id)
+           d.absorbed_team_id AS team_id,
+           d.survivor_team_id AS root_id,
+           d.disposition
+    FROM football.product_team_merge_decisions d
+    WHERE d.decided_at <= statement_timestamp()
+    ORDER BY d.absorbed_team_id, d.decided_at DESC, d.decision_id DESC
+),
+merged_root AS (
+    SELECT team_id, root_id
+    FROM canonical_root
+    WHERE disposition = 'MERGED'
+),
+team_members AS (
+    SELECT root_id, array_agg(team_id) || ARRAY[root_id] AS member_ids
+    FROM merged_root
+    GROUP BY root_id
+)
+"""
+
+_ALL_FINALS = (
+    _TEAM_MERGE_CTES
+    + """,
+unfinished AS MATERIALIZED (
+    SELECT fixture_id, kickoff_at, home_team_id, away_team_id
+    FROM football.product_fixtures
+    WHERE status NOT IN ('FINISHED', 'AWARDED')
+),
+candidate_links AS (
+    SELECT r.member_fixture_id, u.fixture_id AS served_fixture_id,
+           u.kickoff_at AS served_kickoff_at, u.home_team_id AS served_home_team_id,
+           u.away_team_id AS served_away_team_id, true AS has_successor
+    FROM unfinished u
+    JOIN football.product_fixture_successors s ON s.successor_fixture_id = u.fixture_id
+    JOIN football.fixture_identity_resolutions r
+      ON r.member_fixture_id = s.member_fixture_id
+     AND r.active AND r.resolution_status = 'DUPLICATE_RESOLVED'
+     AND r.member_fixture_id <> r.representative_fixture_id
+    UNION ALL
+    SELECT r.member_fixture_id, u.fixture_id AS served_fixture_id,
+           u.kickoff_at AS served_kickoff_at, u.home_team_id AS served_home_team_id,
+           u.away_team_id AS served_away_team_id, false AS has_successor
+    FROM unfinished u
+    JOIN football.fixture_identity_resolutions r
+      ON r.representative_fixture_id = u.fixture_id
+     AND r.active AND r.resolution_status = 'DUPLICATE_RESOLVED'
+     AND r.member_fixture_id <> r.representative_fixture_id
+     AND NOT EXISTS (SELECT 1 FROM football.product_fixture_successors s2
+                     WHERE s2.member_fixture_id = r.member_fixture_id)
+),
+candidate_members AS MATERIALIZED (
+    SELECT cl.*, member.status, member.home_score, member.away_score,
+           member.result_score_basis, member.kickoff_at, member.home_team_id, member.away_team_id
+    FROM candidate_links cl
+    JOIN football.product_fixtures member ON member.fixture_id = cl.member_fixture_id
+    WHERE member.status IN ('FINISHED', 'AWARDED')
+      AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
+)
+SELECT cm.member_fixture_id, cm.served_fixture_id, cm.status, cm.home_score, cm.away_score,
+       cm.result_score_basis
+FROM candidate_members cm
+LEFT JOIN merged_root scr_h ON scr_h.team_id = cm.served_home_team_id
+LEFT JOIN merged_root scr_a ON scr_a.team_id = cm.served_away_team_id
+LEFT JOIN merged_root mcr_h ON mcr_h.team_id = cm.home_team_id
+LEFT JOIN merged_root mcr_a ON mcr_a.team_id = cm.away_team_id
+WHERE (NOT cm.has_successor OR NOT (
+        cm.served_kickoff_at = cm.kickoff_at
+        OR ((cm.served_kickoff_at AT TIME ZONE 'UTC')::date
+            = (cm.kickoff_at AT TIME ZONE 'UTC')::date
+            AND ((cm.served_home_team_id, cm.served_away_team_id)
+                 = (cm.home_team_id, cm.away_team_id)
+                 OR (COALESCE(scr_h.root_id, cm.served_home_team_id),
+                     COALESCE(scr_a.root_id, cm.served_away_team_id))
+                    = (COALESCE(mcr_h.root_id, cm.home_team_id),
+                       COALESCE(mcr_a.root_id, cm.away_team_id))))
+        OR EXISTS (
+            SELECT 1 FROM football.fixture_identity_resolutions decided
+            WHERE decided.member_fixture_id = cm.member_fixture_id AND decided.active
+              AND decided.resolution_status = 'DUPLICATE_RESOLVED'
+              AND (decided.evidence_json->'kickoff'->'member_kickoffs'->>(
+                  cm.member_fixture_id::text))::timestamptz = cm.kickoff_at)))
+  AND EXISTS (
+      SELECT 1 FROM football.product_provider_fixture_observations o
+      WHERE o.canonical_fixture_id = cm.member_fixture_id AND o.kickoff_at = cm.kickoff_at
+        AND o.canonical_status = cm.status
+        AND (o.home_score, o.away_score) = (cm.home_score, cm.away_score))
+  AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
+                  WHERE q.fixture_id IN (cm.member_fixture_id, cm.served_fixture_id)
+                    AND q.released_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
+                  WHERE c.canonical_match_id IN (cm.member_fixture_id, cm.served_fixture_id))
+ORDER BY cm.member_fixture_id
+"""
+)
 
 # Scoped to fixtures: the resolutions that can name one of them as served or hidden
 # copy are found through the member, representative and successor indexes first, so a
@@ -209,53 +304,65 @@ _SCOPED_FINALS = _UNCONSOLIDATED_FINALS.format(
 )
 
 
-_OTHER, _MEMBER = canonical_pairing("other"), canonical_pairing("member")
-
 # A served copy holding a final, hidden behind a copy that is no product fixture (a
 # history-only archive row): nothing serves the final, so the copy is shown again. Its
 # final is proven by the eligible history of that copy (same kickoff and score) or by a
 # provider observation; a served copy of the same occurrence, open quarantines and
 # recorded conflicts leave it in review (77 production copies on 7 December 2026, from
 # RealFixtureIdentityV1 and team merges before the #869 backstop refused the pattern).
-_UNSERVED_REPRESENTATIVE = f"""
-SELECT r.member_fixture_id, r.representative_fixture_id, member.status, member.home_score,
-       member.away_score, member.result_score_basis
-FROM football.fixture_identity_resolutions r
-JOIN football.product_fixtures member ON member.fixture_id=r.member_fixture_id
-WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
-  AND r.member_fixture_id<>r.representative_fixture_id
-  AND (%(fixtures)s::uuid[] IS NULL OR r.member_fixture_id=ANY(%(fixtures)s::uuid[])
-       OR r.representative_fixture_id=ANY(%(fixtures)s::uuid[]))
-  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures t
-                  WHERE t.fixture_id=r.representative_fixture_id)
-  AND member.status IN ('FINISHED','AWARDED')
-  AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
-  AND (EXISTS (SELECT 1 FROM football.product_eligible_fixture_history_at(
-                   statement_timestamp(), ARRAY[r.representative_fixture_id]) h
-               WHERE h.kickoff_at=member.kickoff_at
-                 AND (h.home_goals,h.away_goals)=(member.home_score,member.away_score))
+_UNSERVED_REPRESENTATIVE = (
+    _TEAM_MERGE_CTES
+    + """,
+unserved AS MATERIALIZED (
+    SELECT r.member_fixture_id, r.representative_fixture_id,
+           member.status, member.home_score, member.away_score, member.result_score_basis,
+           member.kickoff_at, member.home_team_id, member.away_team_id
+    FROM football.fixture_identity_resolutions r
+    JOIN football.product_fixtures member ON member.fixture_id = r.member_fixture_id
+    WHERE r.active AND r.resolution_status = 'DUPLICATE_RESOLVED'
+      AND r.member_fixture_id <> r.representative_fixture_id
+      AND (%(fixtures)s::uuid[] IS NULL OR r.member_fixture_id = ANY(%(fixtures)s::uuid[])
+           OR r.representative_fixture_id = ANY(%(fixtures)s::uuid[]))
+      AND NOT EXISTS (SELECT 1 FROM football.product_fixtures t
+                      WHERE t.fixture_id = r.representative_fixture_id)
+      AND member.status IN ('FINISHED', 'AWARDED')
+      AND member.home_score IS NOT NULL AND member.away_score IS NOT NULL
+)
+SELECT u.member_fixture_id, u.representative_fixture_id, u.status, u.home_score,
+       u.away_score, u.result_score_basis
+FROM unserved u
+LEFT JOIN merged_root cr_h ON cr_h.team_id = u.home_team_id
+LEFT JOIN merged_root cr_a ON cr_a.team_id = u.away_team_id
+LEFT JOIN team_members hm ON hm.root_id = COALESCE(cr_h.root_id, u.home_team_id)
+LEFT JOIN team_members am ON am.root_id = COALESCE(cr_a.root_id, u.away_team_id)
+WHERE (EXISTS (SELECT 1 FROM football.product_eligible_fixture_history_at(
+                   statement_timestamp(), ARRAY[u.representative_fixture_id]) h
+               WHERE h.kickoff_at = u.kickoff_at
+                 AND (h.home_goals, h.away_goals) = (u.home_score, u.away_score))
        OR EXISTS (SELECT 1 FROM football.product_provider_fixture_observations o
-                  WHERE o.canonical_fixture_id=member.fixture_id
-                    AND o.kickoff_at=member.kickoff_at AND o.canonical_status=member.status
-                    AND (o.home_score,o.away_score)=(member.home_score,member.away_score)))
+                  WHERE o.canonical_fixture_id = u.member_fixture_id AND o.kickoff_at = u.kickoff_at
+                    AND o.canonical_status = u.status
+                    AND (o.home_score, o.away_score) = (u.home_score, u.away_score)))
   AND NOT EXISTS (
       SELECT 1 FROM football.product_fixtures other
-      WHERE other.fixture_id<>member.fixture_id
-        AND other.kickoff_at BETWEEN member.kickoff_at - interval '2 days'
-                                 AND member.kickoff_at + interval '2 days'
+      WHERE other.fixture_id <> u.member_fixture_id
+        AND other.kickoff_at BETWEEN u.kickoff_at - interval '2 days'
+                                 AND u.kickoff_at + interval '2 days'
         AND (other.kickoff_at AT TIME ZONE 'UTC')::date
-            =(member.kickoff_at AT TIME ZONE 'UTC')::date
-        AND ({_OTHER[0]},{_OTHER[1]})=({_MEMBER[0]},{_MEMBER[1]})
+            = (u.kickoff_at AT TIME ZONE 'UTC')::date
+        AND other.home_team_id = ANY(COALESCE(hm.member_ids, ARRAY[u.home_team_id]))
+        AND other.away_team_id = ANY(COALESCE(am.member_ids, ARRAY[u.away_team_id]))
         AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions x
-                        WHERE x.member_fixture_id=other.fixture_id AND x.active
-                          AND x.resolution_status='DUPLICATE_RESOLVED'
-                          AND x.representative_fixture_id<>x.member_fixture_id))
+                        WHERE x.member_fixture_id = other.fixture_id AND x.active
+                          AND x.resolution_status = 'DUPLICATE_RESOLVED'
+                          AND x.representative_fixture_id <> x.member_fixture_id))
   AND NOT EXISTS (SELECT 1 FROM football.product_result_quarantines q
-                  WHERE q.fixture_id=member.fixture_id AND q.released_at IS NULL)
+                  WHERE q.fixture_id = u.member_fixture_id AND q.released_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM football.product_source_result_conflicts c
-                  WHERE c.canonical_match_id=member.fixture_id)
-ORDER BY r.member_fixture_id
+                  WHERE c.canonical_match_id = u.member_fixture_id)
+ORDER BY u.member_fixture_id
 """
+)
 
 
 def reveal_unconsolidated_finals(
