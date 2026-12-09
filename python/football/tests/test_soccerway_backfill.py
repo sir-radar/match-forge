@@ -731,7 +731,7 @@ def test_select_unique_provider_candidate_prefers_soccerway() -> None:
         "B",
         datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
     )
-    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 11, 15, 0, tzinfo=UTC))
+    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 9, 18, 0, tzinfo=UTC))
     assert _select_unique_provider_candidate([sw_t, fm_t], ["soccerway", "fotmob"]) is None
 
 
@@ -741,7 +741,11 @@ def test_discovery_retry_cap_is_urgency_sensitive() -> None:
     from football.product.soccerway_discovery import _retry_cap
 
     now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
-    assert _retry_cap("NO_VERIFIED_CANDIDATE", now, now) == timedelta(hours=6)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now, now, status="LIVE") == timedelta(minutes=30)
+    assert _retry_cap(
+        "NO_VERIFIED_CANDIDATE", now - timedelta(days=1), now, missing_result=True
+    ) == timedelta(minutes=30)
+    assert _retry_cap("NO_VERIFIED_CANDIDATE", now + timedelta(days=1), now) == timedelta(hours=2)
     assert _retry_cap("NO_VERIFIED_CANDIDATE", now + timedelta(days=5), now) == timedelta(days=1)
     assert _retry_cap("NO_VERIFIED_CANDIDATE", now - timedelta(days=5), now) == timedelta(days=30)
     assert _retry_cap("CANONICAL_HISTORY_COLLISION", now - timedelta(days=5), now) == timedelta(

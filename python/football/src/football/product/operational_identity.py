@@ -2427,9 +2427,10 @@ def active_representative_map(
                  AND r.representative_fixture_id <> c.current_id
                  AND NOT (r.representative_fixture_id = ANY(c.path))
            )
-           SELECT DISTINCT ON (start_id) start_id, current_id
-           FROM chain
-           ORDER BY start_id, depth DESC""",
+           SELECT DISTINCT ON (c.start_id) c.start_id, c.current_id
+           FROM chain c
+           JOIN football.product_fixtures f ON f.fixture_id = c.current_id
+           ORDER BY c.start_id, c.depth DESC""",
         (list(fixture_ids),),
     ).fetchall()
     return {cast(UUID, member): cast(UUID, rep) for member, rep in rows}

@@ -1201,7 +1201,7 @@ def _select_unique_provider_candidate(
     kickoffs = [
         row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)
     ]
-    if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=24):
+    if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=2):
         return None
     return unique_matches[0]
 
