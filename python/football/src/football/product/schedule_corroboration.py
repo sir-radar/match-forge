@@ -25,7 +25,6 @@ qualification, precedence and settlement path.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -37,6 +36,7 @@ from psycopg import Error
 from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
+from football.product.domain import team_category as category
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -68,9 +68,6 @@ MAX_CONFLICT_SHARE = 0.2
 REPAIR_LIMIT = 25
 REPAIR_BUDGET = timedelta(seconds=60)
 REPAIR_VERSION = "RetainedMappingRepairV3"
-_WOMEN = re.compile(r"\b(w|women|womens|ladies|feminin[oa]?|femenin[oa]?|frauen|damen|dames)\b")
-_YOUTH = re.compile(r"\bu ?(1[3-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
-_RESERVE = re.compile(r"\b(b|c|ii|iii|reserves?|jong)\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,16 +118,6 @@ def split_team_pairs(connection: Connection[Any]) -> list[tuple[UUID, UUID]]:
                ORDER BY 1, 2"""
         )
     ]
-
-
-def category(name: str) -> frozenset[str]:
-    """Women's, youth and reserve markers a team name carries."""
-    text = re.sub(r"[^a-z0-9]+", " ", name.casefold())
-    return frozenset(
-        marker
-        for marker, pattern in (("women", _WOMEN), ("youth", _YOUTH), ("reserve", _RESERVE))
-        if pattern.search(text)
-    )
 
 
 def align(
