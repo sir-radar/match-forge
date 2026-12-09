@@ -1135,6 +1135,83 @@ def test_a_batch_whose_day_lookup_failed_is_finished_from_its_receipt(
     assert other["status"] == "BLOCKED"
 
 
+def test_stale_plan_does_not_preempt_backup_and_resweep_sets_timeout_and_prepare_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """9 December 2026: while a backup job ran, the plan crossed TEAM_PLAN_MAX_AGE, so
+    reassess_duplicates preempted the backup, timed out at 15s on history_candidate_days,
+    and attributed QueryCanceled (57014) to the still-running backup stage."""
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="team-identity", handler=operations.TEAM_IDENTITY_HANDLER)
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    identity = {"name": "football"}
+    stale_at = (NOW - module.TEAM_PLAN_MAX_AGE - timedelta(minutes=2)).isoformat()
+    old_sweep = (NOW - module.DUPLICATE_RESWEEP_AFTER - timedelta(hours=1)).isoformat()
+
+    # 1. An in-flight or finished backup_job is not preempted by a stale plan.
+    adopted: list[str] = []
+
+    def adopt_backup(key: str, ident: dict[str, Any], prog: dict[str, Any]) -> None:
+        adopted.append(key)
+        prog["backup_evidence"] = {"snapshot_id": "s1"}
+
+    monkeypatch.setattr(worker, "backup", adopt_backup)
+    monkeypatch.setattr(
+        worker,
+        "reassess_duplicates",
+        lambda *args: (_ for _ in ()).throw(AssertionError("must not preempt backup_job")),
+    )
+    progress: dict[str, Any] = {
+        "status": "RUNNING",
+        "team_cycle": {"planned_at": stale_at, "eligible": 2, "identity": identity},
+        "backup_job": {"job_id": "j1"},
+        "duplicate_sweep": {"history_started_at": old_sweep},
+    }
+    assert not worker.reconcile_team_identities(operation, progress, state["running"])
+    assert adopted == ["team-identity"]
+
+    # 2. When no backup is pending, reassess_duplicates sets prepare stage and raises
+    # statement_timeout before history_candidate_days.
+    monkeypatch.undo()
+    executed: list[str] = []
+
+    class RecordingConnection(FakeWritableConnection):
+        def execute(self, sql: str, params: Any = None) -> Any:
+            executed.append(sql)
+            return super().execute(sql, params)
+
+    monkeypatch.setattr(worker, "connect", lambda **_: RecordingConnection())
+    monkeypatch.setattr(module.team_identity, "refold_aliases", lambda db: {"aliases": 0})
+    monkeypatch.setattr(module, "refold_club_aliases", lambda db: 0)
+    monkeypatch.setattr(module.season_identity, "reconcile_season_rows", lambda db: {"changed": 0})
+
+    def fail_history(db: object) -> list[date]:
+        assert any("statement_timeout" in sql for sql in executed), executed
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", fail_history)
+    replan_progress: dict[str, Any] = {
+        "status": "RUNNING",
+        "team_cycle": {"planned_at": stale_at, "eligible": 2, "identity": identity},
+        "duplicate_sweep": {"history_started_at": old_sweep},
+        "stages": {
+            "prepare": {"status": "COMPLETED"},
+            "plan": {"status": "COMPLETED"},
+            "backup": {"status": "RUNNING", "started_at": NOW.isoformat()},
+            "batch": {"status": "PENDING"},
+        },
+    }
+    with pytest.raises(psycopg.errors.QueryCanceled) as exc_info:
+        worker.reconcile_team_identities(operation, replan_progress, state["running"])
+    worker.agent.config.max_attempts = 3  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 60  # type: ignore[attr-defined]
+    worker.record_failure(operation["id"], replan_progress, exc_info.value, standing=True)
+    assert replan_progress["failure"]["stage"] == "prepare"
+    assert replan_progress["stages"]["prepare"]["status"] == "FAILED"
+
+
 @pytest.mark.parametrize("handler", ["team-identity-reconciliation@1", "verify-migration-ledger@1"])
 def test_only_a_standing_handler_follows_a_release_that_changed_its_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handler: str
