@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -623,6 +624,7 @@ def test_web_daily_preserves_season_label_and_country_code() -> None:
     )
     client.attach_page_cache(FakeCache())
     response = client.matches_by_date(date(2026, 10, 9))
+    assert isinstance(response.data, Mapping)
     assert response.data["leagues"][0]["season"] == "2026/2027"
     assert response.data["leagues"][0]["ccode"] == "ENG"
     rows = normalize_daily_matches(response)

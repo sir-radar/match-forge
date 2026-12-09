@@ -1167,16 +1167,28 @@ def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> lis
     """Listing days to acquire, yesterday, today and tomorrow first.
 
     Unscoped, the rolling window runs from yesterday through the listing's last
-    upcoming day; a requested range covers every day in ``dates``.
+    upcoming day; a requested range is clipped to the days the listing serves.
     """
     served = [today + timedelta(days=offset) for offset in range(-DAY_WINDOW, DAY_WINDOW + 1)]
     if dates is None:
         wanted = [day for day in served if day >= today - timedelta(days=1)]
     else:
-        span = (dates[1] - dates[0]).days
-        wanted = [dates[0] + timedelta(days=offset) for offset in range(max(0, span + 1))]
+        wanted = [day for day in served if dates[0] <= day <= dates[1]]
     priority = [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
     return [day for day in priority if day in wanted] + [d for d in wanted if d not in priority]
+
+
+def _requested_days(today: date, dates: tuple[date, date] | None) -> list[date]:
+    served_days = acquisition_days(today, dates)
+    if dates is None:
+        return served_days
+    span = (dates[1] - dates[0]).days
+    extra = [
+        dates[0] + timedelta(days=offset)
+        for offset in range(max(0, span + 1))
+        if dates[0] + timedelta(days=offset) not in served_days
+    ]
+    return served_days + extra
 
 
 def acquire_soccerway_fixtures(
@@ -1198,7 +1210,7 @@ def acquire_soccerway_fixtures(
     days: dict[str, dict[str, object]] = {}
     started = time.monotonic()
     first_visible: float | None = None
-    for day in acquisition_days(datetime.now(UTC).date(), dates):
+    for day in _requested_days(datetime.now(UTC).date(), dates):
         before = _admission_counts(run.counts)
         if run.client.requestable(day):
             try:

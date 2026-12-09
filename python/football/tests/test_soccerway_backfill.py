@@ -419,7 +419,13 @@ def test_paced_read_uses_http_fetch_time_instead_of_db_contention(
     assert run.pace.spacing == 4.0
 
 
-def test_acquisition_days_includes_requested_out_of_window_dates() -> None:
+def test_acquisition_days_clips_to_window_and_requested_days_include_out_of_window() -> None:
     today = date(2026, 12, 9)
-    days = soccerway_recovery.acquisition_days(today, (date(2026, 11, 20), date(2026, 11, 22)))
-    assert days == [date(2026, 11, 20), date(2026, 11, 21), date(2026, 11, 22)]
+    assert (
+        soccerway_recovery.acquisition_days(today, (date(2026, 11, 20), date(2026, 11, 22))) == []
+    )
+    assert soccerway_recovery._requested_days(today, (date(2026, 11, 20), date(2026, 11, 22))) == [
+        date(2026, 11, 20),
+        date(2026, 11, 21),
+        date(2026, 11, 22),
+    ]
