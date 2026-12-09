@@ -24,11 +24,14 @@ from football.storage.locks import (
     IDENTITY_ADMISSION_LOCK,
     acquire_locks,
     bounded_critical_section,
+    ensure_bounded_timeouts,
 )
 
-KICKOFF_REASSESSMENT_BATCH = 500
-# One drain batch holds the identity locks for about ten seconds (measured on the
-# operating database); the budget bounds how long a sync spends draining after its pass.
+# 25 fixtures keep each locked same-event reassessment batch around 2-3s instead of
+# holding IDENTITY_ADMISSION_LOCK across hundreds of _PAIR_EVIDENCE lookups.
+KICKOFF_REASSESSMENT_BATCH = 25
+# Bounded drain budget per sync after its pass so backlogs clear over successive syncs
+# without starving concurrent workers.
 SAME_EVENT_DRAIN_BUDGET_SECONDS = 90.0
 
 
@@ -55,6 +58,8 @@ def reconcile_product_fixtures(
         )
         for source, target in OPERATIONAL_TEAM_CROSSWALKS.items()
     ]
+    if not (connection.autocommit and connection.info.transaction_status == TransactionStatus.IDLE):
+        ensure_bounded_timeouts(connection)
     with connection.cursor() as cursor:
         # Mapping and history-decision triggers use this lock. Acquire it before
         # the fixture crosswalk lock, including when no mapping is being changed.
