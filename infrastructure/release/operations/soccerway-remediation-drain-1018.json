@@ -10,6 +10,7 @@
       "environment": "operating",
       "database": "football",
       "migrations": ["20261122160000"],
+      "depends_on": [],
       "issues": [1018]
     }
   ]
