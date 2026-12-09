@@ -22,6 +22,7 @@ import psycopg
 from football.product import (
     competition_redirects,
     competition_rehoming,
+    competition_standardization,
     provider_integrity_holds,
     result_review,
     season_identity,
@@ -1956,6 +1957,10 @@ class Worker:
             # Identity writers share the admission fence; wait for it rather than
             # failing on the worker's default one-second lock timeout.
             db.execute("SET lock_timeout = '60s'")
+            progress["competition_standardization"] = (
+                competition_standardization.standardize_metadata(db, dry_run=False)
+                | {"at": iso(self.now())}
+            )
             redirects = competition_redirects.plan(db)
             progress["competition_redirects"] = {
                 "recorded": competition_redirects.record(db, redirects),
@@ -1981,6 +1986,9 @@ class Worker:
                     "error": f"{type(error).__name__}: {error}"[:500],
                     "at": iso(self.now()),
                 }
+            progress["retired_open_mappings_repointed"] = (
+                competition_standardization.repoint_retired_open_mappings(db, dry_run=False)
+            )
             # Then provisional admission: confirm new clubs and propose crosswalks,
             # which the plan evaluates as ordinary candidate pairs.
             # Provider-minted placeholders recorded CONFIRMED before the ledger are

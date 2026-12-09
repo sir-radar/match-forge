@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -14,12 +15,12 @@ from typing import Any
 from psycopg import Connection
 
 from football.product.api_football import continent_for_country
-from football.product.domain import stable_id
+from football.product.domain import fold, stable_id
 from football.storage.raw import ImmutableFileStore
 
 # Football country codes used in retained FotMob daily/league responses and the
-# PitchAPI catalogue. Names follow the existing product country vocabulary.
-# Unsupported codes stay unresolved; INT describes international competitions.
+# PitchAPI catalogue. Names follow the canonical MatchForge vocabulary.
+# Unsupported codes stay unresolved; INT describes World/international competitions.
 _COUNTRIES = {
     "ALB": "Albania",
     "ALG": "Algeria",
@@ -30,7 +31,7 @@ _COUNTRIES = {
     "AZE": "Azerbaijan",
     "BAN": "Bangladesh",
     "BEL": "Belgium",
-    "BIH": "Bosnia",
+    "BIH": "Bosnia and Herzegovina",
     "BLR": "Belarus",
     "BOL": "Bolivia",
     "BRA": "Brazil",
@@ -39,10 +40,10 @@ _COUNTRIES = {
     "CHI": "Chile",
     "CHN": "China",
     "COL": "Colombia",
-    "CRC": "Costa-Rica",
+    "CRC": "Costa Rica",
     "CRO": "Croatia",
     "CYP": "Cyprus",
-    "CZE": "Czech-Republic",
+    "CZE": "Czech Republic",
     "DEN": "Denmark",
     "ECU": "Ecuador",
     "EGY": "Egypt",
@@ -51,7 +52,7 @@ _COUNTRIES = {
     "EST": "Estonia",
     "FIN": "Finland",
     "FRA": "France",
-    "FRO": "Faroe-Islands",
+    "FRO": "Faroe Islands",
     "GEO": "Georgia",
     "GER": "Germany",
     "GHA": "Ghana",
@@ -61,8 +62,8 @@ _COUNTRIES = {
     "HUN": "Hungary",
     "IDN": "Indonesia",
     "IND": "India",
-    "INT": "International",
-    "INT-2": "International",
+    "INT": "World",
+    "INT-2": "World",
     "IRL": "Ireland",
     "IRN": "Iran",
     "IRQ": "Iraq",
@@ -71,8 +72,8 @@ _COUNTRIES = {
     "ITA": "Italy",
     "JPN": "Japan",
     "KAZ": "Kazakhstan",
-    "KOR": "South-Korea",
-    "KSA": "Saudi-Arabia",
+    "KOR": "South Korea",
+    "KSA": "Saudi Arabia",
     "KUW": "Kuwait",
     "LTU": "Lithuania",
     "LUX": "Luxembourg",
@@ -80,13 +81,13 @@ _COUNTRIES = {
     "MAR": "Morocco",
     "MDA": "Moldova",
     "MEX": "Mexico",
-    "MKD": "Macedonia",
+    "MKD": "North Macedonia",
     "MNE": "Montenegro",
     "NED": "Netherlands",
     "NGA": "Nigeria",
-    "NIR": "Northern-Ireland",
+    "NIR": "Northern Ireland",
     "NOR": "Norway",
-    "NZL": "New-Zealand",
+    "NZL": "New Zealand",
     "PAN": "Panama",
     "PAR": "Paraguay",
     "PER": "Peru",
@@ -94,11 +95,11 @@ _COUNTRIES = {
     "POR": "Portugal",
     "QAT": "Qatar",
     "ROU": "Romania",
-    "RSA": "South-Africa",
+    "RSA": "South Africa",
     "RUS": "Russia",
     "SCO": "Scotland",
     "SIN": "Singapore",
-    "SLV": "El-Salvador",
+    "SLV": "El Salvador",
     "SRB": "Serbia",
     "SUI": "Switzerland",
     "SVK": "Slovakia",
@@ -108,7 +109,7 @@ _COUNTRIES = {
     "THA": "Thailand",
     "TUN": "Tunisia",
     "TUR": "Turkey",
-    "UAE": "United-Arab-Emirates",
+    "UAE": "United Arab Emirates",
     "UKR": "Ukraine",
     "URU": "Uruguay",
     "USA": "USA",
@@ -123,56 +124,316 @@ def country_name(code: Any) -> str | None:
     return _COUNTRIES.get(code.strip().upper()) if isinstance(code, str) else None
 
 
-_REGIONAL_SCOPES = frozenset(
+_REGIONAL_SCOPE_CONTINENTS: dict[str, tuple[str, str]] = {
+    "world": ("World", "World"),
+    "international": ("World", "World"),
+    "europe": ("Europe", "Europe"),
+    "africa": ("Africa", "Africa"),
+    "asia": ("Asia", "Asia"),
+    "south america": ("South America", "South America"),
+    "north & central america": ("North & Central America", "North/Central America"),
+    "north/central america": ("North & Central America", "North/Central America"),
+    "north central america": ("North & Central America", "North/Central America"),
+    "australia & oceania": ("Oceania", "Oceania"),
+    "oceania": ("Oceania", "Oceania"),
+}
+
+_CANONICAL_COUNTRIES: dict[str, str] = {
+    "antigua and barbuda": "Antigua and Barbuda",
+    "bosnia": "Bosnia and Herzegovina",
+    "bosnia and herzegovina": "Bosnia and Herzegovina",
+    "burkina faso": "Burkina Faso",
+    "chinese taipei": "Chinese Taipei",
+    "congo dr": "DR Congo",
+    "costa rica": "Costa Rica",
+    "cote d ivoire": "Ivory Coast",
+    "cote d'ivoire": "Ivory Coast",
+    "czech republic": "Czech Republic",
+    "czechia": "Czech Republic",
+    "dominican republic": "Dominican Republic",
+    "dr congo": "DR Congo",
+    "el salvador": "El Salvador",
+    "england": "England",
+    "faroe islands": "Faroe Islands",
+    "hong kong": "Hong Kong",
+    "ivory coast": "Ivory Coast",
+    "korea republic": "South Korea",
+    "macao": "Macao",
+    "macau": "Macao",
+    "macedonia": "North Macedonia",
+    "new zealand": "New Zealand",
+    "north macedonia": "North Macedonia",
+    "northern ireland": "Northern Ireland",
+    "papua new guinea": "Papua New Guinea",
+    "republic of korea": "South Korea",
+    "san marino": "San Marino",
+    "saudi arabia": "Saudi Arabia",
+    "scotland": "Scotland",
+    "sierra leone": "Sierra Leone",
+    "south africa": "South Africa",
+    "south korea": "South Korea",
+    "sri lanka": "Sri Lanka",
+    "trinidad and tobago": "Trinidad and Tobago",
+    "turkiye": "Turkey",
+    "united arab emirates": "United Arab Emirates",
+    "united states": "USA",
+    "usa": "USA",
+    "wales": "Wales",
+}
+
+_EXTRA_COUNTRY_CONTINENTS: dict[str, str] = {
+    "Bosnia and Herzegovina": "Europe",
+    "Cape Verde": "Africa",
+    "Chad": "Africa",
+    "DR Congo": "Africa",
+    "Gabon": "Africa",
+    "Ivory Coast": "Africa",
+    "Lesotho": "Africa",
+    "Macao": "Asia",
+    "Martinique": "North/Central America",
+    "Mauritania": "Africa",
+    "Mozambique": "Africa",
+    "Namibia": "Africa",
+    "Niger": "Africa",
+    "North Macedonia": "Europe",
+    "Sierra Leone": "Africa",
+    "South Sudan": "Africa",
+    "Sri Lanka": "Asia",
+    "Sudan": "Africa",
+    "Togo": "Africa",
+    "USA": "North/Central America",
+}
+
+_KNOWN_SINGLE_WORD_COUNTRIES = frozenset(
     {
-        "WORLD",
-        "EUROPE",
-        "ASIA",
-        "AFRICA",
-        "SOUTH AMERICA",
-        "NORTH & CENTRAL AMERICA",
-        "AUSTRALIA & OCEANIA",
-        "INTERNATIONAL",
+        "albania",
+        "algeria",
+        "andorra",
+        "angola",
+        "argentina",
+        "armenia",
+        "aruba",
+        "australia",
+        "austria",
+        "azerbaijan",
+        "bahrain",
+        "bangladesh",
+        "barbados",
+        "belarus",
+        "belgium",
+        "belize",
+        "benin",
+        "bermuda",
+        "bhutan",
+        "bolivia",
+        "botswana",
+        "brazil",
+        "bulgaria",
+        "burundi",
+        "cambodia",
+        "cameroon",
+        "canada",
+        "chad",
+        "chile",
+        "china",
+        "colombia",
+        "congo",
+        "croatia",
+        "cuba",
+        "curacao",
+        "cyprus",
+        "denmark",
+        "ecuador",
+        "egypt",
+        "england",
+        "estonia",
+        "eswatini",
+        "ethiopia",
+        "fiji",
+        "finland",
+        "france",
+        "gabon",
+        "gambia",
+        "georgia",
+        "germany",
+        "ghana",
+        "gibraltar",
+        "greece",
+        "grenada",
+        "guatemala",
+        "guinea",
+        "haiti",
+        "honduras",
+        "hungary",
+        "iceland",
+        "india",
+        "indonesia",
+        "iran",
+        "iraq",
+        "ireland",
+        "israel",
+        "italy",
+        "jamaica",
+        "japan",
+        "jordan",
+        "kazakhstan",
+        "kenya",
+        "kosovo",
+        "kuwait",
+        "kyrgyzstan",
+        "laos",
+        "latvia",
+        "lebanon",
+        "lesotho",
+        "liberia",
+        "libya",
+        "liechtenstein",
+        "lithuania",
+        "luxembourg",
+        "macao",
+        "madagascar",
+        "malawi",
+        "malaysia",
+        "maldives",
+        "mali",
+        "malta",
+        "martinique",
+        "mauritania",
+        "mauritius",
+        "mexico",
+        "moldova",
+        "mongolia",
+        "montenegro",
+        "morocco",
+        "mozambique",
+        "myanmar",
+        "namibia",
+        "nepal",
+        "netherlands",
+        "nicaragua",
+        "niger",
+        "nigeria",
+        "norway",
+        "oman",
+        "pakistan",
+        "palestine",
+        "panama",
+        "paraguay",
+        "peru",
+        "philippines",
+        "poland",
+        "portugal",
+        "qatar",
+        "romania",
+        "russia",
+        "rwanda",
+        "scotland",
+        "senegal",
+        "serbia",
+        "singapore",
+        "slovakia",
+        "slovenia",
+        "somalia",
+        "spain",
+        "sudan",
+        "suriname",
+        "sweden",
+        "switzerland",
+        "syria",
+        "tahiti",
+        "tajikistan",
+        "tanzania",
+        "thailand",
+        "togo",
+        "tunisia",
+        "turkey",
+        "turkmenistan",
+        "uganda",
+        "ukraine",
+        "uruguay",
+        "uzbekistan",
+        "venezuela",
+        "vietnam",
+        "wales",
+        "yemen",
+        "zambia",
+        "zimbabwe",
     }
 )
-_COUNTRY_ALIASES = {
-    "BOSNIA AND HERZEGOVINA": "Bosnia",
-    "COSTA RICA": "Costa-Rica",
-    "CZECH REPUBLIC": "Czech-Republic",
-    "DR CONGO": "DR-Congo",
-    "EL SALVADOR": "El-Salvador",
-    "FAROE ISLANDS": "Faroe-Islands",
-    "IVORY COAST": "Ivory-Coast",
-    "NEW ZEALAND": "New-Zealand",
-    "NORTHERN IRELAND": "Northern-Ireland",
-    "SAUDI ARABIA": "Saudi-Arabia",
-    "SOUTH AFRICA": "South-Africa",
-    "SOUTH KOREA": "South-Korea",
-    "UNITED ARAB EMIRATES": "United-Arab-Emirates",
-    "USA": "USA",
-}
+
+
+def _continent_for(canonical_country: str) -> str:
+    if canonical_country in _EXTRA_COUNTRY_CONTINENTS:
+        return _EXTRA_COUNTRY_CONTINENTS[canonical_country]
+    direct = continent_for_country(canonical_country)
+    if direct != "Other":
+        return direct
+    hyphenated = continent_for_country(canonical_country.replace(" ", "-"))
+    if hyphenated != "Other":
+        return hyphenated
+    return "Other"
+
+
+def normalize_geography(value: str | None) -> tuple[str | None, str | None]:
+    """Normalize a country, territory, or continental scope to (canonical_scope, continent).
+
+    Returns (None, None) when value is empty or Unknown. Preserves distinct UK
+    football associations (England, Scotland, Wales, Northern Ireland) and distinct
+    continental scopes (Europe, Africa, Asia, South America, North & Central America,
+    Oceania, World).
+    """
+    if not isinstance(value, str):
+        return None, None
+    cleaned = " ".join(unicodedata.normalize("NFKC", value).strip().split())
+    if not cleaned or cleaned.casefold() == "unknown":
+        return None, None
+    upper = cleaned.upper()
+    if upper in _COUNTRIES:
+        scope = _COUNTRIES[upper]
+        if scope == "World":
+            return "World", "World"
+        return scope, _continent_for(scope)
+    key = fold(cleaned.replace("-", " "))
+    key = " ".join(key.split())
+    if key in _REGIONAL_SCOPE_CONTINENTS:
+        return _REGIONAL_SCOPE_CONTINENTS[key]
+    if key in _CANONICAL_COUNTRIES:
+        scope = _CANONICAL_COUNTRIES[key]
+        return scope, _continent_for(scope)
+    if key in _KNOWN_SINGLE_WORD_COUNTRIES:
+        scope = key.title()
+        return scope, _continent_for(scope)
+    # Fallback for any valid country name already in continent_for_country
+    titled = " ".join(part.capitalize() for part in cleaned.replace("-", " ").split())
+    cont = _continent_for(titled)
+    if cont != "Other":
+        return titled, cont
+    return None, None
+
+
+def is_valid_geography_prefix(prefix: str) -> bool:
+    """True only when prefix is a recognized country, territory, or continental scope."""
+    scope, _ = normalize_geography(prefix)
+    return scope is not None
 
 
 def infer_competition_geography(
     provider_code: str, provider_competition_name: str | None
 ) -> str | None:
-    """Derive a canonical geographic scope from a provider's competition name prefix."""
-    if provider_code != "soccerway" or not provider_competition_name:
+    """Derive a canonical geographic scope from a provider's validated competition name prefix."""
+    del provider_code
+    if not provider_competition_name:
         return None
-    prefix, sep, _ = provider_competition_name.partition(": ")
-    if not sep:
+    text = unicodedata.normalize("NFKC", provider_competition_name).strip()
+    prefix = ""
+    if ": " in text:
+        prefix, _, _ = text.partition(": ")
+    elif " | " in text:
+        prefix, _, _ = text.partition(" | ")
+    else:
         return None
-    cleaned = " ".join(prefix.strip().split())
-    if not cleaned:
-        return None
-    upper = cleaned.upper()
-    if upper in _REGIONAL_SCOPES:
-        return "International"
-    if upper in _COUNTRY_ALIASES:
-        return _COUNTRY_ALIASES[upper]
-    if upper in {"UNKNOWN"}:
-        return None
-    return "-".join(part.capitalize() for part in cleaned.split())
+    scope, _ = normalize_geography(prefix)
+    return scope
 
 
 def canonical_geographic_scope(provider: str, identifier: str, country: str | None) -> str | None:
@@ -193,10 +454,8 @@ def canonical_geographic_scope(provider: str, identifier: str, country: str | No
         prefix = identifier.split(".", 1)[0]
         if prefix in domestic:
             return domestic[prefix]
-    if country is None or country.strip().casefold() in {"", "unknown"}:
-        return None
-    aliases = {"World": "International", "Czech Republic": "Czech-Republic"}
-    return aliases.get(country.strip(), country.strip())
+    scope, _ = normalize_geography(country)
+    return scope
 
 
 def geography_rows(provider: str, payload: Any) -> list[tuple[str, str]]:
@@ -296,20 +555,23 @@ def verified_geographic_scopes(
 def _fill_country(
     connection: Connection[Any], competition: Any, country: str, codes: dict[str, set[str]]
 ) -> dict[str, Any] | None:
-    continent = "World" if country == "International" else continent_for_country(country)
+    scope, continent = normalize_geography(country)
+    resolved_country = scope or country
+    resolved_continent = continent or continent_for_country(resolved_country)
     updated = connection.execute(
         """UPDATE football.product_competitions SET country=%s, continent=%s,
+                geographic_scope=COALESCE(geographic_scope, %s),
                 updated_at=GREATEST(updated_at, clock_timestamp())
            WHERE competition_id=%s AND metadata_status='PROVISIONAL'
              AND lower(country)='unknown' RETURNING competition_id""",
-        (country, continent, competition),
+        (resolved_country, resolved_continent, resolved_country, competition),
     ).fetchone()
     if updated is None:
         return None
     return {
         "competition_id": str(competition),
-        "country": country,
-        "continent": continent,
+        "country": resolved_country,
+        "continent": resolved_continent,
         "source_snapshots": sorted({snapshot for ids in codes.values() for snapshot in ids}),
     }
 

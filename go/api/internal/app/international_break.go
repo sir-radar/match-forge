@@ -356,6 +356,7 @@ SELECT pc.competition_id::text, pc.name, COALESCE(pc.geographic_scope, pc.countr
 FROM counts c
 JOIN football.product_competitions pc ON pc.competition_id = c.competition_id
 WHERE pc.competition_type = 'LEAGUE' AND NULLIF(lower(btrim(pc.season_label)), '') <> 'unknown'
+  AND NOT football.product_competition_retired(pc.competition_id)
   AND c.before_window > 0 AND c.during_window = 0 AND c.returning > 0
 ORDER BY c.returning DESC, COALESCE(pc.geographic_scope, pc.country), pc.name, pc.competition_id`
 

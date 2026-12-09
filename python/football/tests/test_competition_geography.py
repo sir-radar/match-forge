@@ -3,6 +3,8 @@ from football.product.competition_geography import (
     canonical_geographic_scope,
     country_name,
     geography_rows,
+    infer_competition_geography,
+    normalize_geography,
 )
 
 
@@ -12,15 +14,15 @@ from football.product.competition_geography import (
         ("api_football", "39", "England", "England"),  # domestic league
         ("api_football", "45", "England", "England"),  # domestic cup
         ("api_football", "40", "England", "England"),  # lower division
-        ("api_football", "850", "World", "International"),  # international qualifier
-        ("api_football", "10", "World", "International"),  # national-team friendly
-        ("api_football", "2", "World", "International"),  # continental clubs
-        ("api_football", "667", "World", "International"),  # club friendly, any venue
+        ("api_football", "850", "World", "World"),  # international qualifier
+        ("api_football", "10", "World", "World"),  # national-team friendly
+        ("api_football", "2", "World", "World"),  # continental clubs
+        ("api_football", "667", "World", "World"),  # club friendly, any venue
         ("api_football", "friendly-tournament", "France", "France"),
         ("openfootball", "ar.1", "World", "Argentina"),  # legacy identity country
-        ("openfootball", "uefa.cl", "World", "International"),
+        ("openfootball", "uefa.cl", "World", "World"),
         ("openfootball", "cn.1", "World", "China"),
-        ("football_data_uk", "CZE", "Czech Republic", "Czech-Republic"),
+        ("football_data_uk", "CZE", "Czech Republic", "Czech Republic"),
         ("football_data_uk", "SC1", "World", "Scotland"),
         ("football_data_uk", "SC2", "World", "Scotland"),
         ("football_data_uk", "SC3", "World", "Scotland"),
@@ -41,10 +43,43 @@ def test_provider_country_codes_are_display_metadata_only() -> None:
     assert country_name("MAR") == "Morocco"
     assert country_name("IRN") == "Iran"
     assert country_name("ENG") == "England"
-    assert country_name("INT") == "International"
-    assert country_name("INT-2") == "International"
+    assert country_name("INT") == "World"
+    assert country_name("INT-2") == "World"
     assert country_name("UNKNOWN") is None
     assert country_name(None) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("England", ("England", "Europe")),
+        ("Scotland", ("Scotland", "Europe")),
+        ("Wales", ("Wales", "Europe")),
+        ("Northern-Ireland", ("Northern Ireland", "Europe")),
+        ("Czech-Republic", ("Czech Republic", "Europe")),
+        ("Czechia", ("Czech Republic", "Europe")),
+        ("Turkiye", ("Turkey", "Europe")),
+        ("Macau", ("Macao", "Asia")),
+        ("EUROPE", ("Europe", "Europe")),
+        ("AFRICA", ("Africa", "Africa")),
+        ("ASIA", ("Asia", "Asia")),
+        ("SOUTH AMERICA", ("South America", "South America")),
+        ("NORTH & CENTRAL AMERICA", ("North & Central America", "North/Central America")),
+        ("AUSTRALIA & OCEANIA", ("Oceania", "Oceania")),
+        ("International", ("World", "World")),
+        ("Unknown", (None, None)),
+    ],
+)
+def test_normalize_geography_standardizes_uk_countries_and_continents(
+    raw: str, expected: tuple[str | None, str | None]
+) -> None:
+    assert normalize_geography(raw) == expected
+
+
+def test_infer_competition_geography_validates_prefix_across_providers() -> None:
+    assert infer_competition_geography("soccerway", "ENGLAND: Championship") == "England"
+    assert infer_competition_geography("fotmob", "ENGLAND: Championship") == "England"
+    assert infer_competition_geography("soccerway", "Group A: Matches") is None
 
 
 def test_fotmob_uses_exact_competition_id_and_retained_country_field() -> None:

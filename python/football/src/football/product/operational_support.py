@@ -306,4 +306,5 @@ class OperationalProviderSyncBase:
         self.kickoff_tolerance = timedelta(minutes=kickoff_tolerance_minutes)
         self.pacer = RequestPacer(minimum_interval_seconds)
         self._geographic_scopes: dict[str, str | None] | None = None
+        self._verified_competitions: list[tuple[UUID, str, str]] | None = None
         self.progress: ProgressReporter = no_progress
