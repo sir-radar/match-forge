@@ -346,6 +346,9 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
         {(integrity.coach_observations ?? 0) > 0 && <p className="mt-1 text-muted-foreground">
           Coaches: {countLabel(integrity.distinct_coaches ?? 0)} ({countLabel(integrity.coach_observations ?? 0)} obs)
         </p>}
+        {((integrity.coach_conflicts ?? 0) > 0 || (integrity.coach_backlog_lineups ?? 0) > 0) && <p className="text-muted-foreground">
+          Coach gaps: {countLabel(integrity.coach_backlog_lineups ?? 0)} backlog · {countLabel(integrity.coach_conflicts ?? 0)} conflicts
+        </p>}
       </div>
       <div>
         <h3 className="mb-1 font-medium">Latest sync phases</h3>
