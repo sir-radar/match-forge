@@ -677,3 +677,46 @@ def test_converge_all_providers_prioritizes_soccerway_and_prevents_starvation(
     assert called_order[0][1] >= 24.0
     assert called_order[1][1] >= 24.0
     assert result["providers"]["pitchapi"] == {"skipped": "CANONICAL_SUSPENDED"}
+
+
+def test_discovery_dispositions_and_bounded_backoff() -> None:
+    from datetime import timedelta
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product.soccerway_discovery import discovery_disposition, record_discovery
+
+    assert discovery_disposition("MAPPED") == "AUTO_RESOLVED"
+    assert discovery_disposition("NO_VERIFIED_CANDIDATE") == "AWAITING_EVIDENCE"
+    assert discovery_disposition("LISTING_UNAVAILABLE") == "SOURCE_UNAVAILABLE"
+    assert discovery_disposition("CANONICAL_HISTORY_COLLISION") == "RETRY_SCHEDULED"
+
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    now = datetime(2026, 12, 9, 18, 0, tzinfo=UTC)
+    record_discovery(
+        connection,
+        now,
+        [(uuid4(), now, "NO_VERIFIED_CANDIDATE", [])],
+        None,
+        timedelta(days=3),
+    )
+    sql = str(cursor.executemany.call_args.args[0])
+    assert "LEAST(" in sql
+    assert "prior.reason = EXCLUDED.reason" in sql
+
+
+def test_select_unique_provider_candidate_prefers_soccerway() -> None:
+    from football.product.external_prediction_recovery import _select_unique_provider_candidate
+
+    sw = ("soccerway", "sw1")
+    fm = ("fotmob", "fm1")
+    assert _select_unique_provider_candidate([fm, sw], ["soccerway", "fotmob"]) == sw
+    assert (
+        _select_unique_provider_candidate([sw, ("soccerway", "sw2"), fm], ["soccerway", "fotmob"])
+        == fm
+    )
+    assert (
+        _select_unique_provider_candidate([sw, ("soccerway", "sw2")], ["soccerway", "fotmob"])
+        is None
+    )

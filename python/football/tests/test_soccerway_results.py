@@ -423,19 +423,27 @@ def test_dated_listing_bounds_do_not_limit_archive_rows() -> None:
     epoch = int(datetime(2026, 11, 25, tzinfo=UTC).timestamp())
     feed = response(
         HEADER
+        + match("TooEarly", "1").replace("1795273200", str(epoch - 2 * 86400))
         + match("Before01", "1").replace("1795273200", str(epoch - 1))
         + match("InScope1", "1").replace("1795273200", str(epoch))
         + match("After001", "1").replace("1795273200", str(epoch + 86400))
+        + match("TooLate1", "1").replace("1795273200", str(epoch + 2 * 86400))
     )
     rejected: dict[str, str] = {}
     assert {r.provider_match_id for r in normalize_soccerway_matches(feed, rejected)} == {
+        "TooEarly",
         "Before01",
         "InScope1",
         "After001",
+        "TooLate1",
     }
     assert [
         r.provider_match_id
         for r in normalize_soccerway_matches(feed, rejected, requested_day=requested)
-    ] == ["InScope1"]
-    assert set(rejected) == {"Before01", "After001"}
-    assert set(listing_matches(feed, requested_day=requested)) == {"InScope1"}
+    ] == ["Before01", "InScope1", "After001"]
+    assert set(rejected) == {"TooEarly", "TooLate1"}
+    assert set(listing_matches(feed, requested_day=requested)) == {
+        "Before01",
+        "InScope1",
+        "After001",
+    }
