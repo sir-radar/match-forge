@@ -558,7 +558,7 @@ def backfill_soccerway_coach_observations(
 ) -> dict[str, int]:
     """Idempotently backfill point-in-time coach observations from stored Soccerway lineups."""
     rows = connection.execute(
-        """SELECT r.canonical_fixture_id, f.kickoff_at, r.fetched_at,
+        """SELECT r.canonical_fixture_id, f.kickoff_at, r.last_fetched_at,
                   r.source_snapshot_id, r.source_checksum, r.payload
            FROM football.product_uncontested_provider_resources r
            JOIN football.product_fixtures f ON f.fixture_id = r.canonical_fixture_id
