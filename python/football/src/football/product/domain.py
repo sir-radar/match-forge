@@ -145,8 +145,15 @@ def team_category(name: str) -> frozenset[str]:
     )
 
 
+_TRAILING_COUNTRY_TAG = re.compile(r"\s*\(([a-z]{3})\)\s*$")
+_PROTECTED_TEAM_TAGS = frozenset({"u19", "u20", "u21", "u23", "res", "fem"})
+
+
 def normalize_team_name(value: str) -> str:
     ascii_value = fold(value)
+    match = _TRAILING_COUNTRY_TAG.search(ascii_value)
+    if match is not None and match.group(1) not in _PROTECTED_TEAM_TAGS:
+        ascii_value = ascii_value[: match.start()]
     normalized = re.sub(r"\b(fc|cf|afc|sc|club)\b", " ", ascii_value)
     normalized = normalized.replace("utd", "united")
     normalized = " ".join(re.sub(r"[^a-z0-9]+", " ", normalized).split())

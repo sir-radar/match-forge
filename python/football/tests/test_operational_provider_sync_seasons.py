@@ -238,3 +238,35 @@ def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> 
         "explicit cross-provider evidence required",
     )
     assert decision[5]["exact_candidates"] == [str(fixture_id)]
+
+
+def test_soccerway_geography_synonyms_and_team_country_tags() -> None:
+    from football.product.competition_geography import infer_competition_geography
+    from football.product.domain import normalize_team_name
+
+    assert (
+        infer_competition_geography("soccerway", "ANTIGUA & BARBUDA: ABFA Premier League")
+        == "Antigua-And-Barbuda"
+    )
+    assert infer_competition_geography("soccerway", "NORTH MACEDONIA: 1. MFL") == "Macedonia"
+    assert infer_competition_geography("soccerway", "CZECHIA: 1. Liga") == "Czech-Republic"
+    assert normalize_team_name("Al Sadd (Qat)") == "al sadd"
+    assert normalize_team_name("Al Ittihad (Sau)") == "al ittihad"
+    assert normalize_team_name("Arsenal (W)") == "arsenal w"
+    assert normalize_team_name("Sheffield Utd (U21)") == "sheffield united u21"
+
+
+def test_collapse_duplicate_candidates_returns_active_representative(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product.operational_provider_sync import OperationalProviderSync
+
+    rep = uuid4()
+    dup = uuid4()
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [(dup, rep), (rep, rep)]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    candidates = [(dup,), (rep,)]
+    collapsed = sync._collapse_duplicate_candidates(candidates)
+    assert collapsed == [(rep,)]
