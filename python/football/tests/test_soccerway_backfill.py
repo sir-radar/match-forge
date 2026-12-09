@@ -629,3 +629,51 @@ def test_admit_skips_fallback_for_unchanged_held_rows(tmp_path: Any, monkeypatch
     soccerway_recovery._admit(run, [row_unchanged, row_changed], uuid4())
 
     assert fallback_calls == ["sw_changed"]
+
+
+def test_converge_all_providers_prioritizes_soccerway_and_prevents_starvation(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from football.product import mapping_convergence
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchone.return_value = (True,)
+    connection.execute.return_value.fetchall.return_value = [
+        ("soccerway", None),
+        ("fotmob", None),
+        ("pitchapi", None),
+    ]
+    monkeypatch.setattr(
+        mapping_convergence,
+        "provider_permission",
+        lambda _conn, code, _scope: SimpleNamespace(
+            allows=lambda _lvl: code != "pitchapi",
+            level="SUSPENDED" if code == "pitchapi" else "FULL",
+        ),
+    )
+    called_order: list[tuple[str, float]] = []
+
+    def fake_converge(
+        sync: OperationalProviderSync,
+        *,
+        limit: int = 200,
+        budget: timedelta = timedelta(seconds=60),
+    ) -> dict[str, Any]:
+        called_order.append((sync.provider_code, budget.total_seconds()))
+        return {"version": "ProviderMappingConvergenceV1", "proposed": 0, "bound": 0}
+
+    monkeypatch.setattr(mapping_convergence, "converge_provider_mappings", fake_converge)
+    monkeypatch.setattr(mapping_convergence, "_record_attempt", lambda *_a, **_kw: None)
+
+    result = mapping_convergence.converge_all_providers(
+        connection, tmp_path, budget=timedelta(seconds=60)
+    )
+
+    assert [c[0] for c in called_order] == ["soccerway", "fotmob"]
+    assert called_order[0][1] >= 24.0
+    assert called_order[1][1] >= 24.0
+    assert result["providers"]["pitchapi"] == {"skipped": "CANONICAL_SUSPENDED"}

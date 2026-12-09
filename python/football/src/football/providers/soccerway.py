@@ -473,7 +473,7 @@ def _kickoff_epoch(value: str) -> datetime:
 
 
 def _check_listing_day(kickoff: datetime, requested_day: date | None) -> None:
-    if requested_day is not None and kickoff.date() != requested_day:
+    if requested_day is not None and abs((kickoff.date() - requested_day).days) > 1:
         raise ValueError("Soccerway kickoff outside requested UTC date")
 
 

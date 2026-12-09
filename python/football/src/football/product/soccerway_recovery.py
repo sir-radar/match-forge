@@ -1223,6 +1223,7 @@ def acquire_soccerway_fixtures(
     *,
     dates: tuple[date, date] | None = None,
     forced: bool = False,
+    incremental: bool = False,
 ) -> dict[str, object]:
     """Populate MatchForge from Soccerway's daily listings on their own.
 
@@ -1236,7 +1237,13 @@ def acquire_soccerway_fixtures(
     days: dict[str, dict[str, object]] = {}
     started = time.monotonic()
     first_visible: float | None = None
-    for day in _requested_days(datetime.now(UTC).date(), dates):
+    today = datetime.now(UTC).date()
+    requested = (
+        [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
+        if incremental and dates is None
+        else _requested_days(today, dates)
+    )
+    for day in requested:
         before = _admission_counts(run.counts)
         if run.client.requestable(day):
             try:
@@ -1919,16 +1926,24 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                                                'SUSPENDED','POSTPONED')) AS upcoming,
                       min(CASE
                           WHEN f.status IN ('LIVE','HALF_TIME','INTERRUPTED') THEN 1
+                          WHEN (f.status = 'SCHEDULED'
+                                AND f.kickoff_at < statement_timestamp() - interval '2 hours')
+                               OR (f.status = 'FINISHED'
+                                   AND (f.home_score IS NULL OR f.away_score IS NULL)) THEN 2
                           WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
-                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 2
+                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
                           WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
-                               > (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
-                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 4
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date
+                           AND (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               <= (statement_timestamp() AT TIME ZONE 'UTC')::date + 3 THEN 4
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date + 3 THEN 5
+                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 6
                           WHEN EXISTS (
                               SELECT 1 FROM football.external_prediction_effective ep
                               WHERE ep.effective_fixture_id=f.fixture_id
-                          ) THEN 5
-                          ELSE 6
+                          ) THEN 7
+                          ELSE 8
                       END) AS priority_tier
                FROM mapped m JOIN football.product_fixtures f USING (competition_id)
                WHERE NOT EXISTS (
