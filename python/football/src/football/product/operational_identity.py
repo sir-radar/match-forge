@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -729,16 +728,62 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         team_ids = sorted({cast(UUID, c[2]) for c in nearby} | {cast(UUID, c[3]) for c in nearby})
         if not team_ids:
             return {}
-        by_team: dict[UUID, set[str]] = defaultdict(set)
-        for tid, alias in self.connection.execute(
-            """SELECT team_id, normalized_name
-               FROM football.product_effective_team_aliases
-               WHERE team_id = ANY(%s)""",
-            (team_ids,),
-        ).fetchall():
-            if alias:
-                by_team[cast(UUID, tid)].add(str(alias))
-        return {tid: frozenset(names) for tid, names in by_team.items()}
+        cache: dict[UUID, frozenset[str]] | None = getattr(self, "_team_alias_cache", None)
+        missing = [tid for tid in team_ids if cache is None or tid not in cache]
+        if missing:
+            by_team: dict[UUID, set[str]] = {tid: set() for tid in missing}
+            for tid, alias in self.connection.execute(
+                """WITH direct AS (
+                       SELECT a.team_id AS effective_team_id, a.normalized_name
+                       FROM football.product_team_aliases a
+                       LEFT JOIN football.providers p ON p.code = a.provider_code
+                       LEFT JOIN football.team_provider_mappings m
+                         ON m.provider_id = p.id
+                        AND m.provider_team_id = a.provider_team_id
+                        AND m.valid_to IS NULL
+                       WHERE a.team_id = ANY(%s)
+                         AND (
+                             m.id IS NULL
+                             OR COALESCE(
+                                 football.product_team_identity_at(m.id, statement_timestamp()),
+                                 a.team_id
+                             ) = a.team_id
+                         )
+                   ),
+                   redirected AS (
+                       SELECT DISTINCT m.provider_id, m.provider_team_id,
+                              football.product_team_identity_at(
+                                  m.id, statement_timestamp()
+                              ) AS effective_team_id
+                       FROM football.product_identity_admissions ia
+                       JOIN football.team_provider_mappings m ON m.id = ia.mapping_id
+                       WHERE ia.entity_type = 'team'
+                         AND ia.canonical_id = ANY(%s)
+                         AND ia.disposition IN ('ORIGIN_ANCHOR', 'CROSSWALK')
+                         AND m.valid_to IS NULL
+                   ),
+                   red_aliases AS (
+                       SELECT r.effective_team_id, a.normalized_name
+                       FROM redirected r
+                       JOIN football.providers p ON p.id = r.provider_id
+                       JOIN football.product_team_aliases a
+                         ON a.provider_code = p.code AND a.provider_team_id = r.provider_team_id
+                       WHERE r.effective_team_id = ANY(%s)
+                   )
+                   SELECT effective_team_id, normalized_name FROM direct
+                   UNION
+                   SELECT effective_team_id, normalized_name FROM red_aliases""",
+                (missing, missing, missing),
+            ).fetchall():
+                if alias:
+                    by_team[cast(UUID, tid)].add(str(alias))
+            if cache is not None:
+                for tid, names in by_team.items():
+                    cache[tid] = frozenset(names)
+            else:
+                return {tid: frozenset(names) for tid, names in by_team.items() if names}
+        assert cache is not None
+        return {tid: cache[tid] for tid in team_ids if cache.get(tid)}
 
     def _fixture_parent(self, fixture_id: UUID) -> UUID | None:
         parent = self.connection.execute(

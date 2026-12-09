@@ -1579,7 +1579,12 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) ([]ProviderMatchdayCoverage, error) {
 	rows, err := runner.pool.Query(ctx, `
 		WITH obs AS (
-			SELECT o.provider_code,
+			SELECT DISTINCT ON (
+			           o.provider_code,
+			           (o.kickoff_at AT TIME ZONE 'UTC')::date,
+			           o.provider_match_id
+			       )
+			       o.provider_code,
 			       (o.kickoff_at AT TIME ZONE 'UTC')::date AS matchday,
 			       o.provider_match_id,
 			       d.disposition,
@@ -1591,6 +1596,11 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			WHERE o.kickoff_at >= CURRENT_DATE - interval '7 days'
 			  AND o.kickoff_at < CURRENT_DATE + interval '8 days'
 			  AND o.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+			ORDER BY o.provider_code,
+			         (o.kickoff_at AT TIME ZONE 'UTC')::date,
+			         o.provider_match_id,
+			         o.observed_at DESC,
+			         o.observation_id DESC
 		),
 		fixture_providers AS (
 			SELECT m.match_id, count(DISTINCT p.code) AS provider_count
@@ -1642,13 +1652,27 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       END AS provider_code,
 			       finished_at,
 			       EXTRACT(EPOCH FROM (finished_at - started_at))::double precision AS duration_sec,
-			       COALESCE((summary->>'failed')::integer, 0) AS request_failures
+			       COALESCE(
+			           (summary->'fixture_acquisition'->'summary'->>'failed')::integer,
+			           (summary->>'failed')::integer,
+			           0
+			       ) AS request_failures,
+			       summary->'fixture_acquisition'->'days' AS day_summaries
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
 			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		)
-		SELECT a.provider_code, a.matchday, NULL::integer, a.acquired_count,
+		SELECT a.provider_code, a.matchday,
+		       CASE
+		           WHEN r.day_summaries IS NOT NULL
+		            AND (r.day_summaries->a.matchday->>'enumeration_complete')::boolean IS TRUE
+		            AND COALESCE((r.day_summaries->a.matchday->>'failed')::integer, 0) = 0
+		            AND (r.day_summaries->a.matchday->>'fetched') ~ '^[0-9]+$'
+		           THEN (r.day_summaries->a.matchday->>'fetched')::integer
+		           ELSE NULL::integer
+		       END AS source_count,
+		       a.acquired_count,
 		       a.mapped_count, a.unique_contribution, a.missing_count,
 		       COALESCE(cm.canonical_missing_count, 0),
 		       COALESCE(a.blockers[1:5], ARRAY[]::text[]),
@@ -1698,17 +1722,20 @@ func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
 		item.CoveragePct = pct
 		item.MappingPct = &pct
 	}
-	if item.RequestFailures == 0 && item.MissingCount == 0 {
-		item.EnumerationStatus = "VERIFIED_COMPLETE"
-		item.RecoveryProgress = "COMPLETE"
-		return
-	}
 	if item.RequestFailures > 0 {
 		item.EnumerationStatus = "INCOMPLETE_SOURCE_ENUMERATION"
 		item.RecoveryProgress = "RETRY_DUE"
 		return
 	}
-	item.EnumerationStatus = "VERIFIED_COMPLETE"
+	if item.SourceCount == nil {
+		item.EnumerationStatus = "UNKNOWN_SOURCE_TOTAL"
+	} else {
+		item.EnumerationStatus = "VERIFIED_COMPLETE"
+	}
+	if item.MissingCount == 0 {
+		item.RecoveryProgress = "COMPLETE"
+		return
+	}
 	item.RecoveryProgress = "REPLAY_ELIGIBLE"
 }
 

@@ -174,6 +174,10 @@ class _Run:
     admit: bool = False
     # True HTTP fetch duration for the latest competition request (excludes DB work).
     last_fetch_seconds: float | None = None
+    fetch_seconds: float = 0.0
+    ingest_seconds: float = 0.0
+    fallback_seconds: float = 0.0
+    seen_match_ids: set[str] = field(default_factory=set)
 
 
 @dataclass(slots=True)
@@ -822,7 +826,9 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
     """The day's listing, read once per run and retained before anything is derived."""
     if listed not in run.listings:
         run.counts.attempted_requests += 1
+        t0 = time.monotonic()
         response = run.client.matches_by_date(listed)
+        run.fetch_seconds += time.monotonic() - t0
         run.counts.successful_requests += 1
         run.listings[listed] = response
         _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
@@ -1049,6 +1055,19 @@ def register_soccerway_routes(sync: OperationalProviderSync, response: Soccerway
         )
 
 
+def _deduplicate_admitted_rows(
+    run: _Run, rows: Sequence[PitchApiFixture]
+) -> Sequence[PitchApiFixture]:
+    if not run.admit:
+        return rows
+    deduped = []
+    for row in rows:
+        if row.provider_match_id not in run.seen_match_ids:
+            run.seen_match_ids.add(row.provider_match_id)
+            deduped.append(row)
+    return deduped
+
+
 def _retain(
     run: _Run, resource: str, response: SoccerwayResponse, *, requested_day: date | None = None
 ) -> None:
@@ -1061,7 +1080,9 @@ def _retain(
     snapshot = sync._record_response(resource, response)
     register_soccerway_routes(sync, response)
     sync.connection.commit()
-    rows = normalize_soccerway_matches(response, run.rejected, requested_day=requested_day)
+    rows = _deduplicate_admitted_rows(
+        run, normalize_soccerway_matches(response, run.rejected, requested_day=requested_day)
+    )
     run.counts.fetched += len(rows)
     if run.bounds is not None:
         for row in rows:
@@ -1097,12 +1118,17 @@ def _admit(run: _Run, rows: Sequence[PitchApiFixture], snapshot: UUID) -> None:
     existing fixture first. Identity conflicts are held with their reason.
     Nothing is ever removed for being absent from a listing.
     """
+    t0 = time.monotonic()
     resolved = run.sync._ingest_observations(
         rows, snapshot, run.counts, create_missing=True, defer_identity_conflicts=True
     )
+    run.ingest_seconds += time.monotonic() - t0
+    unchanged_held = getattr(run.sync, "_last_unchanged_held", ())
+    t1 = time.monotonic()
     for row, fixture_id in resolved:
-        if fixture_id is None:
+        if fixture_id is None and row.provider_match_id not in unchanged_held:
             _admit_mapped_season_fallback(run, row, snapshot)
+    run.fallback_seconds += time.monotonic() - t1
     run.sync.connection.commit()
 
 
@@ -1240,6 +1266,7 @@ def acquire_soccerway_fixtures(
     # For a scoped manual backfill where every listed match was already unchanged,
     # skip system-wide convergence across all providers.
     convergence: dict[str, object]
+    conv_started = time.monotonic()
     if (
         dates is not None
         and run.counts.canonical_fixtures_created == 0
@@ -1254,6 +1281,7 @@ def acquire_soccerway_fixtures(
             # Convergence never fails the listing run; the summary keeps the error.
             sync.connection.rollback()
             convergence = {"error": f"{type(error).__name__}: {error}"[:500]}
+    convergence_seconds = time.monotonic() - conv_started
     if run.counts.canonical_fixtures_created or run.counts.updated:
         with sync.connection.transaction():
             reconcile_product_fixtures(sync.connection)
@@ -1269,6 +1297,12 @@ def acquire_soccerway_fixtures(
         "from_date": dates[0].isoformat() if dates else None,
         "date": dates[1].isoformat() if dates else None,
         "elapsed_seconds": round(time.monotonic() - started, 3),
+        "timing_seconds": {
+            "source_fetch": round(run.fetch_seconds, 3),
+            "ingest_resolution": round(run.ingest_seconds, 3),
+            "season_fallback": round(run.fallback_seconds, 3),
+            "mapping_convergence": round(convergence_seconds, 3),
+        },
         "seconds_to_first_visible_fixture": (
             None if first_visible is None else round(first_visible, 3)
         ),

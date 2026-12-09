@@ -903,10 +903,17 @@ func TestSyncRunStatusHelpers(t *testing.T) {
 }
 
 func TestProviderMatchdayDerived(t *testing.T) {
-	complete := ProviderMatchdayCoverage{AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
+	source10 := 10
+	complete := ProviderMatchdayCoverage{SourceCount: &source10, AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
 	populateProviderMatchdayDerived(&complete)
-	if complete.CoveragePct != 100.0 || complete.AcquisitionPct != nil || complete.MappingPct == nil || *complete.MappingPct != 100.0 || complete.RecoverableGaps != 2 || complete.EnumerationStatus != "VERIFIED_COMPLETE" || complete.RecoveryProgress != "COMPLETE" {
+	if complete.CoveragePct != 100.0 || complete.AcquisitionPct == nil || *complete.AcquisitionPct != 100.0 || complete.MappingPct == nil || *complete.MappingPct != 100.0 || complete.RecoverableGaps != 2 || complete.EnumerationStatus != "VERIFIED_COMPLETE" || complete.RecoveryProgress != "COMPLETE" {
 		t.Fatalf("unexpected complete coverage: %+v", complete)
+	}
+
+	unknown := ProviderMatchdayCoverage{AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
+	populateProviderMatchdayDerived(&unknown)
+	if unknown.AcquisitionPct != nil || unknown.EnumerationStatus != "UNKNOWN_SOURCE_TOTAL" || unknown.RecoveryProgress != "COMPLETE" {
+		t.Fatalf("unexpected unknown-source coverage: %+v", unknown)
 	}
 
 	source := 12

@@ -528,3 +528,104 @@ def test_ingest_observations_skips_unchanged_held_observations(tmp_path: Any) ->
     assert counts.skipped == 2
     assert counts.unmatched == 2
     sync._resolve_fixture.assert_not_called()
+
+
+def test_team_aliases_for_candidates_uses_indexed_query_and_cache(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    t1, t2 = uuid4(), uuid4()
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        (t1, "home fc"),
+        (t2, "away utd"),
+    ]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._team_alias_cache = {}
+    nearby = [(uuid4(), datetime(2026, 12, 9, 18, 0, tzinfo=UTC), t1, t2)]
+
+    first = sync._team_aliases_for_candidates(nearby)
+    second = sync._team_aliases_for_candidates(nearby)
+
+    assert first == {t1: frozenset({"home fc"}), t2: frozenset({"away utd"})}
+    assert second == first
+    assert connection.execute.call_count == 1
+    sql = str(connection.execute.call_args.args[0])
+    assert "product_effective_team_aliases" not in sql
+    assert "product_team_aliases" in sql
+
+
+def test_count_held_history_does_not_inflate_deferred_fixture_holds() -> None:
+    from football.product.soccerway_recovery import _admission_counts
+
+    counts = SyncCounts(fetched=10, matched=9, unmatched=1)
+    OperationalProviderSync._count_held_history(counts, defer=True)
+
+    summary = _admission_counts(counts)
+    assert counts.history_held == 1
+    assert summary["mapped"] == 9
+    assert summary["held"] == 1
+    assert summary["mapped"] + summary["held"] + summary["failed"] == summary["fetched"]
+
+
+def test_admit_skips_fallback_for_unchanged_held_rows(tmp_path: Any, monkeypatch: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import soccerway_recovery
+    from football.providers.pitchapi import PitchApiFixture
+
+    row_unchanged = PitchApiFixture(
+        provider_match_id="sw_unchanged",
+        provider_competition_id="comp_1",
+        provider_home_team_id="h_1",
+        provider_away_team_id="a_1",
+        home_team_name="Home 1",
+        away_team_name="Away 1",
+        kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+        status="SCHEDULED",
+        provider_status="1",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        provider_competition_name="TEST: League",
+    )
+    row_changed = PitchApiFixture(
+        provider_match_id="sw_changed",
+        provider_competition_id="comp_1",
+        provider_home_team_id="h_2",
+        provider_away_team_id="a_2",
+        home_team_name="Home 2",
+        away_team_name="Away 2",
+        kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+        status="SCHEDULED",
+        provider_status="1",
+        home_score=None,
+        away_score=None,
+        minute=None,
+        added_time=None,
+        period=None,
+        source_updated_at=None,
+        observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        provider_competition_name="TEST: League",
+    )
+
+    sync = OperationalProviderSync(MagicMock(), tmp_path, provider_code="soccerway")
+    sync._last_unchanged_held = {"sw_unchanged"}
+    sync._ingest_observations = MagicMock(  # type: ignore[method-assign]
+        return_value=[(row_unchanged, None), (row_changed, None)]
+    )
+    fallback_calls: list[str] = []
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "_admit_mapped_season_fallback",
+        lambda _run, row, _snap: fallback_calls.append(row.provider_match_id),
+    )
+    run = soccerway_recovery._Run(sync, MagicMock(), SyncCounts(), {}, set(), {}, {}, admit=True)
+    soccerway_recovery._admit(run, [row_unchanged, row_changed], uuid4())
+
+    assert fallback_calls == ["sw_changed"]
