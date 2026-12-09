@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from psycopg import sql
@@ -434,6 +435,22 @@ def _register_or_warn(operating_url: str, policy: IsolationPolicy, url: str) -> 
             "owner disposition",
             file=sys.stderr,
         )
+
+
+def worker_database_url(url: str, worker: str) -> str:
+    """Return ``url`` targeting ``<dbname>_<worker>`` while preserving URI format."""
+    if url.startswith(("postgresql://", "postgres://")):
+        parsed = urlsplit(url)
+        dbname = parsed.path.lstrip("/")
+        if dbname:
+            return urlunsplit(
+                (parsed.scheme, parsed.netloc, f"/{dbname}_{worker}", parsed.query, parsed.fragment)
+            )
+        return url
+    dbname = conninfo_to_dict(url).get("dbname")
+    if isinstance(dbname, str) and dbname:
+        return make_conninfo(url, dbname=f"{dbname}_{worker}")
+    return url
 
 
 def clone_workers(policy: IsolationPolicy, url: str, count: int) -> IsolationPolicy:
