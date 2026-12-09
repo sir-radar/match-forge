@@ -69,7 +69,7 @@ export type OperationResumeReview = {
 };
 type OperationJob = {
   job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
-  exit_code?: number | null; finished_at?: string; stopped_for_pause?: boolean;
+  exit_code?: number | null; finished_at?: string; stopped_for_pause?: boolean; stopped_for_cutover?: boolean;
 };
 /** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
 export type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
@@ -128,11 +128,27 @@ export function operationNextStep(operation: ReleaseOperation, date: (value: str
   }
 }
 
+export type ReleaseMotherPRExemption = {
+  applied: boolean;
+  pr_number?: number;
+  head_ref?: string;
+  task_issue?: number;
+  detection_signals?: string[];
+  reason?: string;
+  manifests_inspected: number;
+  ignored_none_manifests: number;
+  skipped_operations?: { id: string; handler: string; reason: string; detail: string; manifest: string }[];
+  deferred_operations?: { id: string; handler: string; classification: string; purpose: string; manifest: string }[];
+  blockers?: { code: string; detail: string; manifest: string }[];
+  evaluated_at?: string;
+};
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
   service_deployed_at?: string; operations_completed_at?: string; deployment_duration_seconds?: number;
   operations_state?: "PENDING" | "OPERATIONS_COMPLETED" | "NOT_REQUIRED";
   rollout_state?: "SERVICE_DEPLOYED" | "ROLLOUT_COMPLETE"; operations?: ReleaseOperation[];
+  mother_pr_exemption?: ReleaseMotherPRExemption;
   discovered_at: string; finished_at?: string; step_started_at?: string;
   superseded_by?: string; included_merges?: IncludedMerge[]; next_attempt_at?: string | null; gates: ReleaseGates;
   risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string; writers_fenced?: boolean;
@@ -330,7 +346,7 @@ function validJob(job: unknown): boolean {
   return job === undefined || isObject(job) && ["job_id", "started_at", "release_sha"].every((field) =>
     typeof job[field] === "string") && typeof job.pid === "number" && isOptionalString(job.log) &&
     isOptionalString(job.finished_at) && (job.exit_code === undefined || nullableCount(job.exit_code)) &&
-    (job.stopped_for_pause === undefined || typeof job.stopped_for_pause === "boolean");
+    ["stopped_for_pause", "stopped_for_cutover"].every((field) => job[field] === undefined || typeof job[field] === "boolean");
 }
 
 function validRecord(value: unknown, entry: (item: Record<string, unknown>) => boolean): boolean {
@@ -361,6 +377,32 @@ function validOperations(value: unknown): boolean {
   return value === undefined || Array.isArray(value) && value.every(isReleaseOperation);
 }
 
+function isNonNegativeInt(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isStringRecord(value: unknown, keys: string[]): boolean {
+  return isObject(value) && keys.every((key) => typeof value[key] === "string");
+}
+
+function isMotherPRExemption(value: unknown): boolean {
+  if (!isObject(value) || typeof value.applied !== "boolean" ||
+      !isNonNegativeInt(value.manifests_inspected) || !isNonNegativeInt(value.ignored_none_manifests)) {
+    return false;
+  }
+  const optionalInts = [value.pr_number, value.task_issue].every((item) => item === undefined || positiveNumber(item));
+  const optionalStrings = [value.head_ref, value.reason, value.evaluated_at].every(isOptionalString);
+  const signals = value.detection_signals === undefined ||
+    Array.isArray(value.detection_signals) && value.detection_signals.every((item) => typeof item === "string");
+  const skipped = value.skipped_operations === undefined ||
+    Array.isArray(value.skipped_operations) && value.skipped_operations.every((item) => isStringRecord(item, ["id", "handler", "reason", "detail", "manifest"]));
+  const deferred = value.deferred_operations === undefined ||
+    Array.isArray(value.deferred_operations) && value.deferred_operations.every((item) => isStringRecord(item, ["id", "handler", "classification", "purpose", "manifest"]));
+  const blockers = value.blockers === undefined ||
+    Array.isArray(value.blockers) && value.blockers.every((item) => isStringRecord(item, ["code", "detail", "manifest"]));
+  return optionalInts && optionalStrings && signals && skipped && deferred && blockers;
+}
+
 function record(value: unknown): ReleaseRecord {
   if (!isObject(value) || typeof value.release_id !== "string" || typeof value.sha !== "string" || typeof value.state !== "string" || !isObject(value.gates)) {
     throw new ContractError("Invalid release record");
@@ -388,6 +430,9 @@ function record(value: unknown): ReleaseRecord {
       value.rollout_state !== undefined &&
       value.rollout_state !== "SERVICE_DEPLOYED" && value.rollout_state !== "ROLLOUT_COMPLETE") {
     throw new ContractError("Invalid release operation milestones");
+  }
+  if (value.mother_pr_exemption !== undefined && !isMotherPRExemption(value.mother_pr_exemption)) {
+    throw new ContractError("Invalid mother PR exemption");
   }
   if (value.deployment_duration_seconds !== undefined &&
       (typeof value.deployment_duration_seconds !== "number" ||

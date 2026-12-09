@@ -442,3 +442,33 @@ it("offers no pause control for finished operations or release history", () => {
   expect(screen.queryByRole("button", { name: /Pause operation/ })).toBeNull();
   expect(screen.getByText("Decision")).toBeInTheDocument();
 });
+
+it("displays mother PR exemption decisions, skipped/deferred operations and genuine blockers", () => {
+  const motherRelease = {
+    ...blocked,
+    state: "BLOCKED",
+    mother_pr_exemption: {
+      applied: false,
+      pr_number: 1019,
+      task_issue: 1018,
+      detection_signals: ["programme_registration", "mother_pr_label"],
+      manifests_inspected: 10,
+      ignored_none_manifests: 9,
+      skipped_operations: [{ id: "old-op", handler: "verify-migration-ledger@1", reason: "ALREADY_COMPLETED", detail: "Preserved COMPLETED operation.", manifest: "infrastructure/release/operations/old.json" }],
+      deferred_operations: [{ id: "soccerway-remediation-drain-1018", handler: "result-recovery-drain@1", classification: "AUTOMATIC", purpose: "Drain recovery", manifest: "infrastructure/release/operations/drain.json" }],
+      blockers: [{ code: "MALFORMED_DECLARATION", detail: "bad.json: invalid JSON", manifest: "infrastructure/release/operations/bad.json" }],
+    },
+  };
+  const parsed = parseReleaseView({ ...view(), latest_merged: motherRelease, releases: [motherRelease] });
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parsed} createSource={() => source} />);
+  expect(screen.getAllByText(/Mother PR deployment blocked by safeguard/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/10 declaration\(s\) inspected · 9 NONE ignored · 1 skipped · 1 deferred/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/MALFORMED_DECLARATION/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/soccerway-remediation-drain-1018/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/old-op/).length).toBeGreaterThan(0);
+  expect(() => parseReleaseView({
+    ...view(),
+    releases: [{ ...blocked, mother_pr_exemption: { applied: true, manifests_inspected: -1, ignored_none_manifests: 0 } }],
+  })).toThrow("Invalid mother PR exemption");
+});

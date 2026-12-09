@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -364,11 +364,12 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
+    {record.mother_pr_exemption && <MotherPRExemptionSummary exemption={record.mother_pr_exemption} />}
   </section>;
 }
 
 function hasReleaseFacts(record: ReleaseRecord) {
-  if (record.service_deployed_at) return true;
+  if (record.service_deployed_at || record.mother_pr_exemption) return true;
   return [
     record.environment, record.added_migrations?.length, record.backup_point, record.build_preparation,
     record.included_merges?.length, record.superseded_by, record.timings, record.duration_seconds !== undefined,
@@ -432,9 +433,41 @@ function RetryAction({ target, request }: { target: string; request: (signal: Ab
   </div>;
 }
 
+function MotherPRExemptionSummary({ exemption }: { exemption: ReleaseMotherPRExemption }) {
+  const skipped = exemption.skipped_operations ?? [];
+  const deferred = exemption.deferred_operations ?? [];
+  const blockers = exemption.blockers ?? [];
+  return <div className="mt-3 rounded-sm border border-[var(--highest)] p-3 text-sm space-y-2">
+    <p><strong>{exemption.applied ? "Mother PR deployment exemption applied" : "Mother PR deployment blocked by safeguard"}</strong>
+      {exemption.pr_number !== undefined && ` · PR #${exemption.pr_number}`}
+      {exemption.task_issue !== undefined && ` · Task #${exemption.task_issue}`}
+    </p>
+    <p>{exemption.manifests_inspected} declaration(s) inspected · {exemption.ignored_none_manifests} NONE ignored · {skipped.length} skipped · {deferred.length} deferred</p>
+    {exemption.detection_signals && exemption.detection_signals.length > 0 && <p>Detection signals: {exemption.detection_signals.join(", ")}</p>}
+    {blockers.length > 0 && <ul className="list-disc ps-5 text-[var(--error)]" role="alert">
+      {blockers.map((blocker, index) => <li key={`${blocker.code}-${index}`}>
+        <strong>{blocker.code}</strong>{blocker.manifest && <> (<code>{blocker.manifest}</code>)</>}: {blocker.detail}
+      </li>)}
+    </ul>}
+    {deferred.length > 0 && <details>
+      <summary className="cursor-pointer">Deferred post-deployment operations ({deferred.length})</summary>
+      <ul className="mt-1 list-disc ps-5">
+        {deferred.map((op) => <li key={op.id}><code>{op.id}</code> ({op.handler}) — {op.purpose}</li>)}
+      </ul>
+    </details>}
+    {skipped.length > 0 && <details>
+      <summary className="cursor-pointer">Skipped or deduplicated operations ({skipped.length})</summary>
+      <ul className="mt-1 list-disc ps-5">
+        {skipped.map((op, index) => <li key={`${op.id}-${index}`}><code>{op.id}</code> ({op.reason}): {op.detail}</li>)}
+      </ul>
+    </details>}
+  </div>;
+}
+
 function ReleaseFacts({ record }: { record: ReleaseRecord }) {
   return <>
     <ReleaseMembership record={record} />
+    {record.mother_pr_exemption && <MotherPRExemptionSummary exemption={record.mother_pr_exemption} />}
     <ReleaseMilestones record={record} details />
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}

@@ -62,8 +62,8 @@ _COUNTRIES = {
     "HUN": "Hungary",
     "IDN": "Indonesia",
     "IND": "India",
-    "INT": "World",
-    "INT-2": "World",
+    "INT": "International",
+    "INT-2": "International",
     "IRL": "Ireland",
     "IRN": "Iran",
     "IRQ": "Iraq",
@@ -125,8 +125,8 @@ def country_name(code: Any) -> str | None:
 
 
 _REGIONAL_SCOPE_CONTINENTS: dict[str, tuple[str, str]] = {
-    "world": ("World", "World"),
-    "international": ("World", "World"),
+    "world": ("International", "World"),
+    "international": ("International", "World"),
     "europe": ("Europe", "Europe"),
     "africa": ("Africa", "Africa"),
     "asia": ("Asia", "Asia"),
@@ -390,8 +390,8 @@ def normalize_geography(value: str | None) -> tuple[str | None, str | None]:
     upper = cleaned.upper()
     if upper in _COUNTRIES:
         scope = _COUNTRIES[upper]
-        if scope == "World":
-            return "World", "World"
+        if scope == "International":
+            return "International", "World"
         return scope, _continent_for(scope)
     key = fold(cleaned.replace("-", " "))
     key = " ".join(key.split())
