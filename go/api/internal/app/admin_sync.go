@@ -240,6 +240,9 @@ type SoccerwayIntegritySummary struct {
 	EnrichmentByCategory    map[string]int         `json:"enrichment_by_category,omitempty"`
 	RichMatchSucceeded      int                    `json:"rich_match_succeeded,omitempty"`
 	RichMatchErrored        int                    `json:"rich_match_errored,omitempty"`
+	CoachObservations       int                    `json:"coach_observations,omitempty"`
+	TeamsWithCoach          int                    `json:"teams_with_coach,omitempty"`
+	DistinctCoaches         int                    `json:"distinct_coaches,omitempty"`
 	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
 	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
 	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
@@ -1671,6 +1674,15 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 		FROM football.product_provider_refresh_state
 		WHERE provider_code = 'soccerway' AND resource_name LIKE 'rich-match:%'
 	`).Scan(&summary.RichMatchSucceeded, &summary.RichMatchErrored)
+	if err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT count(*), count(DISTINCT team_id), count(DISTINCT coach_id)
+		FROM football.product_coach_observations
+		WHERE provider = 'soccerway'
+	`).Scan(&summary.CoachObservations, &summary.TeamsWithCoach, &summary.DistinctCoaches)
 	if err != nil {
 		return nil, err
 	}

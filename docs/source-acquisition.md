@@ -88,8 +88,9 @@ Every operational football provider (Soccerway, FotMob, official sources, and fu
    - **HTML and embedded page data** recover competition metadata, pagination, archived seasons, and canonical routes when direct feeds omit them.
    - **Bounded headless browser extraction** (`official_source_browser` / `soccerway_hybrid`) activates only when primary enumeration is incomplete, direct/HTML acquisition fails, expected fixtures/results remain missing, or a scheduled cross-path audit runs. Multiple pathways of the same provider are never treated as independent corroboration.
 2. **Maximum match enrichment:**
-   - For every eligible finished or live fixture, providers must acquire all available relevant categories (`MATCH_DETAILS`, `NORMALIZED_EVENTS`, `NORMALIZED_STATISTICS` including corners and expected metrics, `LINEUPS`, and `PLAYER_RATINGS`) into `football.product_uncontested_provider_resources` with exact observation timestamps and provenance (`INELIGIBLE_POST_MATCH` for post-match feeds vs pre-match snapshots).
-   - Unavailable statistics remain missing (`NULL`), never coerced to `0`, and unknown source availability is never reported as 100% completeness.
+   - For every eligible finished or live fixture, providers must acquire all available relevant categories (`MATCH_DETAILS`, `NORMALIZED_EVENTS`, `NORMALIZED_STATISTICS` including corners and expected metrics, `LINEUPS`, `PLAYER_RATINGS`, and manager/coach assignments into `football.product_coach_observations`) with exact observation timestamps and provenance (`INELIGIBLE_POST_MATCH` for post-match feeds vs pre-match snapshots).
+   - Canonical manager identities are keyed by verified provider-native identifiers (with Soccerway as primary mapping authority), preserving point-in-time tenure boundaries, preventing duplicate appointments via idempotent `ON CONFLICT` upserts, and never merging distinct managers solely by name.
+   - Unavailable statistics and manager profile fields remain missing (`NULL`), never coerced to `0` or fabricated, and unknown source availability is never reported as 100% completeness.
 records the retained registrations and observed access. The
 [readiness handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
 records where unattended fallback is implemented and where evidence is pending.
