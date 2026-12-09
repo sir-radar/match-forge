@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -16,6 +17,7 @@ from football.product.domain import (
     normalize_team_name,
     sha256_json,
     stable_id,
+    team_category,
 )
 from football.product.fixture_deletion import deleted_fixture
 from football.product.fixture_same_event import FINAL_STATUSES
@@ -634,13 +636,22 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         # second provider's candidate for it.
         own = stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
         nearby = [candidate for candidate in nearby if candidate[0] != own]
+        trusted_competitions = self._trusted_competitions_for_row(row)
+        aliases_by_team = self._team_aliases_for_candidates(nearby)
         exact = [
             candidate
             for candidate in nearby
-            if _normalize_competition_name(candidate[4])
-            == _normalize_competition_name(competition_name)
-            and normalize_team_name(candidate[5]) == normalize_team_name(row.home_team_name)
-            and normalize_team_name(candidate[6]) == normalize_team_name(row.away_team_name)
+            if (
+                candidate[1] in trusted_competitions
+                if trusted_competitions
+                else _competition_names_match(self.provider_code, competition_name, candidate[4])
+            )
+            and _team_names_match(
+                row.home_team_name, candidate[5], aliases_by_team.get(candidate[2], frozenset())
+            )
+            and _team_names_match(
+                row.away_team_name, candidate[6], aliases_by_team.get(candidate[3], frozenset())
+            )
         ]
         evidence = {
             "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
@@ -693,6 +704,41 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             evidence,
         )
         return None
+
+    def _trusted_competitions_for_row(self, row: FixtureObservation) -> set[UUID]:
+        rows = self.connection.execute(
+            """SELECT mapping.competition_id
+               FROM football.competition_provider_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               WHERE provider.code = %s
+                 AND mapping.provider_competition_id = %s
+                 AND mapping.provider_competition_scope IN ('', %s)
+                 AND mapping.valid_to IS NULL
+                 AND mapping.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
+                 AND mapping.mapping_confidence = 1
+                 AND football.product_mapping_trusted(
+                     'competition', mapping.id, mapping.competition_id
+                 )""",
+            (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
+        ).fetchall()
+        return {cast(UUID, r[0]) for r in rows}
+
+    def _team_aliases_for_candidates(
+        self, nearby: Sequence[Sequence[Any]]
+    ) -> dict[UUID, frozenset[str]]:
+        team_ids = sorted({cast(UUID, c[2]) for c in nearby} | {cast(UUID, c[3]) for c in nearby})
+        if not team_ids:
+            return {}
+        by_team: dict[UUID, set[str]] = defaultdict(set)
+        for tid, alias in self.connection.execute(
+            """SELECT team_id, normalized_name
+               FROM football.product_effective_team_aliases
+               WHERE team_id = ANY(%s)""",
+            (team_ids,),
+        ).fetchall():
+            if alias:
+                by_team[cast(UUID, tid)].add(str(alias))
+        return {tid: frozenset(names) for tid, names in by_team.items()}
 
     def _fixture_parent(self, fixture_id: UUID) -> UUID | None:
         parent = self.connection.execute(
@@ -1233,12 +1279,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             # A native bound elsewhere is never admitted here; recording an admission
             # review would supersede the decision that explains why it stayed unbound.
             return None
-        season_label, season_source = self._season_with_source(
-            row, season_label if season_label is not None else getattr(row, "season_label", None)
-        )
-        season_label = self._usable_provider_season_label(row, snapshot_id, season_label)
-        if season_label is None:
+        resolved_season = self._resolved_admission_season(row, snapshot_id, season_label)
+        if resolved_season is None:
             return None
+        season_label, season_source = resolved_season
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """SELECT mapping.competition_id
@@ -1549,7 +1593,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                  AND start_date <= %s AND end_date >= %s""",
             (competition_id, kickoff, kickoff),
         ).fetchall()
-        if len(covering) != 1:
+        if len(covering) > 1 or self._verified_fixture_near(row, competition_id):
             return None
         year = kickoff.year
         conventions = {
@@ -1560,14 +1604,84 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         }
         if isinstance(current_label, str) and current_label.strip():
             conventions.add(current_label.strip())
-        if self._verified_fixture_near(row, competition_id):
+        if len(covering) == 1:
+            matches = [
+                label
+                for label in conventions
+                if stable_id("season", competition_id, label) == covering[0][0]
+            ]
+            return matches[0] if len(matches) == 1 else None
+        # No dated season row covers kickoff yet: use the verified competition's
+        # own season_label when it matches the kickoff year, else the cross-year pair.
+        if isinstance(current_label, str) and current_label.strip() in {
+            str(year - 1),
+            str(year),
+            f"{year - 1}/{year}",
+            f"{year}/{year + 1}",
+        }:
+            return current_label.strip()
+        start_year = kickoff.year if kickoff.month >= 7 else kickoff.year - 1
+        return f"{start_year}/{start_year + 1}"
+
+    def _has_nearby_verified_mapped_fixture(
+        self, row: FixtureObservation, snapshot_id: UUID
+    ) -> bool:
+        """True when a mapped verified competition already has a nearby verified fixture."""
+        if not self.season_calendar_inference or row.provider_competition_name is None:
+            return False
+        competition = self.connection.execute(
+            """SELECT mapping.competition_id
+               FROM football.competition_provider_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               JOIN football.product_competitions competition
+                 ON competition.competition_id = mapping.competition_id
+               WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                 AND mapping.provider_competition_scope IN ('', %s)
+                 AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1
+                 AND competition.metadata_status = 'VERIFIED'
+                 AND football.product_mapping_trusted(
+                     'competition', mapping.id, mapping.competition_id)""",
+            (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
+        ).fetchall()
+        if len(competition) != 1:
+            return False
+        competition_id = cast(UUID, competition[0][0])
+        if not self._verified_fixture_near(row, competition_id):
+            return False
+        existing = self.connection.execute(
+            """SELECT 1 FROM football.product_provider_mapping_decisions
+               WHERE provider_code = %s AND provider_match_id = %s AND source_snapshot_id = %s
+               LIMIT 1""",
+            (self.provider_code, row.provider_match_id, snapshot_id),
+        ).fetchone()
+        if existing is None:
+            self._record_mapping_decision(
+                row,
+                snapshot_id,
+                None,
+                "REVIEW_REQUIRED",
+                "nearby verified fixture requires identity reconciliation",
+                {
+                    "reason_code": "NEARBY_VERIFIED_FIXTURE_EXISTS",
+                    "provider_competition_id": row.provider_competition_id,
+                    "competition_id": str(competition_id),
+                },
+            )
+        return True
+
+    def _resolved_admission_season(
+        self, row: FixtureObservation, snapshot_id: UUID, season_label: str | None
+    ) -> tuple[str, str] | None:
+        raw_season = (
+            season_label if season_label is not None else getattr(row, "season_label", None)
+        )
+        resolved_label, season_source = self._season_with_source(row, raw_season)
+        if resolved_label is None and self._has_nearby_verified_mapped_fixture(row, snapshot_id):
             return None
-        matches = [
-            label
-            for label in conventions
-            if stable_id("season", competition_id, label) == covering[0][0]
-        ]
-        return matches[0] if len(matches) == 1 else None
+        usable = self._usable_provider_season_label(row, snapshot_id, resolved_label)
+        if usable is None:
+            return None
+        return usable, season_source
 
     def _verified_fixture_near(self, row: FixtureObservation, competition_id: UUID) -> bool:
         """True when a verified fixture may already be this match under other team IDs.
@@ -2290,3 +2404,27 @@ def settle_reissued_natives(connection: Any) -> int:
                 },
             )
     return len(rows)
+
+
+def _competition_names_match(provider_code: str, provider_name: str, canonical_name: str) -> bool:
+    """Compare competition names, stripping Soccerway's country prefix when unmapped."""
+    norm_canonical = _normalize_competition_name(canonical_name)
+    if norm_canonical == _normalize_competition_name(provider_name):
+        return True
+    if provider_code == "soccerway" and ": " in provider_name:
+        _, _, suffix = provider_name.partition(": ")
+        if suffix.strip() and norm_canonical == _normalize_competition_name(suffix):
+            return True
+    return False
+
+
+def _team_names_match(
+    provider_name: str, canonical_name: str, canonical_aliases: frozenset[str]
+) -> bool:
+    """Compare team names and aliases while preserving women/youth/reserve boundaries."""
+    if team_category(provider_name) != team_category(canonical_name):
+        return False
+    norm_provider = normalize_team_name(provider_name)
+    return (
+        norm_provider == normalize_team_name(canonical_name) or norm_provider in canonical_aliases
+    )

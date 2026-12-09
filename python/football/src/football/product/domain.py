@@ -124,6 +124,27 @@ def similar_names(left: set[str], right: set[str]) -> bool:
     return False
 
 
+_WOMEN_TEAM = re.compile(
+    r"\b(w|women|womens|ladies|feminin[oa]?|femenin[oa]?|frauen|damen|dames)\b"
+)
+_YOUTH_TEAM = re.compile(r"\bu ?(1[3-9]|2[0-3])\b|\b(youth|juniors?|juvenil)\b")
+_RESERVE_TEAM = re.compile(r"\b(b|c|ii|iii|reserves?|jong)\b")
+
+
+def team_category(name: str) -> frozenset[str]:
+    """Women's, youth and reserve markers a team name carries."""
+    text = re.sub(r"[^a-z0-9]+", " ", name.casefold())
+    return frozenset(
+        marker
+        for marker, pattern in (
+            ("women", _WOMEN_TEAM),
+            ("youth", _YOUTH_TEAM),
+            ("reserve", _RESERVE_TEAM),
+        )
+        if pattern.search(text)
+    )
+
+
 def normalize_team_name(value: str) -> str:
     ascii_value = fold(value)
     normalized = re.sub(r"\b(fc|cf|afc|sc|club)\b", " ", ascii_value)
