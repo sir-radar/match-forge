@@ -769,6 +769,40 @@ def _independent_final_candidates(
     return replace(alignment, competition_id=competition, teams={}, fixtures=pairs)
 
 
+def _apply_duplicate_representative(
+    sync: OperationalProviderSync,
+    row: PitchApiFixture,
+    snapshot: UUID,
+    fixture: Canonical,
+    alignment: Alignment,
+    counts: SyncCounts,
+    *,
+    bounds: tuple[datetime, datetime] | None,
+) -> bool:
+    rep = sync.connection.execute(
+        """SELECT representative_fixture_id
+           FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id = %s AND active
+             AND representative_fixture_id <> member_fixture_id""",
+        (fixture.fixture_id,),
+    ).fetchone()
+    if rep is None:
+        return False
+    try:
+        with sync.connection.transaction():
+            return _apply(
+                sync,
+                row,
+                snapshot,
+                replace(fixture, fixture_id=rep[0]),
+                alignment,
+                counts,
+                bounds=bounds,
+            )
+    except (Error, ValueError):
+        return False
+
+
 def _apply_alignment(
     sync: OperationalProviderSync,
     observed: Sequence[Observed],
@@ -790,6 +824,15 @@ def _apply_alignment(
                 if _apply(sync, row, snapshot, fixture, alignment, counts, bounds=bounds):
                     applied += 1
         except (Error, ValueError) as error:
+            if (
+                sync.provider_code == "soccerway"
+                and IDENTITY_CONFLICT in str(error)
+                and _apply_duplicate_representative(
+                    sync, row, snapshot, fixture, alignment, counts, bounds=bounds
+                )
+            ):
+                applied += 1
+                continue
             refused += 1
             reason = "CORROBORATION_REFUSED: " + (str(error).splitlines() or [""])[0][:200]
             counts.failure_reasons[reason] = counts.failure_reasons.get(reason, 0) + 1

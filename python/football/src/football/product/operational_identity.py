@@ -652,6 +652,8 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 row.away_team_name, candidate[6], aliases_by_team.get(candidate[3], frozenset())
             )
         ]
+        if len(exact) > 1:
+            exact = self._collapse_duplicate_candidates(exact)
         evidence = {
             "rule": "unique_exact_competition_home_away_utc_kickoff_v1",
             "kickoff_tolerance_seconds": int(self.kickoff_tolerance.total_seconds()),
@@ -703,6 +705,31 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             evidence,
         )
         return None
+
+    def _collapse_duplicate_candidates(
+        self, exact: Sequence[Sequence[Any]]
+    ) -> list[Sequence[Any]]:
+        """Collapse already-resolved duplicate members to their active representative."""
+        candidate_ids = [cast(UUID, item[0]) for item in exact]
+        reps = {
+            cast(UUID, member): cast(UUID, rep)
+            for member, rep in self.connection.execute(
+                """SELECT member_fixture_id, representative_fixture_id
+                   FROM football.fixture_identity_resolutions
+                   WHERE member_fixture_id = ANY(%s) AND active""",
+                (candidate_ids,),
+            ).fetchall()
+        }
+        if not reps:
+            return list(exact)
+        by_id = {cast(UUID, item[0]): item for item in exact}
+        unique_reps = {reps.get(cid, cid) for cid in candidate_ids}
+        if len(unique_reps) != 1:
+            return list(exact)
+        rep_id = next(iter(unique_reps))
+        if rep_id in by_id:
+            return [by_id[rep_id]]
+        return list(exact)
 
     def _trusted_competitions_for_row(self, row: FixtureObservation) -> set[UUID]:
         rows = self.connection.execute(
