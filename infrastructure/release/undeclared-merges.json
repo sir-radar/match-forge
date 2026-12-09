@@ -40,6 +40,11 @@
       "sha": "3e30a65e6bed37cabd03bf9803116cb014bef17c",
       "pull_request": 813,
       "reason": "Mother PR #813 (#812) adds 21 child declarations in one merge; the serving agent predates multi-declaration merges (39eb3893, shipped in #813) and accepts one. Its two REQUIRED operations are adopted unchanged in adopted-operations.json; the other 19 declare NONE."
+    },
+    {
+      "sha": "5b6d463d0997c9c3ce36ea890afaa8444d9a2222",
+      "pull_request": 1006,
+      "reason": "Docs-only PR #1006 (9 Markdown files under docs/product/experience-redesign/). No code, migration, data change or post-deployment operation; PR #1006 omitted its NONE declaration."
     }
   ]
 }
