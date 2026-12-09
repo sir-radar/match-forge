@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, ProviderMatchdayCoverage, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, ProviderMatchdayCoverage, SoccerwayIntegritySummary, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
@@ -92,6 +92,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     <SyncAuditLog title="Provider operations" initial={initialHistory} defaults={{ type: LIVE_HISTORY_TYPES.join(",") }} typeOptions={LIVE_HISTORY_TYPES}
       revision={revision} onRetry={async (run) => { await sync.retry(run); }} retryBlocked={(run) => sync.loading || sync.retryBlocked(run)} />
     <ProviderMatchdayCoveragePanel rows={sync.coverage?.provider_matchdays} />
+    <SoccerwayIntegrityPanel integrity={sync.coverage?.soccerway_integrity} />
     <HistoryQueue sync={sync} />
     <ManualFetch sync={sync} configuration={view.configuration} />
   </div>;
@@ -312,6 +313,36 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
           </tr>)}
         </tbody>
       </table>
+    </div>
+  </section>;
+}
+
+function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegritySummary }) {
+  if (!integrity) return null;
+  const holds = Object.entries(integrity.active_holds_by_reason).sort((a, b) => b[1] - a[1]);
+  const discovery = Object.entries(integrity.discovery_by_reason).sort((a, b) => b[1] - a[1]);
+  const timings = Object.entries(integrity.latest_timing_seconds ?? {});
+  return <section className="coverage-panel" aria-labelledby="soccerway-integrity-summary">
+    <header><h2 id="soccerway-integrity-summary">Soccerway integrity</h2></header>
+    <div className="grid gap-3 px-3 pb-3 text-xs md:grid-cols-3">
+      <div>
+        <h3 className="mb-1 font-medium">Active holds</h3>
+        {holds.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {holds.slice(0, 8).map(([reason, count]) => <li key={reason}>{reason}: {countLabel(count)}</li>)}
+        </ul>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Discovery status</h3>
+        {discovery.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {discovery.slice(0, 8).map(([reason, count]) => <li key={reason}>{reason}: {countLabel(count)}</li>)}
+        </ul>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Latest sync phases</h3>
+        {timings.length === 0 ? <p>No timings recorded</p> : <ul className="space-y-0.5">
+          {timings.map(([phase, sec]) => <li key={phase}>{phase}: {sec.toFixed(2)}s</li>)}
+        </ul>}
+      </div>
     </div>
   </section>;
 }

@@ -230,6 +230,14 @@ type Coverage struct {
 	APIQuotaRemaining       int                        `json:"api_football_remaining"`
 	APIQuotaExhausted       bool                       `json:"api_football_exhausted"`
 	ProviderMatchdays       []ProviderMatchdayCoverage `json:"provider_matchdays,omitempty"`
+	SoccerwayIntegrity      *SoccerwayIntegritySummary `json:"soccerway_integrity,omitempty"`
+}
+
+type SoccerwayIntegritySummary struct {
+	ActiveHoldsByReason map[string]int         `json:"active_holds_by_reason"`
+	DiscoveryByReason   map[string]int         `json:"discovery_by_reason"`
+	LatestTimingSeconds map[string]float64     `json:"latest_timing_seconds,omitempty"`
+	LatestConvergence   map[string]interface{} `json:"latest_convergence,omitempty"`
 }
 
 type ProviderMatchdayCoverage struct {
@@ -1573,7 +1581,81 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 		return coverage, err
 	}
 	coverage.ProviderMatchdays, err = runner.providerMatchdayCoverage(ctx)
+	if err != nil {
+		return coverage, err
+	}
+	coverage.SoccerwayIntegrity, err = runner.soccerwayIntegritySummary(ctx)
 	return coverage, err
+}
+
+func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) (*SoccerwayIntegritySummary, error) {
+	summary := &SoccerwayIntegritySummary{
+		ActiveHoldsByReason: map[string]int{},
+		DiscoveryByReason:   map[string]int{},
+	}
+	holdRows, err := runner.pool.Query(ctx, `
+		SELECT COALESCE(reason, 'unknown'), count(*)
+		FROM football.native_latest_mapping_decisions
+		WHERE provider_code = 'soccerway'
+		  AND disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer holdRows.Close()
+	for holdRows.Next() {
+		var reason string
+		var count int
+		if err := holdRows.Scan(&reason, &count); err != nil {
+			return nil, err
+		}
+		summary.ActiveHoldsByReason[reason] = count
+	}
+	if err := holdRows.Err(); err != nil {
+		return nil, err
+	}
+
+	discRows, err := runner.pool.Query(ctx, `
+		SELECT COALESCE(reason, 'unknown'), count(*)
+		FROM football.product_soccerway_fixture_discovery
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer discRows.Close()
+	for discRows.Next() {
+		var reason string
+		var count int
+		if err := discRows.Scan(&reason, &count); err != nil {
+			return nil, err
+		}
+		summary.DiscoveryByReason[reason] = count
+	}
+	if err := discRows.Err(); err != nil {
+		return nil, err
+	}
+
+	var timingRaw, convRaw []byte
+	err = runner.pool.QueryRow(ctx, `
+		SELECT summary->'fixture_acquisition'->'timing_seconds',
+		       summary->'fixture_acquisition'->'mapping_convergence'->'providers'
+		FROM football.product_sync_runs
+		WHERE sync_type = 'SOCCERWAY_FIXTURES' AND status = 'SUCCEEDED'
+		ORDER BY finished_at DESC
+		LIMIT 1
+	`).Scan(&timingRaw, &convRaw)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if len(timingRaw) > 0 && string(timingRaw) != "null" {
+		_ = json.Unmarshal(timingRaw, &summary.LatestTimingSeconds)
+	}
+	if len(convRaw) > 0 && string(convRaw) != "null" {
+		_ = json.Unmarshal(convRaw, &summary.LatestConvergence)
+	}
+	return summary, nil
 }
 
 func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) ([]ProviderMatchdayCoverage, error) {
