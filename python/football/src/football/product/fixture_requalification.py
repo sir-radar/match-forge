@@ -27,12 +27,15 @@ from psycopg.pq import TransactionStatus
 from football.product.domain import sha256_json, stable_id
 from football.product.fixture_attribution import fixture_attribution
 from football.product.provider_admission import ProviderSuspendedError, provider_permission
-from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, bounded_critical_section
 
 RESOLUTION_VERSION = "ProvisionalFixtureRequalificationV1"
 RESOLUTION_REASON = "Provisional fixture requalified: competition, season and teams verified"
 BATCH = 500
+PROMOTE_BATCH = 50
 MAX_PAGES = 20
+IN_LOCK_MAX_PAGES = 2
+IN_LOCK_BUDGET_SECONDS = 2.0
 # Any other fixture of either team this close is a duplicate or schedule conflict to settle
 # first; it matches the window the schedule-conflict quarantine uses.
 TWIN_WINDOW = "36 hours"
@@ -113,103 +116,120 @@ def priority_tier(
 _TIER_EXPR = PRIORITY_TIER_SQL.format(f="f")
 
 CANDIDATES = f"""
-WITH evidenced AS (
-    SELECT a.team_id,a.rule,a.evidence_sha256 FROM football.team_identity_admissions a
-    WHERE a.state='CONFIRMED'
-      AND football.product_team_merge_at(a.team_id,statement_timestamp())=a.team_id
-      AND (a.rule<>'PRE_ADMISSION_LEDGER_V1'
+WITH RECURSIVE active_merges AS (
+    SELECT absorbed_team_id, survivor_team_id, 1 AS depth
+    FROM football.product_team_merge_decisions
+    WHERE disposition = 'MERGED'
+    UNION ALL
+    SELECT am.absorbed_team_id, d.survivor_team_id, am.depth + 1
+    FROM active_merges am
+    JOIN football.product_team_merge_decisions d
+      ON d.absorbed_team_id = am.survivor_team_id AND d.disposition = 'MERGED'
+    WHERE am.depth < 8
+), merge_root AS MATERIALIZED (
+    SELECT DISTINCT ON (absorbed_team_id) absorbed_team_id, survivor_team_id AS root_id
+    FROM active_merges
+    ORDER BY absorbed_team_id, depth DESC
+), team_aliases_by_root AS MATERIALIZED (
+    SELECT root_id, array_agg(absorbed_team_id) AS absorbed_ids
+    FROM merge_root
+    GROUP BY root_id
+), evidenced AS MATERIALIZED (
+    SELECT a.team_id, a.rule, a.evidence_sha256,
+           ARRAY[a.team_id] || COALESCE(ta.absorbed_ids, '{{}}'::uuid[]) AS member_ids
+    FROM football.team_identity_admissions a
+    LEFT JOIN merge_root mr ON mr.absorbed_team_id = a.team_id
+    LEFT JOIN team_aliases_by_root ta ON ta.root_id = a.team_id
+    WHERE a.state = 'CONFIRMED'
+      AND mr.absorbed_team_id IS NULL
+      AND (a.rule <> 'PRE_ADMISSION_LEDGER_V1'
            OR EXISTS (SELECT 1 FROM football.product_fixtures vf
-                      WHERE vf.identity_status='VERIFIED'
-                        AND a.team_id IN (vf.home_team_id,vf.away_team_id)))
+                      WHERE vf.identity_status = 'VERIFIED'
+                        AND (vf.home_team_id = a.team_id OR vf.away_team_id = a.team_id)))
 )
-SELECT f.fixture_id,f.competition_id,m.season_id,f.kickoff_at,
-       home.team_id,home.rule,home.evidence_sha256,
-       away.team_id,away.rule,away.evidence_sha256,
-       native.provider_code,native.provider_match_id,state.state,state.latest_decision_id,
+SELECT f.fixture_id, f.competition_id, m.season_id, f.kickoff_at,
+       home.team_id, home.rule, home.evidence_sha256,
+       away.team_id, away.rule, away.evidence_sha256,
+       native.provider_code, native.provider_match_id, state.state, state.latest_decision_id,
        {_TIER_EXPR} AS priority_tier
 FROM football.product_fixtures f
-JOIN football.matches m ON m.id=f.fixture_id
+JOIN football.matches m ON m.id = f.fixture_id
 JOIN football.product_competitions c
-  ON c.competition_id=f.competition_id AND c.metadata_status='VERIFIED'
-JOIN evidenced home
-  ON home.team_id=football.product_team_merge_at(f.home_team_id,statement_timestamp())
-JOIN evidenced away
-  ON away.team_id=football.product_team_merge_at(f.away_team_id,statement_timestamp())
+  ON c.competition_id = f.competition_id AND c.metadata_status = 'VERIFIED'
+LEFT JOIN merge_root hmr ON hmr.absorbed_team_id = f.home_team_id
+LEFT JOIN merge_root amr ON amr.absorbed_team_id = f.away_team_id
+JOIN evidenced home ON home.team_id = COALESCE(hmr.root_id, f.home_team_id)
+JOIN evidenced away ON away.team_id = COALESCE(amr.root_id, f.away_team_id)
 CROSS JOIN LATERAL (
-    SELECT min(o.provider_code) AS provider_code,min(o.provider_match_id) AS provider_match_id,
-           count(DISTINCT (o.provider_code,o.provider_match_id)) AS natives
+    SELECT min(o.provider_code) AS provider_code, min(o.provider_match_id) AS provider_match_id,
+           count(DISTINCT (o.provider_code, o.provider_match_id)) AS natives
     FROM football.product_provider_fixture_observations o
-    WHERE o.canonical_fixture_id=f.fixture_id
+    WHERE o.canonical_fixture_id = f.fixture_id
 ) native
 LEFT JOIN football.native_identity_states state
-  ON state.provider_code=native.provider_code AND state.provider_match_id=native.provider_match_id
-WHERE f.identity_status='PROVISIONAL'
-  AND home.team_id<>away.team_id
-  AND (%(ids)s::uuid[] IS NULL OR f.fixture_id=ANY(%(ids)s::uuid[]))
+  ON state.provider_code = native.provider_code
+ AND state.provider_match_id = native.provider_match_id
+WHERE f.identity_status = 'PROVISIONAL'
+  AND home.team_id <> away.team_id
+  AND (%(ids)s::uuid[] IS NULL OR f.fixture_id = ANY(%(ids)s::uuid[]))
   AND (%(after_tier)s::int IS NULL
-       OR ({_TIER_EXPR},f.kickoff_at,f.fixture_id)
-          >(%(after_tier)s::int,%(after_kickoff)s::timestamptz,%(after_id)s::uuid))
-  AND native.natives>=1
+       OR ({_TIER_EXPR}, f.kickoff_at, f.fixture_id)
+          > (%(after_tier)s::int, %(after_kickoff)s::timestamptz, %(after_id)s::uuid))
+  AND native.natives >= 1
   AND NOT EXISTS (SELECT 1 FROM football.fixture_identity_resolutions r
-                  WHERE r.member_fixture_id=f.fixture_id AND r.active)
+                  WHERE r.member_fixture_id = f.fixture_id AND r.active)
   -- An open contradiction on any attached native outlives later review decisions.
   AND NOT EXISTS (
       SELECT 1 FROM football.product_provider_fixture_observations o
       JOIN football.native_identity_states s
-        ON s.provider_code=o.provider_code AND s.provider_match_id=o.provider_match_id
-      WHERE o.canonical_fixture_id=f.fixture_id
-        AND (s.state='CONTRADICTED' OR s.open_contradiction_id IS NOT NULL))
+        ON s.provider_code = o.provider_code AND s.provider_match_id = o.provider_match_id
+      WHERE o.canonical_fixture_id = f.fixture_id
+        AND (s.state = 'CONTRADICTED' OR s.open_contradiction_id IS NOT NULL))
   AND NOT EXISTS (
       SELECT 1 FROM football.product_provider_fixture_observations o
       JOIN football.native_latest_mapping_decisions d
-        ON d.provider_code=o.provider_code AND d.provider_match_id=o.provider_match_id
-      WHERE o.canonical_fixture_id=f.fixture_id AND d.disposition='CONTRADICTORY')
+        ON d.provider_code = o.provider_code AND d.provider_match_id = o.provider_match_id
+      WHERE o.canonical_fixture_id = f.fixture_id AND d.disposition = 'CONTRADICTORY')
   -- An admitted team can still duplicate another club ID in the same competition (a
   -- new-club confirmation cannot see a twin with no verified fixture at its kickoffs).
   AND NOT EXISTS (
       SELECT 1 FROM football.product_team_aliases mine
       JOIN football.product_team_aliases other
-        ON other.normalized_name=mine.normalized_name AND other.team_id<>mine.team_id
-      WHERE mine.team_id IN (home.team_id,away.team_id)
-        AND football.product_team_merge_at(other.team_id,statement_timestamp())
-            <>mine.team_id
+        ON other.normalized_name = mine.normalized_name AND other.team_id <> mine.team_id
+      LEFT JOIN merge_root omr ON omr.absorbed_team_id = other.team_id
+      WHERE mine.team_id IN (home.team_id, away.team_id)
+        AND COALESCE(omr.root_id, other.team_id) <> mine.team_id
         AND EXISTS (SELECT 1 FROM football.product_fixtures shared
-                    WHERE shared.competition_id=f.competition_id
-                      AND other.team_id IN (shared.home_team_id,shared.away_team_id)))
+                    WHERE shared.competition_id = f.competition_id
+                      AND (shared.home_team_id = other.team_id
+                           OR shared.away_team_id = other.team_id)))
   AND NOT EXISTS (
       SELECT 1 FROM football.product_fixtures o
-      WHERE o.fixture_id<>f.fixture_id
-        AND o.kickoff_at BETWEEN f.kickoff_at-interval '{TWIN_WINDOW}'
-                             AND f.kickoff_at+interval '{TWIN_WINDOW}'
-        AND (football.product_team_merge_at(o.home_team_id,statement_timestamp())
-             IN (home.team_id,away.team_id)
-             OR football.product_team_merge_at(o.away_team_id,statement_timestamp())
-                IN (home.team_id,away.team_id)))
-ORDER BY {_TIER_EXPR},f.kickoff_at,f.fixture_id
+      WHERE o.fixture_id <> f.fixture_id
+        AND o.kickoff_at BETWEEN f.kickoff_at - interval '{TWIN_WINDOW}'
+                             AND f.kickoff_at + interval '{TWIN_WINDOW}'
+        AND (o.home_team_id = ANY(home.member_ids || away.member_ids)
+             OR o.away_team_id = ANY(home.member_ids || away.member_ids)))
+ORDER BY {_TIER_EXPR}, f.kickoff_at, f.fixture_id
 LIMIT %(limit)s
 """
 
 
-def requalify_provisional_fixtures(
-    connection: Connection[Any], *, fixture_ids: tuple[UUID, ...] | None = None, limit: int = BATCH
-) -> int:
-    """Verify up to ``limit`` qualifying provisional fixtures; return how many changed.
-
-    The caller holds the identity admission lock, so team admissions and merges cannot
-    change between the candidate read and the promotion.
-    """
-    return len(requalify_provisional_fixture_ids(connection, fixture_ids=fixture_ids, limit=limit))
-
-
-def requalify_provisional_fixture_ids(
-    connection: Connection[Any], *, fixture_ids: tuple[UUID, ...] | None = None, limit: int = BATCH
-) -> list[UUID]:
-    """Verify up to ``limit`` qualifying provisional fixtures and return their IDs."""
-    promoted: list[UUID] = []
+def find_candidates(
+    connection: Connection[Any],
+    *,
+    fixture_ids: tuple[UUID, ...] | None = None,
+    limit: int = BATCH,
+    max_pages: int = MAX_PAGES,
+    budget_seconds: float | None = None,
+) -> list[tuple[Any, ...]]:
+    """Discover qualifying provisional fixtures without holding any write lock."""
+    found: list[tuple[Any, ...]] = []
     after: tuple[Any, Any, Any] = (None, None, None)
-    # Keyset pages by (priority_tier, kickoff_at, fixture_id) so live/imminent
-    # fixtures come first and skipped Unknown-season rows never starve the batch.
-    for _ in range(MAX_PAGES):
+    deadline = clock.monotonic() + budget_seconds if budget_seconds is not None else None
+    for _ in range(max_pages):
+        if deadline is not None and clock.monotonic() >= deadline:
+            break
         rows = connection.execute(
             CANDIDATES,
             {
@@ -221,11 +241,99 @@ def requalify_provisional_fixture_ids(
             },
         ).fetchall()
         for row in rows:
-            if len(promoted) < limit and _promote(connection, row):
-                promoted.append(row[0])
-        if len(rows) < limit or len(promoted) >= limit:
+            if row[2] != stable_id("season", row[1], "Unknown"):
+                found.append(row)
+        if len(rows) < limit or len(found) >= limit:
             break
-        after = (row[14], row[3], row[0])
+        after = (rows[-1][14], rows[-1][3], rows[-1][0])
+    return found[:limit]
+
+
+def requalify_provisional_fixtures(
+    connection: Connection[Any],
+    *,
+    fixture_ids: tuple[UUID, ...] | None = None,
+    limit: int = BATCH,
+    max_pages: int | None = None,
+    budget_seconds: float | None = None,
+) -> int:
+    """Verify up to ``limit`` qualifying provisional fixtures; return how many changed."""
+    return len(
+        requalify_provisional_fixture_ids(
+            connection,
+            fixture_ids=fixture_ids,
+            limit=limit,
+            max_pages=max_pages,
+            budget_seconds=budget_seconds,
+        )
+    )
+
+
+def requalify_provisional_fixture_ids(
+    connection: Connection[Any],
+    *,
+    fixture_ids: tuple[UUID, ...] | None = None,
+    limit: int = BATCH,
+    max_pages: int | None = None,
+    budget_seconds: float | None = None,
+) -> list[UUID]:
+    """Verify up to ``limit`` qualifying provisional fixtures and return their IDs.
+
+    When called inside an open transaction (caller already holds IDENTITY_ADMISSION_LOCK),
+    caps unscoped scans to ``IN_LOCK_MAX_PAGES`` / ``IN_LOCK_BUDGET_SECONDS`` so no
+    background sync can hold the shared lock for minutes. When called on an idle
+    connection, discovers candidates read-only outside any lock and promotes in short
+    bounded locked batches.
+    """
+    in_tx = connection.info.transaction_status != TransactionStatus.IDLE
+    if not in_tx:
+        return requalify_provisional_unlocked(connection, fixture_ids=fixture_ids, limit=limit)
+    effective_pages = (
+        max_pages
+        if max_pages is not None
+        else (MAX_PAGES if fixture_ids is not None else IN_LOCK_MAX_PAGES)
+    )
+    effective_budget = (
+        budget_seconds
+        if budget_seconds is not None
+        else (None if fixture_ids is not None else IN_LOCK_BUDGET_SECONDS)
+    )
+    rows = find_candidates(
+        connection,
+        fixture_ids=fixture_ids,
+        limit=limit,
+        max_pages=effective_pages,
+        budget_seconds=effective_budget,
+    )
+    promoted: list[UUID] = []
+    for row in rows:
+        if len(promoted) < limit and _promote(connection, row):
+            promoted.append(row[0])
+    return promoted
+
+
+def requalify_provisional_unlocked(
+    connection: Connection[Any],
+    *,
+    fixture_ids: tuple[UUID, ...] | None = None,
+    limit: int = BATCH,
+    batch_size: int = PROMOTE_BATCH,
+) -> list[UUID]:
+    """Discover candidates read-only outside locks, then promote in short bounded batches."""
+    _idle(connection)
+    candidates = find_candidates(connection, fixture_ids=fixture_ids, limit=limit)
+    _idle(connection)
+    if not candidates:
+        return []
+    promoted: list[UUID] = []
+    for offset in range(0, len(candidates), batch_size):
+        chunk = candidates[offset : offset + batch_size]
+        with bounded_critical_section(
+            connection, (IDENTITY_ADMISSION_LOCK,), operation="fixture_requalification"
+        ):
+            for row in chunk:
+                if _promote(connection, row):
+                    promoted.append(row[0])
     return promoted
 
 
@@ -249,11 +357,18 @@ def _promote(connection: Connection[Any], row: tuple[Any, ...]) -> bool:
     ) = row
     if season == stable_id("season", competition, "Unknown"):
         return False
-    # updated_at keeps the provider's source time; the status change fires the triggers.
+    # Revalidate under IDENTITY_ADMISSION_LOCK so concurrent merges or resolutions
+    # between read-only candidate discovery and locked promotion never write stale state.
     updated = connection.execute(
-        """UPDATE football.product_fixtures SET identity_status='VERIFIED'
-           WHERE fixture_id=%s AND identity_status='PROVISIONAL'""",
-        (fixture,),
+        """UPDATE football.product_fixtures f SET identity_status='VERIFIED'
+           WHERE f.fixture_id=%s AND f.identity_status='PROVISIONAL'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.fixture_identity_resolutions r
+                 WHERE r.member_fixture_id=f.fixture_id AND r.active)
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.product_team_merge_decisions md
+                 WHERE md.absorbed_team_id IN (%s, %s) AND md.disposition='MERGED')""",
+        (fixture, home, away),
     )
     if not updated.rowcount:
         return False
@@ -529,12 +644,9 @@ def reconcile_urgent_identities(
     team_merges = (
         _apply_targeted_merges(connection, seeds, max_merges) if clock.monotonic() < deadline else 0
     )
-    with connection.transaction():
-        with connection.cursor() as cursor:
-            acquire_locks(cursor, (IDENTITY_ADMISSION_LOCK,))
-        promoted = requalify_provisional_fixture_ids(
-            connection, fixture_ids=target_ids, limit=len(target_ids)
-        )
+    promoted = requalify_provisional_unlocked(
+        connection, fixture_ids=target_ids, limit=len(target_ids)
+    )
     scores_published = _publish_retained_scores(connection, promoted)
     return {
         "examined": len(targets),

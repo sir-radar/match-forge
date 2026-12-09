@@ -135,11 +135,41 @@ def database_signals(connection: psycopg.Connection[Any]) -> dict[str, Any]:
                 f"SELECT * FROM football.{table} WHERE upper({status}::text) "
                 "IN ('RUNNING', 'QUEUED', 'CLAIMED', 'ACQUIRING')"
             ).fetchall()
+        advisory_locks = cursor.execute(
+            """SELECT l.pid, a.application_name, l.mode, l.granted, a.state,
+                      ROUND(EXTRACT(EPOCH FROM (clock_timestamp() - a.xact_start))::numeric, 1)
+                          AS xact_seconds,
+                      ROUND(EXTRACT(EPOCH FROM (clock_timestamp() - a.query_start))::numeric, 1)
+                          AS query_seconds,
+                      LEFT(regexp_replace(COALESCE(a.query, ''), '[[:space:]]+', ' ', 'g'), 160)
+                          AS query_preview
+               FROM pg_locks l
+               JOIN pg_stat_activity a ON a.pid = l.pid
+               WHERE l.locktype = 'advisory'
+                 AND a.datname = current_database()
+                 AND a.pid <> pg_backend_pid()
+               ORDER BY l.granted DESC, a.xact_start NULLS LAST"""
+        ).fetchall()
+    blocked_locks = [item for item in advisory_locks if not item["granted"]]
+    holders = [item for item in advisory_locks if item["granted"]]
+    idle_in_tx = [s for s in sessions if s.get("state") == "idle in transaction"]
     return {
         "sessions": sessions,
         "verified_health_probes": probes,
         "postgres_maintenance": maintenance,
         "active_jobs": active,
+        "lock_contention": {
+            "advisory_lock_holders": holders,
+            "blocked_sessions": blocked_locks,
+            "blocked_count": len(blocked_locks),
+            "idle_in_transaction_count": len(idle_in_tx),
+            "longest_hold_seconds": max(
+                (float(h["xact_seconds"] or 0.0) for h in holders), default=0.0
+            ),
+            "longest_wait_seconds": max(
+                (float(b["query_seconds"] or 0.0) for b in blocked_locks), default=0.0
+            ),
+        },
     }
 
 
