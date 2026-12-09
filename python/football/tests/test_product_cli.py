@@ -674,3 +674,39 @@ def test_external_collection_reports_incident_rows_without_calling_zero_new_a_fa
     )
     assert sources[0]["requested_date"] == start.isoformat()
     assert sources[1]["requested_date"] == end.isoformat()
+
+
+def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from unittest.mock import MagicMock
+
+    from football.product import (
+        external_prediction_recovery,
+        mapping_convergence,
+        soccerway_recovery,
+    )
+
+    monkeypatch.setattr(
+        soccerway_recovery,
+        "repair_soccerway_mappings",
+        lambda _sync, _counts, limit=25: {"checked": 2, "applied": 1, "limit": limit},
+    )
+    monkeypatch.setattr(
+        mapping_convergence,
+        "converge_all_providers",
+        lambda _conn, _root, limit=200: {"bound": 3, "limit": limit},
+    )
+    monkeypatch.setattr(
+        external_prediction_recovery,
+        "discover_unmatched_external_fixtures",
+        lambda _conn, _root, limit=50: {"matched": 2, "limit": limit},
+    )
+    connection = MagicMock()
+    summary = cli._repair_coverage_gaps(connection, tmp_path)
+    assert summary == {
+        "soccerway_repair": {"checked": 2, "applied": 1, "limit": 25},
+        "mapping_convergence": {"bound": 3, "limit": 200},
+        "external_discovery": {"matched": 2, "limit": 50},
+    }
+    connection.commit.assert_called_once()

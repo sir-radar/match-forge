@@ -19,11 +19,19 @@ from football.product.fixture_lineage import consolidate_hidden_finals
 from football.product.fixture_requalification import requalify_provisional_fixtures
 from football.product.fixture_same_event import resolve_same_event_fixtures, sync_window
 from football.product.identity_crosswalks import OPERATIONAL_TEAM_CROSSWALKS
-from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
+from football.storage.locks import (
+    FIXTURE_CROSSWALK_LOCK,
+    IDENTITY_ADMISSION_LOCK,
+    acquire_locks,
+    bounded_critical_section,
+    ensure_bounded_timeouts,
+)
 
-KICKOFF_REASSESSMENT_BATCH = 500
-# One drain batch holds the identity locks for about ten seconds (measured on the
-# operating database); the budget bounds how long a sync spends draining after its pass.
+# 25 fixtures keep each locked same-event reassessment batch around 2-3s instead of
+# holding IDENTITY_ADMISSION_LOCK across hundreds of _PAIR_EVIDENCE lookups.
+KICKOFF_REASSESSMENT_BATCH = 25
+# Bounded drain budget per sync after its pass so backlogs clear over successive syncs
+# without starving concurrent workers.
 SAME_EVENT_DRAIN_BUDGET_SECONDS = 90.0
 
 
@@ -50,6 +58,8 @@ def reconcile_product_fixtures(
         )
         for source, target in OPERATIONAL_TEAM_CROSSWALKS.items()
     ]
+    if not (connection.autocommit and connection.info.transaction_status == TransactionStatus.IDLE):
+        ensure_bounded_timeouts(connection)
     with connection.cursor() as cursor:
         # Mapping and history-decision triggers use this lock. Acquire it before
         # the fixture crosswalk lock, including when no mapping is being changed.
@@ -223,12 +233,9 @@ def reconcile_product_fixtures(
         repaired_unknown_season_result = cursor.fetchone()
         assert repaired_unknown_season_result is not None
         repaired_unknown_season_fixtures = int(repaired_unknown_season_result[0])
-        # Runs after duplicates and seasons settle, so a fixture they resolve is not promoted.
-        # The caller's transaction holds IDENTITY_ADMISSION_LOCK, so one short page only; the
-        # urgent-identity pass drains the backlog outside the lock.
-        requalified = requalify_provisional_fixtures(
-            connection, limit=50, max_pages=1, budget_seconds=1.5
-        )
+        # Unscoped requalification runs lock-free in reconcile_urgent_identities instead of
+        # scanning provisional backlog under IDENTITY_ADMISSION_LOCK during every sync.
+        requalified = 0
     return len(pairs) + same_event + repaired_unknown_season_fixtures + requalified
 
 
@@ -251,8 +258,14 @@ def drain_same_event_queue(
     deadline = clock() + budget_seconds
     claimed_total = written = 0
     while clock() < deadline:
-        with connection.transaction(), connection.cursor() as cursor:
-            acquire_locks(cursor, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        with (
+            bounded_critical_section(
+                connection,
+                (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+                operation="drain_same_event_queue",
+            ),
+            connection.cursor() as cursor,
+        ):
             row = cursor.execute(
                 "SELECT football.claim_fixture_same_event(%s)", (KICKOFF_REASSESSMENT_BATCH,)
             ).fetchone()

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -100,3 +101,140 @@ def _fixture_observation() -> PitchApiFixture:
         observed_at=datetime(2026, 10, 21, 11, tzinfo=UTC),
         provider_competition_name="League",
     )
+
+
+def test_infer_competition_geography_for_soccerway() -> None:
+    from football.product.competition_geography import infer_competition_geography
+
+    assert infer_competition_geography("soccerway", "ENGLAND: Championship") == "England"
+    assert (
+        infer_competition_geography("soccerway", "WORLD: Friendly International Women")
+        == "International"
+    )
+    assert (
+        infer_competition_geography("soccerway", "ASIA: AFC Champions League 2") == "International"
+    )
+    assert (
+        infer_competition_geography("soccerway", "CZECH REPUBLIC: First League") == "Czech-Republic"
+    )
+    assert infer_competition_geography("fotmob", "ENGLAND: Championship") is None
+
+
+def test_provisional_listing_season_label_infers_only_for_unmapped_competitions(
+    tmp_path: Path,
+) -> None:
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = []
+    connection.execute.return_value.fetchone.return_value = None
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=True
+    )
+    row = _fixture_observation()
+    assert sync._season_with_source(row, None) == ("2026/2027", "PROVISIONAL_LISTING_CALENDAR")
+
+    connection.execute.return_value.fetchall.return_value = [("VERIFIED", "2026")]
+    assert sync._provisional_listing_season_label(row) is None
+
+
+def test_verified_mapped_competition_without_dated_season_uses_competition_label(
+    tmp_path: Path,
+) -> None:
+    competition_id = uuid4()
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.side_effect = [
+        [(competition_id, "2026")],  # mapped VERIFIED competition
+        [],  # no dated football.seasons row
+        [],  # _verified_fixture_near -> no nearby verified fixture
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=True
+    )
+    row = _fixture_observation()
+    assert sync._season_with_source(row, None) == ("2026", "VERIFIED_COMPETITION_CALENDAR")
+
+
+def test_nearby_verified_fixture_does_not_record_season_unavailable(
+    tmp_path: Path,
+) -> None:
+    competition_id = uuid4()
+    connection = MagicMock()
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=True
+    )
+    sync._season_with_source = MagicMock(return_value=(None, "PROVIDER"))  # type: ignore[method-assign]
+    sync._verified_fixture_near = MagicMock(return_value=True)  # type: ignore[method-assign]
+    sync._record_mapping_decision = MagicMock()  # type: ignore[method-assign]
+    connection.execute.return_value.fetchone.side_effect = [
+        None,  # existing_mapping in _create_provider_scoped_fixture
+        None,  # existing decision in _has_nearby_verified_mapped_fixture
+    ]
+    connection.execute.return_value.fetchall.return_value = [(competition_id,)]
+
+    assert sync._create_provider_scoped_fixture(_fixture_observation(), uuid4()) is None
+
+    decision = sync._record_mapping_decision.call_args.args
+    assert decision[3:5] == (
+        "REVIEW_REQUIRED",
+        "nearby verified fixture requires identity reconciliation",
+    )
+    assert decision[5]["reason_code"] == "NEARBY_VERIFIED_FIXTURE_EXISTS"
+
+
+def test_competition_and_team_names_match_boundaries() -> None:
+    from football.product.operational_identity import _competition_names_match, _team_names_match
+
+    assert _competition_names_match("soccerway", "ENGLAND: National League", "National League")
+    assert not _competition_names_match("fotmob", "ENGLAND: National League", "National League")
+    assert _team_names_match("Real Madrid", "Real Madrid CF", frozenset())
+    assert _team_names_match("Man Utd", "Manchester United", frozenset({"man united"}))
+    assert not _team_names_match("Arsenal U19", "Arsenal", frozenset({"arsenal u19"}))
+    assert not _team_names_match("Arsenal W", "Arsenal", frozenset({"arsenal w"}))
+
+
+def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> None:
+    competition_id = uuid4()
+    fixture_id = uuid4()
+    home_id = uuid4()
+    away_id = uuid4()
+    snapshot_id = uuid4()
+
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [
+        (
+            fixture_id,
+            competition_id,
+            home_id,
+            away_id,
+            "UEFA Champions League",
+            "Arsenal",
+            "Real Madrid",
+            "SCHEDULED",
+            None,
+            None,
+            None,
+        )
+    ]
+    connection.execute.return_value.fetchall.side_effect = [
+        [(competition_id,)],  # _trusted_competitions_for_row
+        [],  # _team_aliases_for_candidates
+    ]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._candidate_mapping_conflict = MagicMock(return_value=None)  # type: ignore[method-assign]
+    sync._fixture_parent = MagicMock(return_value=fixture_id)  # type: ignore[method-assign]
+    sync._record_mapping_decision = MagicMock()  # type: ignore[method-assign]
+
+    row = replace(
+        _fixture_observation(),
+        home_team_name="Arsenal",
+        away_team_name="Real Madrid",
+        provider_competition_name="EUROPE: Champions League - League phase",
+    )
+    assert sync._reconcile_exact_fixture(row, snapshot_id) is None
+    decision = sync._record_mapping_decision.call_args.args
+    assert decision[2:5] == (
+        fixture_id,
+        "REVIEW_REQUIRED",
+        "explicit cross-provider evidence required",
+    )
+    assert decision[5]["exact_candidates"] == [str(fixture_id)]

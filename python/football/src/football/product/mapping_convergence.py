@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 CONVERGENCE_VERSION = "ProviderMappingConvergenceV1"
 CONVERGENCE_LIMIT = 200
 CONVERGENCE_BUDGET = timedelta(seconds=60)
-CONVERGENCE_LOOKAHEAD = timedelta(days=14)
+CONVERGENCE_LOOKAHEAD = timedelta(days=365)
 
 CONVERGENCE_LOCK = "football.provider_mapping_convergence"
 RETRY_BASE = timedelta(minutes=10)
@@ -249,6 +249,12 @@ def converge_provider_mappings(
             continue
         declined += 1
         reasons[reason] = reasons.get(reason, 0) + 1
+    remaining_budget = deadline - datetime.now(UTC)
+    held_replay = (
+        replay_held_observations(sync, limit=limit, budget=remaining_budget)
+        if remaining_budget > timedelta(0)
+        else {"skipped": "BUDGET"}
+    )
     return {
         "version": CONVERGENCE_VERSION,
         "due": int(proposals[0][2]) if proposals else 0,
@@ -257,18 +263,140 @@ def converge_provider_mappings(
         "bound": bound,
         "declined": declined,
         "declined_reasons": dict(sorted(reasons.items())),
+        "held_replay": held_replay,
         "elapsed_seconds": round((datetime.now(UTC) - started).total_seconds(), 3),
     }
 
 
-def _record_attempt(sync: OperationalProviderSync, native: str, error: str | None) -> None:
+_HELD_REPLAY_CANDIDATES = """
+WITH changed AS (
+    SELECT greatest(
+        (SELECT max(decided_at) FROM football.product_identity_admissions
+         WHERE provider_code=%(provider)s),
+        (SELECT max(decided_at) FROM football.product_team_merge_decisions),
+        (SELECT max(greatest(decided_at,reversed_at))
+         FROM football.competition_identity_redirects),
+        (SELECT max(decided_at) FROM football.provider_admission_decisions
+         WHERE provider_code=%(provider)s)) AS at
+),
+latest AS MATERIALIZED (
+    SELECT DISTINCT ON (o.provider_match_id)
+        o.provider_match_id, o.kickoff_at, o.canonical_status,
+        o.provider_competition_id, o.observed_at,
+        o.provider_home_team_name, o.provider_away_team_name
+    FROM football.product_provider_fixture_observations o
+    JOIN football.source_snapshots s
+      ON s.id = o.source_snapshot_id AND s.status = 'validated'
+    WHERE o.provider_code = %(provider)s
+      AND o.canonical_fixture_id IS NULL
+      AND o.provider_home_team_name IS NOT NULL
+      AND o.provider_away_team_name IS NOT NULL
+    ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
+),
+eligible AS (
+    SELECT l.*,
+        CASE
+            WHEN l.canonical_status IN ('LIVE', 'HALF_TIME', 'INTERRUPTED') THEN 1
+            WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date = CURRENT_DATE THEN 2
+            WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date > CURRENT_DATE THEN 3
+            WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 4
+            ELSE 5
+        END AS priority_tier
+    FROM latest l
+    LEFT JOIN football.product_provider_refresh_state r
+      ON r.provider_code = %(provider)s
+     AND r.resource_name = 'held-replay:' || l.provider_match_id
+    WHERE NOT EXISTS (
+            SELECT 1 FROM football.match_provider_mappings m
+            JOIN football.providers p ON p.id = m.provider_id AND p.code = %(provider)s
+            WHERE m.provider_match_id = l.provider_match_id AND m.valid_to IS NULL
+        )
+      AND NOT EXISTS (
+            SELECT 1 FROM football.native_identity_states s
+            WHERE s.provider_code = %(provider)s AND s.provider_match_id = l.provider_match_id
+              AND s.state IN ('CONTRADICTED', 'ACCEPTED')
+        )
+      AND (
+          r.provider_code IS NULL
+          OR r.next_attempt_at <= statement_timestamp()
+          OR r.last_attempt_at < (SELECT at FROM changed)
+      )
+)
+SELECT e.provider_match_id, e.priority_tier, count(*) OVER ()
+FROM eligible e
+LEFT JOIN football.product_provider_refresh_state r
+  ON r.provider_code = %(provider)s
+ AND r.resource_name = 'held-replay:' || e.provider_match_id
+ORDER BY r.last_attempt_at ASC NULLS FIRST,
+         e.priority_tier ASC, e.kickoff_at DESC, e.provider_match_id
+LIMIT %(limit)s
+"""
+
+
+def replay_held_observations(
+    sync: OperationalProviderSync,
+    *,
+    limit: int = CONVERGENCE_LIMIT,
+    budget: timedelta = CONVERGENCE_BUDGET,
+) -> dict[str, Any]:
+    """Replay held or undecided retained observations in priority order without HTTP requests."""
+    started = datetime.now(UTC)
+    deadline = started + budget
+    candidates = sync.connection.execute(
+        _HELD_REPLAY_CANDIDATES,
+        {"provider": sync.provider_code, "limit": limit},
+    ).fetchall()
+    natives = [str(row[0]) for row in candidates]
+    rows = (
+        sync.connection.execute(_SOURCES, (sync.provider_code, natives)).fetchall()
+        if natives
+        else []
+    )
+    sync.connection.commit()
+    by_native = {str(row[0]): row for row in rows}
+    ordered_sources = [by_native[n] for n in natives if n in by_native]
+    bound = held = 0
+    previous_inference = sync.season_calendar_inference
+    if sync.provider_code == "soccerway":
+        sync.season_calendar_inference = True
+    try:
+        for source in ordered_sources:
+            if datetime.now(UTC) >= deadline:
+                break
+            native = str(source[0])
+            try:
+                with sync.connection.transaction():
+                    fixture = sync.reconcile_retained_observation(source)
+            except (Error, ValueError) as error:
+                fixture = None
+                reason: str | None = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
+            else:
+                reason = None if fixture is not None else "HELD"
+            _record_attempt(sync, native, reason, prefix="held-replay:")
+            if fixture is not None:
+                bound += 1
+            else:
+                held += 1
+    finally:
+        sync.season_calendar_inference = previous_inference
+    return {
+        "due": int(candidates[0][2]) if candidates else 0,
+        "attempted": bound + held,
+        "bound": bound,
+        "held": held,
+    }
+
+
+def _record_attempt(
+    sync: OperationalProviderSync, native: str, error: str | None, *, prefix: str = "convergence:"
+) -> None:
     """Checkpoint one native's attempt; a refusal backs off until something changes."""
     with sync.connection.transaction():
         sync.connection.execute(
             """INSERT INTO football.product_provider_refresh_state AS s (
                    provider_code,resource_name,last_attempt_at,last_success_at,
                    next_attempt_at,failed_requests,last_error)
-               VALUES (%(provider)s,'convergence:'||%(native)s,clock_timestamp(),
+               VALUES (%(provider)s,%(prefix)s||%(native)s,clock_timestamp(),
                        CASE WHEN %(error)s::text IS NULL THEN clock_timestamp() END,
                        clock_timestamp()+%(base)s,%(failed)s,%(error)s)
                ON CONFLICT (provider_code,resource_name) DO UPDATE SET
@@ -282,6 +410,7 @@ def _record_attempt(sync: OperationalProviderSync, native: str, error: str | Non
                    last_error=excluded.last_error""",
             {
                 "provider": sync.provider_code,
+                "prefix": prefix,
                 "native": native,
                 "error": error,
                 "failed": 0 if error is None else 1,

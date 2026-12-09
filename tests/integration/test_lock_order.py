@@ -892,3 +892,23 @@ def test_bounded_critical_section_gives_up_on_a_stalled_lock_holder() -> None:
         assert waiter.info.transaction_status == TransactionStatus.IDLE
         assert waiter.execute("SHOW lock_timeout").fetchone() == ("0",)
         assert waiter.execute("SHOW statement_timeout").fetchone() == ("0",)
+
+
+def test_ensure_bounded_timeouts_sets_defaults_without_loosening_existing_limits() -> None:
+    from football.storage.locks import ensure_bounded_timeouts
+    from psycopg.pq import TransactionStatus
+
+    url = os.environ["TEST_DATABASE_URL"]
+    with psycopg.connect(url, autocommit=True) as connection:
+        with connection.transaction():
+            ensure_bounded_timeouts(connection, lock_timeout_ms=150, statement_timeout_ms=250)
+            assert connection.execute("SHOW lock_timeout").fetchone() == ("150ms",)
+            assert connection.execute("SHOW statement_timeout").fetchone() == ("250ms",)
+            # A stricter caller limit is kept rather than overwritten.
+            connection.execute("SET LOCAL lock_timeout = '50ms'")
+            ensure_bounded_timeouts(connection, lock_timeout_ms=150, statement_timeout_ms=500)
+            assert connection.execute("SHOW lock_timeout").fetchone() == ("50ms",)
+            assert connection.execute("SHOW statement_timeout").fetchone() == ("250ms",)
+        assert connection.info.transaction_status == TransactionStatus.IDLE
+        assert connection.execute("SHOW lock_timeout").fetchone() == ("0",)
+        assert connection.execute("SHOW statement_timeout").fetchone() == ("0",)

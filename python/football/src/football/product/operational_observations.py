@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, date
 from typing import Any, cast
@@ -86,11 +86,20 @@ class OperationalObservationMixin(OperationalIdentityMixin):
         resolved: list[tuple[FixtureObservation, UUID | None]] = []
         self._load_geographic_scopes()
         unchanged = self._refresh_unchanged_mapped_observations(rows) if len(rows) > 1 else {}
+        unchanged_held = (
+            self._refresh_unchanged_held_observations(rows, unchanged) if len(rows) > 1 else set()
+        )
+        self._release_row_transaction()
         for index, row in enumerate(rows):
             if index in unchanged:
                 resolved.append((row, unchanged[index]))
                 counts.skipped += 1
                 counts.matched += 1
+                continue
+            if index in unchanged_held:
+                resolved.append((row, None))
+                counts.skipped += 1
+                counts.unmatched += 1
                 continue
             self._release_row_transaction()
             try:
@@ -230,6 +239,100 @@ class OperationalObservationMixin(OperationalIdentityMixin):
             )
             self._release_row_transaction()
         return matched
+
+    def _refresh_unchanged_held_observations(
+        self, rows: Sequence[FixtureObservation], already_matched: Mapping[int, UUID]
+    ) -> set[int]:
+        """Fast-path unchanged held observations when no identity or fixture changed since."""
+        pending = [(index, row) for index, row in enumerate(rows) if index not in already_matched]
+        if not pending:
+            return set()
+        match_ids = sorted({row.provider_match_id for _, row in pending})
+        min_kickoff = min(row.kickoff_at for _, row in pending) - self.kickoff_tolerance
+        max_kickoff = max(row.kickoff_at for _, row in pending) + self.kickoff_tolerance
+        change_row = self.connection.execute(
+            """SELECT greatest(
+                   (SELECT max(decided_at) FROM football.product_identity_admissions
+                    WHERE provider_code = %(provider)s),
+                   (SELECT max(decided_at) FROM football.product_team_merge_decisions),
+                   (SELECT max(greatest(decided_at, reversed_at))
+                    FROM football.competition_identity_redirects),
+                   (SELECT max(decided_at) FROM football.provider_admission_decisions
+                    WHERE provider_code = %(provider)s),
+                   (SELECT max(updated_at) FROM football.product_fixtures
+                    WHERE kickoff_at BETWEEN %(min_k)s AND %(max_k)s)
+               )""",
+            {"provider": self.provider_code, "min_k": min_kickoff, "max_k": max_kickoff},
+        ).fetchone()
+        latest_change = change_row[0] if change_row is not None else None
+        held_rows = self.connection.execute(
+            """SELECT provider_match_id, observed_at
+               FROM football.native_latest_mapping_decisions
+               WHERE provider_code = %s
+                 AND provider_match_id = ANY(%s)
+                 AND disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+                 AND observed_at >= statement_timestamp() - interval '6 hours'""",
+            (self.provider_code, match_ids),
+        ).fetchall()
+        eligible_natives = {
+            str(native)
+            for native, obs_at in held_rows
+            if latest_change is None or obs_at >= latest_change
+        }
+        if not eligible_natives:
+            return set()
+        candidates: list[tuple[int, tuple[str, str]]] = []
+        for index, row in pending:
+            if row.provider_match_id in eligible_natives:
+                candidates.append(
+                    (index, _fixture_observation_digests(self.provider_code, row, None))
+                )
+        if not candidates:
+            return set()
+        digests = list({d for _, pair in candidates for d in pair})
+        existing = {
+            (row[0], row[1])
+            for row in self.connection.execute(
+                """SELECT semantic_sha256, kickoff_at
+                   FROM football.product_provider_fixture_observations
+                   WHERE semantic_sha256 = ANY(%s)
+                     AND canonical_fixture_id IS NULL""",
+                (digests,),
+            ).fetchall()
+        }
+        skipped_indices: set[int] = set()
+        refreshes: dict[str, tuple[Any, Any]] = {}
+        for index, (legacy, semantic) in candidates:
+            row = rows[index]
+            hit = next(
+                (d for d in (legacy, semantic) if (d, row.kickoff_at) in existing),
+                None,
+            )
+            if hit is None:
+                continue
+            skipped_indices.add(index)
+            cache_expires = getattr(row, "cache_expires_at", None)
+            stale_after = max(row.observed_at + self.stale_after, cache_expires or row.observed_at)
+            prev = refreshes.get(hit)
+            if prev is None:
+                refreshes[hit] = (row.observed_at, stale_after)
+            else:
+                refreshes[hit] = (max(prev[0], row.observed_at), max(prev[1], stale_after))
+        if refreshes:
+            refresh_digests = list(refreshes)
+            refresh_times = [refreshes[d][0] for d in refresh_digests]
+            refresh_stale = [refreshes[d][1] for d in refresh_digests]
+            self.connection.execute(
+                """UPDATE football.product_provider_fixture_observations AS o
+                   SET last_fetched_at = GREATEST(o.last_fetched_at, u.observed_at),
+                       stale_after = GREATEST(o.stale_after, u.stale_after)
+                   FROM unnest(%s::text[], %s::timestamptz[], %s::timestamptz[])
+                     AS u(semantic_sha256, observed_at, stale_after)
+                   WHERE o.semantic_sha256 = u.semantic_sha256
+                     AND o.canonical_fixture_id IS NULL""",
+                (refresh_digests, refresh_times, refresh_stale),
+            )
+        return skipped_indices
 
     def _unchanged_digest_candidates(
         self,

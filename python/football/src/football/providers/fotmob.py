@@ -18,8 +18,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time as clock
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol, cast
@@ -145,10 +147,12 @@ class FotmobLiveScore:
     provider_competition_name: str | None = None
     result_score_basis: str = "UNKNOWN"
     round_name: str | None = None
+    season_label: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result.pop("round_name")
+        result.pop("season_label")
         for key in (
             "kickoff_at",
             "source_updated_at",
@@ -215,6 +219,7 @@ class FotmobClient:
         self._page_cache: FotmobPageCache | None = None
         self._tbd_checks = 0
         self._web_max_tbd_checks = web_max_tbd_checks
+        self._web_lock = threading.Lock()
         self.acquisition = FotmobAcquisitionState(preferred=acquisition)
 
     def matches_by_date(self, day: date) -> FotmobResponse:
@@ -279,6 +284,73 @@ class FotmobClient:
     def attach_page_cache(self, cache: FotmobPageCache | None) -> None:
         self._page_cache = cache
 
+    def prefetch_web_leagues(self, days: Sequence[date], *, max_workers: int = 4) -> None:
+        """Prefetch deduplicated FotMob league pages across ``days`` with bounded concurrency."""
+        if not self._should_prefetch_web(days):
+            return
+        to_fetch = self._uncached_league_ids(days)
+        if not to_fetch:
+            return
+        workers = max(1, min(max_workers, len(to_fetch)))
+        fetched: list[tuple[str, FotmobResponse | Exception]] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(self._web_league, lid, None): lid for lid in to_fetch}
+            for future in as_completed(futures):
+                lid = futures[future]
+                try:
+                    fetched.append((lid, future.result()))
+                except (ProviderFetchError, FotmobPayloadError) as error:
+                    fetched.append((lid, error))
+        self._store_prefetched_leagues(fetched)
+
+    def _should_prefetch_web(self, days: Sequence[date]) -> bool:
+        if not self._access_approved or self._web_league_ids is None or not days:
+            return False
+        state = self.acquisition
+        cache = self._page_cache
+        if (
+            state.preferred == "auto"
+            and state.api == "UNTESTED"
+            and cache is not None
+            and not cache.api_due()
+        ):
+            state.api = "COOLING"
+        return state.preferred != "api" and (
+            state.preferred != "auto" or state.api in {"REFUSED", "COOLING"}
+        )
+
+    def _uncached_league_ids(self, days: Sequence[date]) -> list[str]:
+        assert self._web_league_ids is not None
+        cache = self._page_cache
+        seen_ids: set[str] = set()
+        to_fetch: list[str] = []
+        for day in days:
+            day_ids = sorted({_provider_id(v) for v in self._web_league_ids(day)}, key=int)
+            for lid in day_ids[: self._web_max_leagues]:
+                if lid in seen_ids:
+                    continue
+                seen_ids.add(lid)
+                if (lid, None) in self._league_pages or lid in self._league_failures:
+                    continue
+                if cache is not None and (cached := cache.load(lid)) is not None:
+                    self._league_pages[(lid, None)] = cached
+                    continue
+                to_fetch.append(lid)
+        return to_fetch
+
+    def _store_prefetched_leagues(
+        self, fetched: Sequence[tuple[str, FotmobResponse | Exception]]
+    ) -> None:
+        cache = self._page_cache
+        for lid, result in fetched:
+            if isinstance(result, Exception):
+                reason = str(result)[:200]
+                self._league_failures[lid] = reason
+                if cache is not None:
+                    cache.failed(lid, reason, permanent=isinstance(result, FotmobNoLeaguePage))
+            elif cache is not None:
+                cache.store(lid, result)
+
     def _dispatch(
         self, api: Callable[[], FotmobResponse], web: Callable[[], FotmobResponse]
     ) -> FotmobResponse:
@@ -318,19 +390,22 @@ class FotmobClient:
         url = f"{_WEB_BASE_URL}{path}"
         if params:
             url += "?" + urlencode(sorted(params.items()))
-        if self._web_last_request is not None:
-            wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
-            if wait > 0:
-                clock.sleep(wait)
-        self._web_last_request = clock.monotonic()
-        self.acquisition.web_requests += 1
+        with self._web_lock:
+            if self._web_last_request is not None:
+                wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
+                if wait > 0:
+                    clock.sleep(wait)
+            self._web_last_request = clock.monotonic()
+            self.acquisition.web_requests += 1
         try:
             raw, cache_control = self._web_fetch(url)
         except ProviderFetchError as error:
-            self.acquisition.web_failures.append(f"{path}: {str(error)[:200]}")
+            with self._web_lock:
+                self.acquisition.web_failures.append(f"{path}: {str(error)[:200]}")
             raise
         except (OSError, ValueError) as error:
-            self.acquisition.web_failures.append(f"{path}: {type(error).__name__}")
+            with self._web_lock:
+                self.acquisition.web_failures.append(f"{path}: {type(error).__name__}")
             raise ProviderFetchError("FotMob page transport failed") from error
         if len(raw) > self._web_max_bytes:
             raise FotmobPayloadError("FotMob page exceeded configured byte limit")
@@ -390,7 +465,8 @@ class FotmobClient:
             "allMatches": _mark_unconfirmed_kickoffs(fixtures["allMatches"]),
         }
         response = self._web_response(url, data, cache)
-        self._league_pages[key] = response
+        with self._web_lock:
+            self._league_pages[key] = response
         return response
 
     def _web_match(self, match_id: str) -> FotmobResponse:
@@ -525,10 +601,20 @@ class FotmobClient:
                 seen.add(str(row.get("id")))
                 rows.append(self._with_kickoff_evidence(row, status, kickoff))
             if rows:
-                name = data["details"].get("name")
-                leagues.append(
-                    {"id": league_id, "primaryId": league_id, "name": name, "matches": rows}
-                )
+                details = data["details"]
+                entry: dict[str, Any] = {
+                    "id": league_id,
+                    "primaryId": league_id,
+                    "name": details.get("name"),
+                    "matches": rows,
+                }
+                selected = details.get("selectedSeason")
+                if isinstance(selected, str) and selected.strip():
+                    entry["season"] = selected.strip()
+                country = details.get("country")
+                if isinstance(country, str) and country.strip():
+                    entry["ccode"] = country.strip()
+                leagues.append(entry)
         if ids and not sources:
             raise ProviderFetchError(f"every FotMob league page failed for {day.isoformat()}")
         payload = {
@@ -609,6 +695,9 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
         league_name = league.get("name")
         if not isinstance(league_name, str) or not league_name.strip():
             league_name = None
+        season_label = league.get("season")
+        if not isinstance(season_label, str) or not season_label.strip():
+            season_label = None
         for row in league["matches"]:
             if not isinstance(row, Mapping):
                 raise FotmobPayloadError("invalid match row")
@@ -618,6 +707,7 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
                 response.fetched_at,
                 response.cache_max_age_seconds,
                 league_name,
+                season_label=season_label,
             )
             if observation.provider_match_id in seen:
                 raise FotmobPayloadError("duplicate FotMob match ID")
@@ -650,6 +740,8 @@ def _normalize_match(
     observed_at: datetime,
     cache_max_age_seconds: int | None,
     league_name: str | None,
+    *,
+    season_label: str | None = None,
 ) -> FotmobLiveScore:
     home = _object(row.get("home"), "home team")
     away = _object(row.get("away"), "away team")
@@ -702,6 +794,7 @@ def _normalize_match(
         observed_at=observed_at,
         provider_competition_name=league_name,
         result_score_basis=_result_score_basis(provider_status, status),
+        season_label=season_label,
     )
 
 

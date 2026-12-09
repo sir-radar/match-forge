@@ -417,3 +417,114 @@ def test_paced_read_uses_http_fetch_time_instead_of_db_contention(
     assert run.pace is not None
     assert run.pace.slow_reads == 0
     assert run.pace.spacing == 4.0
+
+
+def test_acquisition_days_clips_to_window_and_requested_days_include_out_of_window() -> None:
+    today = date(2026, 12, 9)
+    assert (
+        soccerway_recovery.acquisition_days(today, (date(2026, 11, 20), date(2026, 11, 22))) == []
+    )
+    assert soccerway_recovery._requested_days(today, (date(2026, 11, 20), date(2026, 11, 22))) == [
+        date(2026, 11, 20),
+        date(2026, 11, 21),
+        date(2026, 11, 22),
+    ]
+
+
+def test_day_completeness_entry_distinguishes_complete_vs_gaps() -> None:
+    from football.product.operational_details import _day_completeness_entry, _sync_run_status
+
+    counts = SyncCounts(matched=5, unmatched=0, failed=0)
+    complete = _day_completeness_entry(5, (0, 0, 0), counts)
+    assert complete["status"] == "COMPLETE"
+    assert complete["enumeration_complete"] is True
+    assert _sync_run_status(counts, [], []) == "COMPLETED"
+
+    gapped_counts = SyncCounts(matched=3, unmatched=2, failed=0)
+    gapped = _day_completeness_entry(5, (0, 0, 0), gapped_counts)
+    assert gapped["status"] == "COMPLETED_WITH_GAPS"
+    assert gapped["missing"] == 2
+    assert _sync_run_status(gapped_counts, [], ["2026-12-09"]) == "COMPLETED_WITH_GAPS"
+
+
+def test_mapping_convergence_lookahead_and_held_replay(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import mapping_convergence
+
+    assert mapping_convergence.CONVERGENCE_LOOKAHEAD.days >= 365
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.side_effect = [
+        [("sw_live_1", 1, 1)],  # _HELD_REPLAY_CANDIDATES
+        [("sw_live_1", "comp_1", "h_1", "a_1", "Home", "Away")],  # _SOURCES
+    ]
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=False
+    )
+    sync.reconcile_retained_observation = MagicMock(return_value=uuid4())  # type: ignore[method-assign]
+
+    result = mapping_convergence.replay_held_observations(sync, limit=10)
+    assert result == {"due": 1, "attempted": 1, "bound": 1, "held": 0}
+    assert sync.season_calendar_inference is False
+
+
+def test_fixture_discovery_targets_orders_by_priority_tier(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        ("england/premier-league", "comp1", datetime(2026, 12, 9, 15, 0, tzinfo=UTC), True)
+    ]
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    targets = soccerway_recovery._fixture_discovery_targets(sync)
+    assert len(targets) == 1
+    assert targets[0].route == "england/premier-league"
+    sql = connection.execute.call_args.args[0]
+    assert "priority_tier" in sql
+    assert "external_prediction_effective" in sql
+
+
+def test_ingest_observations_skips_unchanged_held_observations(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.providers.pitchapi import PitchApiFixture
+
+    connection = MagicMock()
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._load_geographic_scopes = MagicMock()  # type: ignore[method-assign]
+    sync._refresh_unchanged_mapped_observations = MagicMock(return_value={})  # type: ignore[method-assign]
+    sync._refresh_unchanged_held_observations = MagicMock(return_value={0, 1})  # type: ignore[method-assign]
+    sync._resolve_fixture = MagicMock()  # type: ignore[method-assign]
+
+    rows = [
+        PitchApiFixture(
+            provider_match_id=f"sw_{idx}",
+            provider_competition_id="comp_1",
+            provider_home_team_id=f"h_{idx}",
+            provider_away_team_id=f"a_{idx}",
+            home_team_name=f"Home {idx}",
+            away_team_name=f"Away {idx}",
+            kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+            status="SCHEDULED",
+            provider_status="1",
+            home_score=None,
+            away_score=None,
+            minute=None,
+            added_time=None,
+            period=None,
+            source_updated_at=None,
+            observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+            provider_competition_name="TEST: League",
+        )
+        for idx in (1, 2)
+    ]
+    counts = SyncCounts()
+    resolved = sync._ingest_observations(rows, uuid4(), counts)
+
+    assert resolved == [(rows[0], None), (rows[1], None)]
+    assert counts.skipped == 2
+    assert counts.unmatched == 2
+    sync._resolve_fixture.assert_not_called()

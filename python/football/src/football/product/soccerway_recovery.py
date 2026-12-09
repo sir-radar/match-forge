@@ -50,9 +50,10 @@ from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
     settle_fixture_identity,
 )
+from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.history_requests import HistoryDeferred
 from football.product.mapping_convergence import converge_all_providers
-from football.product.operational_support import SyncCounts
+from football.product.operational_support import FixtureObservation, SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
     operational_route,
@@ -86,6 +87,7 @@ from football.providers.soccerway import (
     response_competitions,
 )
 from football.providers.sources.soccerway import SoccerwaySource
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
 if TYPE_CHECKING:
@@ -1095,10 +1097,70 @@ def _admit(run: _Run, rows: Sequence[PitchApiFixture], snapshot: UUID) -> None:
     existing fixture first. Identity conflicts are held with their reason.
     Nothing is ever removed for being absent from a listing.
     """
-    run.sync._ingest_observations(
+    resolved = run.sync._ingest_observations(
         rows, snapshot, run.counts, create_missing=True, defer_identity_conflicts=True
     )
+    for row, fixture_id in resolved:
+        if fixture_id is None:
+            _admit_mapped_season_fallback(run, row, snapshot)
     run.sync.connection.commit()
+
+
+def _admit_mapped_season_fallback(
+    run: _Run, row: FixtureObservation, snapshot: UUID
+) -> UUID | None:
+    """Admit a held listing row when its verified mapped competition has a matching season."""
+    sync = run.sync
+    if not sync.season_calendar_inference:
+        return None
+    contradictory = sync.connection.execute(
+        """SELECT 1 FROM football.native_latest_mapping_decisions
+           WHERE provider_code = %s AND provider_match_id = %s AND disposition = 'CONTRADICTORY'""",
+        (PROVIDER, row.provider_match_id),
+    ).fetchone()
+    if contradictory is not None:
+        return None
+    mapped = sync.connection.execute(
+        """SELECT m.competition_id, c.season_label
+           FROM football.competition_provider_mappings m
+           JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+           JOIN football.product_competitions c ON c.competition_id = m.competition_id
+           WHERE m.provider_competition_id = %s
+             AND m.provider_competition_scope IN ('', %s)
+             AND m.valid_to IS NULL AND m.mapping_confidence = 1
+             AND c.metadata_status = 'VERIFIED'
+             AND football.product_mapping_trusted('competition', m.id, m.competition_id)""",
+        (PROVIDER, row.provider_competition_id, sync._competition_scope(row)),
+    ).fetchall()
+    if len(mapped) != 1:
+        return None
+    competition_id, raw_label = mapped[0]
+    label = str(raw_label or "").strip()
+    year = row.kickoff_at.astimezone(UTC).year
+    valid_labels = {str(year - 1), str(year), f"{year - 1}/{year}", f"{year}/{year + 1}"}
+    if label not in valid_labels or sync._verified_fixture_near(row, competition_id):
+        return None
+    sync._release_row_transaction()
+    try:
+        with sync.connection.transaction():
+            acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+            fixture_id = sync._create_provider_scoped_fixture(row, snapshot, season_label=label)
+            if fixture_id is None:
+                return None
+            sync._store_observation(row, snapshot, fixture_id)
+            updated = sync._update_canonical_fixture(row, fixture_id, snapshot)
+            sync._reconcile_retained_members(row, fixture_id, snapshot)
+            sync._admit_history(row, fixture_id, snapshot)
+            resolve_new_fixtures(sync.connection, (fixture_id,))
+    except (Error, ValueError) as error:
+        reason = (str(error).splitlines() or [type(error).__name__])[0]
+        sync._record_failed_observation(row, snapshot, reason)
+        return None
+    run.counts.canonical_fixtures_created += 1
+    run.counts.matched += 1
+    run.counts.unmatched = max(0, run.counts.unmatched - 1)
+    run.counts.updated += updated
+    return fixture_id
 
 
 def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> list[date]:
@@ -1114,6 +1176,19 @@ def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> lis
         wanted = [day for day in served if dates[0] <= day <= dates[1]]
     priority = [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
     return [day for day in priority if day in wanted] + [d for d in wanted if d not in priority]
+
+
+def _requested_days(today: date, dates: tuple[date, date] | None) -> list[date]:
+    served_days = acquisition_days(today, dates)
+    if dates is None:
+        return served_days
+    span = (dates[1] - dates[0]).days
+    extra = [
+        dates[0] + timedelta(days=offset)
+        for offset in range(max(0, span + 1))
+        if dates[0] + timedelta(days=offset) not in served_days
+    ]
+    return served_days + extra
 
 
 def acquire_soccerway_fixtures(
@@ -1135,18 +1210,29 @@ def acquire_soccerway_fixtures(
     days: dict[str, dict[str, object]] = {}
     started = time.monotonic()
     first_visible: float | None = None
-    for day in acquisition_days(datetime.now(UTC).date(), dates):
+    for day in _requested_days(datetime.now(UTC).date(), dates):
         before = _admission_counts(run.counts)
-        try:
-            _read_listing(run, day, forced=forced)
-        except HistoryDeferred as deferral:
-            run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
-            break
-        source = "LISTING" if day in run.listings else _admit_retained_listing(run, day)
+        if run.client.requestable(day):
+            try:
+                _read_listing(run, day, forced=forced)
+            except HistoryDeferred as deferral:
+                run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
+                break
+            source = "LISTING" if day in run.listings else _admit_retained_listing(run, day)
+        else:
+            retained = _admit_retained_listing(run, day)
+            source = "RETAINED" if retained == "RETAINED" else "OUTSIDE_WINDOW"
         after = _admission_counts(run.counts)
-        days[day.isoformat()] = {"source": source} | {
-            key: after[key] - before[key] for key in after
-        }
+        delta = {key: after[key] - before[key] for key in after}
+        enumeration_complete = source in {"LISTING", "RETAINED"} and delta["failed"] == 0
+        missing = delta["held"] + delta["failed"]
+        day_status = "COMPLETE" if enumeration_complete and missing == 0 else "COMPLETED_WITH_GAPS"
+        days[day.isoformat()] = {
+            "source": source,
+            "enumeration_complete": enumeration_complete,
+            "missing": missing,
+            "status": day_status,
+        } | delta
         if first_visible is None and after["admitted"] + after["mapped"] > 0:
             first_visible = time.monotonic() - started
     # Held natives whose fixture another provider admitted since are bound now, so
@@ -1174,8 +1260,12 @@ def acquire_soccerway_fixtures(
         settle_fixture_identity(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    gap_dates = sorted(day for day, info in days.items() if info.get("status") != "COMPLETE")
+    overall_status = "COMPLETED" if not gap_dates and not run.errors else "COMPLETED_WITH_GAPS"
     return {
         "mode": "FIXTURE_ACQUISITION",
+        "status": overall_status,
+        "recoverable_gap_dates": gap_dates,
         "from_date": dates[0].isoformat() if dates else None,
         "date": dates[1].isoformat() if dates else None,
         "elapsed_seconds": round(time.monotonic() - started, 3),
@@ -1792,7 +1882,20 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
                SELECT m.provider_competition_id,min(f.kickoff_at) AS first,
                       bool_or(f.kickoff_at>=date_trunc('day',statement_timestamp(),'UTC')
                               AND f.status IN ('SCHEDULED','LIVE','HALF_TIME','INTERRUPTED',
-                                               'SUSPENDED','POSTPONED')) AS upcoming
+                                               'SUSPENDED','POSTPONED')) AS upcoming,
+                      min(CASE
+                          WHEN f.status IN ('LIVE','HALF_TIME','INTERRUPTED') THEN 1
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               = (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 2
+                          WHEN (f.kickoff_at AT TIME ZONE 'UTC')::date
+                               > (statement_timestamp() AT TIME ZONE 'UTC')::date THEN 3
+                          WHEN f.kickoff_at>=statement_timestamp()-interval '30 days' THEN 4
+                          WHEN EXISTS (
+                              SELECT 1 FROM football.external_prediction_effective ep
+                              WHERE ep.effective_fixture_id=f.fixture_id
+                          ) THEN 5
+                          ELSE 6
+                      END) AS priority_tier
                FROM mapped m JOIN football.product_fixtures f USING (competition_id)
                WHERE NOT EXISTS (
                      SELECT 1 FROM football.match_provider_mappings b
@@ -1813,11 +1916,12 @@ def _fixture_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
            LEFT JOIN football.product_provider_refresh_state fixtures
              ON fixtures.provider_code=%(provider)s
             AND fixtures.resource_name='competition-fixtures:'||r.route
-           ORDER BY CASE WHEN g.upcoming
+           ORDER BY g.priority_tier ASC,
+                    CASE WHEN g.upcoming
                          THEN least(coalesce(results.last_attempt_at,'-infinity'),
                                     coalesce(fixtures.last_attempt_at,'-infinity'))
                          ELSE coalesce(results.last_attempt_at,'-infinity') END,
-                    g.upcoming DESC,g.first,r.route""",
+                    g.first,r.route""",
         {"provider": PROVIDER},
     ).fetchall()
     sync.connection.commit()
