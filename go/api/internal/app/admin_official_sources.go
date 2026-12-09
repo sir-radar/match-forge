@@ -1482,8 +1482,10 @@ func (application *App) officialCompetitions(response http.ResponseWriter, reque
 	}
 	var result json.RawMessage
 	err := store.pool.QueryRow(request.Context(), `SELECT COALESCE(jsonb_agg(c ORDER BY c.name), '[]') FROM (
-		SELECT competition_id, name, country, season_label, competition_type FROM football.product_competitions
-		WHERE name ILIKE '%'||$1||'%' OR country ILIKE '%'||$1||'%' ORDER BY name LIMIT 25) c`, query).Scan(&result)
+		SELECT competition_id, name, COALESCE(geographic_scope, country) AS country, season_label, competition_type FROM football.product_competitions
+		WHERE NOT football.product_competition_retired(competition_id)
+		  AND (name ILIKE '%'||$1||'%' OR COALESCE(geographic_scope, country) ILIKE '%'||$1||'%')
+		ORDER BY name LIMIT 25) c`, query).Scan(&result)
 	application.respondProduct(response, map[string]any{"competitions": result}, err)
 }
 

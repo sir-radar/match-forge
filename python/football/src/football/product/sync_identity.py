@@ -8,10 +8,8 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
-from football.product.api_football import (
-    continent_for_country,
-    inferred_division,
-)
+from football.product.api_football import inferred_division
+from football.product.competition_identity import normalize_canonical_competition
 from football.product.domain import (
     normalize_team_name,
     stable_id,
@@ -32,7 +30,7 @@ class ProductIdentityMixin(ProductSyncBase):
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT cpm.competition_id
+                SELECT football.product_competition_root(cpm.competition_id)
                 FROM football.competition_provider_mappings cpm
                 JOIN football.providers p ON p.id = cpm.provider_id
                 WHERE p.code = %s AND cpm.provider_competition_id = %s
@@ -381,8 +379,11 @@ class ProductIdentityMixin(ProductSyncBase):
         observed_at: datetime,
     ) -> None:
         league = _mapping(row, "league")
-        name = str(league["name"])
-        country = str(league.get("country") or "World")
+        normalized_comp = normalize_canonical_competition(
+            PROVIDER_CODE,
+            str(league["name"]),
+            str(league.get("country") or "World"),
+        )
         season = int(league["season"])
         with self.connection.cursor() as cursor:
             cursor.execute(
@@ -391,20 +392,21 @@ class ProductIdentityMixin(ProductSyncBase):
                     competition_id, name, country, continent, division, competition_type,
                     season_label, fixtures_available, results_available, standings_available,
                     h2h_available, forecast_available, xg_available, team_stats_available,
-                    availability_status, source_roles, updated_at
+                    availability_status, source_roles, updated_at, geographic_scope
                 ) VALUES (%s, %s, %s, %s, %s, 'LEAGUE', %s, true, true, %s,
-                    false, false, false, false, 'NOT_ENOUGH_HISTORY', %s::jsonb, %s)
+                    false, false, false, false, 'NOT_ENOUGH_HISTORY', %s::jsonb, %s, %s)
                 ON CONFLICT (competition_id) DO NOTHING
                 """,
                 (
                     competition_id,
-                    name,
-                    country,
-                    continent_for_country(country),
-                    inferred_division(name, "League"),
+                    normalized_comp.name,
+                    normalized_comp.country,
+                    normalized_comp.continent,
+                    inferred_division(normalized_comp.name, "League"),
                     str(season),
                     bool(league.get("standings")),
                     json.dumps({"fixtures": [PROVIDER_CODE], "results": [PROVIDER_CODE]}),
                     observed_at,
+                    normalized_comp.geographic_scope,
                 ),
             )
