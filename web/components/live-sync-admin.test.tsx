@@ -212,6 +212,52 @@ describe("LiveSyncAdmin", () => {
     fireEvent.click(fetch);
     await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync/fotmob") && call.init?.method === "POST")).toBe(true));
   });
+
+  it("renders per-provider matchday coverage with unknown source totals kept unknown", async () => {
+    const withCoverage = {
+      ...status,
+      coverage: {
+        ...status.coverage,
+        provider_matchdays: [
+          {
+            provider: "soccerway",
+            matchday: "2026-12-09",
+            source_count: null,
+            acquired_count: 231,
+            mapped_count: 104,
+            unique_contribution: 12,
+            missing_count: 127,
+            canonical_missing_count: 32,
+            recoverable_gaps: 159,
+            coverage_pct: 45.02,
+            acquisition_pct: null,
+            mapping_pct: 45.02,
+            admission_blockers: ["provider season label unavailable"],
+            enumeration_status: "VERIFIED_COMPLETE",
+            last_successful_at: "2026-12-09T12:41:08Z",
+            last_duration_seconds: 2513.3,
+            request_failures: 0,
+            recovery_progress: "REPLAY_ELIGIBLE",
+          },
+        ],
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v1/admin/sync-runs/history")) return json({ items: [], page_size: 25, total: 0, next_cursor: null, observed_at: "2026-12-09T12:45:00Z" });
+      if (url.includes("/v1/admin/sync-runs")) return json(withCoverage);
+      return json({ ...providers, window: "24h" });
+    }));
+    render(<LiveSyncAdmin initial={providers} initialDate="2026-12-09" />);
+    const panel = (await screen.findByRole("heading", { name: "Provider matchday coverage" })).closest("section")!;
+    expect(within(panel).getByText("2026-12-09")).toBeInTheDocument();
+    expect(within(panel).getByText("Unknown")).toBeInTheDocument();
+    expect(within(panel).getByText("231")).toBeInTheDocument();
+    expect(within(panel).getByText("104 (45%)")).toBeInTheDocument();
+    expect(within(panel).getByText("32")).toBeInTheDocument();
+    expect(within(panel).getByText("159")).toBeInTheDocument();
+    expect(within(panel).getByText("provider season label unavailable")).toBeInTheDocument();
+  });
 });
 
 function json(value: object, status = 200) {
