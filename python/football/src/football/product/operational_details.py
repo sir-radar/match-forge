@@ -13,6 +13,7 @@ import psycopg
 from football.product.competition_geography import (
     refresh_competition_geography,
 )
+from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
 from football.product.external_predictions import settle_external_predictions
 from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
@@ -374,6 +375,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         sync_started = datetime.now(UTC)
         counts = SyncCounts()
         resolved_batch: dict[str, tuple[FixtureObservation, UUID | None]] = {}
+        days_completeness: dict[str, dict[str, object]] = {}
         day = through_date
         while day >= from_date:
             # Before each date window, so a decision taken during the run stops it here.
@@ -389,6 +391,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
             rows: Sequence[FixtureObservation] = normalize(response)
             if competition_id is not None:
                 rows = tuple(row for row in rows if row.provider_competition_id == competition_id)
+            before_day = (counts.matched, counts.unmatched, counts.failed)
             rows = self._calendar_rows(rows, snapshot_id, day, counts)
             rows = tuple(row for row in rows if _newer_calendar_row(row, resolved_batch))
             counts.fetched += len(rows)
@@ -400,6 +403,9 @@ class OperationalDetailMixin(OperationalObservationMixin):
             )
             resolved_batch.update(
                 (row.provider_match_id, (row, fixture)) for row, fixture in resolved
+            )
+            days_completeness[day.isoformat()] = _day_completeness_entry(
+                len(rows), before_day, counts
             )
             self.connection.commit()
             day -= timedelta(days=1)
@@ -447,6 +453,10 @@ class OperationalDetailMixin(OperationalObservationMixin):
             acquisition_counts=counts,
             recovery_counts=recovery_counts,
         )
+        self.progress("Discovering unmatched external prediction fixtures")
+        external_discovery = discover_unmatched_external_fixtures(
+            self.connection, self.data_root, limit=25
+        )
         self.progress("Settling external predictions")
         settled = settle_external_predictions(self.connection, datetime.now(UTC))
         diagnostics = self._sync_diagnostics(sync_started, from_date)
@@ -456,10 +466,12 @@ class OperationalDetailMixin(OperationalObservationMixin):
             self.connection, self.data_root, self.provider_code
         )
         self.connection.commit()
+        gap_dates = sorted(
+            day_key for day_key, info in days_completeness.items() if info["status"] != "COMPLETE"
+        )
+        run_status = _sync_run_status(counts, geography["invalid_snapshots"], gap_dates)
         acquisition = {
-            "status": "COMPLETED_WITH_ERRORS"
-            if counts.failed or geography["invalid_snapshots"]
-            else "COMPLETED",
+            "status": run_status,
             **counts.to_dict(),
         }
         counts.add(recovery_counts)
@@ -469,15 +481,43 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 "status": "COMPLETED_WITH_ERRORS" if recovery_counts.failed else "COMPLETED",
                 **recovery_counts.to_dict(),
             },
-            "status": "COMPLETED_WITH_ERRORS"
-            if counts.failed or geography["invalid_snapshots"]
-            else "COMPLETED",
+            "status": run_status,
             "provider": self.provider_code,
             "from_date": from_date.isoformat(),
             "through_date": through_date.isoformat(),
+            "days": days_completeness,
+            "recoverable_gap_dates": gap_dates,
+            "external_discovery": external_discovery,
             "settled_external_predictions": settled,
             **({"live_snapshots": live_snapshots} if live_snapshots is not None else {}),
             "competition_geography": geography,
             **diagnostics,
             **counts.to_dict(),
         }
+
+
+def _day_completeness_entry(
+    acquired: int, before: tuple[int, int, int], counts: SyncCounts
+) -> dict[str, object]:
+    mapped = counts.matched - before[0]
+    held = counts.unmatched - before[1]
+    failed = counts.failed - before[2]
+    enumeration_complete = failed == 0
+    missing = held + failed
+    return {
+        "acquired": acquired,
+        "mapped": mapped,
+        "held": held,
+        "failed": failed,
+        "missing": missing,
+        "enumeration_complete": enumeration_complete,
+        "status": "COMPLETE" if enumeration_complete and missing == 0 else "COMPLETED_WITH_GAPS",
+    }
+
+
+def _sync_run_status(counts: SyncCounts, invalid_snapshots: object, gap_dates: list[str]) -> str:
+    if counts.failed or invalid_snapshots:
+        return "COMPLETED_WITH_ERRORS"
+    if gap_dates:
+        return "COMPLETED_WITH_GAPS"
+    return "COMPLETED"

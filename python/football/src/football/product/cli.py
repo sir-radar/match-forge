@@ -1104,12 +1104,12 @@ def _fotmob_web_options(
         # schedule is stale or missing; cooling IDs (stage IDs, failed pages) wait.
         rows = connection.execute(
             """WITH scope AS (
-                   SELECT provider_competition_id AS id
+                   SELECT provider_competition_id AS id, 10 AS weight
                    FROM football.product_provider_fixture_observations
                    WHERE provider_code = 'fotmob'
                      AND kickoff_at >= %(day)s::date - 1 AND kickoff_at < %(day)s::date + 2
                    UNION ALL
-                   SELECT mapping.provider_competition_id
+                   SELECT mapping.provider_competition_id, 10 AS weight
                    FROM football.product_fixtures fixture
                    JOIN football.competition_provider_mappings mapping
                      ON mapping.competition_id = fixture.competition_id
@@ -1118,10 +1118,15 @@ def _fotmob_web_options(
                      ON provider.id = mapping.provider_id AND provider.code = 'fotmob'
                    WHERE fixture.kickoff_at >= %(day)s::date - 1
                      AND fixture.kickoff_at < %(day)s::date + 2
+                   UNION ALL
+                   SELECT DISTINCT provider_competition_id, 1 AS weight
+                   FROM football.product_provider_history_scopes
+                   WHERE provider_code = 'fotmob'
                )
                , resolved AS (
                    -- A stage ID is read through the parent league its match page named.
-                   SELECT coalesce(parent.provider_competition_id, scope.id) AS id
+                   SELECT coalesce(parent.provider_competition_id, scope.id) AS id,
+                          scope.weight
                    FROM scope LEFT JOIN football.product_provider_history_discovery parent
                      ON parent.provider_code = 'fotmob'
                     AND parent.resource_name = 'league-parent-' || scope.id
@@ -1134,7 +1139,7 @@ def _fotmob_web_options(
                      AND cooling.resource_name = 'league-page-' || resolved.id
                      AND cooling.last_error IS NOT NULL
                      AND cooling.next_attempt_at > clock_timestamp())
-               GROUP BY resolved.id ORDER BY count(*) DESC, resolved.id""",
+               GROUP BY resolved.id ORDER BY sum(resolved.weight) DESC, resolved.id""",
             {"day": day},
         ).fetchall()
         return [str(row[0]) for row in rows]

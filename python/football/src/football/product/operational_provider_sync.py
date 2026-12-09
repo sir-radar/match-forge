@@ -60,6 +60,17 @@ class OperationalProviderSync(
         live_details_limit: int,
         competition_id: str | None,
     ) -> dict[str, object]:
+        if through_date >= from_date and (through_date - from_date).days <= 366:
+            today = datetime.now(UTC).date()
+            all_days = [
+                through_date - timedelta(days=offset)
+                for offset in range((through_date - from_date).days + 1)
+            ]
+            priority = [today, today - timedelta(days=1), today + timedelta(days=1)]
+            ordered_days = [d for d in priority if d in all_days] + [
+                d for d in all_days if d not in priority
+            ]
+            client.prefetch_web_leagues(ordered_days)
         return self._sync_dates(
             from_date,
             through_date,
