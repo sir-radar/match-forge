@@ -32,6 +32,7 @@ if os.environ.get("MATCHFORGE_INTEGRATION_WORKER_DBS") == "1" and (
         _worker_root = Path(_data_root) / _worker
         _worker_root.mkdir(parents=True, exist_ok=True)
         os.environ["FOOTBALL_DATA_ROOT"] = str(_worker_root)
+    os.environ.pop("MATCHFORGE_INTEGRATION_WORKER_DBS", None)
 
 try:
     _POLICY = IsolationPolicy.from_environment()
