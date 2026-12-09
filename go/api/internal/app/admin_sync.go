@@ -145,6 +145,7 @@ type SyncRequest struct {
 	RetryOf                 string   `json:"-"`
 	ScheduledHistory        bool     `json:"-"`
 	RefreshHistory          bool     `json:"refresh,omitempty"`
+	Incremental             bool     `json:"incremental,omitempty"`
 	PendingOnly             bool     `json:"-"`
 	ResumedAfterShutdown    bool     `json:"-"`
 	ManualRequestID         string   `json:"-"`
@@ -2026,6 +2027,10 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		args = appendOfficialSourceArgs(args, request)
 	case SyncSoccerwayBackfill:
 		args = appendSoccerwayBackfillArgs(args, request)
+	case SyncSoccerwayFixtures:
+		if request.Incremental && request.Date == "" && request.FromDate == "" {
+			args = append(args, "--incremental")
+		}
 	case SyncHistoryBackfill:
 		args = appendHistorySyncArgs(args, request)
 	case SyncResultRecovery:
@@ -2366,7 +2371,7 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 		// Full Sync dispatches Soccerway fixtures to their own lane (#910); the
 		// Python run no longer acquires them inline.
 		if syncType == SyncAllData && application.config.SoccerwayFixturesInterval > 0 {
-			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator)
+			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator, false)
 		}
 		application.writeJSON(response, http.StatusAccepted, run)
 	}

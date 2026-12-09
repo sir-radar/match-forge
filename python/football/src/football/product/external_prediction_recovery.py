@@ -1186,14 +1186,24 @@ def _select_unique_provider_candidate(
     allowed_providers: list[str],
 ) -> tuple[Any, ...] | None:
     """Return the unique candidate from the highest-priority provider that has one."""
+    from datetime import timedelta
+
     by_provider: dict[str, list[tuple[Any, ...]]] = {}
     for candidate in candidates:
         by_provider.setdefault(str(candidate[0]), []).append(candidate)
-    for provider in allowed_providers:
-        matches = by_provider.get(provider)
-        if matches and len(matches) == 1:
-            return matches[0]
-    return None
+    unique_matches = [
+        matches[0]
+        for provider in allowed_providers
+        if (matches := by_provider.get(provider)) and len(matches) == 1
+    ]
+    if not unique_matches:
+        return None
+    kickoffs = [
+        row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)
+    ]
+    if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=24):
+        return None
+    return unique_matches[0]
 
 
 def discover_unmatched_external_fixtures(

@@ -779,14 +779,11 @@ def _apply_duplicate_representative(
     *,
     bounds: tuple[datetime, datetime] | None,
 ) -> bool:
-    rep = sync.connection.execute(
-        """SELECT representative_fixture_id
-           FROM football.fixture_identity_resolutions
-           WHERE member_fixture_id = %s AND active
-             AND representative_fixture_id <> member_fixture_id""",
-        (fixture.fixture_id,),
-    ).fetchone()
-    if rep is None:
+    from football.product.operational_identity import active_representative_map
+
+    reps = active_representative_map(sync.connection, [fixture.fixture_id])
+    rep_id = reps.get(fixture.fixture_id)
+    if rep_id is None or rep_id == fixture.fixture_id:
         return False
     try:
         with sync.connection.transaction():
@@ -794,7 +791,7 @@ def _apply_duplicate_representative(
                 sync,
                 row,
                 snapshot,
-                replace(fixture, fixture_id=rep[0]),
+                replace(fixture, fixture_id=rep_id),
                 alignment,
                 counts,
                 bounds=bounds,
