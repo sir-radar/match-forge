@@ -50,6 +50,7 @@ class SyncCounts:
     resources: int = 0
     canonical_fixtures_created: int = 0
     history_inserted: int = 0
+    history_held: int = 0
     stored_observations_reconciled: int = 0
     deferred_reasons: dict[str, int] = field(default_factory=dict)
 
@@ -69,6 +70,7 @@ class SyncCounts:
             "resources": self.resources,
             "canonical_fixtures_created": self.canonical_fixtures_created,
             "history_inserted": self.history_inserted,
+            "history_held": self.history_held,
             "stored_observations_reconciled": self.stored_observations_reconciled,
         }
 

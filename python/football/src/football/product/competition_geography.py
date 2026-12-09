@@ -397,8 +397,12 @@ def normalize_geography(value: str | None) -> tuple[str | None, str | None]:
     key = " ".join(key.split())
     if key in _REGIONAL_SCOPE_CONTINENTS:
         return _REGIONAL_SCOPE_CONTINENTS[key]
+    key_and = " ".join(key.replace("&", " and ").split())
     if key in _CANONICAL_COUNTRIES:
         scope = _CANONICAL_COUNTRIES[key]
+        return scope, _continent_for(scope)
+    if key_and in _CANONICAL_COUNTRIES:
+        scope = _CANONICAL_COUNTRIES[key_and]
         return scope, _continent_for(scope)
     if key in _KNOWN_SINGLE_WORD_COUNTRIES:
         scope = key.title()

@@ -145,6 +145,7 @@ type SyncRequest struct {
 	RetryOf                 string   `json:"-"`
 	ScheduledHistory        bool     `json:"-"`
 	RefreshHistory          bool     `json:"refresh,omitempty"`
+	Incremental             bool     `json:"incremental,omitempty"`
 	PendingOnly             bool     `json:"-"`
 	ResumedAfterShutdown    bool     `json:"-"`
 	ManualRequestID         string   `json:"-"`
@@ -230,6 +231,23 @@ type Coverage struct {
 	APIQuotaRemaining       int                        `json:"api_football_remaining"`
 	APIQuotaExhausted       bool                       `json:"api_football_exhausted"`
 	ProviderMatchdays       []ProviderMatchdayCoverage `json:"provider_matchdays,omitempty"`
+	SoccerwayIntegrity      *SoccerwayIntegritySummary `json:"soccerway_integrity,omitempty"`
+}
+
+type SoccerwayIntegritySummary struct {
+	ActiveHoldsByReason     map[string]int         `json:"active_holds_by_reason"`
+	DiscoveryByReason       map[string]int         `json:"discovery_by_reason"`
+	EnrichmentByCategory    map[string]int         `json:"enrichment_by_category,omitempty"`
+	RichMatchSucceeded      int                    `json:"rich_match_succeeded,omitempty"`
+	RichMatchErrored        int                    `json:"rich_match_errored,omitempty"`
+	CoachObservations       int                    `json:"coach_observations,omitempty"`
+	TeamsWithCoach          int                    `json:"teams_with_coach,omitempty"`
+	DistinctCoaches         int                    `json:"distinct_coaches,omitempty"`
+	CoachConflicts          int                    `json:"coach_conflicts,omitempty"`
+	CoachBacklogLineups     int                    `json:"coach_backlog_lineups,omitempty"`
+	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
+	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
+	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
 }
 
 type ProviderMatchdayCoverage struct {
@@ -1573,13 +1591,160 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 		return coverage, err
 	}
 	coverage.ProviderMatchdays, err = runner.providerMatchdayCoverage(ctx)
+	if err != nil {
+		return coverage, err
+	}
+	coverage.SoccerwayIntegrity, err = runner.soccerwayIntegritySummary(ctx)
 	return coverage, err
+}
+
+func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) (*SoccerwayIntegritySummary, error) {
+	summary := &SoccerwayIntegritySummary{
+		ActiveHoldsByReason:  map[string]int{},
+		DiscoveryByReason:    map[string]int{},
+		EnrichmentByCategory: map[string]int{},
+	}
+	holdRows, err := runner.pool.Query(ctx, `
+		SELECT COALESCE(reason, 'unknown'), count(*)
+		FROM football.native_latest_mapping_decisions
+		WHERE provider_code = 'soccerway'
+		  AND disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer holdRows.Close()
+	for holdRows.Next() {
+		var reason string
+		var count int
+		if err := holdRows.Scan(&reason, &count); err != nil {
+			return nil, err
+		}
+		summary.ActiveHoldsByReason[reason] = count
+	}
+	if err := holdRows.Err(); err != nil {
+		return nil, err
+	}
+
+	discRows, err := runner.pool.Query(ctx, `
+		SELECT COALESCE(reason, 'unknown'), count(*)
+		FROM football.product_soccerway_fixture_discovery
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer discRows.Close()
+	for discRows.Next() {
+		var reason string
+		var count int
+		if err := discRows.Scan(&reason, &count); err != nil {
+			return nil, err
+		}
+		summary.DiscoveryByReason[reason] = count
+	}
+	if err := discRows.Err(); err != nil {
+		return nil, err
+	}
+
+	enrichRows, err := runner.pool.Query(ctx, `
+		SELECT resource_type, count(DISTINCT canonical_fixture_id)
+		FROM football.product_uncontested_provider_resources
+		WHERE provider_code = 'soccerway'
+		GROUP BY 1
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer enrichRows.Close()
+	for enrichRows.Next() {
+		var resourceType string
+		var count int
+		if err := enrichRows.Scan(&resourceType, &count); err != nil {
+			return nil, err
+		}
+		summary.EnrichmentByCategory[resourceType] = count
+	}
+	if err := enrichRows.Err(); err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE last_success_at IS NOT NULL),
+		       count(*) FILTER (WHERE last_error IS NOT NULL)
+		FROM football.product_provider_refresh_state
+		WHERE provider_code = 'soccerway' AND resource_name LIKE 'rich-match:%'
+	`).Scan(&summary.RichMatchSucceeded, &summary.RichMatchErrored)
+	if err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT count(*), count(DISTINCT team_id), count(DISTINCT coach_id)
+		FROM football.product_coach_observations
+		WHERE provider = 'soccerway'
+	`).Scan(&summary.CoachObservations, &summary.TeamsWithCoach, &summary.DistinctCoaches)
+	if err != nil {
+		return nil, err
+	}
+
+	err = runner.pool.QueryRow(ctx, `
+		SELECT (
+		    SELECT count(*) FROM (
+		        SELECT team_id, effective_at
+		        FROM football.product_coach_observations
+		        GROUP BY 1, 2
+		        HAVING count(DISTINCT coach_id) > 1
+		    ) c
+		), (
+		    SELECT count(*)
+		    FROM football.product_uncontested_provider_resources r
+		    WHERE r.provider_code = 'soccerway' AND r.resource_type = 'LINEUPS'
+		      AND NOT EXISTS (
+		          SELECT 1 FROM football.product_coach_observations c
+		          WHERE c.source_checksum = r.source_checksum AND c.provider = 'soccerway'
+		      )
+		)
+	`).Scan(&summary.CoachConflicts, &summary.CoachBacklogLineups)
+	if err != nil {
+		return nil, err
+	}
+
+	var timingRaw, convRaw, hybridRaw []byte
+	err = runner.pool.QueryRow(ctx, `
+		SELECT summary->'fixture_acquisition'->'timing_seconds',
+		       summary->'fixture_acquisition'->'mapping_convergence'->'providers',
+		       summary->'fixture_acquisition'->'hybrid_acquisition'
+		FROM football.product_sync_runs
+		WHERE sync_type = 'SOCCERWAY_FIXTURES' AND status = 'SUCCEEDED'
+		ORDER BY finished_at DESC
+		LIMIT 1
+	`).Scan(&timingRaw, &convRaw, &hybridRaw)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if len(timingRaw) > 0 && string(timingRaw) != "null" {
+		_ = json.Unmarshal(timingRaw, &summary.LatestTimingSeconds)
+	}
+	if len(convRaw) > 0 && string(convRaw) != "null" {
+		_ = json.Unmarshal(convRaw, &summary.LatestConvergence)
+	}
+	if len(hybridRaw) > 0 && string(hybridRaw) != "null" {
+		_ = json.Unmarshal(hybridRaw, &summary.LatestHybridAcquisition)
+	}
+	return summary, nil
 }
 
 func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) ([]ProviderMatchdayCoverage, error) {
 	rows, err := runner.pool.Query(ctx, `
 		WITH obs AS (
-			SELECT o.provider_code,
+			SELECT DISTINCT ON (
+			           o.provider_code,
+			           (o.kickoff_at AT TIME ZONE 'UTC')::date,
+			           o.provider_match_id
+			       )
+			       o.provider_code,
 			       (o.kickoff_at AT TIME ZONE 'UTC')::date AS matchday,
 			       o.provider_match_id,
 			       d.disposition,
@@ -1591,6 +1756,11 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			WHERE o.kickoff_at >= CURRENT_DATE - interval '7 days'
 			  AND o.kickoff_at < CURRENT_DATE + interval '8 days'
 			  AND o.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+			ORDER BY o.provider_code,
+			         (o.kickoff_at AT TIME ZONE 'UTC')::date,
+			         o.provider_match_id,
+			         o.observed_at DESC,
+			         o.observation_id DESC
 		),
 		fixture_providers AS (
 			SELECT m.match_id, count(DISTINCT p.code) AS provider_count
@@ -1642,13 +1812,27 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       END AS provider_code,
 			       finished_at,
 			       EXTRACT(EPOCH FROM (finished_at - started_at))::double precision AS duration_sec,
-			       COALESCE((summary->>'failed')::integer, 0) AS request_failures
+			       COALESCE(
+			           (summary->'fixture_acquisition'->'summary'->>'failed')::integer,
+			           (summary->>'failed')::integer,
+			           0
+			       ) AS request_failures,
+			       summary->'fixture_acquisition'->'days' AS day_summaries
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
 			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		)
-		SELECT a.provider_code, a.matchday, NULL::integer, a.acquired_count,
+		SELECT a.provider_code, a.matchday,
+		       CASE
+		           WHEN r.day_summaries IS NOT NULL
+		            AND (r.day_summaries->a.matchday->>'enumeration_complete')::boolean IS TRUE
+		            AND COALESCE((r.day_summaries->a.matchday->>'failed')::integer, 0) = 0
+		            AND (r.day_summaries->a.matchday->>'fetched') ~ '^[0-9]+$'
+		           THEN (r.day_summaries->a.matchday->>'fetched')::integer
+		           ELSE NULL::integer
+		       END AS source_count,
+		       a.acquired_count,
 		       a.mapped_count, a.unique_contribution, a.missing_count,
 		       COALESCE(cm.canonical_missing_count, 0),
 		       COALESCE(a.blockers[1:5], ARRAY[]::text[]),
@@ -1698,17 +1882,20 @@ func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
 		item.CoveragePct = pct
 		item.MappingPct = &pct
 	}
-	if item.RequestFailures == 0 && item.MissingCount == 0 {
-		item.EnumerationStatus = "VERIFIED_COMPLETE"
-		item.RecoveryProgress = "COMPLETE"
-		return
-	}
 	if item.RequestFailures > 0 {
 		item.EnumerationStatus = "INCOMPLETE_SOURCE_ENUMERATION"
 		item.RecoveryProgress = "RETRY_DUE"
 		return
 	}
-	item.EnumerationStatus = "VERIFIED_COMPLETE"
+	if item.SourceCount == nil {
+		item.EnumerationStatus = "UNKNOWN_SOURCE_TOTAL"
+	} else {
+		item.EnumerationStatus = "VERIFIED_COMPLETE"
+	}
+	if item.MissingCount == 0 {
+		item.RecoveryProgress = "COMPLETE"
+		return
+	}
 	item.RecoveryProgress = "REPLAY_ELIGIBLE"
 }
 
@@ -1917,6 +2104,10 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		args = appendOfficialSourceArgs(args, request)
 	case SyncSoccerwayBackfill:
 		args = appendSoccerwayBackfillArgs(args, request)
+	case SyncSoccerwayFixtures:
+		if request.Incremental && request.Date == "" && request.FromDate == "" {
+			args = append(args, "--incremental")
+		}
 	case SyncHistoryBackfill:
 		args = appendHistorySyncArgs(args, request)
 	case SyncResultRecovery:
@@ -2257,7 +2448,7 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 		// Full Sync dispatches Soccerway fixtures to their own lane (#910); the
 		// Python run no longer acquires them inline.
 		if syncType == SyncAllData && application.config.SoccerwayFixturesInterval > 0 {
-			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator)
+			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator, false)
 		}
 		application.writeJSON(response, http.StatusAccepted, run)
 	}

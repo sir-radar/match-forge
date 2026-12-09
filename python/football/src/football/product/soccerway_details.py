@@ -20,7 +20,7 @@ from football.contracts.observations_v2 import (
     TeamStatisticObservationV2,
 )
 from football.contracts.observations_v3 import PlayerStatisticObservationV3
-from football.product.domain import stable_id
+from football.product.domain import fold, stable_id
 from football.product.history_requests import HistoryDeferred
 from football.product.live_resources import SAME_FEED
 from football.product.operational_provider_sync import OperationalProviderSync
@@ -29,7 +29,7 @@ from football.providers.base import ProviderFetchError
 from football.providers.normalization.common import NormalizationContext, NormalizationResult
 from football.providers.normalization.pipeline import normalize_resource
 from football.providers.pitchapi import PitchApiFixture
-from football.providers.soccerway import STAGES, SoccerwayClient
+from football.providers.soccerway import STAGES, SoccerwayClient, SoccerwayResponse
 from football.providers.sources.contracts import ProviderPayload
 from football.providers.sources.soccerway import DetailFeed, SoccerwayMatchDetail
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -491,7 +491,122 @@ def _publish(
                 ],
             },
         )
+        if family == "lineups":
+            _persist_coach_observations(sync, match, result, teams, response, snapshot)
     return True
+
+
+def normalize_coach_name(name: str) -> str:
+    """Fold accents, whitespace, and punctuation for coach name comparison."""
+    return " ".join(fold(name).split())
+
+
+def canonical_coach_id(provider_code: str, provider_coach_id: str | None) -> UUID | None:
+    """Deterministic canonical coach ID keyed by provider-native ID (never name-only)."""
+    native = (provider_coach_id or "").strip()
+    if not native:
+        return None
+    return stable_id("coach", provider_code, native)
+
+
+def _persist_coach_observations(
+    sync: OperationalProviderSync,
+    match: _Match,
+    result: NormalizationResult,
+    teams: dict[str, str],
+    response: SoccerwayResponse,
+    snapshot: UUID,
+) -> int:
+    inserted = 0
+    for row in result.observations:
+        if not isinstance(row, LineupObservationV2) or row.coach is None:
+            continue
+        native_coach_id = (row.coach.provider_native_id or "").strip()
+        coach_id = canonical_coach_id("soccerway", native_coach_id)
+        team_raw = teams.get(row.team.provider_native_id or "")
+        if coach_id is None or not team_raw:
+            continue
+        team_id = UUID(team_raw)
+        obs_id = stable_id(
+            "coach-observation", team_id, coach_id, match.row.kickoff_at, response.sha256
+        )
+        cur = sync.connection.execute(
+            """INSERT INTO football.product_coach_observations (
+                   coach_observation_id, team_id, coach_id, provider_coach_id,
+                   effective_at, observed_at, known_at, provider,
+                   source_snapshot_id, source_checksum
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'soccerway', %s, %s)
+               ON CONFLICT (team_id, coach_id, effective_at, source_checksum) DO NOTHING""",
+            (
+                obs_id,
+                team_id,
+                coach_id,
+                native_coach_id,
+                match.row.kickoff_at,
+                response.fetched_at,
+                response.fetched_at,
+                snapshot,
+                response.sha256,
+            ),
+        )
+        inserted += cur.rowcount or 0
+    return inserted
+
+
+def backfill_soccerway_coach_observations(
+    connection: Any, *, limit: int = 500
+) -> dict[str, int]:
+    """Idempotently backfill point-in-time coach observations from stored Soccerway lineups."""
+    rows = connection.execute(
+        """SELECT r.canonical_fixture_id, f.kickoff_at, r.fetched_at,
+                  r.source_snapshot_id, r.source_checksum, r.payload
+           FROM football.product_uncontested_provider_resources r
+           JOIN football.product_fixtures f ON f.fixture_id = r.canonical_fixture_id
+           WHERE r.provider_code = 'soccerway'
+             AND r.resource_type = 'LINEUPS'
+           ORDER BY f.kickoff_at DESC
+           LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    checked = inserted = 0
+    for _fixture_id, kickoff_at, fetched_at, snapshot_id, checksum, payload in rows:
+        checked += 1
+        if not isinstance(payload, dict):
+            continue
+        for obs in payload.get("observations") or []:
+            if not isinstance(obs, dict):
+                continue
+            team = obs.get("team") or {}
+            coach = obs.get("coach") or {}
+            team_raw = team.get("canonical_id")
+            native_coach_id = str(coach.get("provider_native_id") or "").strip()
+            coach_id = canonical_coach_id("soccerway", native_coach_id)
+            if not team_raw or coach_id is None:
+                continue
+            team_id = UUID(str(team_raw))
+            obs_id = stable_id("coach-observation", team_id, coach_id, kickoff_at, checksum)
+            cur = connection.execute(
+                """INSERT INTO football.product_coach_observations (
+                       coach_observation_id, team_id, coach_id, provider_coach_id,
+                       effective_at, observed_at, known_at, provider,
+                       source_snapshot_id, source_checksum
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'soccerway', %s, %s)
+                   ON CONFLICT (team_id, coach_id, effective_at, source_checksum) DO NOTHING""",
+                (
+                    obs_id,
+                    team_id,
+                    coach_id,
+                    native_coach_id,
+                    kickoff_at,
+                    fetched_at,
+                    fetched_at,
+                    snapshot_id,
+                    checksum,
+                ),
+            )
+            inserted += cur.rowcount or 0
+    connection.commit()
+    return {"checked": checked, "inserted": inserted}
 
 
 def _same_family_resource(
