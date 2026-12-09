@@ -87,8 +87,11 @@ from football.providers.soccerway import (
     response_competitions,
 )
 from football.providers.soccerway_hybrid import (
+    PATHWAY_BROWSER_RENDERED,
     PATHWAY_DIRECT_FEED,
     HybridPathTelemetry,
+    render_soccerway_fallback,
+    should_activate_browser,
 )
 from football.providers.sources.soccerway import SoccerwaySource
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -291,6 +294,7 @@ def recover_soccerway_results(
         "listings_read": sorted(d.isoformat() for d in run.listings),
         "competitions_read": competitions,
         "corroboration": corroborated,
+        "hybrid_acquisition": run.hybrid.to_dict(),
         "rejected_matches": dict(sorted(run.rejected.items())[:50]),
         "errors": run.errors,
     }
@@ -890,16 +894,59 @@ def _read_competition(
         raise
     except (ProviderFetchError, OSError, ValueError, Error) as failure:
         run.sync.connection.rollback()
-        error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
-        run.errors[resource] = f"{type(failure).__name__}: {error}"
-        run.counts.failed += 1
-        if isinstance(failure, (ProviderFetchError, OSError)):
-            run.counts.attempted_requests += 1
         incomplete = isinstance(failure, SoccerwayIncomplete)
-        key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
-        run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
+        recovered_ok, fallback_comp = _try_browser_competition_fallback(
+            run, route, section, resource, incomplete=incomplete
+        )
+        if recovered_ok:
+            competition = fallback_comp
+        else:
+            error = (str(failure).splitlines() or [type(failure).__name__])[0][:300]
+            run.errors[resource] = f"{type(failure).__name__}: {error}"
+            run.counts.failed += 1
+            if isinstance(failure, (ProviderFetchError, OSError)):
+                run.counts.attempted_requests += 1
+            key = f"SOCCERWAY_COMPETITION_{'INCOMPLETE' if incomplete else 'FAILED'}"
+            run.counts.failure_reasons[key] = run.counts.failure_reasons.get(key, 0) + 1
     _release(run.sync, resource, claimed, fresh_for, error)
     return competition if error is None else None
+
+
+def _try_browser_competition_fallback(
+    run: _Run,
+    route: str,
+    section: str,
+    resource: str,
+    *,
+    incomplete: bool,
+) -> tuple[bool, str | None]:
+    reason = should_activate_browser(
+        primary_failed=not incomplete, enumeration_complete=not incomplete
+    )
+    if reason is None:
+        return False, None
+    run.hybrid.browser_activations += 1
+    run.hybrid.activation_reasons.append(reason)
+    t0 = time.monotonic()
+    responses = render_soccerway_fallback(f"{SoccerwaySource.BASE_URL}{route}/{section}/")
+    elapsed = time.monotonic() - t0
+    run.hybrid.duration_seconds_by_pathway[PATHWAY_BROWSER_RENDERED] = (
+        run.hybrid.duration_seconds_by_pathway.get(PATHWAY_BROWSER_RENDERED, 0.0) + elapsed
+    )
+    if not responses:
+        run.hybrid.browser_failures += 1
+        return False, None
+    for index, response in enumerate(responses):
+        _retain(run, f"{resource}:browser:{index}", response)
+    run.hybrid.browser_successes += 1
+    run.hybrid.pathway_used = PATHWAY_BROWSER_RENDERED
+    named = {
+        c.provider_competition_id
+        for response in responses
+        for c in response_competitions(response)
+    }
+    run.read |= named
+    return True, (min(named) if len(named) == 1 else None)
 
 
 def _reuse_retained_fixtures(

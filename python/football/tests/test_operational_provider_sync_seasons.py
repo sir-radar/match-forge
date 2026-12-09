@@ -244,10 +244,10 @@ def test_soccerway_geography_synonyms_and_team_country_tags() -> None:
 
     assert (
         infer_competition_geography("soccerway", "ANTIGUA & BARBUDA: ABFA Premier League")
-        == "Antigua-And-Barbuda"
+        == "Antigua and Barbuda"
     )
-    assert infer_competition_geography("soccerway", "NORTH MACEDONIA: 1. MFL") == "Macedonia"
-    assert infer_competition_geography("soccerway", "CZECHIA: 1. Liga") == "Czech-Republic"
+    assert infer_competition_geography("soccerway", "NORTH MACEDONIA: 1. MFL") == "North Macedonia"
+    assert infer_competition_geography("soccerway", "CZECHIA: 1. Liga") == "Czech Republic"
     assert normalize_team_name("Al Sadd (Qat)") == "al sadd"
     assert normalize_team_name("Al Ittihad (Sau)") == "al ittihad"
     assert normalize_team_name("Arsenal (W)") == "arsenal w"

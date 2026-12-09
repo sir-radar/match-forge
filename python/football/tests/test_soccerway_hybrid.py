@@ -88,3 +88,56 @@ def test_hybrid_telemetry_serialization_and_safe_fallback(monkeypatch: object) -
 
     monkeypatch.setattr(soccerway_hybrid, "SourceReader", DeniedReader)  # type: ignore[attr-defined]
     assert render_soccerway_fallback("https://www.soccerway.com/england/premier-league/") == []
+
+
+def test_try_browser_competition_fallback_activates_and_recovers(
+    tmp_path: object, monkeypatch: object
+) -> None:
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    from football.product import soccerway_recovery
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.product.operational_support import SyncCounts
+    from football.providers.soccerway import SoccerwayCompetition, SoccerwayResponse
+
+    sync = OperationalProviderSync(MagicMock(), Path(str(tmp_path)), provider_code="soccerway")
+    run = soccerway_recovery._Run(sync, MagicMock(), SyncCounts(), {}, set(), {}, {})
+
+    monkeypatch.setattr(soccerway_recovery, "render_soccerway_fallback", lambda _url: [])  # type: ignore[attr-defined]
+    ok, comp = soccerway_recovery._try_browser_competition_fallback(
+        run, "england/premier-league", "results", "competition-results:england/premier-league",
+        incomplete=True,
+    )
+    assert (ok, comp) == (False, None)
+    assert run.hybrid.browser_activations == 1
+    assert run.hybrid.browser_failures == 1
+    assert run.hybrid.activation_reasons == ["INCOMPLETE_ENUMERATION"]
+
+    fake_resp = SoccerwayResponse(
+        resource_url="https://www.soccerway.com/england/premier-league/results/",
+        fetched_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+        sha256="abc",
+        raw=b"raw",
+        content_type="text/html",
+        feeds=(),
+    )
+    monkeypatch.setattr(soccerway_recovery, "render_soccerway_fallback", lambda _url: [fake_resp])  # type: ignore[attr-defined]
+    monkeypatch.setattr(soccerway_recovery, "_retain", lambda *_a, **_kw: None)  # type: ignore[attr-defined]
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        soccerway_recovery,
+        "response_competitions",
+        lambda _r: [
+            SoccerwayCompetition(
+                "comp_pl", "Premier League", "England", "england/premier-league"
+            )
+        ],
+    )
+    ok2, comp2 = soccerway_recovery._try_browser_competition_fallback(
+        run, "england/premier-league", "results", "competition-results:england/premier-league",
+        incomplete=False,
+    )
+    assert (ok2, comp2) == (True, "comp_pl")
+    assert run.hybrid.browser_activations == 2
+    assert run.hybrid.browser_successes == 1
+    assert run.hybrid.pathway_used == PATHWAY_BROWSER_RENDERED
