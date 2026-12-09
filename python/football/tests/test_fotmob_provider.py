@@ -629,3 +629,23 @@ def test_web_daily_preserves_season_label_and_country_code() -> None:
     assert response.data["leagues"][0]["ccode"] == "ENG"
     rows = normalize_daily_matches(response)
     assert rows[0].season_label == "2026/2027"
+
+
+def test_prefetch_web_leagues_deduplicates_and_serves_cached_days() -> None:
+    pages = {
+        "/leagues/47": league_page(47, [match(401)]),
+        "/leagues/87": league_page(87, [match(402)]),
+    }
+    client, _, web = web_client(
+        pages,
+        acquisition="web",
+        web_league_ids=lambda _day: ["47", "87"],
+    )
+    cache = FakeCache()
+    client.attach_page_cache(cache)
+    client.prefetch_web_leagues([date(2026, 10, 9), date(2026, 10, 10)], max_workers=2)
+    assert len(web.calls) == 2
+    assert set(client._league_pages) == {("47", None), ("87", None)}
+    client.matches_by_date(date(2026, 10, 9))
+    client.matches_by_date(date(2026, 10, 10))
+    assert len(web.calls) == 2

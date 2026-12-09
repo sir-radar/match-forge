@@ -1223,9 +1223,16 @@ def acquire_soccerway_fixtures(
             retained = _admit_retained_listing(run, day)
             source = "RETAINED" if retained == "RETAINED" else "OUTSIDE_WINDOW"
         after = _admission_counts(run.counts)
-        days[day.isoformat()] = {"source": source} | {
-            key: after[key] - before[key] for key in after
-        }
+        delta = {key: after[key] - before[key] for key in after}
+        enumeration_complete = source in {"LISTING", "RETAINED"} and delta["failed"] == 0
+        missing = delta["held"] + delta["failed"]
+        day_status = "COMPLETE" if enumeration_complete and missing == 0 else "COMPLETED_WITH_GAPS"
+        days[day.isoformat()] = {
+            "source": source,
+            "enumeration_complete": enumeration_complete,
+            "missing": missing,
+            "status": day_status,
+        } | delta
         if first_visible is None and after["admitted"] + after["mapped"] > 0:
             first_visible = time.monotonic() - started
     # Held natives whose fixture another provider admitted since are bound now, so
@@ -1253,8 +1260,12 @@ def acquire_soccerway_fixtures(
         settle_fixture_identity(sync.connection)
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    gap_dates = sorted(day for day, info in days.items() if info.get("status") != "COMPLETE")
+    overall_status = "COMPLETED" if not gap_dates and not run.errors else "COMPLETED_WITH_GAPS"
     return {
         "mode": "FIXTURE_ACQUISITION",
+        "status": overall_status,
+        "recoverable_gap_dates": gap_dates,
         "from_date": dates[0].isoformat() if dates else None,
         "date": dates[1].isoformat() if dates else None,
         "elapsed_seconds": round(time.monotonic() - started, 3),

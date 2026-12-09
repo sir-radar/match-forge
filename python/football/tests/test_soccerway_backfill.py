@@ -429,3 +429,19 @@ def test_acquisition_days_clips_to_window_and_requested_days_include_out_of_wind
         date(2026, 11, 21),
         date(2026, 11, 22),
     ]
+
+
+def test_day_completeness_entry_distinguishes_complete_vs_gaps() -> None:
+    from football.product.operational_details import _day_completeness_entry, _sync_run_status
+
+    counts = SyncCounts(matched=5, unmatched=0, failed=0)
+    complete = _day_completeness_entry(5, (0, 0, 0), counts)
+    assert complete["status"] == "COMPLETE"
+    assert complete["enumeration_complete"] is True
+    assert _sync_run_status(counts, [], []) == "COMPLETED"
+
+    gapped_counts = SyncCounts(matched=3, unmatched=2, failed=0)
+    gapped = _day_completeness_entry(5, (0, 0, 0), gapped_counts)
+    assert gapped["status"] == "COMPLETED_WITH_GAPS"
+    assert gapped["missing"] == 2
+    assert _sync_run_status(gapped_counts, [], ["2026-12-09"]) == "COMPLETED_WITH_GAPS"
