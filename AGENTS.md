@@ -401,6 +401,11 @@ research acquisition within that decision requires no additional owner
 approval. Use actual resource capabilities, preserve quotas and access controls,
 and evaluate identity, score basis and model eligibility separately. Operating
 deployment and consequential database changes keep their existing approvals.
+All new provider integrations and significant provider remediations or
+expansions must also follow `docs/source-acquisition.md#hybrid-provider-acquisition-standard`:
+evaluate all viable pathways, adopt hybrid acquisition where beneficial, justify
+any single-path choice, and never treat multiple pathways from one provider as
+independent corroboration.
 
 Provider adapters may differ in coverage, granularity, terminology, event detail, and update timing.
 
