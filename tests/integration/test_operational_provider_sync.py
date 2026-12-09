@@ -165,7 +165,7 @@ def test_names_without_search_alias_do_not_abort_native_identity_storage(
     [
         ("fotmob", "MAR", "Morocco", "Africa"),
         ("fotmob", "IRN", "Iran", "Asia"),
-        ("fotmob", "INT", "World", "World"),
+        ("fotmob", "INT", "International", "World"),
         ("pitchapi", "USA", "USA", "North/Central America"),
     ],
 )

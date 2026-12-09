@@ -2106,13 +2106,13 @@ func appendPendingOnlyArgs(args []string, request SyncRequest) []string {
 }
 
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
-	SyncOfficialSources:     appendOfficialSourceArgs,
-	SyncSoccerwayBackfill:   appendSoccerwayBackfillArgs,
-	SyncSoccerwayFixtures:   appendSoccerwayFixturesArgs,
-	SyncHistoryBackfill:     appendHistorySyncArgs,
-	SyncResultRecovery:      appendResultRecoveryArgs,
-	SyncForecastRefresh:     appendPendingOnlyArgs,
-	SyncExternalSettlement:  appendPendingOnlyArgs,
+	SyncOfficialSources:    appendOfficialSourceArgs,
+	SyncSoccerwayBackfill:  appendSoccerwayBackfillArgs,
+	SyncSoccerwayFixtures:  appendSoccerwayFixturesArgs,
+	SyncHistoryBackfill:    appendHistorySyncArgs,
+	SyncResultRecovery:     appendResultRecoveryArgs,
+	SyncForecastRefresh:    appendPendingOnlyArgs,
+	SyncExternalSettlement: appendPendingOnlyArgs,
 }
 
 func appendSyncTypeArgs(args []string, request SyncRequest) []string {

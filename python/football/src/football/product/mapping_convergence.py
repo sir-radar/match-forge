@@ -201,12 +201,8 @@ def converge_all_providers(
                 slice_budget = remaining / rem_count
             sync = OperationalProviderSync(connection, data_root, provider_code=code)
             try:
-                provider_result = converge_provider_mappings(
-                    sync, limit=limit, budget=slice_budget
-                )
-                provider_result["budget_allocated_seconds"] = round(
-                    slice_budget.total_seconds(), 3
-                )
+                provider_result = converge_provider_mappings(sync, limit=limit, budget=slice_budget)
+                provider_result["budget_allocated_seconds"] = round(slice_budget.total_seconds(), 3)
                 result["providers"][code] = provider_result
                 _record_attempt(sync, code, None, prefix="convergence-run:")
             except Error as error:

@@ -553,9 +553,7 @@ def _persist_coach_observations(
     return inserted
 
 
-def backfill_soccerway_coach_observations(
-    connection: Any, *, limit: int = 500
-) -> dict[str, int]:
+def backfill_soccerway_coach_observations(connection: Any, *, limit: int = 500) -> dict[str, int]:
     """Idempotently backfill point-in-time coach observations from stored Soccerway lineups."""
     rows = connection.execute(
         """SELECT r.canonical_fixture_id, f.kickoff_at, r.fetched_at,

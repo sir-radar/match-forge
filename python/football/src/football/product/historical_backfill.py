@@ -524,6 +524,12 @@ class HistoricalBackfillStore:
                 "team_stats": ["matchforge_results"],
             }
         )
+        country_value = (
+            "World"
+            if (match.country or "World").strip().casefold() == "world"
+            and normalized_comp.country == "International"
+            else normalized_comp.country
+        )
         if self._geography_schema_available:
             cursor.execute(
                 """
@@ -538,7 +544,7 @@ class HistoricalBackfillStore:
                 (
                     competition_id,
                     normalized_comp.name,
-                    normalized_comp.country,
+                    country_value,
                     normalized_comp.continent,
                     match.division,
                     match.season,
@@ -561,7 +567,7 @@ class HistoricalBackfillStore:
                 (
                     competition_id,
                     normalized_comp.name,
-                    normalized_comp.country,
+                    country_value,
                     normalized_comp.continent,
                     match.division,
                     match.season,

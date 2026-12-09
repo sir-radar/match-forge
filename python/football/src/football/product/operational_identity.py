@@ -716,9 +716,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
         return None
 
-    def _collapse_duplicate_candidates(
-        self, exact: Sequence[Sequence[Any]]
-    ) -> list[Sequence[Any]]:
+    def _collapse_duplicate_candidates(self, exact: Sequence[Sequence[Any]]) -> list[Sequence[Any]]:
         """Collapse already-resolved duplicate members to their active representative."""
         candidate_ids = [cast(UUID, item[0]) for item in exact]
         reps = active_representative_map(self.connection, candidate_ids)
@@ -2529,9 +2527,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
 
 
-def active_representative_map(
-    connection: Any, fixture_ids: Sequence[UUID]
-) -> dict[UUID, UUID]:
+def active_representative_map(connection: Any, fixture_ids: Sequence[UUID]) -> dict[UUID, UUID]:
     """Resolve active duplicate members to their terminal representative, cycle-safe."""
     if not fixture_ids:
         return {}

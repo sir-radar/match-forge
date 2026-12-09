@@ -213,12 +213,12 @@ type ReleaseRecord struct {
 	OperationsState           string   `json:"operations_state,omitempty"`
 	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
 
-	ServiceDeployedAt     string             `json:"service_deployed_at,omitempty"`
-	OperationsCompletedAt string             `json:"operations_completed_at,omitempty"`
-	RolloutState          string             `json:"rollout_state,omitempty"`
-	OperationIDs          []string                   `json:"operation_ids,omitempty"`
-	Operations            []ReleaseOperation         `json:"operations,omitempty"`
-	MotherPRExemption     *ReleaseMotherPRExemption  `json:"mother_pr_exemption,omitempty"`
+	ServiceDeployedAt     string                    `json:"service_deployed_at,omitempty"`
+	OperationsCompletedAt string                    `json:"operations_completed_at,omitempty"`
+	RolloutState          string                    `json:"rollout_state,omitempty"`
+	OperationIDs          []string                  `json:"operation_ids,omitempty"`
+	Operations            []ReleaseOperation        `json:"operations,omitempty"`
+	MotherPRExemption     *ReleaseMotherPRExemption `json:"mother_pr_exemption,omitempty"`
 
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
