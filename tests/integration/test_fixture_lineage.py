@@ -33,6 +33,7 @@ from tests.integration.test_fixture_same_event import (
     SEASON,
     SNAPSHOT_B,
     SPURS_A,
+    SPURS_B,
     _fixture,
     _seed,
     forecast,
@@ -208,4 +209,40 @@ def test_a_final_hidden_behind_an_unserved_copy_is_shown_again(c: Connection[Any
            WHERE member_fixture_id=%s AND active AND resolution_status='DUPLICATE_RESOLVED'""",
         (copy,),
     ).fetchone() == (0,)
+    assert consolidate_hidden_finals(c) == []
+
+
+def test_unserved_representative_suppresses_reveal_when_merged_team_is_served(
+    c: Connection[Any],
+) -> None:
+    """A served twin under a merged team ID keeps an unserved copy hidden."""
+    copy = _fixture(c, 3, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=False,
+                    provider=PROVIDER_B)  # fmt: skip
+    _final_on_hidden(c, copy, (2, 1))
+    _fixture(c, 4, SPURS_B, IPSWICH_A, SATURDAY, score=(2, 1), verified=True,
+             provider=PROVIDER_A)  # fmt: skip
+    archive = uuid4()
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (archive, LEAGUE, SEASON),
+    )
+    c.execute("SET session_replication_role = replica")
+    c.execute(
+        """INSERT INTO football.product_team_merge_decisions
+           (absorbed_team_id,survivor_team_id,disposition,approval_reference,evidence,
+            evidence_sha256,decided_at)
+           VALUES (%s,%s,'MERGED','lineage test','{}',md5('m')||md5('m'),%s)""",
+        (SPURS_B, SPURS_A, SATURDAY - timedelta(days=1)),
+    )
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'test','{}',md5('y')||md5('y'),
+                   'RealFixtureIdentityV1:test',true,clock_timestamp())""",
+        (archive, copy, archive, LEAGUE),
+    )
+    c.execute("SET session_replication_role = origin")
+    c.commit()
     assert consolidate_hidden_finals(c) == []
