@@ -1425,11 +1425,28 @@ def _resolve_duplicates(
                 "examined": len(orphan_sweep),
                 "consolidated": sum(1 for item in orphan_sweep if item["applied"]),
             },
+            "coverage_gap_repair": _repair_coverage_gaps(connection, args.data_root),
             "governed_deletion": fixture_deletion.run_cycle(
                 connection, args.data_root, budget=timedelta(minutes=minutes)
             ),
         }
     return result
+
+
+def _repair_coverage_gaps(
+    connection: psycopg.Connection[Any], data_root: Path
+) -> dict[str, object]:
+    """Replay eligible held observations and discover unmatched external fixtures."""
+    from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
+    from football.product.mapping_convergence import converge_all_providers
+
+    convergence = converge_all_providers(connection, data_root, limit=200)
+    external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
+    connection.commit()
+    return {
+        "mapping_convergence": convergence,
+        "external_discovery": external_discovery,
+    }
 
 
 def _reassess_kickoffs(
