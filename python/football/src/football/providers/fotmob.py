@@ -145,10 +145,12 @@ class FotmobLiveScore:
     provider_competition_name: str | None = None
     result_score_basis: str = "UNKNOWN"
     round_name: str | None = None
+    season_label: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result.pop("round_name")
+        result.pop("season_label")
         for key in (
             "kickoff_at",
             "source_updated_at",
@@ -525,10 +527,20 @@ class FotmobClient:
                 seen.add(str(row.get("id")))
                 rows.append(self._with_kickoff_evidence(row, status, kickoff))
             if rows:
-                name = data["details"].get("name")
-                leagues.append(
-                    {"id": league_id, "primaryId": league_id, "name": name, "matches": rows}
-                )
+                details = data["details"]
+                entry: dict[str, Any] = {
+                    "id": league_id,
+                    "primaryId": league_id,
+                    "name": details.get("name"),
+                    "matches": rows,
+                }
+                selected = details.get("selectedSeason")
+                if isinstance(selected, str) and selected.strip():
+                    entry["season"] = selected.strip()
+                country = details.get("country")
+                if isinstance(country, str) and country.strip():
+                    entry["ccode"] = country.strip()
+                leagues.append(entry)
         if ids and not sources:
             raise ProviderFetchError(f"every FotMob league page failed for {day.isoformat()}")
         payload = {
@@ -609,6 +621,9 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
         league_name = league.get("name")
         if not isinstance(league_name, str) or not league_name.strip():
             league_name = None
+        season_label = league.get("season")
+        if not isinstance(season_label, str) or not season_label.strip():
+            season_label = None
         for row in league["matches"]:
             if not isinstance(row, Mapping):
                 raise FotmobPayloadError("invalid match row")
@@ -618,6 +633,7 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
                 response.fetched_at,
                 response.cache_max_age_seconds,
                 league_name,
+                season_label=season_label,
             )
             if observation.provider_match_id in seen:
                 raise FotmobPayloadError("duplicate FotMob match ID")
@@ -650,6 +666,8 @@ def _normalize_match(
     observed_at: datetime,
     cache_max_age_seconds: int | None,
     league_name: str | None,
+    *,
+    season_label: str | None = None,
 ) -> FotmobLiveScore:
     home = _object(row.get("home"), "home team")
     away = _object(row.get("away"), "away team")
@@ -702,6 +720,7 @@ def _normalize_match(
         observed_at=observed_at,
         provider_competition_name=league_name,
         result_score_basis=_result_score_basis(provider_status, status),
+        season_label=season_label,
     )
 
 

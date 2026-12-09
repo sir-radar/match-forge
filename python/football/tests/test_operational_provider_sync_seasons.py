@@ -100,3 +100,36 @@ def _fixture_observation() -> PitchApiFixture:
         observed_at=datetime(2026, 10, 21, 11, tzinfo=UTC),
         provider_competition_name="League",
     )
+
+
+def test_infer_competition_geography_for_soccerway() -> None:
+    from football.product.competition_geography import infer_competition_geography
+
+    assert infer_competition_geography("soccerway", "ENGLAND: Championship") == "England"
+    assert (
+        infer_competition_geography("soccerway", "WORLD: Friendly International Women")
+        == "International"
+    )
+    assert (
+        infer_competition_geography("soccerway", "ASIA: AFC Champions League 2") == "International"
+    )
+    assert (
+        infer_competition_geography("soccerway", "CZECH REPUBLIC: First League") == "Czech-Republic"
+    )
+    assert infer_competition_geography("fotmob", "ENGLAND: Championship") is None
+
+
+def test_provisional_listing_season_label_infers_only_for_unmapped_competitions(
+    tmp_path: Path,
+) -> None:
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = []
+    connection.execute.return_value.fetchone.return_value = None
+    sync = OperationalProviderSync(
+        connection, tmp_path, provider_code="soccerway", season_calendar_inference=True
+    )
+    row = _fixture_observation()
+    assert sync._season_with_source(row, None) == ("2026/2027", "PROVISIONAL_LISTING_CALENDAR")
+
+    connection.execute.return_value.fetchall.return_value = [("VERIFIED", "2026")]
+    assert sync._provisional_listing_season_label(row) is None
