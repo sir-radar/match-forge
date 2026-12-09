@@ -84,9 +84,9 @@ def _rules(**overrides: object) -> CompetitionRulesV1:
             "WORLD: FIFA World Cup",
             None,
             "FIFA World Cup",
+            "International",
             "World",
-            "World",
-            "World — FIFA World Cup",
+            "International — FIFA World Cup",
         ),
         ("fotmob", "Serie A", "Italy", "Serie A", "Italy", "Europe", "Italy — Serie A"),
         (

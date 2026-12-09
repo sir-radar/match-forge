@@ -108,7 +108,8 @@ def test_infer_competition_geography_for_soccerway() -> None:
 
     assert infer_competition_geography("soccerway", "ENGLAND: Championship") == "England"
     assert (
-        infer_competition_geography("soccerway", "WORLD: Friendly International Women") == "World"
+        infer_competition_geography("soccerway", "WORLD: Friendly International Women")
+        == "International"
     )
     assert infer_competition_geography("soccerway", "ASIA: AFC Champions League 2") == "Asia"
     assert (
