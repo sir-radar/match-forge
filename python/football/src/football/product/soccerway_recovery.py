@@ -50,9 +50,10 @@ from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
     settle_fixture_identity,
 )
+from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.history_requests import HistoryDeferred
 from football.product.mapping_convergence import converge_all_providers
-from football.product.operational_support import SyncCounts
+from football.product.operational_support import FixtureObservation, SyncCounts
 from football.product.result_recovery import (
     RecoveryRequest,
     operational_route,
@@ -86,6 +87,7 @@ from football.providers.soccerway import (
     response_competitions,
 )
 from football.providers.sources.soccerway import SoccerwaySource
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
 
 if TYPE_CHECKING:
@@ -1095,23 +1097,84 @@ def _admit(run: _Run, rows: Sequence[PitchApiFixture], snapshot: UUID) -> None:
     existing fixture first. Identity conflicts are held with their reason.
     Nothing is ever removed for being absent from a listing.
     """
-    run.sync._ingest_observations(
+    resolved = run.sync._ingest_observations(
         rows, snapshot, run.counts, create_missing=True, defer_identity_conflicts=True
     )
+    for row, fixture_id in resolved:
+        if fixture_id is None:
+            _admit_mapped_season_fallback(run, row, snapshot)
     run.sync.connection.commit()
+
+
+def _admit_mapped_season_fallback(
+    run: _Run, row: FixtureObservation, snapshot: UUID
+) -> UUID | None:
+    """Admit a held listing row when its verified mapped competition has a matching season."""
+    sync = run.sync
+    if not sync.season_calendar_inference:
+        return None
+    contradictory = sync.connection.execute(
+        """SELECT 1 FROM football.native_latest_mapping_decisions
+           WHERE provider_code = %s AND provider_match_id = %s AND disposition = 'CONTRADICTORY'""",
+        (PROVIDER, row.provider_match_id),
+    ).fetchone()
+    if contradictory is not None:
+        return None
+    mapped = sync.connection.execute(
+        """SELECT m.competition_id, c.season_label
+           FROM football.competition_provider_mappings m
+           JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+           JOIN football.product_competitions c ON c.competition_id = m.competition_id
+           WHERE m.provider_competition_id = %s
+             AND m.provider_competition_scope IN ('', %s)
+             AND m.valid_to IS NULL AND m.mapping_confidence = 1
+             AND c.metadata_status = 'VERIFIED'
+             AND football.product_mapping_trusted('competition', m.id, m.competition_id)""",
+        (PROVIDER, row.provider_competition_id, sync._competition_scope(row)),
+    ).fetchall()
+    if len(mapped) != 1:
+        return None
+    competition_id, raw_label = mapped[0]
+    label = str(raw_label or "").strip()
+    year = row.kickoff_at.astimezone(UTC).year
+    valid_labels = {str(year - 1), str(year), f"{year - 1}/{year}", f"{year}/{year + 1}"}
+    if label not in valid_labels or sync._verified_fixture_near(row, competition_id):
+        return None
+    sync._release_row_transaction()
+    try:
+        with sync.connection.transaction():
+            acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
+            fixture_id = sync._create_provider_scoped_fixture(row, snapshot, season_label=label)
+            if fixture_id is None:
+                return None
+            sync._store_observation(row, snapshot, fixture_id)
+            updated = sync._update_canonical_fixture(row, fixture_id, snapshot)
+            sync._reconcile_retained_members(row, fixture_id, snapshot)
+            sync._admit_history(row, fixture_id, snapshot)
+            resolve_new_fixtures(sync.connection, (fixture_id,))
+    except (Error, ValueError) as error:
+        reason = (str(error).splitlines() or [type(error).__name__])[0]
+        sync._record_failed_observation(row, snapshot, reason)
+        return None
+    run.counts.canonical_fixtures_created += 1
+    run.counts.matched += 1
+    run.counts.unmatched = max(0, run.counts.unmatched - 1)
+    run.counts.updated += updated
+    return fixture_id
 
 
 def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> list[date]:
     """Listing days to acquire, yesterday, today and tomorrow first.
 
     Unscoped, the rolling window runs from yesterday through the listing's last
-    upcoming day; a requested range is clipped to the days the listing serves.
+    upcoming day; a requested range covers every day in ``dates``.
     """
     served = [today + timedelta(days=offset) for offset in range(-DAY_WINDOW, DAY_WINDOW + 1)]
     if dates is None:
         wanted = [day for day in served if day >= today - timedelta(days=1)]
     else:
-        wanted = [day for day in served if dates[0] <= day <= dates[1]]
+        span = (dates[1] - dates[0]).days
+        wanted = [dates[0] + timedelta(days=offset) for offset in range(max(0, span + 1))]
     priority = [today + timedelta(days=offset) for offset in ACQUISITION_PRIORITY_OFFSETS]
     return [day for day in priority if day in wanted] + [d for d in wanted if d not in priority]
 
@@ -1137,12 +1200,16 @@ def acquire_soccerway_fixtures(
     first_visible: float | None = None
     for day in acquisition_days(datetime.now(UTC).date(), dates):
         before = _admission_counts(run.counts)
-        try:
-            _read_listing(run, day, forced=forced)
-        except HistoryDeferred as deferral:
-            run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
-            break
-        source = "LISTING" if day in run.listings else _admit_retained_listing(run, day)
+        if run.client.requestable(day):
+            try:
+                _read_listing(run, day, forced=forced)
+            except HistoryDeferred as deferral:
+                run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
+                break
+            source = "LISTING" if day in run.listings else _admit_retained_listing(run, day)
+        else:
+            retained = _admit_retained_listing(run, day)
+            source = "RETAINED" if retained == "RETAINED" else "OUTSIDE_WINDOW"
         after = _admission_counts(run.counts)
         days[day.isoformat()] = {"source": source} | {
             key: after[key] - before[key] for key in after

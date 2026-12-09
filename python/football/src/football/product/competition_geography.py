@@ -123,6 +123,58 @@ def country_name(code: Any) -> str | None:
     return _COUNTRIES.get(code.strip().upper()) if isinstance(code, str) else None
 
 
+_REGIONAL_SCOPES = frozenset(
+    {
+        "WORLD",
+        "EUROPE",
+        "ASIA",
+        "AFRICA",
+        "SOUTH AMERICA",
+        "NORTH & CENTRAL AMERICA",
+        "AUSTRALIA & OCEANIA",
+        "INTERNATIONAL",
+    }
+)
+_COUNTRY_ALIASES = {
+    "BOSNIA AND HERZEGOVINA": "Bosnia",
+    "COSTA RICA": "Costa-Rica",
+    "CZECH REPUBLIC": "Czech-Republic",
+    "DR CONGO": "DR-Congo",
+    "EL SALVADOR": "El-Salvador",
+    "FAROE ISLANDS": "Faroe-Islands",
+    "IVORY COAST": "Ivory-Coast",
+    "NEW ZEALAND": "New-Zealand",
+    "NORTHERN IRELAND": "Northern-Ireland",
+    "SAUDI ARABIA": "Saudi-Arabia",
+    "SOUTH AFRICA": "South-Africa",
+    "SOUTH KOREA": "South-Korea",
+    "UNITED ARAB EMIRATES": "United-Arab-Emirates",
+    "USA": "USA",
+}
+
+
+def infer_competition_geography(
+    provider_code: str, provider_competition_name: str | None
+) -> str | None:
+    """Derive a canonical geographic scope from a provider's competition name prefix."""
+    if provider_code != "soccerway" or not provider_competition_name:
+        return None
+    prefix, sep, _ = provider_competition_name.partition(": ")
+    if not sep:
+        return None
+    cleaned = " ".join(prefix.strip().split())
+    if not cleaned:
+        return None
+    upper = cleaned.upper()
+    if upper in _REGIONAL_SCOPES:
+        return "International"
+    if upper in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[upper]
+    if upper in {"UNKNOWN"}:
+        return None
+    return "-".join(part.capitalize() for part in cleaned.split())
+
+
 def canonical_geographic_scope(provider: str, identifier: str, country: str | None) -> str | None:
     """Classify competition geography without changing legacy identity inputs or venues."""
     if provider == "football_data_uk" and identifier in {"SC1", "SC2", "SC3"}:

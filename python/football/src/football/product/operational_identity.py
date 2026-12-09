@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
+from football.product.competition_geography import infer_competition_geography
 from football.product.competition_identity import competition_scope
 from football.product.domain import (
     fixture_identity,
@@ -1232,7 +1233,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             # A native bound elsewhere is never admitted here; recording an admission
             # review would supersede the decision that explains why it stayed unbound.
             return None
-        season_label, season_source = self._season_with_source(row, season_label)
+        season_label, season_source = self._season_with_source(
+            row, season_label if season_label is not None else getattr(row, "season_label", None)
+        )
         season_label = self._usable_provider_season_label(row, snapshot_id, season_label)
         if season_label is None:
             return None
@@ -1267,7 +1270,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             return None
         self._load_geographic_scopes()
         assert self._geographic_scopes is not None
-        geographic_scope = self._geographic_scopes.get(row.provider_competition_id)
+        geographic_scope = self._geographic_scopes.get(
+            row.provider_competition_id
+        ) or infer_competition_geography(self.provider_code, row.provider_competition_name)
         if metadata is not None and metadata[2] is not None:
             if geographic_scope is not None and geographic_scope != metadata[2]:
                 # A per-fixture identity conflict, not a run failure: the fixture is
@@ -1456,7 +1461,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         An inferred label already names the one dated canonical season covering the
         kickoff, so a provider-season crosswalk must not move it to another season.
         """
-        if season_source == "VERIFIED_COMPETITION_CALENDAR":
+        if season_source in {"VERIFIED_COMPETITION_CALENDAR", "PROVISIONAL_LISTING_CALENDAR"}:
             return season_label
         return self._canonical_crosswalk_season_label(row, metadata, season_label, competition_id)
 
@@ -1469,9 +1474,42 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ):
             return season_label, "PROVIDER"
         inferred = self._verified_calendar_season_label(row)
-        if inferred is None:
-            return season_label, "PROVIDER"
-        return inferred, "VERIFIED_COMPETITION_CALENDAR"
+        if inferred is not None:
+            return inferred, "VERIFIED_COMPETITION_CALENDAR"
+        provisional = self._provisional_listing_season_label(row)
+        if provisional is not None:
+            return provisional, "PROVISIONAL_LISTING_CALENDAR"
+        return season_label, "PROVIDER"
+
+    def _provisional_listing_season_label(self, row: FixtureObservation) -> str | None:
+        """Infer a provisional season for an unmapped competition in a daily listing."""
+        if row.provider_competition_name is None:
+            return None
+        mapped = self.connection.execute(
+            """SELECT c.metadata_status, c.season_label
+               FROM football.competition_provider_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               JOIN football.product_competitions c ON c.competition_id = mapping.competition_id
+               WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                 AND mapping.provider_competition_scope IN ('', %s)
+                 AND mapping.valid_to IS NULL AND mapping.mapping_confidence = 1""",
+            (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
+        ).fetchall()
+        if any(status == "VERIFIED" for status, _ in mapped):
+            return None
+        kickoff = row.kickoff_at.astimezone(UTC)
+        start_year = kickoff.year if kickoff.month >= 7 else kickoff.year - 1
+        default_label = f"{start_year}/{start_year + 1}"
+        provisional_id = self._provider_scoped_competition(row)
+        existing = self.connection.execute(
+            "SELECT season_label FROM football.product_competitions WHERE competition_id = %s",
+            (provisional_id,),
+        ).fetchone()
+        if existing is not None:
+            stored = str(existing[0]).strip()
+            if stored and stored.casefold() != "unknown":
+                return stored
+        return default_label
 
     def _verified_calendar_season_label(self, row: FixtureObservation) -> str | None:
         """The one season of a verified competition whose dated calendar covers the kickoff.

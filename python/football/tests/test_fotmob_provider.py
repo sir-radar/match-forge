@@ -611,3 +611,19 @@ def test_match_page_decides_whether_a_midnight_kickoff_is_real(
     client.attach_page_cache(FakeCache())
     rows = normalize_daily_matches(client.matches_by_date(date(2026, 10, 10)))
     assert rows[0].kickoff_at == expected
+
+
+def test_web_daily_preserves_season_label_and_country_code() -> None:
+    page = league_page(47, [match(302)], season="2026/2027")
+    page["details"]["country"] = "ENG"
+    client, _, _ = web_client(
+        {"/leagues/47": page},
+        acquisition="web",
+        web_league_ids=lambda day: ["47"],
+    )
+    client.attach_page_cache(FakeCache())
+    response = client.matches_by_date(date(2026, 10, 9))
+    assert response.data["leagues"][0]["season"] == "2026/2027"
+    assert response.data["leagues"][0]["ccode"] == "ENG"
+    rows = normalize_daily_matches(response)
+    assert rows[0].season_label == "2026/2027"
