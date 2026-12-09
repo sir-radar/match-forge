@@ -445,3 +445,47 @@ def test_day_completeness_entry_distinguishes_complete_vs_gaps() -> None:
     assert gapped["status"] == "COMPLETED_WITH_GAPS"
     assert gapped["missing"] == 2
     assert _sync_run_status(gapped_counts, [], ["2026-12-09"]) == "COMPLETED_WITH_GAPS"
+
+
+def test_ingest_observations_skips_unchanged_held_observations(tmp_path: Any) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.providers.pitchapi import PitchApiFixture
+
+    connection = MagicMock()
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._load_geographic_scopes = MagicMock()  # type: ignore[method-assign]
+    sync._refresh_unchanged_mapped_observations = MagicMock(return_value={})  # type: ignore[method-assign]
+    sync._refresh_unchanged_held_observations = MagicMock(return_value={0, 1})  # type: ignore[method-assign]
+    sync._resolve_fixture = MagicMock()  # type: ignore[method-assign]
+
+    rows = [
+        PitchApiFixture(
+            provider_match_id=f"sw_{idx}",
+            provider_competition_id="comp_1",
+            provider_home_team_id=f"h_{idx}",
+            provider_away_team_id=f"a_{idx}",
+            home_team_name=f"Home {idx}",
+            away_team_name=f"Away {idx}",
+            kickoff_at=datetime(2026, 12, 9, 18, 0, tzinfo=UTC),
+            status="SCHEDULED",
+            provider_status="1",
+            home_score=None,
+            away_score=None,
+            minute=None,
+            added_time=None,
+            period=None,
+            source_updated_at=None,
+            observed_at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+            provider_competition_name="TEST: League",
+        )
+        for idx in (1, 2)
+    ]
+    counts = SyncCounts()
+    resolved = sync._ingest_observations(rows, uuid4(), counts)
+
+    assert resolved == [(rows[0], None), (rows[1], None)]
+    assert counts.skipped == 2
+    assert counts.unmatched == 2
+    sync._resolve_fixture.assert_not_called()
