@@ -10,6 +10,7 @@ from uuid import UUID
 import psycopg
 from psycopg import Connection
 
+from football.product.domain import fold, stable_id
 from football.product.live_resources import normalize_events, normalize_statistics
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import _fotmob_resources
@@ -338,6 +339,11 @@ def enrich_fotmob_fixture(
             stored += 1
         except (TypeError, ValueError, KeyError, AttributeError, psycopg.DataError):
             continue
+    if isinstance(response.data, Mapping):
+        with sync.connection.transaction():
+            persist_fotmob_coach_observations(
+                sync, fixture_id, kickoff_at, response.data, response, snapshot
+            )
     _record_refresh_state(sync.connection, native_id, success=stored > 0)
     sync.connection.commit()
     return {"stored_families": stored, "completeness": enrichment["completeness"]}
@@ -413,3 +419,237 @@ def recover_fotmob_details(
             )
             sync.connection.commit()
     return counts
+
+
+def remediate_fotmob_backlog(
+    sync: OperationalProviderSync,
+    *,
+    limit: int = 100,
+) -> dict[str, int]:
+    """Replay prioritized FotMob REVIEW_REQUIRED/CONTRADICTORY observations."""
+    rows = sync.connection.execute(
+        """WITH latest AS (
+               SELECT DISTINCT ON (o.provider_match_id)
+                      o.provider_match_id, o.provider_competition_id,
+                      o.provider_home_team_id, o.provider_away_team_id,
+                      o.provider_home_team_name, o.provider_away_team_name,
+                      o.kickoff_at, o.canonical_status, o.provider_status,
+                      o.home_score, o.away_score, o.match_minute, o.added_time,
+                      o.period, o.source_updated_at, o.observed_at,
+                      o.provider_competition_name, o.source_snapshot_id,
+                      o.result_score_basis,
+                      d.disposition, d.reason
+               FROM football.native_latest_mapping_decisions d
+               JOIN football.product_provider_fixture_observations o
+                 ON o.provider_code = d.provider_code
+                AND o.provider_match_id = d.provider_match_id
+               LEFT JOIN football.product_provider_history_discovery disp
+                 ON disp.provider_code = 'fotmob'
+                AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
+               WHERE d.provider_code = 'fotmob'
+                 AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+                 AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
+               ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
+           )
+           SELECT * FROM latest
+           ORDER BY
+             (reason = 'provider season label unavailable') DESC,
+             (reason = 'no exact canonical candidate') DESC,
+             (disposition = 'CONTRADICTORY') DESC,
+             kickoff_at DESC
+           LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
+    for row in rows:
+        counts["checked"] += 1
+        source = row[:19]
+        native_id = str(source[0])
+        try:
+            with sync.connection.transaction():
+                fixture_id = sync.reconcile_retained_observation(source, create_missing=True)
+            if fixture_id is not None:
+                counts["resolved"] += 1
+            else:
+                counts["still_held"] += 1
+                _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
+        except Exception as error:
+            counts["errors"] += 1
+            _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
+        sync.connection.commit()
+    return counts
+
+
+def _record_backlog_cooldown(connection: Connection[Any], native_id: str, reason: str) -> None:
+    connection.execute(
+        """INSERT INTO football.product_provider_history_discovery
+           (provider_code, resource_name, last_attempt_at, next_attempt_at, last_error)
+           VALUES ('fotmob', %s, clock_timestamp(),
+                   clock_timestamp() + interval '1 day', %s)
+           ON CONFLICT (provider_code, resource_name) DO UPDATE
+           SET last_attempt_at = clock_timestamp(),
+               next_attempt_at = clock_timestamp() + interval '1 day',
+               last_error = EXCLUDED.last_error""",
+        (f"backlog-replay:{native_id}", reason[:200]),
+    )
+
+
+def extract_fotmob_coaches(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Extract home/away coaches from FotMob lineup without fabricating missing fields."""
+    content = _as_map(data.get("content"))
+    lineup = _as_map(content.get("lineup"))
+    coaches: list[dict[str, Any]] = []
+    for side, key_pair in (("home", ("homeTeam", "home")), ("away", ("awayTeam", "away"))):
+        team_obj = _as_map(lineup.get(key_pair[0])) or _as_map(lineup.get(key_pair[1]))
+        coach = _as_map(team_obj.get("coach"))
+        raw_id = coach.get("id")
+        raw_name = coach.get("name")
+        if raw_id is None or isinstance(raw_id, bool) or not str(raw_id).strip():
+            continue
+        native_id = str(raw_id).strip()
+        name = str(raw_name).strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        formation = team_obj.get("formation")
+        coaches.append(
+            {
+                "side": side,
+                "native_coach_id": native_id,
+                "canonical_coach_id": stable_id("coach", "fotmob", native_id),
+                "name": name,
+                "normalized_name": " ".join(fold(name).split()) if name else None,
+                "formation": str(formation).strip() if isinstance(formation, str) else None,
+            }
+        )
+    return coaches
+
+
+def persist_fotmob_coach_observations(
+    sync: OperationalProviderSync,
+    fixture_id: UUID,
+    kickoff_at: datetime,
+    data: Mapping[str, Any],
+    response: FotmobResponse,
+    snapshot_id: UUID,
+) -> int:
+    """Persist point-in-time FotMob coach observations using #1019's shared contract."""
+    coaches = extract_fotmob_coaches(data)
+    if not coaches:
+        return 0
+    fixture_row = sync.connection.execute(
+        "SELECT home_team_id, away_team_id FROM football.product_effective_fixtures "
+        "WHERE fixture_id = %s",
+        (fixture_id,),
+    ).fetchone()
+    if fixture_row is None:
+        return 0
+    team_by_side = {"home": fixture_row[0], "away": fixture_row[1]}
+    inserted = 0
+    for entry in coaches:
+        team_id = team_by_side.get(entry["side"])
+        if team_id is None:
+            continue
+        coach_id = entry["canonical_coach_id"]
+        obs_id = stable_id("coach-observation", team_id, coach_id, kickoff_at, response.sha256)
+        cur = sync.connection.execute(
+            """INSERT INTO football.product_coach_observations (
+                   coach_observation_id, team_id, coach_id, provider_coach_id,
+                   effective_at, observed_at, known_at, provider,
+                   source_snapshot_id, source_checksum
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'fotmob', %s, %s)
+               ON CONFLICT (team_id, coach_id, effective_at, source_checksum) DO NOTHING""",
+            (
+                obs_id,
+                team_id,
+                coach_id,
+                entry["native_coach_id"],
+                kickoff_at,
+                response.fetched_at,
+                response.fetched_at,
+                snapshot_id,
+                response.sha256,
+            ),
+        )
+        inserted += cur.rowcount
+    return inserted
+
+
+def backfill_fotmob_coach_observations(
+    connection: Connection[Any], *, limit: int = 500
+) -> dict[str, int]:
+    """Backfill FotMob coach observations from retained LINEUPS resource payloads."""
+    rows = connection.execute(
+        """SELECT f.home_team_id, f.away_team_id, f.kickoff_at, r.payload,
+                  r.observed_at, r.known_at, r.source_snapshot_id, r.source_checksum
+           FROM football.product_uncontested_provider_resources r
+           JOIN football.product_effective_fixtures f ON f.fixture_id = r.canonical_fixture_id
+           WHERE r.provider_code = 'fotmob' AND r.resource_type = 'LINEUPS'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.product_coach_observations c
+                 WHERE c.source_checksum = r.source_checksum AND c.provider = 'fotmob'
+             )
+           ORDER BY f.kickoff_at DESC
+           LIMIT %s""",
+        (limit,),
+    ).fetchall()
+    counts = {"checked": 0, "inserted": 0}
+    for home_id, away_id, kickoff_at, payload, observed_at, known_at, snap_id, checksum in rows:
+        counts["checked"] += 1
+        coaches = extract_fotmob_coaches({"content": {"lineup": _as_map(payload)}})
+        team_by_side = {"home": home_id, "away": away_id}
+        for entry in coaches:
+            team_id = team_by_side.get(entry["side"])
+            if team_id is None:
+                continue
+            coach_id = entry["canonical_coach_id"]
+            obs_id = stable_id("coach-observation", team_id, coach_id, kickoff_at, checksum)
+            cur = connection.execute(
+                """INSERT INTO football.product_coach_observations (
+                       coach_observation_id, team_id, coach_id, provider_coach_id,
+                       effective_at, observed_at, known_at, provider,
+                       source_snapshot_id, source_checksum
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'fotmob', %s, %s)
+                   ON CONFLICT (team_id, coach_id, effective_at, source_checksum) DO NOTHING""",
+                (
+                    obs_id,
+                    team_id,
+                    coach_id,
+                    entry["native_coach_id"],
+                    kickoff_at,
+                    observed_at,
+                    known_at or observed_at,
+                    snap_id,
+                    checksum,
+                ),
+            )
+            counts["inserted"] += cur.rowcount
+    connection.commit()
+    return counts
+
+
+def audit_fotmob_coach_integrity(connection: Connection[Any]) -> dict[str, int]:
+    """Audit FotMob coach observations, conflicting team kickoffs, and unbackfilled lineups."""
+    obs = connection.execute(
+        """SELECT count(*), count(DISTINCT coach_id), count(DISTINCT team_id)
+           FROM football.product_coach_observations WHERE provider = 'fotmob'"""
+    ).fetchone()
+    conflicts = connection.execute(
+        """SELECT count(*) FROM (
+               SELECT team_id, effective_at FROM football.product_coach_observations
+               WHERE provider = 'fotmob' GROUP BY 1, 2 HAVING count(DISTINCT coach_id) > 1
+           ) c"""
+    ).fetchone()
+    backlog = connection.execute(
+        """SELECT count(*) FROM football.product_uncontested_provider_resources r
+           WHERE r.provider_code = 'fotmob' AND r.resource_type = 'LINEUPS'
+             AND NOT EXISTS (
+                 SELECT 1 FROM football.product_coach_observations c
+                 WHERE c.source_checksum = r.source_checksum AND c.provider = 'fotmob'
+             )"""
+    ).fetchone()
+    return {
+        "total_observations": int(obs[0]) if obs else 0,
+        "distinct_coaches": int(obs[1]) if obs else 0,
+        "teams_with_coach": int(obs[2]) if obs else 0,
+        "conflicting_team_kickoffs": int(conflicts[0]) if conflicts else 0,
+        "unbackfilled_fotmob_lineups": int(backlog[0]) if backlog else 0,
+    }
+

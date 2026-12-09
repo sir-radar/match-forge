@@ -251,6 +251,9 @@ type ProviderMatchdayCoverage struct {
 	LastDurationSeconds   *float64   `json:"last_duration_seconds"`
 	RequestFailures       int        `json:"request_failures"`
 	RecoveryProgress      string     `json:"recovery_progress"`
+	EnrichedCount         int        `json:"enriched_count"`
+	CoachObservations     int        `json:"coach_observations"`
+	StatsCoveragePct      *float64   `json:"stats_coverage_pct"`
 }
 
 type ProviderHistoryProgress struct {
@@ -1642,20 +1645,51 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       END AS provider_code,
 			       finished_at,
 			       EXTRACT(EPOCH FROM (finished_at - started_at))::double precision AS duration_sec,
-			       COALESCE((summary->>'failed')::integer, 0) AS request_failures
+			       COALESCE((summary->>'failed')::integer, 0) AS request_failures,
+			       summary->'days' AS days_summary
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
 			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
 			ORDER BY sync_type, finished_at DESC
+		),
+		enrichment_agg AS (
+			SELECT r.provider_code,
+			       (f.kickoff_at AT TIME ZONE 'UTC')::date AS matchday,
+			       count(DISTINCT r.canonical_fixture_id) FILTER (WHERE r.resource_type = 'STATISTICS') AS enriched_count
+			FROM football.product_provider_resource_observations r
+			JOIN football.product_effective_fixtures f ON f.fixture_id = r.canonical_fixture_id
+			WHERE r.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+			  AND f.kickoff_at >= CURRENT_DATE - interval '7 days'
+			  AND f.kickoff_at < CURRENT_DATE + interval '8 days'
+			GROUP BY r.provider_code, (f.kickoff_at AT TIME ZONE 'UTC')::date
+		),
+		coach_agg AS (
+			SELECT provider AS provider_code,
+			       (effective_at AT TIME ZONE 'UTC')::date AS matchday,
+			       count(*) AS coach_observations
+			FROM football.product_coach_observations
+			WHERE provider IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+			  AND effective_at >= CURRENT_DATE - interval '7 days'
+			  AND effective_at < CURRENT_DATE + interval '8 days'
+			GROUP BY provider, (effective_at AT TIME ZONE 'UTC')::date
 		)
-		SELECT a.provider_code, a.matchday, NULL::integer, a.acquired_count,
+		SELECT a.provider_code, a.matchday,
+		       CASE WHEN COALESCE((r.days_summary->a.matchday::text->>'enumeration_complete')::boolean, false)
+		            THEN (r.days_summary->a.matchday::text->>'acquired')::integer
+		            ELSE NULL::integer END,
+		       a.acquired_count,
 		       a.mapped_count, a.unique_contribution, a.missing_count,
 		       COALESCE(cm.canonical_missing_count, 0),
 		       COALESCE(a.blockers[1:5], ARRAY[]::text[]),
-		       r.finished_at, r.duration_sec, COALESCE(r.request_failures, 0)
+		       r.finished_at, r.duration_sec,
+		       COALESCE((r.days_summary->a.matchday::text->>'failed')::integer, r.request_failures, 0),
+		       COALESCE(ea.enriched_count, 0),
+		       COALESCE(ca.coach_observations, 0)
 		FROM agg a
 		LEFT JOIN canonical_missing cm ON cm.provider_code = a.provider_code AND cm.matchday = a.matchday
 		LEFT JOIN latest_runs r ON r.provider_code = a.provider_code
+		LEFT JOIN enrichment_agg ea ON ea.provider_code = a.provider_code AND ea.matchday = a.matchday
+		LEFT JOIN coach_agg ca ON ca.provider_code = a.provider_code AND ca.matchday = a.matchday
 		ORDER BY a.matchday DESC, a.provider_code
 	`)
 	if err != nil {
@@ -1678,6 +1712,8 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			&item.LastSuccessfulAt,
 			&item.LastDurationSeconds,
 			&item.RequestFailures,
+			&item.EnrichedCount,
+			&item.CoachObservations,
 		); err != nil {
 			return nil, err
 		}
@@ -1697,6 +1733,10 @@ func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
 		pct := float64(item.MappedCount) * 100.0 / float64(item.AcquiredCount)
 		item.CoveragePct = pct
 		item.MappingPct = &pct
+	}
+	if item.MappedCount > 0 {
+		pct := float64(item.EnrichedCount) * 100.0 / float64(item.MappedCount)
+		item.StatsCoveragePct = &pct
 	}
 	if item.RequestFailures == 0 && item.MissingCount == 0 {
 		item.EnumerationStatus = "VERIFIED_COMPLETE"
