@@ -559,6 +559,10 @@ def _day_completeness_entry(
     }
 
 
+MAX_SYNC_DATE_RETRIES = 8
+SYNC_DATE_CLAIM_LEASE = timedelta(minutes=15)
+
+
 def _record_sync_date_state(
     connection: psycopg.Connection[Any],
     provider_code: str,
@@ -603,18 +607,20 @@ def due_failed_sync_dates(
     provider_code: str,
     *,
     limit: int = 7,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
 ) -> list[date]:
-    """Return failed sync dates whose backoff window has elapsed."""
+    """Return failed sync dates whose backoff window has elapsed and retries remain."""
     rows = connection.execute(
         """SELECT substring(resource_name from 11)
            FROM football.product_provider_refresh_state
            WHERE provider_code = %s
              AND resource_name LIKE 'sync-date:%%'
              AND failed_requests > 0
+             AND failed_requests < %s
              AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
            ORDER BY next_attempt_at ASC NULLS FIRST, resource_name DESC
            LIMIT %s""",
-        (provider_code, limit),
+        (provider_code, max_attempts, limit),
     ).fetchall()
     dates: list[date] = []
     for (raw,) in rows:
@@ -623,6 +629,74 @@ def due_failed_sync_dates(
         except ValueError:
             continue
     return dates
+
+
+def claim_due_failed_sync_dates(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    *,
+    limit: int = 7,
+    lease: timedelta = SYNC_DATE_CLAIM_LEASE,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
+) -> list[date]:
+    """Atomically claim due failed sync dates with a processing lease (SKIP LOCKED)."""
+    rows = connection.execute(
+        """WITH due AS (
+               SELECT resource_name
+               FROM football.product_provider_refresh_state
+               WHERE provider_code = %s
+                 AND resource_name LIKE 'sync-date:%%'
+                 AND failed_requests > 0
+                 AND failed_requests < %s
+                 AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
+               ORDER BY next_attempt_at ASC NULLS FIRST, resource_name DESC
+               LIMIT %s
+               FOR UPDATE SKIP LOCKED
+           )
+           UPDATE football.product_provider_refresh_state s
+           SET last_attempt_at = clock_timestamp(),
+               next_attempt_at = clock_timestamp() + %s
+           FROM due
+           WHERE s.provider_code = %s AND s.resource_name = due.resource_name
+           RETURNING substring(s.resource_name from 11)""",
+        (provider_code, max_attempts, limit, lease, provider_code),
+    ).fetchall()
+    connection.commit()
+    dates: list[date] = []
+    for (raw,) in rows:
+        try:
+            dates.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    return dates
+
+
+def exhausted_failed_sync_dates(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    *,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
+) -> list[dict[str, Any]]:
+    """Return failed sync dates that exhausted automatic retries for operator recovery."""
+    rows = connection.execute(
+        """SELECT substring(resource_name from 11), failed_requests,
+                  last_attempt_at, last_error
+           FROM football.product_provider_refresh_state
+           WHERE provider_code = %s
+             AND resource_name LIKE 'sync-date:%%'
+             AND failed_requests >= %s
+           ORDER BY last_attempt_at DESC NULLS LAST, resource_name DESC""",
+        (provider_code, max_attempts),
+    ).fetchall()
+    return [
+        {
+            "date": str(r[0]),
+            "failed_requests": int(r[1]),
+            "last_attempt_at": r[2].isoformat() if r[2] else None,
+            "last_error": r[3],
+        }
+        for r in rows
+    ]
 
 
 def _sync_run_status(counts: SyncCounts, invalid_snapshots: object, gap_dates: list[str]) -> str:

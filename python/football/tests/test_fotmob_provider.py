@@ -1052,14 +1052,27 @@ def test_remediate_fotmob_backlog_limits_candidates_before_observation_join() ->
     seen_sql: list[str] = []
 
     class _FakeResult:
+        def __init__(self, one: tuple[object, ...] | None = None) -> None:
+            self._one = one
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self._one
+
         def fetchall(self) -> list[tuple[object, ...]]:
             return []
 
     class _FakeSync:
         class _Conn:
             def execute(self, sql: str, *_args: object, **_kwargs: object) -> _FakeResult:
+                if "pg_try_advisory_lock" in sql:
+                    return _FakeResult((True,))
+                if "pg_advisory_unlock" in sql:
+                    return _FakeResult((True,))
                 seen_sql.append(sql)
                 return _FakeResult()
+
+            def commit(self) -> None:
+                pass
 
         connection = _Conn()
 
@@ -1276,13 +1289,21 @@ def test_remediate_fotmob_backlog_uses_bucketed_kickoff_order_and_isolates_error
     now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
     class _Res:
-        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        def __init__(
+            self, rows: list[tuple[object, ...]], one: tuple[object, ...] | None = None
+        ) -> None:
             self._rows = rows
+            self._one = one
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self._one
 
         def fetchall(self) -> list[tuple[object, ...]]:
             return self._rows
 
     def fake_exec(sql: str, *_a: object, **_kw: object) -> _Res:
+        if "pg_try_advisory_lock" in sql or "pg_advisory_unlock" in sql:
+            return _Res([], (True,))
         seen_sql.append(sql)
         if len(seen_sql) == 1:
             row = (
@@ -1309,3 +1330,124 @@ def test_remediate_fotmob_backlog_uses_bucketed_kickoff_order_and_isolates_error
     assert out == {"checked": 1, "resolved": 0, "still_held": 0, "errors": 1}
     assert cooldowns == [("m1", "corrupt snapshot")]
     assert "ORDER BY o.kickoff_at DESC, o.provider_match_id ASC" in seen_sql[0]
+
+
+def test_sync_date_retry_lifecycle_claim_and_exhausted_visibility() -> None:
+    from datetime import UTC, date, datetime
+    from types import SimpleNamespace
+
+    from football.product.operational_details import (
+        claim_due_failed_sync_dates,
+        due_failed_sync_dates,
+        exhausted_failed_sync_dates,
+    )
+
+    seen: list[tuple[str, Any]] = []
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+    class _Res:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    def fake_exec(sql: str, params: Any = None) -> _Res:
+        seen.append((sql, params))
+        if "FOR UPDATE SKIP LOCKED" in sql:
+            return _Res([("2026-12-11",)])
+        if "failed_requests >=" in sql:
+            return _Res([("2026-12-01", 8, now, "503 Service Unavailable")])
+        return _Res([("2026-12-11",)])
+
+    conn = SimpleNamespace(execute=fake_exec, commit=lambda: None)
+    due = due_failed_sync_dates(conn, "fotmob", limit=5, max_attempts=8)  # type: ignore[arg-type]
+    claimed = claim_due_failed_sync_dates(conn, "fotmob", limit=5)  # type: ignore[arg-type]
+    exhausted = exhausted_failed_sync_dates(conn, "fotmob", max_attempts=8)  # type: ignore[arg-type]
+    assert due == [date(2026, 12, 11)]
+    assert claimed == [date(2026, 12, 11)]
+    assert "failed_requests < %s" in seen[0][0]
+    assert "FOR UPDATE SKIP LOCKED" in seen[1][0]
+    assert exhausted[0]["date"] == "2026-12-01" and exhausted[0]["failed_requests"] == 8
+
+
+def test_convergence_error_classification_and_failure_summary() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import psycopg
+    from football.product.mapping_convergence import _classify_error, convergence_failure_summary
+
+    assert _classify_error(FileNotFoundError("snap")) == "MISSING_SNAPSHOT"
+    assert _classify_error(PermissionError("io")) == "STORAGE_IO_ERROR"
+    assert _classify_error(psycopg.Error("db")) == "TRANSIENT_DB"
+    assert _classify_error(ValueError("bad")) == "VALIDATION_ERROR"
+    assert _classify_error(RuntimeError("other")) == "RUNTIME_ERROR"
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    conn = SimpleNamespace(
+        execute=lambda _s, _p: SimpleNamespace(
+            fetchall=lambda: [
+                ("fotmob", "convergence-run:fotmob", 2, now, now, "[MISSING_SNAPSHOT]")
+            ]
+        )
+    )
+    rows = convergence_failure_summary(conn, provider_code="fotmob")  # type: ignore[arg-type]
+    assert len(rows) == 1 and rows[0]["provider_code"] == "fotmob"
+
+
+def test_remediate_fotmob_backlog_concurrent_lock_and_recovery_clears_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from football.product import fotmob_details
+
+    locked_conn = SimpleNamespace(
+        execute=lambda _s, _p: SimpleNamespace(fetchone=lambda: (False,)),
+        commit=lambda: None,
+    )
+    locked = fotmob_details.remediate_fotmob_backlog(
+        SimpleNamespace(connection=locked_conn)  # type: ignore[arg-type]
+    )
+    assert locked["skipped_reason"] == "CONCURRENT_PASS"
+
+    cleared: list[str] = []
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    row = (
+        "m2", "c1", "h1", "a1", "H", "A", now, "FINISHED", "FT", 1, 0,
+        None, None, None, now, now, "L1", "s1", "REG90",
+        "REVIEW_REQUIRED", "provider season label unavailable",
+    )
+    calls = [0]
+
+    def fake_exec(sql: str, *_a: object) -> Any:
+        if "pg_try_advisory_lock" in sql or "pg_advisory_unlock" in sql:
+            return SimpleNamespace(fetchone=lambda: (True,))
+        calls[0] += 1
+        return SimpleNamespace(fetchall=lambda: [row] if calls[0] == 1 else [])
+
+    conn = SimpleNamespace(execute=fake_exec, commit=lambda: None, transaction=nullcontext)
+    sync = SimpleNamespace(
+        connection=conn,
+        reconcile_retained_observation=lambda _s, **_kw: uuid4(),
+    )
+    monkeypatch.setattr(
+        fotmob_details, "_clear_backlog_cooldown", lambda _c, nid: cleared.append(nid)
+    )
+    out = fotmob_details.remediate_fotmob_backlog(sync, limit=10)  # type: ignore[arg-type]
+    assert out == {"checked": 1, "resolved": 1, "still_held": 0, "errors": 0}
+    assert cleared == ["m2"]
+
+
+def test_fotmob_backlog_buckets_partition_review_and_contradictory() -> None:
+    from football.product.fotmob_details import _BACKLOG_BUCKETS
+
+    assert len(_BACKLOG_BUCKETS) == 4
+    assert "provider season label unavailable" in _BACKLOG_BUCKETS[0]
+    assert "no exact canonical candidate" in _BACKLOG_BUCKETS[1]
+    assert "CONTRADICTORY" in _BACKLOG_BUCKETS[2]
+    assert "REVIEW_REQUIRED" in _BACKLOG_BUCKETS[3]
