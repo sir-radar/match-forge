@@ -267,7 +267,13 @@ class OperationalObservationMixin(OperationalIdentityMixin):
                    (SELECT max(greatest(decided_at, reversed_at))
                     FROM football.competition_identity_redirects),
                    (SELECT max(decided_at) FROM football.provider_admission_decisions
-                    WHERE provider_code = %(provider)s)
+                    WHERE provider_code = %(provider)s),
+                   (SELECT max(created_at) FROM football.team_provider_mappings
+                    WHERE valid_to IS NULL),
+                   (SELECT max(checked_at) FROM football.product_provider_competition_alignments
+                    WHERE provider_code = %(provider)s),
+                   (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
+                    WHERE provider_code = %(provider)s AND status = 'ACTIVE')
                )""",
             {"provider": self.provider_code},
         ).fetchone()

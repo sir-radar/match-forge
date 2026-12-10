@@ -684,9 +684,18 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
     from football.product import (
         external_prediction_recovery,
         mapping_convergence,
+        provider_coverage_recovery,
         soccerway_recovery,
     )
 
+    monkeypatch.setattr(
+        provider_coverage_recovery,
+        "repair_provider_coverage_gaps",
+        lambda *_a, **_kw: {
+            "status": "SUCCEEDED",
+            "soccerway_repair": {"checked": 2, "applied": 1, "limit": 25},
+        },
+    )
     monkeypatch.setattr(
         soccerway_recovery,
         "repair_soccerway_mappings",
@@ -705,10 +714,8 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
     monkeypatch.delenv("MATCHFORGE_FOTMOB_ENABLED", raising=False)
     connection = MagicMock()
     summary = cli._repair_coverage_gaps(connection, tmp_path)
-    assert summary == {
-        "soccerway_repair": {"checked": 2, "applied": 1, "limit": 25},
-        "mapping_convergence": {"bound": 3, "limit": 200},
-        "external_discovery": {"matched": 2, "limit": 50},
-        "fotmob_remediation": {},
-    }
+    assert summary["soccerway_repair"] == {"checked": 2, "applied": 1, "limit": 25}
+    assert summary["mapping_convergence"] == {"bound": 3, "limit": 200}
+    assert summary["external_discovery"] == {"matched": 2, "limit": 50}
+    assert summary["fotmob_remediation"] == {}
     connection.commit.assert_called_once()
