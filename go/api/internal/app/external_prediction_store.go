@@ -11,6 +11,8 @@ import (
 
 const externalAgreementSQL = `COALESCE(convert_from(comparison.record_bytes,'UTF8')::jsonb->>'agreement','UNABLE_TO_EVALUATE')`
 
+const externalProbabilitySQL = `(CASE WHEN jsonb_typeof(convert_from(comparison.record_bytes,'UTF8')::jsonb->'matchforge_probability')='number' THEN (convert_from(comparison.record_bytes,'UTF8')::jsonb->>'matchforge_probability')::double precision END)`
+
 // A contextual association counts prospectively only when it was made by the
 // outcome-blind policy, or reviewed before kickoff.
 const externalEligibleSQL = `(pf.identity_status='VERIFIED' AND (ep.effective_match_status='MATCHED'
@@ -140,6 +142,10 @@ func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []a
 		query = addFilter(query, &args, filter.column, filter.value)
 	}
 	// externalFilters has already validated the value.
+	if filters.MinProbability != nil {
+		args = append(args, *filters.MinProbability)
+		query += fmt.Sprintf(" AND %s>=$%d", externalProbabilitySQL, len(args))
+	}
 	rivalryFilter, _ := rivalryFilterSQL(filters.Rivalry)
 	query += rivalryFilter
 	if filters.Search != "" {
@@ -150,9 +156,9 @@ func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []a
 }
 
 // Cardinality and snapshot time do not need report bytes unless the agreement
-// filter makes the stored comparison part of the selected population.
+// or min_probability filter makes the stored comparison part of the selected population.
 func externalPredictionCountScope(query string, filters ExternalPredictionFilters) string {
-	if filters.Agreement != "" {
+	if filters.Agreement != "" || filters.MinProbability != nil {
 		return query
 	}
 	return strings.Replace(query, externalComparisonFromSQL, "", 1)
