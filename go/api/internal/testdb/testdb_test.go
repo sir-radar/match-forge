@@ -81,3 +81,20 @@ func TestPythonPathPrependsGuardOnce(t *testing.T) {
 		t.Fatalf("PYTHONPATH %q", path)
 	}
 }
+
+func TestMultiplePreparedWorkerDatabasesAccepted(t *testing.T) {
+	policy, err := PolicyFromEnvironment(environment(map[string]string{
+		tokenEnv: token, clusterEnv: "7679", protectedEnv: "7679:777", preexistEnv: "1,777,900",
+		preparedEnv: "7679:900,7679:901",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := Marker(token)
+	if got := policy.Rejection(Identity{SystemIdentifier: "7679", OID: 901, Comment: &marker, SelfAuthoritative: true}); got != "" {
+		t.Fatalf("expected worker prepared OID to be accepted, got %q", got)
+	}
+	if got := policy.Rejection(Identity{SystemIdentifier: "7679", OID: 902, Comment: &marker, SelfAuthoritative: true}); !strings.Contains(got, "authoritative") {
+		t.Fatalf("expected non-prepared OID to be rejected, got %q", got)
+	}
+}

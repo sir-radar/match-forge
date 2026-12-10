@@ -11,7 +11,6 @@ from urllib.parse import urljoin, urlsplit
 from football.product.external_prediction_sources import (
     Element,
     ParserBrokenError,
-    SourceDateMismatchError,
     _elements,
     _first,
     _has_class,
@@ -19,6 +18,9 @@ from football.product.external_prediction_sources import (
     _rejected_row,
     _text,
     _tree,
+)
+from football.product.external_prediction_sources import (
+    SourceDateMismatchError as SourceDateMismatchError,
 )
 from football.product.external_predictions import ImportedPrediction
 

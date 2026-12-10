@@ -72,6 +72,14 @@ REUSE_COMPARISONS = 40
 FOCUSED_SHARDS = ("storage", "storage-identity", "storage-recovery", "live")
 # Plan flags that add commands to a job: a reused result must have run them too.
 FLAGS = ("numerical", "integration", "go_checks", "go_database")
+# Per-job flags: only a job whose own behaviour depends on a flag requires it on reuse.
+JOB_FLAGS: dict[str, frozenset[str]] = {
+    "python": frozenset({"numerical"}),
+    "go": frozenset({"go_checks", "integration"}),
+    "integration-core": frozenset({"go_database"}),
+}
+ALL_REPORT_JOBS = ("policy", "python", "go", "rust", "frontend", "browser", *SHARDS)
+ENV_NAMES = ("python", "go", "rust", "frontend", "database")
 FOCUS_LIST = re.compile(r"[A-Za-z0-9_./ -]+")
 # Jobs whose build outputs later jobs in the same checkout use.
 PRODUCERS = {
@@ -103,6 +111,8 @@ FAILURE_LINES = (
     (re.compile(r"^(?:FAILED|ERROR) (\S+)"), r"\1"),
     (re.compile(r"^--- FAIL: (\S+)"), r"go test \1"),
     (re.compile(r"^test (\S+) \.\.\. FAILED$"), r"rust test \1"),
+    (re.compile(r"^(Coverage failure: total of \d+ is less than fail-under=\d+)$"), r"\1"),
+    (re.compile(r"^.*?/(\.venv/\S+\.py):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
     (re.compile(r"^(\S+\.\w+):\d+(?::\d+)?: (.+)$"), r"\1: \2"),
     (re.compile(r"^.*goose run: ERROR (\S+?):"), r"migration \1"),
     (re.compile(r"^\s*\[(\w+)\] › (\S+?):\d+:\d+ › (.+?)\s*$"), r"playwright [\1] \2 › \3"),
@@ -194,25 +204,68 @@ def narrowed(current: str, changed: str) -> str:
     return " ".join(sorted(set(current.split()) & set(changed.split()))) or "none"
 
 
-def describe(plan: dict[str, Any]) -> str:
+def required_environments(selected: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Return (required, skipped) environment setups for the selected un-reused jobs."""
+    jobs = set(selected)
+    needed_map = {
+        "python": bool(jobs & {"python", "policy", *SHARDS}),
+        "go": bool(jobs & {"go", *SHARDS}),
+        "rust": bool(jobs & {"rust"}),
+        "frontend": bool(jobs & {"frontend", "browser", "live"}),
+        "database": bool(jobs & set(SHARDS)),
+    }
+    return (
+        [name for name in ENV_NAMES if needed_map[name]],
+        [name for name in ENV_NAMES if not needed_map[name]],
+    )
+
+
+def describe(
+    plan: dict[str, Any],
+    *,
+    reused: dict[str, str] | None = None,
+    partial: dict[str, tuple[str, str]] | None = None,
+    skipped_envs: list[str] | None = None,
+    full: bool = False,
+) -> str:
     """The plan as people read it, logged before any job starts."""
 
     def count(tests: str) -> str:
         return tests if tests in {"all", "none"} else f"{len(tests.split())} file(s)"
 
+    selected = list(plan["plan"])
+    omitted = sorted(set(ALL_REPORT_JOBS) - set(selected))
     lines = [
-        f"CI plan ({plan.get('reason')}): {', '.join(plan['plan']) or 'baseline only'}",
-        f"  Python unit tests: {count(plan.get('python_tests', 'all'))}",
+        f"CI plan ({plan.get('reason')}): {', '.join(selected) or 'baseline only'}",
     ]
+    if plan.get("base") or plan.get("paths") is not None:
+        changed_count = len(plan.get("paths") or ())
+        base_label = str(plan.get("base", ""))[:12] or "none"
+        lines.append(f"  Base: {base_label} ({changed_count} path(s))")
+    lines.append(f"  Omitted subsystems: {', '.join(omitted) or 'none'}")
+    lines.append(f"  Python unit tests: {count(plan.get('python_tests', 'all'))}")
     focus = integration_focus(plan)
     for job in FOCUSED_SHARDS:
-        if job in plan["plan"]:
+        if job in selected:
             extra = (
                 " + Go database suites"
                 if job == "storage" and plan.get("go_database") == "true"
                 else ""
             )
             lines.append(f"  integration-{SHARDS[job]}: {count(focus[job])}{extra}")
+    if reused:
+        lines.append(f"  Reused signed jobs: {', '.join(sorted(reused))}")
+    if partial:
+        items = ", ".join(
+            f"{name} ({count(tests)})" for name, (_key, tests) in sorted(partial.items())
+        )
+        lines.append(f"  Partially reused jobs: {items}")
+    if skipped_envs is not None:
+        needed_envs = [name for name in ENV_NAMES if name not in skipped_envs]
+        lines.append(f"  Environments required: {', '.join(needed_envs) or 'none'}")
+        lines.append(f"  Environments skipped: {', '.join(skipped_envs) or 'none'}")
+    if full:
+        lines.append("  Full regression mode: yes (no change-based exclusions)")
     wide = plan.get("wide_reasons") or []
     lines.append(
         "  Full-scope reasons:" if wide else "  Full-scope reasons: none (focused throughout)"
@@ -264,7 +317,7 @@ def write_evidence(state: Path, record: dict[str, Any]) -> None:
     directory = state / "evidence"
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / f"{key_for(record['base'], record['tree'])}.json"
-    staging = path.with_suffix(".tmp")
+    staging = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     staging.write_text(json.dumps(sign(state, record), indent=2, sort_keys=True) + "\n")
     staging.chmod(0o600)
     staging.replace(path)
@@ -322,86 +375,109 @@ class Runner:
         self.protected_ports = [int(port) for port in config["protected_ports"]]
         self.mirror = state / "mirror.git"
         self.cache = state / "cache"
-        self.tmp = state / "tmp"
+        self.tmp = state / "run-tmp"
+        self.run_tmp = self.tmp
         self.stop = threading.Event()
         self.results: list[dict[str, Any]] = []
         self.reused: dict[str, str] = {}
         # Jobs that rerun only the tests a later change affects: name -> (evidence, tests).
         self.partial: dict[str, tuple[str, str]] = {}
         self.tree = ""  # this run's merge tree, set by run()
+        self.setup_seconds = 0.0
         # The signed record rewritten after every job, so an interrupted run resumes.
         self.checkpoint: dict[str, Any] | None = None
         self.lock = threading.Lock()
+        self._work_lock: Any = None
 
     # -- setup -----------------------------------------------------------
     def prepare_mirror(self) -> None:
-        if not self.mirror.is_dir():
-            subprocess.run(["git", "init", "--bare", "-q", str(self.mirror)], check=True)
-        alternates = self.mirror / "objects/info/alternates"
-        objects = str((self.source / "objects").resolve())
-        current = alternates.read_text().split() if alternates.exists() else []
-        if objects not in current:
-            alternates.write_text("\n".join([*current, objects]) + "\n")
+        locks = self.state / "locks"
+        locks.mkdir(mode=0o700, exist_ok=True)
+        with locked(locks / "mirror.lock", wait=True):
+            if not self.mirror.is_dir():
+                subprocess.run(["git", "init", "--bare", "-q", str(self.mirror)], check=True)
+            alternates = self.mirror / "objects/info/alternates"
+            objects = str((self.source / "objects").resolve())
+            current = alternates.read_text().split() if alternates.exists() else []
+            if objects not in current:
+                alternates.write_text("\n".join([*current, objects]) + "\n")
 
     def seed_cache(self) -> None:
         # APFS clones make a warm, separately writable copy at no disk cost.
-        self.cache.mkdir(mode=0o700, exist_ok=True)
-        for name in ("uv-cache", "go-cache", "go-mod-cache"):
-            target, origin = self.cache / name, self.workspace / ".local" / name
-            if not target.exists() and origin.is_dir():
-                subprocess.run(["cp", "-cR", str(origin), str(target)], check=False)
+        locks = self.state / "locks"
+        locks.mkdir(mode=0o700, exist_ok=True)
+        with locked(locks / "cache.lock", wait=True):
+            self.cache.mkdir(mode=0o700, exist_ok=True)
+            for name in ("uv-cache", "go-cache", "go-mod-cache"):
+                target, origin = self.cache / name, self.workspace / ".local" / name
+                if not target.exists() and origin.is_dir():
+                    subprocess.run(["cp", "-cR", str(origin), str(target)], check=False)
 
     def checkout(self, tree: str) -> tuple[str, Path]:
-        commit = git(
-            self.mirror,
-            "commit-tree",
-            tree,
-            "-p",
-            self.base,
-            "-p",
-            self.head,
-            "-m",
-            f"Local CI merge preview of {self.head} into {self.base}",
-            env=FIXED_COMMIT,
-        )
-        work = self.state / "work" / tree[:12]
-        self.remove_worktree(work)
-        work.parent.mkdir(mode=0o700, exist_ok=True)
-        git(self.mirror, "worktree", "add", "--detach", str(work), commit)
-        (work / ".tools").symlink_to(self.workspace / ".tools")
-        # A linked worktree gets its own Compose project and ports (compose-project.sh).
-        if not (work / ".git").read_text().startswith("gitdir:"):
-            raise ValueError("Verification checkout must be a linked worktree")
-        exclude = Path(git(self.mirror, "rev-parse", "--git-common-dir")) / "info/exclude"
-        exclude.parent.mkdir(exist_ok=True)
-        exclude.write_text("/.tools\n/.local\n/.env\n")
+        locks = self.state / "locks"
+        locks.mkdir(mode=0o700, exist_ok=True)
+        work = self.state / "checkouts" / f"{tree[:12]}-{os.getpid()}"
+        self._work_lock = locked(locks / f"work-{work.name}.lock", wait=True)
+        self.remove_worktree(work, keep_lock=True)
+        with locked(locks / "mirror.lock", wait=True):
+            commit = git(
+                self.mirror,
+                "commit-tree",
+                tree,
+                "-p",
+                self.base,
+                "-p",
+                self.head,
+                "-m",
+                f"Local CI merge preview of {self.head} into {self.base}",
+                env=FIXED_COMMIT,
+            )
+            work.parent.mkdir(mode=0o700, exist_ok=True)
+            git(self.mirror, "worktree", "add", "--detach", str(work), commit)
+            (work / ".tools").symlink_to(self.workspace / ".tools")
+            # A linked worktree gets its own Compose project and ports (compose-project.sh).
+            if not (work / ".git").read_text().startswith("gitdir:"):
+                raise ValueError("Verification checkout must be a linked worktree")
+            exclude = Path(git(self.mirror, "rev-parse", "--git-common-dir")) / "info/exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            exclude.write_text("/.tools\n/.local\n/.env\n")
         return commit, work
 
-    def remove_worktree(self, work: Path) -> None:
+    def remove_worktree(self, work: Path, *, keep_lock: bool = False) -> None:
         if (work / ".env").exists():
             self.shell(work, "./scripts/compose.sh down --volumes --remove-orphans", sandbox=False)
-        if work.exists():
-            subprocess.run(
-                ["git", f"--git-dir={self.mirror}", "worktree", "remove", "--force", str(work)],
-                capture_output=True,
-            )
-            shutil.rmtree(work, ignore_errors=True)
-        subprocess.run(["git", f"--git-dir={self.mirror}", "worktree", "prune"], check=False)
+        locks = self.state / "locks"
+        locks.mkdir(mode=0o700, exist_ok=True)
+        with locked(locks / "mirror.lock", wait=True):
+            if work.exists():
+                subprocess.run(
+                    ["git", f"--git-dir={self.mirror}", "worktree", "remove", "--force", str(work)],
+                    capture_output=True,
+                )
+                shutil.rmtree(work, ignore_errors=True)
+            subprocess.run(["git", f"--git-dir={self.mirror}", "worktree", "prune"], check=False)
+        if not keep_lock and self._work_lock is not None:
+            self._work_lock.close()
+            self._work_lock = None
+            (locks / f"work-{work.name}.lock").unlink(missing_ok=True)
 
     # -- execution ---------------------------------------------------------
     def environment(self, tmp: Path | None = None) -> dict[str, str]:
-        return {
+        env = {
             "PATH": self.path,
             "HOME": str(Path.home()),
             "LANG": "en_US.UTF-8",
             # Concurrent jobs each need their own TMPDIR: pytest keeps only the three
             # newest pytest-of-<user>/pytest-<n> trees, so a shared one lets a shard
             # delete the temporary files of a job that is still running.
-            "TMPDIR": str(tmp or self.tmp),
+            "TMPDIR": str(tmp or self.run_tmp),
             "CI": "true",
             "MATCHFORGE_CACHE_ROOT": str(self.cache),
             "UV_COMPILE_BYTECODE": "false",
         }
+        if self.full:
+            env["MATCHFORGE_HEAVY_LOW_PRIORITY"] = "1"
+        return env
 
     def profile(self, work: Path, *, internet: bool = False) -> str:
         home = Path.home()
@@ -422,7 +498,7 @@ class Runner:
             home / "Library/LaunchAgents",
             home / ".local/share/matchforge",
         ]
-        writable = [work, self.cache, self.tmp, self.mirror / "worktrees"]
+        writable = [work, self.cache, self.run_tmp, self.mirror / "worktrees"]
         readable = [*writable, self.mirror]
         ports = " ".join(f'(remote ip "localhost:{port}")' for port in self.protected_ports)
 
@@ -478,7 +554,7 @@ class Runner:
             self.record(name, "reused", 0.0, self.reused[name])
             return
         started = time.monotonic()
-        tmp = self.tmp / f"{log.stem}.{name}"
+        tmp = self.run_tmp / f"{log.stem}.{name}"
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(mode=0o700, parents=True)
         try:
@@ -578,7 +654,9 @@ class Runner:
         )
         return result.returncode == 0
 
-    def reuse_candidates(self, flags: set[str]) -> list[tuple[str, str, dict[str, Any]]]:
+    def reuse_candidates(
+        self, flags: set[str] | None = None
+    ) -> list[tuple[str, str, dict[str, Any]]]:
         """Authentic runs from this host, runner and configuration, finished or interrupted,
         most relevant first: this exact merge (an interrupted run resumes), the same head,
         an ancestor head (earlier pushes; a mother PR's merged children), the same base,
@@ -596,7 +674,7 @@ class Runner:
                 or record.get("runner") != runner_digest()
                 or record.get("host") != os.uname().nodename
                 or record.get("config") != config_digest(self.state)
-                or not flags <= set(record.get("flags", ()))
+                or (flags is not None and not flags <= set(record.get("flags", ())))
                 or not record.get("commit")
                 or record.get("only")  # a targeted baseline is not a pull request's run
             ):
@@ -618,27 +696,32 @@ class Runner:
         The trusted classifier decides, as it does for every pull request, which jobs a
         change can affect; a job it does not select for the difference between the
         earlier merge tree and this one would produce the same result. Only authenticated
-        evidence from this host, runner and configuration, with at least this run's
-        flags and Python tests, from a run that finished, counts. Every record is
-        screened; the same head, then the same base, then the newest are compared first,
-        so a pull request rebased onto a moved main keeps the results main did not touch.
+        evidence from this host, runner and configuration, with each job's required flags
+        and Python tests, from a run that finished or was interrupted, counts. Every
+        record is screened; the same head, then the same base, then the newest are
+        compared first, so a pull request rebased onto a moved main keeps the results
+        main did not touch.
         """
         tests = plan.get("python_tests", "all")
         focus = integration_focus(plan)
         needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
         shard_jobs = {f"integration-{SHARDS[job]}": job for job in FOCUSED_SHARDS}
-        candidates = self.reuse_candidates({key for key in FLAGS if plan.get(key) == "true"})
+        current_flags = {key for key in FLAGS if plan.get(key) == "true"}
+        candidates = self.reuse_candidates()
         for base, tree, record in candidates[:REUSE_COMPARISONS]:
             if needed <= set(self.reused) | set(self.partial):
                 break
             if (base, tree) == (self.base, self.tree):
                 self.resume(key_for(base, tree), record, needed)
                 continue
+            record_flags = set(record.get("flags", ()))
             done = (
                 {
                     job["name"]
                     for job in record.get("jobs", ())
-                    if job["status"] == "success" and job["name"] not in UNREUSABLE
+                    if job["status"] == "success"
+                    and job["name"] not in UNREUSABLE
+                    and (JOB_FLAGS.get(job["name"], frozenset()) & current_flags) <= record_flags
                 }
                 - set(self.reused)
                 - set(self.partial)
@@ -782,8 +865,12 @@ class Runner:
         if selected:
             baseline.append("make lint-shell")
         if selected and "python" not in selected:
-            baseline.append(f"{uv} python -m scripts.check_architecture_boundaries")
+            baseline.append(
+                "uv run --no-project --offline --python 3.13.14 --quiet "
+                "python -m scripts.check_architecture_boundaries"
+            )
         unit_commands = Runner.unit_commands(plan, selected, flag["numerical"])
+        gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
         commands = {
             "baseline": baseline,
             "policy": [
@@ -791,7 +878,9 @@ class Runner:
                 "command -v shellcheck >/dev/null || echo 'NOTE: shellcheck unavailable'",
                 "actionlint -pyflakes=",
                 # Older trees predate some suites; run every listed suite that exists.
-                f"{uv} pytest -q $(for f in {POLICY_TESTS}; do [ ! -e $f ] || echo $f; done)",
+                f"PYTEST_XDIST_AUTO_NUM_WORKERS=4 {gate} --label test-policy -- "
+                f"{uv} pytest -q -n auto "
+                f"$(for f in {POLICY_TESTS}; do [ ! -e $f ] || echo $f; done)",
             ],
             "python": [
                 "make format-check-python lint-python project-status-check",
@@ -849,7 +938,9 @@ class Runner:
     def dependencies(self, work: Path, plan: dict[str, Any], log: Path) -> None:
         """Install locked dependencies with network access, outside the sandbox."""
         selected = {job for job in plan["plan"] if result_name(job) not in self.reused}
-        commands = ["uv sync --locked"]
+        commands: list[str] = []
+        if selected & {"python", "policy", *SHARDS}:
+            commands.append("uv sync --locked")
         if selected & {"go", *SHARDS}:
             commands.append("(cd go/api && go mod download)")
         if selected & {"rust"}:
@@ -870,6 +961,10 @@ class Runner:
             path = work / ".env"
             path.write_text(env)
             path.chmod(0o600)
+        if not commands:
+            self.setup_seconds = 0.0
+            self.record("dependencies", "not_run", 0.0, "no environments required")
+            return
         started = time.monotonic()
         try:
             with (log.parent / f"{log.stem}.dependencies.log").open("w") as handle:
@@ -879,13 +974,50 @@ class Runner:
                     self.shell(work, command, sandbox=False, log=handle)
         except (JobFailed, subprocess.TimeoutExpired) as error:
             raise RuntimeError(f"dependency preparation failed: {error}") from error
-        self.record("dependencies", "success", time.monotonic() - started)
+        self.setup_seconds = round(time.monotonic() - started, 1)
+        self.record("dependencies", "success", self.setup_seconds)
+
+    def _prepare_reuse(
+        self,
+        work: Path,
+        commit: str,
+        tree: str,
+        plan: dict[str, Any],
+        record: dict[str, Any],
+    ) -> None:
+        if self.stop.is_set() or self.only:
+            return
+        if self.full:
+            # Complete regression never substitutes unrelated runs; an interrupted
+            # run of this exact (base, tree) resumes its finished jobs.
+            try:
+                existing = read_evidence(self.state, self.base, tree)
+            except (OSError, ValueError, KeyError):
+                existing = None
+            if (
+                existing
+                and existing.get("status") == "running"
+                and not existing.get("only")
+                and existing.get("runner") == runner_digest()
+                and existing.get("host") == os.uname().nodename
+                and existing.get("config") == config_digest(self.state)
+            ):
+                needed = {result_name(job) for job in plan["plan"]} - UNREUSABLE
+                self.resume(key_for(self.base, tree), existing, needed)
+            return
+        self.reuse(work, commit, plan)
+        if self.partial:
+            record["partial"] = {
+                name: {"reused": key, "rerun": rerun} for name, (key, rerun) in self.partial.items()
+            }
+            LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
 
     # -- entry point ---------------------------------------------------------
     def run(self) -> dict[str, Any]:
         started_at, started = utcnow(), time.monotonic()
         self.prepare_mirror()
-        tree = self.tree = merge_tree(self.mirror, self.base, self.head)
+        with locked(self.state / "locks" / "mirror.lock", wait=True):
+            tree = self.tree = merge_tree(self.mirror, self.base, self.head)
         record: dict[str, Any] = {
             "version": EVIDENCE_VERSION,
             "policy": "ZERO_SPEND_CI_WINDOW",
@@ -903,8 +1035,11 @@ class Runner:
         logs.mkdir(mode=0o700, exist_ok=True)
         log = logs / key_for(self.base, tree)
         self.tmp.mkdir(mode=0o700, exist_ok=True)
+        self.run_tmp = self.tmp / f"{log.stem}-{os.getpid()}"
+        self.run_tmp.mkdir(mode=0o700, exist_ok=True)
         self.seed_cache()
         commit, work = self.checkout(tree)
+        skipped_envs: list[str] = []
         try:
             plan = self.plan(work, commit, NO_COMPARISON if self.full else "")
             if self.only:
@@ -918,20 +1053,22 @@ class Runner:
                 integration_tests=plan.get("integration_tests", "all"),
                 integration_focus=integration_focus(plan),
                 wide_reasons=plan.get("wide_reasons", []),
+                omitted=sorted(set(ALL_REPORT_JOBS) - set(plan["plan"])),
             )
-            # Selected tests, scope and every full-scope reason, before anything runs.
-            text = describe(plan)
+            self.trusted_checks(work, commit)
+            self._prepare_reuse(work, commit, tree, plan, record)
+            selected_after = {job for job in plan["plan"] if result_name(job) not in self.reused}
+            _, skipped_envs = required_environments(selected_after)
+            # Selected tests, scope, reuse and skipped environments, before setup runs.
+            text = describe(
+                plan,
+                reused=self.reused,
+                partial=self.partial,
+                skipped_envs=skipped_envs,
+                full=self.full,
+            )
             LOG.info("%s", text)
             (log.parent / f"{log.stem}.plan.txt").write_text(text + "\n")
-            self.trusted_checks(work, commit)
-            if not self.stop.is_set() and not self.only:  # a reproduction really reruns
-                self.reuse(work, commit, plan)
-                if self.partial:
-                    record["partial"] = {
-                        name: {"reused": key, "rerun": rerun}
-                        for name, (key, rerun) in self.partial.items()
-                    }
-                    LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
             # Checkpoint only after reuse has read any interrupted run of this merge; a
             # reproduction must not replace the base's signed baseline.
             if not self.only:
@@ -953,11 +1090,26 @@ class Runner:
             record.update(status="error", detail=str(error)[:500])
         finally:
             self.remove_worktree(work)
+            shutil.rmtree(self.run_tmp, ignore_errors=True)
+        total_seconds = round(time.monotonic() - started, 1)
         record.update(
             jobs=self.results,
+            reused=sorted(self.reused),
+            skipped_envs=skipped_envs,
+            setup_seconds=self.setup_seconds,
             finished_at=utcnow(),
-            seconds=round(time.monotonic() - started, 1),
+            seconds=total_seconds,
             log=str(log),
+        )
+        executed = [r["name"] for r in self.results if r["status"] in ("success", "failure")]
+        LOG.info(
+            "CI summary (%s in %.1fs; setup %.1fs): executed=%s reused=%s omitted=%s",
+            record["status"],
+            total_seconds,
+            self.setup_seconds,
+            executed,
+            record["reused"],
+            record.get("omitted", []),
         )
         return record
 
@@ -1036,10 +1188,11 @@ def verify(
     if claim is None:
         return None  # Another runner owns this exact request.
     clean(state)
-    with claim, locked(state / "locks" / "runner.lock", wait=True):
+    with claim:
         runner = Runner(state, source, base, head, full=full)
         runner.prepare_mirror()
-        tree = merge_tree(runner.mirror, base, head)
+        with locked(state / "locks" / "mirror.lock", wait=True):
+            tree = merge_tree(runner.mirror, base, head)
         existing = read_evidence(state, base, tree)
         if only:
             existing_finished = bool(existing and existing.get("status") in FINISHED)
@@ -1104,37 +1257,84 @@ def nightly(state: Path, source: Path, main: str) -> dict[str, Any] | None:
     return summary
 
 
-def clean(state: Path) -> list[str]:
-    """Reclaim crashed checkouts after five hours and run logs after seven days."""
-    removed = []
-    now = time.time()
-    with locked(state / "locks" / "runner.lock", wait=True):
-        aged = [(path, 5 * 3600) for path in (state / "work").glob("*")]
-        aged += [(path, 7 * 86400) for path in (state / "runs").glob("*.log")]
-        for path, limit in aged:
-            if path.lstat().st_mtime >= now - limit:
-                continue
-            if path.is_dir():
-                # Runs remove their own Compose stack; this only reclaims crashed checkouts.
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-            removed.append(path.name)
-        subprocess.run(
-            ["git", f"--git-dir={state / 'mirror.git'}", "worktree", "prune"], check=False
-        )
-        shutil.rmtree(state / "tmp", ignore_errors=True)
-        removed += reap_stacks(state / "work")
+def active_worktrees(state: Path) -> set[str]:
+    """Names of verification worktrees currently held by a live runner process."""
+    active: set[str] = set()
+    locks = state / "locks"
+    if not locks.is_dir():
+        return active
+    for path in locks.glob("work-*.lock"):
+        handle = locked(path, wait=False)
+        if handle is None:
+            active.add(path.stem.removeprefix("work-"))
+        else:
+            handle.close()
+            path.unlink(missing_ok=True)
+    return active
+
+
+def _reap_aged(aged: list[tuple[Path, int]], now: float) -> list[str]:
+    removed: list[str] = []
+    for path, limit in aged:
+        if path.lstat().st_mtime >= now - limit:
+            continue
+        if path.is_dir():
+            # Runs remove their own Compose stack; this only reclaims crashed checkouts.
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        removed.append(path.name)
     return removed
 
 
-def reap_stacks(work_root: Path, docker: str = "docker") -> list[str]:
-    """Remove Compose stacks of verification checkouts; call only under runner.lock.
+def clean(state: Path) -> list[str]:
+    """Reclaim crashed checkouts after five hours and run logs after seven days."""
+    locks = state / "locks"
+    locks.mkdir(mode=0o700, exist_ok=True)
+    guard = locked(locks / "clean.lock", wait=False)
+    if guard is None:
+        return []
+    removed: list[str] = []
+    now = time.time()
+    with guard:
+        active = active_worktrees(state)
+        aged = [
+            (path, 5 * 3600) for path in (state / "checkouts").glob("*") if path.name not in active
+        ]
+        aged += [(path, 7 * 86400) for path in (state / "runs").glob("*.log")]
+        aged += [
+            (path, 3600)
+            for path in (state / "run-tmp").glob("*")
+            if not any(path.name.endswith(f"-{name.rsplit('-', 1)[-1]}") for name in active)
+        ]
+        removed += _reap_aged(aged, now)
+        if (state / "mirror.git").is_dir():
+            with locked(locks / "mirror.lock", wait=True):
+                subprocess.run(
+                    ["git", f"--git-dir={state / 'mirror.git'}", "worktree", "prune"], check=False
+                )
+        removed += reap_stacks(state / "checkouts", active=active)
+        # Clean legacy work/ and tmp/ only when no older runner holds runner.lock.
+        legacy = locked(locks / "runner.lock", wait=False)
+        if legacy is not None:
+            try:
+                legacy_aged = [(path, 5 * 3600) for path in (state / "work").glob("*")]
+                legacy_aged += [(path, 3600) for path in (state / "tmp").glob("*")]
+                removed += _reap_aged(legacy_aged, now)
+                removed += reap_stacks(state / "work")
+            finally:
+                legacy.close()
+    return removed
 
-    Every run removes its own stack, and no run is active while the runner lock is held,
-    so a stack still rooted in ``work_root`` belongs to a killed or crashed run. Its
-    containers, network and volumes would otherwise stay on the host for good.
+
+def reap_stacks(work_root: Path, docker: str = "docker", active: Iterable[str] = ()) -> list[str]:
+    """Remove Compose stacks of crashed or killed verification checkouts.
+
+    Every run removes its own stack and holds a per-worktree lock while active, so any
+    stack under ``work_root`` whose checkout directory is not in ``active`` belongs to a
+    killed or crashed run.
     """
+    active_names = set(active)
     try:
         listing = subprocess.run(
             [
@@ -1156,7 +1356,12 @@ def reap_stacks(work_root: Path, docker: str = "docker") -> list[str]:
     projects = set()
     for line in listing.splitlines():
         project, _, directory = line.partition("\t")
-        if project.startswith("mf-wt-") and str(Path(directory).resolve()).startswith(root + "/"):
+        resolved = Path(directory).resolve()
+        if (
+            project.startswith("mf-wt-")
+            and str(resolved).startswith(root + "/")
+            and resolved.name not in active_names
+        ):
             projects.add(project)
     for project in sorted(projects):
         subprocess.run(
@@ -1213,7 +1418,8 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
     if record is None:
         stdout("Another runner is verifying this request.")
         return 0
-    stdout(json.dumps({k: record.get(k) for k in ("status", "tree", "plan", "seconds", "log")}))
+    fields = ("status", "tree", "plan", "reused", "omitted", "setup_seconds", "seconds", "log")
+    stdout(json.dumps({k: record.get(k) for k in fields}))
     return 0 if record["status"] == "success" else 1
 
 

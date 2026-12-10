@@ -68,8 +68,11 @@ def test_retained_player_audit_keeps_duplicate_names_separate_and_verifies_bytes
     from football.providers.data_audit import _normalized_coverage
     from test_resource_observation_artifacts import _observation
 
+    from tests.integration.test_team_identity_correction import isolated_database
+
     with (
-        psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection,
+        isolated_database() as url,
+        psycopg.connect(url) as connection,
         connection.transaction(force_rollback=True),
     ):
         fixture = _observation(connection, tmp_path)

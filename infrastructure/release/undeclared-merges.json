@@ -47,9 +47,24 @@
       "reason": "Docs-only PR #1006 (9 Markdown files under docs/product/experience-redesign/). No code, migration, data change or post-deployment operation; PR #1006 omitted its NONE declaration."
     },
     {
+      "sha": "95b6d1dd3f7143a049e333e2b153729e2f75ebba",
+      "pull_request": 1036,
+      "reason": "Mother PR #1036 (fotmob-hybrid-acquisition-enrichment): Python, Go, web and docs only. No migration, data change or post-deployment operation; omitted its NONE declaration."
+    },
+    {
       "sha": "91dac7e1ebbd9112d3499a8c242a4d85b7973386",
       "pull_request": 1055,
       "reason": "PR #1055. No release operation file"
+    },
+    {
+      "sha": "4b1f26eb1220148e7dbc6acd6151f831834de50c",
+      "pull_request": 1059,
+      "reason": "Mother PR #1059 (soccervital-predictz-integration): idempotent registry migration 20261210021029 (inactive CONFIGURING/REVIEW_REQUIRED rows) plus Python, web and config only. No post-deployment operation; omitted its NONE declaration."
+    },
+    {
+      "sha": "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d",
+      "pull_request": 1066,
+      "reason": "Reviewed Go API, React, and OpenAPI only PR #1066 (#1064). No migration, data change or post-deployment operation; PR #1066 omitted its NONE declaration."
     },
     {
       "sha": "add066ab08f420c3611af66f6f4c74b7c06f3f21",

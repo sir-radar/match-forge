@@ -1,4 +1,5 @@
 from email.message import Message
+from pathlib import Path
 from urllib.error import HTTPError
 
 import psycopg
@@ -89,3 +90,44 @@ def test_quota_body_rejection_remains_retryable_with_a_deadline() -> None:
         client.competitions()
     assert caught.value.retry_after is not None
     assert classify_history_failure(caught.value) == RetryClassification.RETRYABLE
+
+
+def test_history_worker_claim_and_guards(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import history_worker as hw
+    from football.work.contracts import WorkContractError
+    from football.work.storage import WorkLeaseLost
+
+    conn = MagicMock()
+    worker = hw.HistorySyncWorker(conn, MagicMock(), tmp_path, tmp_path / "artifacts")
+    with pytest.raises(WorkLeaseLost):
+        worker._owned()
+
+    cursor = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    cursor.execute.return_value.fetchone.return_value = (None,)
+    with pytest.raises(WorkContractError, match="migration 202611020200"):
+        worker._claim_history_job(datetime(2026, 10, 10, tzinfo=UTC))
+
+    job_id = uuid4()
+    work_id = uuid4()
+    claim = SimpleNamespace(work_id=work_id, attempt_count=1)
+    cursor.fetchone.side_effect = [("ok",), (39, 2026, 0)]
+    cursor.fetchall.return_value = [(job_id,)]
+    cursor.execute.return_value = cursor
+    monkeypatch.setattr(hw, "provider_work_claimable", lambda _c, _p: True)
+    monkeypatch.setattr(hw, "claim_history_request", lambda *_a, **_k: claim)
+    monkeypatch.setattr(hw, "heartbeat_history_request", lambda _c, c, *_a, **_k: c)
+    claimed = worker._claim_history_job(datetime(2026, 10, 10, tzinfo=UTC))
+    assert claimed == (job_id, 39, 2026, 1)
+
+    with pytest.raises(WorkContractError, match="already owns"):
+        worker._claim_history_job(datetime(2026, 10, 10, tzinfo=UTC))
+
+    worker._inside_step = True
+    with pytest.raises(WorkContractError, match="cannot run inside publication"):
+        worker._before_io()

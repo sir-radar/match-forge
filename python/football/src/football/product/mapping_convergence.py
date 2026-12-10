@@ -201,12 +201,8 @@ def converge_all_providers(
                 slice_budget = remaining / rem_count
             sync = OperationalProviderSync(connection, data_root, provider_code=code)
             try:
-                provider_result = converge_provider_mappings(
-                    sync, limit=limit, budget=slice_budget
-                )
-                provider_result["budget_allocated_seconds"] = round(
-                    slice_budget.total_seconds(), 3
-                )
+                provider_result = converge_provider_mappings(sync, limit=limit, budget=slice_budget)
+                provider_result["budget_allocated_seconds"] = round(slice_budget.total_seconds(), 3)
                 result["providers"][code] = provider_result
                 _record_attempt(sync, code, None, prefix="convergence-run:")
             except Error as error:
@@ -342,6 +338,18 @@ eligible AS (
             SELECT 1 FROM football.native_identity_states s
             WHERE s.provider_code = %(provider)s AND s.provider_match_id = l.provider_match_id
               AND s.state IN ('CONTRADICTED', 'ACCEPTED')
+        )
+      AND NOT EXISTS (
+            SELECT 1 FROM football.product_provider_refresh_state c
+            WHERE c.provider_code = %(provider)s
+              AND c.resource_name = 'convergence:' || l.provider_match_id
+              AND c.failed_requests > 0
+              AND c.last_attempt_at >= COALESCE((SELECT at FROM changed), '-infinity'::timestamptz)
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.product_fixtures f
+                  WHERE f.identity_status = 'VERIFIED'
+                    AND f.updated_at > c.last_attempt_at
+              )
         )
       AND (
           r.provider_code IS NULL

@@ -1058,3 +1058,89 @@ def test_env_example_runs_only_what_reads_it(repository: Path) -> None:
     result = classify(repository, base)
     assert result["reason"] == "component-selection"
     assert "python" in set(json.loads(result["plan"])) < FULL
+
+
+def test_frontend_unit_tests_do_not_trigger_browser_or_live(repository: Path) -> None:
+    base = commit(
+        repository,
+        {
+            "web/lib/duplicate-resolution.test.ts": "export const x = 1;\n",
+            "web/components/fixture-duplicates.test.tsx": "export const y = 1;\n",
+            "web/e2e/resolution-center.spec.ts": "export const z = 1;\n",
+        },
+    )
+    commit(
+        repository,
+        {
+            "web/lib/duplicate-resolution.test.ts": "export const x = 2;\n",
+            "web/components/fixture-duplicates.test.tsx": "export const y = 2;\n",
+        },
+    )
+    assert json.loads(classify(repository, base)["plan"]) == ["frontend"]
+    # E2E specs under web/e2e/ still require browser checks.
+    after_unit = rev(repository, "HEAD")
+    commit(repository, {"web/e2e/resolution-center.spec.ts": "export const z = 2;\n"})
+    assert set(json.loads(classify(repository, after_unit)["plan"])) == {
+        "frontend",
+        "browser",
+        "go",
+        "live",
+    }
+
+
+def test_docstrings_and_reversal_strings_do_not_create_integration_edges(
+    repository: Path,
+) -> None:
+    src = "python/football/src/football/"
+    base = commit(
+        repository,
+        {
+            "scripts/storage-integration-tests.txt": (
+                "feature tests/integration/test_cli.py\nfeature tests/integration/test_other.py\n"
+            ),
+            src + "__init__.py": "",
+            src + "product/__init__.py": "",
+            src + "product/cli.py": "from .reconcile import run\n",
+            src + "product/reconcile.py": (
+                '"""Run via python -m football.product.cli reconcile."""\n'
+                'HELP = {"reversal": "python -m football.product.cli reconcile"}\n'
+                "VALUE = 1\n"
+            ),
+            "tests/integration/test_cli.py": "from football.product import cli\n",
+            "tests/integration/test_other.py": "VALUE = 2\n",
+        },
+    )
+    commit(repository, {src + "product/cli.py": "from .reconcile import run\nX = 1\n"})
+    result = classify(repository, base)
+    # cli.py reaches test_cli.py only; docstring/help mentions of cli in reconcile.py
+    # do not make cli.py appear imported by reconcile.py.
+    assert result["integration_tests"] == "tests/integration/test_cli.py"
+    # Changing reconcile.py reaches cli.py (real import) -> test_cli.py, not test_other.py.
+    after_cli = rev(repository, "HEAD")
+    commit(
+        repository,
+        {
+            src + "product/reconcile.py": (
+                '"""Run via python -m football.product.cli reconcile."""\n'
+                'HELP = {"reversal": "python -m football.product.cli reconcile"}\n'
+                "VALUE = 2\n"
+            )
+        },
+    )
+    assert classify(repository, after_cli)["integration_tests"] == "tests/integration/test_cli.py"
+
+
+def test_local_ci_full_makefile_target_uses_tooling_classification(repository: Path) -> None:
+    script = "scripts/pr_local_ci.py"
+    base = commit(repository, {"Makefile": MAKEFILE, script: "print()\n"})
+    commit(
+        repository,
+        {
+            "Makefile": MAKEFILE
+            + "\nlocal-ci-full:\n\tuv run --locked python -m scripts.pr_local_ci\n"
+        },
+    )
+    result = classify(repository, base)
+    plan = set(json.loads(result["plan"]))
+    assert result["reason"] != "makefile-shared"
+    assert plan != FULL and not plan & {"rust", "browser", "frontend"}

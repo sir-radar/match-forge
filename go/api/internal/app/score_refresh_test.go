@@ -168,7 +168,7 @@ func TestScoreRefreshValidatesOriginContentTypeAndCrossMatchdayCooldown(t *testi
 	}
 }
 
-func TestScoreRefreshCompetitionScopedStartsConcurrentlyAndRejectsInvalidUUID(t *testing.T) {
+func TestScoreRefreshRejectsInvalidCompetitionUUID(t *testing.T) {
 	runner := &scoreRefreshRunnerStub{}
 	application := newAdminTestApp(runner)
 
@@ -176,6 +176,11 @@ func TestScoreRefreshCompetitionScopedStartsConcurrentlyAndRejectsInvalidUUID(t 
 	if badResp.Code != http.StatusBadRequest || len(runner.started) != 0 {
 		t.Fatalf("invalid competition_id: %d started=%d", badResp.Code, len(runner.started))
 	}
+}
+
+func TestScoreRefreshCompetitionScopedStartsConcurrently(t *testing.T) {
+	runner := &scoreRefreshRunnerStub{}
+	application := newAdminTestApp(runner)
 
 	compA := "11111111-1111-4111-8111-111111111111"
 	compB := "22222222-2222-4222-8222-222222222222"

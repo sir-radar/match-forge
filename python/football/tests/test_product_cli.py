@@ -702,11 +702,13 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
         "discover_unmatched_external_fixtures",
         lambda _conn, _root, limit=50: {"matched": 2, "limit": limit},
     )
+    monkeypatch.delenv("MATCHFORGE_FOTMOB_ENABLED", raising=False)
     connection = MagicMock()
     summary = cli._repair_coverage_gaps(connection, tmp_path)
     assert summary == {
         "soccerway_repair": {"checked": 2, "applied": 1, "limit": 25},
         "mapping_convergence": {"bound": 3, "limit": 200},
         "external_discovery": {"matched": 2, "limit": 50},
+        "fotmob_remediation": {},
     }
     connection.commit.assert_called_once()

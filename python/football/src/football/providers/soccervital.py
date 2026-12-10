@@ -266,9 +266,7 @@ def parse_match_events_html(html: str) -> tuple[SoccervitalEvent, ...]:
 
 
 def _livescore_header(tr: _Node) -> tuple[str, str | None] | None:
-    has_flag = any(
-        _has_class(node, "imgscore") or _has_class(node, "td35") for node in _walk(tr)
-    )
+    has_flag = any(_has_class(node, "imgscore") or _has_class(node, "td35") for node in _walk(tr))
     if not has_flag:
         return None
     text = _node_text(tr)

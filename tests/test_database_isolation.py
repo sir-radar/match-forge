@@ -14,6 +14,7 @@ from tests.integration.database_isolation import (
     DatabaseIsolationError,
     IsolationPolicy,
     marker_for,
+    worker_database_url,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,3 +106,27 @@ def test_every_integration_test_runs_under_the_harness() -> None:
         for path, shard in listed.items()
         if Path(path).name.startswith("test_migration_")
     )
+
+
+def test_multiple_prepared_worker_databases_are_accepted() -> None:
+    multi = IsolationPolicy(
+        TOKEN, "7679", frozenset({5, 16384, 900}), frozenset({"7679:777"}), "7679:900,7679:901"
+    )
+    assert (
+        multi.rejection(identity(oid=901, self_authoritative=True, comment=marker_for(TOKEN)))
+        is None
+    )
+    assert "authoritative" in (
+        multi.rejection(identity(oid=902, self_authoritative=True, comment=marker_for(TOKEN))) or ""
+    )
+
+
+def test_worker_database_url_preserves_uri_and_handles_conninfo() -> None:
+    uri = "postgresql://football:secret@127.0.0.1:25588/football_storage_test_1?sslmode=disable"
+    assert (
+        worker_database_url(uri, "gw1")
+        == "postgresql://football:secret@127.0.0.1:25588/football_storage_test_1_gw1?sslmode=disable"
+    )
+    conninfo = "user=football password=secret dbname=football_storage_test_1 host=127.0.0.1"
+    rewritten = worker_database_url(conninfo, "gw2")
+    assert "dbname=football_storage_test_1_gw2" in rewritten

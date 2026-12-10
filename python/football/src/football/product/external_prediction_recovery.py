@@ -1198,9 +1198,7 @@ def _select_unique_provider_candidate(
     ]
     if not unique_matches:
         return None
-    kickoffs = [
-        row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)
-    ]
+    kickoffs = [row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)]
     if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=2):
         return None
     return unique_matches[0]
@@ -1269,9 +1267,7 @@ def discover_unmatched_external_fixtures(
             syncs[provider_code] = sync
         try:
             with connection.transaction():
-                fixture_id = sync.reconcile_retained_observation(
-                    selected[1:], create_missing=True
-                )
+                fixture_id = sync.reconcile_retained_observation(selected[1:], create_missing=True)
             if fixture_id is not None:
                 admitted += 1
                 with connection.transaction():

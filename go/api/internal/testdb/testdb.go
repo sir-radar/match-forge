@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -103,9 +104,10 @@ func (policy Policy) Rejection(identity Identity) string {
 	label := fmt.Sprintf("database %q (%s)", identity.Name, key)
 	marked := identity.comment() == Marker(policy.Token)
 	// Storage tests run VerifyAuthority against the run's own database, which records it
-	// as authoritative in its own registry. Only that prepared identity, still carrying
-	// this run's marker, is exempt; a copied marker elsewhere is refused.
-	prepared := marked && policy.Prepared != "" && policy.Prepared == key
+	// as authoritative in its own registry. Only that prepared identity (or a worker clone
+	// added by clone-workers), still carrying this run's marker, is exempt; a copied
+	// marker elsewhere is refused.
+	prepared := marked && policy.isPrepared(key)
 	switch {
 	case identity.SelfAuthoritative && !prepared:
 		return label + " is registered as the authoritative operating database"
@@ -117,6 +119,10 @@ func (policy Policy) Rejection(identity Identity) string {
 		return label + " is not marked disposable for this test run"
 	}
 	return ""
+}
+
+func (policy Policy) isPrepared(key string) bool {
+	return policy.Prepared != "" && slices.Contains(strings.Split(policy.Prepared, ","), key)
 }
 
 // createdDuringRun reports a database the Python guard tagged, or one absent before.

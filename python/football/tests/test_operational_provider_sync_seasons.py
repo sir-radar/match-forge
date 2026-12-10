@@ -216,6 +216,7 @@ def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> 
     ]
     connection.execute.return_value.fetchall.side_effect = [
         [(competition_id,)],  # _trusted_competitions_for_row
+        [],  # _trusted_teams_for_row
         [],  # _team_aliases_for_candidates
     ]
     sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")

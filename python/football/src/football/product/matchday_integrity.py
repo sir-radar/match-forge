@@ -257,7 +257,13 @@ def consolidate_awaiting_same_day_twins(
     _idle(connection)
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
-            matchday_dups._FIXTURES, {"start": scan_start, "end": scan_end}
+            matchday_dups._FIXTURES,
+            {
+                "start": scan_start,
+                "end": scan_end,
+                "competition_root": None,
+                "anchor_teams": None,
+            },
         ).fetchall()
     anchors = set(awaiting_ids)
     groups = [sorted(g, key=str) for g in clusters(matchday_dups.candidate_pairs(rows, anchors))]

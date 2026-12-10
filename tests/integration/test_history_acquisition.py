@@ -954,7 +954,9 @@ def test_fotmob_api_refusal_syncs_from_retained_public_pages(tmp_path: Path) -> 
                WHERE provider_code = 'fotmob' AND resource_name = 'league-page-990048'"""
         ).fetchone()
         assert cooling == (True,)
-        assert len(requests) == 2
+        assert len(requests) == 3
+        assert "https://www.fotmob.com/leagues/990047" in requests
+        assert "https://www.fotmob.com/leagues/990048" in requests
         backoff = c.execute(
             """SELECT next_attempt_at - last_attempt_at
                FROM football.product_provider_history_discovery

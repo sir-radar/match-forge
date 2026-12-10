@@ -944,9 +944,7 @@ def _try_browser_competition_fallback(
     run.hybrid.browser_successes += 1
     run.hybrid.pathway_used = PATHWAY_BROWSER_RENDERED
     named = {
-        c.provider_competition_id
-        for response in responses
-        for c in response_competitions(response)
+        c.provider_competition_id for response in responses for c in response_competitions(response)
     }
     run.read |= named
     return True, (min(named) if len(named) == 1 else None)

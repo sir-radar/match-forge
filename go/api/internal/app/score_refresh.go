@@ -194,6 +194,28 @@ func (application *App) validateScoreRefreshHeaders(response http.ResponseWriter
 	return true
 }
 
+func (application *App) findExistingScoreRefresh(ctx context.Context, input scoreRefreshInput) (scoreRefreshStatus, int, bool, error) {
+	if input.CompetitionID != "" {
+		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
+			active, found, err := finder.ActiveMatchdayIntegrityRun(ctx, "score_refresh", input.Date, input.Timezone)
+			if err != nil || found {
+				return scoreRefreshView(active, true), http.StatusAccepted, found, err
+			}
+		}
+	}
+	if recent, ok := application.syncRunner.(recentScopedScoreRefreshRunner); ok {
+		run, found, err := recent.RecentScopedScoreRefresh(ctx, input.Date, input.Timezone, input.CompetitionID, scoreRefreshReuseWindow)
+		return scoreRefreshView(run, true), http.StatusOK, found, err
+	}
+	if input.CompetitionID == "" {
+		if recent, ok := application.syncRunner.(recentScoreRefreshRunner); ok {
+			run, found, err := recent.RecentScoreRefresh(ctx, input.Date, input.Timezone, scoreRefreshReuseWindow)
+			return scoreRefreshView(run, true), http.StatusOK, found, err
+		}
+	}
+	return scoreRefreshStatus{}, 0, false, nil
+}
+
 func (application *App) startScoreRefresh(response http.ResponseWriter, request *http.Request) {
 	if !application.validateScoreRefreshHeaders(response, request) {
 		return
@@ -209,41 +231,12 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 		return
 	}
 	input.CompetitionID = resolvedComp
-	if input.CompetitionID != "" {
-		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
-			active, found, err := finder.ActiveMatchdayIntegrityRun(request.Context(), "score_refresh", input.Date, input.Timezone)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusAccepted, scoreRefreshView(active, true))
-				return
-			}
-		}
-	}
-	if recent, ok := application.syncRunner.(recentScopedScoreRefreshRunner); ok {
-		run, found, err := recent.RecentScopedScoreRefresh(request.Context(), input.Date, input.Timezone, input.CompetitionID, scoreRefreshReuseWindow)
-		if err != nil {
-			application.writeSyncError(response, err)
-			return
-		}
-		if found {
-			application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
-			return
-		}
-	} else if input.CompetitionID == "" {
-		if recent, ok := application.syncRunner.(recentScoreRefreshRunner); ok {
-			run, found, err := recent.RecentScoreRefresh(request.Context(), input.Date, input.Timezone, scoreRefreshReuseWindow)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
-				return
-			}
-		}
+	if view, status, found, err := application.findExistingScoreRefresh(request.Context(), input); err != nil {
+		application.writeSyncError(response, err)
+		return
+	} else if found {
+		application.writeJSON(response, status, view)
+		return
 	}
 	now := time.Now()
 	if !application.allowScoreRefreshStart(input, now) {

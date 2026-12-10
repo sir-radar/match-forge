@@ -164,6 +164,28 @@ func readMatchdayInput(request *http.Request) (scoreRefreshInput, error) {
 	return input, nil
 }
 
+func (application *App) findExistingDuplicateResolution(ctx context.Context, input scoreRefreshInput) (duplicateResolutionStatus, int, bool, error) {
+	if input.CompetitionID != "" {
+		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
+			active, found, err := finder.ActiveMatchdayIntegrityRun(ctx, "duplicate_resolution", input.Date, input.Timezone)
+			if err != nil || found {
+				return duplicateResolutionView(active, true), http.StatusAccepted, found, err
+			}
+		}
+	}
+	if recent, ok := application.syncRunner.(recentScopedDuplicateResolutionRunner); ok {
+		run, found, err := recent.RecentScopedDuplicateResolution(ctx, input.Date, input.Timezone, input.CompetitionID, duplicateResolutionReuseWindow)
+		return duplicateResolutionView(run, true), http.StatusOK, found, err
+	}
+	if input.CompetitionID == "" {
+		if recent, ok := application.syncRunner.(recentDuplicateResolutionRunner); ok {
+			run, found, err := recent.RecentDuplicateResolution(ctx, input.Date, input.Timezone, duplicateResolutionReuseWindow)
+			return duplicateResolutionView(run, true), http.StatusOK, found, err
+		}
+	}
+	return duplicateResolutionStatus{}, 0, false, nil
+}
+
 func (application *App) startDuplicateResolution(response http.ResponseWriter, request *http.Request) {
 	input, err := readMatchdayInput(request)
 	if err != nil {
@@ -176,41 +198,12 @@ func (application *App) startDuplicateResolution(response http.ResponseWriter, r
 		return
 	}
 	input.CompetitionID = resolvedComp
-	if input.CompetitionID != "" {
-		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
-			active, found, err := finder.ActiveMatchdayIntegrityRun(request.Context(), "duplicate_resolution", input.Date, input.Timezone)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusAccepted, duplicateResolutionView(active, true))
-				return
-			}
-		}
-	}
-	if recent, ok := application.syncRunner.(recentScopedDuplicateResolutionRunner); ok {
-		run, found, err := recent.RecentScopedDuplicateResolution(request.Context(), input.Date, input.Timezone, input.CompetitionID, duplicateResolutionReuseWindow)
-		if err != nil {
-			application.writeSyncError(response, err)
-			return
-		}
-		if found {
-			application.writeJSON(response, http.StatusOK, duplicateResolutionView(run, true))
-			return
-		}
-	} else if input.CompetitionID == "" {
-		if recent, ok := application.syncRunner.(recentDuplicateResolutionRunner); ok {
-			run, found, err := recent.RecentDuplicateResolution(request.Context(), input.Date, input.Timezone, duplicateResolutionReuseWindow)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusOK, duplicateResolutionView(run, true))
-				return
-			}
-		}
+	if view, status, found, err := application.findExistingDuplicateResolution(request.Context(), input); err != nil {
+		application.writeSyncError(response, err)
+		return
+	} else if found {
+		application.writeJSON(response, status, view)
+		return
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncResultRecovery, Initiator: duplicateResolutionInitiator,

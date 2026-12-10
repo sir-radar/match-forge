@@ -230,9 +230,7 @@ def _record_refresh_state(
     error: str | None = None,
 ) -> None:
     next_at = (
-        datetime.now(UTC) + timedelta(days=7)
-        if success
-        else datetime.now(UTC) + timedelta(hours=2)
+        datetime.now(UTC) + timedelta(days=7) if success else datetime.now(UTC) + timedelta(hours=2)
     )
     connection.execute(
         """INSERT INTO football.product_provider_refresh_state
@@ -652,4 +650,3 @@ def audit_fotmob_coach_integrity(connection: Connection[Any]) -> dict[str, int]:
         "conflicting_team_kickoffs": int(conflicts[0]) if conflicts else 0,
         "unbackfilled_fotmob_lineups": int(backlog[0]) if backlog else 0,
     }
-

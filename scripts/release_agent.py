@@ -2641,7 +2641,9 @@ class Agent:
             try:
                 result = operations.parse_undeclared(raw)
             except ValueError as error:
-                raise Block(f"Invalid undeclared-merge exemptions in {target[:12]}: {error}") from error
+                raise Block(
+                    f"Invalid undeclared-merge exemptions in {target[:12]}: {error}"
+                ) from error
         for sha, entry in self.local_undeclared_exemptions().items():
             result.setdefault(sha, entry["pull_request"])
         return result
@@ -2679,6 +2681,58 @@ class Agent:
                 progress[key] = disk
         return progress
 
+    def _resolve_mother_pr_merge(
+        self,
+        sha: str,
+        merge: dict[str, Any],
+        detection: dict[str, Any],
+        existing_definitions: dict[str, Any] | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        try:
+            base = self.git.run("rev-parse", f"{sha}^1")
+            migrations = operations.git_migrations(self.git.run, sha)
+            paths, manifest_blockers = operations.mother_pr_manifest_changes(
+                self.git.run, base, sha
+            )
+            manifests = [(path, self.git.show(sha, path) or "") for path in paths]
+        except (ValueError, subprocess.CalledProcessError) as error:
+            return [], {
+                "applied": False,
+                "pr_number": detection["pr_number"],
+                "head_ref": detection["head_ref"],
+                "task_issue": detection["task_issue"],
+                "detection_signals": detection["signals"],
+                "reason": detection["reason"],
+                "manifests_inspected": 0,
+                "ignored_none_manifests": 0,
+                "skipped_operations": [],
+                "deferred_operations": [],
+                "blockers": [
+                    {"code": "GIT_INSPECTION_FAILED", "detail": str(error), "manifest": ""}
+                ],
+                "evaluated_at": iso(self.clock()),
+            }
+        known = (
+            self.state.get("operations", {})
+            if existing_definitions is None
+            else existing_definitions
+        )
+        progress = self._live_operation_progress(known)
+        pr_number = (merge.get("pull_request") or {}).get("number") or 0
+        accepted, summary = operations.resolve_mother_pr_operations(
+            sha, pr_number, manifests, migrations, known, progress, manifest_blockers
+        )
+        return accepted, {
+            "applied": not bool(summary["blockers"]),
+            "pr_number": detection["pr_number"],
+            "head_ref": detection["head_ref"],
+            "task_issue": detection["task_issue"],
+            "detection_signals": detection["signals"],
+            "reason": detection["reason"],
+            **summary,
+            "evaluated_at": iso(self.clock()),
+        }
+
     def resolve_merge_operations(
         self,
         merge: dict[str, Any],
@@ -2690,52 +2744,7 @@ class Agent:
             return [], None
         detection = self.detect_mother_pr_for_merge(merge)
         if detection["is_mother_pr"]:
-            try:
-                base = self.git.run("rev-parse", f"{sha}^1")
-                migrations = operations.git_migrations(self.git.run, sha)
-                paths, manifest_blockers = operations.mother_pr_manifest_changes(
-                    self.git.run, base, sha
-                )
-                manifests = [(path, self.git.show(sha, path) or "") for path in paths]
-            except (ValueError, subprocess.CalledProcessError) as error:
-                exemption = {
-                    "applied": False,
-                    "pr_number": detection["pr_number"],
-                    "head_ref": detection["head_ref"],
-                    "task_issue": detection["task_issue"],
-                    "detection_signals": detection["signals"],
-                    "reason": detection["reason"],
-                    "manifests_inspected": 0,
-                    "ignored_none_manifests": 0,
-                    "skipped_operations": [],
-                    "deferred_operations": [],
-                    "blockers": [
-                        {"code": "GIT_INSPECTION_FAILED", "detail": str(error), "manifest": ""}
-                    ],
-                    "evaluated_at": iso(self.clock()),
-                }
-                return [], exemption
-            known = (
-                self.state.get("operations", {})
-                if existing_definitions is None
-                else existing_definitions
-            )
-            progress = self._live_operation_progress(known)
-            pr_number = (merge.get("pull_request") or {}).get("number") or 0
-            accepted, summary = operations.resolve_mother_pr_operations(
-                sha, pr_number, manifests, migrations, known, progress, manifest_blockers
-            )
-            exemption = {
-                "applied": not bool(summary["blockers"]),
-                "pr_number": detection["pr_number"],
-                "head_ref": detection["head_ref"],
-                "task_issue": detection["task_issue"],
-                "detection_signals": detection["signals"],
-                "reason": detection["reason"],
-                **summary,
-                "evaluated_at": iso(self.clock()),
-            }
-            return accepted, exemption
+            return self._resolve_mother_pr_merge(sha, merge, detection, existing_definitions)
 
         exempt = operations.UNDECLARED_MERGES if undeclared is None else undeclared
         if sha in exempt:
@@ -2765,7 +2774,8 @@ class Agent:
             if isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0:
                 code = (
                     "MISSING_OPERATION_DECLARATION"
-                    if str(error) == "Each PR must add one uniquely named operation declaration JSON file."
+                    if str(error)
+                    == "Each PR must add one uniquely named operation declaration JSON file."
                     else "INVALID_OPERATION_DECLARATION"
                 )
                 raise ExemptableBlock(
@@ -2790,6 +2800,42 @@ class Agent:
             )
         return entries
 
+    def _record_manual_undeclared_exemptions(
+        self, target: dict[str, Any], applied_manual: list[dict[str, Any]]
+    ) -> None:
+        if not applied_manual:
+            return
+        existing_shas = {item.get("sha") for item in target.get("undeclared_exemptions") or []}
+        target["undeclared_exemptions"] = applied_manual
+        for item in applied_manual:
+            if item["sha"] not in existing_shas:
+                self.event(
+                    target,
+                    "UNDECLARED_MERGE_EXEMPTED",
+                    f"Applied owner exemption for PR #{item['pull_request']} "
+                    f"({item['sha'][:12]}): {item['reason']}",
+                )
+
+    def _record_mother_pr_exemptions(
+        self,
+        target: dict[str, Any],
+        included: list[dict[str, Any]],
+        exemptions: dict[str, dict[str, Any]],
+    ) -> None:
+        if not exemptions:
+            return
+        latest_exemption = exemptions.get(target["sha"]) or exemptions[included[-1]["sha"]]
+        target["mother_pr_exemption"] = latest_exemption
+        self.event(
+            target,
+            "MOTHER_PR_EXEMPTION_APPLIED",
+            f"Applied automatic mother PR exemption for"
+            f" PR #{latest_exemption.get('pr_number')}:"
+            f" {len(latest_exemption['deferred_operations'])} deferred,"
+            f" {len(latest_exemption['skipped_operations'])} skipped,"
+            f" {latest_exemption['ignored_none_manifests']} NONE ignored.",
+        )
+
     def register_operations(self, target: dict[str, Any], included: list[dict[str, Any]]) -> None:
         definitions = self.state.setdefault("operations", {})
         local_exemptions = self.local_undeclared_exemptions()
@@ -2803,7 +2849,9 @@ class Agent:
                 merge, undeclared, existing_definitions=working_definitions
             )
             by_sha[merge["sha"]] = entries
-            if merge["sha"] in local_exemptions and undeclared.get(merge["sha"]) == (merge.get("pull_request") or {}).get("number"):
+            if merge["sha"] in local_exemptions and undeclared.get(merge["sha"]) == (
+                merge.get("pull_request") or {}
+            ).get("number"):
                 applied_manual.append(local_exemptions[merge["sha"]])
             if exemption is not None:
                 exemptions[merge["sha"]] = exemption
@@ -2833,30 +2881,8 @@ class Agent:
                 origin["operation_ids"] = [entry["id"] for entry in by_sha[origin["sha"]]]
             if origin["sha"] in exemptions:
                 origin["mother_pr_exemption"] = exemptions[origin["sha"]]
-        if exemptions:
-            latest_exemption = exemptions.get(target["sha"]) or exemptions[included[-1]["sha"]]
-            target["mother_pr_exemption"] = latest_exemption
-            self.event(
-                target,
-                "MOTHER_PR_EXEMPTION_APPLIED",
-                f"Applied automatic mother PR exemption for"
-                f" PR #{latest_exemption.get('pr_number')}:"
-                f" {len(latest_exemption['deferred_operations'])} deferred,"
-                f" {len(latest_exemption['skipped_operations'])} skipped,"
-                f" {latest_exemption['ignored_none_manifests']} NONE ignored.",
-            )
-        if applied_manual:
-            existing_shas = {
-                item.get("sha") for item in target.get("undeclared_exemptions") or []
-            }
-            target["undeclared_exemptions"] = applied_manual
-            for item in applied_manual:
-                if item["sha"] not in existing_shas:
-                    self.event(
-                        target,
-                        "UNDECLARED_MERGE_EXEMPTED",
-                        f"Applied owner exemption for PR #{item['pull_request']} ({item['sha'][:12]}): {item['reason']}",
-                    )
+        self._record_mother_pr_exemptions(target, included, exemptions)
+        self._record_manual_undeclared_exemptions(target, applied_manual)
         target["operation_ids"] = [entry["id"] for entry in entries]
 
     def open_handlers(self) -> set[str]:
@@ -4006,9 +4032,7 @@ class Agent:
             }
         return {}
 
-    def compute_deployment_impact(
-        self, sha: str, build: dict[str, str] | None
-    ) -> dict[str, Any]:
+    def compute_deployment_impact(self, sha: str, build: dict[str, str] | None) -> dict[str, Any]:
         running = self.state.get("running") or {}
         running_sha = running.get("sha")
         wanted = fingerprint(build) if build is not None else None
