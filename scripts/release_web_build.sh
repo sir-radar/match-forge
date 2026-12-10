@@ -54,7 +54,7 @@ if [ "$(cat "$cache_key" 2>/dev/null || true)" = "$key" ]; then
     # empty for every release, as before.
     find .next/cache -mindepth 1 -maxdepth 1 ! -name webpack ! -name swc \
         ! -name .tsbuildinfo ! -name .previewinfo ! -name .rscinfo \
-        ! -name matchforge-cache-key -exec rm -rf {} +
+        ! -name matchforge-cache-key ! -name matchforge-pnpm-lock-hash -exec rm -rf {} +
 else
     rm -rf .next tsconfig.tsbuildinfo
 fi
@@ -85,10 +85,19 @@ test "$(cat .next/BUILD_ID)" = "$commit"
 printf '%s\n' "$key" > "$cache_key"
 
 # The release gets the build output, not the caches that serve only the build.
-mkdir -p "$target/.next"
-rsync -a --delete \
-    --exclude /cache/webpack/ --exclude /cache/swc/ --exclude /cache/.tsbuildinfo \
-    --exclude /cache/matchforge-cache-key \
-    .next/ "$target/.next/"
+rm -rf "$target/.next"
+mkdir -p "$target"
+if cp -cR .next "$target/.next" 2>/dev/null; then
+    rm -rf "$target/.next/cache/webpack" "$target/.next/cache/swc" \
+        "$target/.next/cache/.tsbuildinfo" "$target/.next/cache/matchforge-cache-key" \
+        "$target/.next/cache/matchforge-pnpm-lock-hash"
+else
+    rm -rf "$target/.next"
+    mkdir -p "$target/.next"
+    rsync -a --delete \
+        --exclude /cache/webpack/ --exclude /cache/swc/ --exclude /cache/.tsbuildinfo \
+        --exclude /cache/matchforge-cache-key --exclude /cache/matchforge-pnpm-lock-hash \
+        .next/ "$target/.next/"
+fi
 test "$(cat "$target/.next/BUILD_ID")" = "$commit"
 printf '%s\n' "$cache" > "$status_file"

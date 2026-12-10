@@ -2531,14 +2531,25 @@ def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: 
     artifacts_root = releases_root / ".artifacts"
     deps_root = artifacts_root / "web-deps"
     build_root = artifacts_root / "web-build"
+    pyenv_root = artifacts_root / "python-env"
     deps_root.mkdir(parents=True, exist_ok=True)
     build_root.mkdir(parents=True, exist_ok=True)
+    pyenv_root.mkdir(parents=True, exist_ok=True)
 
     active_deps = deps_root / "deps-active"
     rollback_build = build_root / "build-previous"
     orphan_build = build_root / "build-orphan"
+    active_pyenv = pyenv_root / "pyenv-active"
+    orphan_pyenv = pyenv_root / "pyenv-orphan"
     abandoned_staging = deps_root / ".staging.12345.abandoned"
-    for directory in (active_deps, rollback_build, orphan_build, abandoned_staging):
+    for directory in (
+        active_deps,
+        rollback_build,
+        orphan_build,
+        active_pyenv,
+        orphan_pyenv,
+        abandoned_staging,
+    ):
         directory.mkdir(parents=True)
         (directory / "marker.txt").write_text(directory.name)
 
@@ -2548,8 +2559,10 @@ def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: 
         (current_sha, active_deps, None),
         (previous_sha, active_deps, rollback_build),
     ):
-        web_dir = releases_root / sha / "web"
+        rel_dir = releases_root / sha
+        web_dir = rel_dir / "web"
         web_dir.mkdir(parents=True)
+        (rel_dir / ".venv").symlink_to(active_pyenv)
         (web_dir / "node_modules").symlink_to(deps_target)
         if build_target is not None:
             (web_dir / ".next").symlink_to(build_target)
@@ -2559,15 +2572,62 @@ def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: 
     # Non-idle maintenance must never delete any artifacts.
     assert agent.maintain_artifacts(idle=False) == {}
     assert orphan_build.exists()
+    assert orphan_pyenv.exists()
     assert abandoned_staging.exists()
 
     # Idle maintenance removes only unreferenced artifacts and abandoned staging trees.
     summary = agent.maintain_artifacts(idle=True)
-    assert summary["referenced_count"] == 2
-    assert summary["removed_count"] == 1
+    assert summary["referenced_count"] == 3
+    assert summary["removed_count"] == 2
     assert summary["staging_removed_count"] == 1
     assert summary["freed_bytes"] > 0
     assert active_deps.exists()
+    assert active_pyenv.exists()
     assert rollback_build.exists()
     assert not orphan_build.exists()
+    assert not orphan_pyenv.exists()
     assert not abandoned_staging.exists()
+
+
+def test_idle_maintenance_skips_redundant_state_saves(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = harness.agent()
+    agent.state = agent.load()
+    agent.maintain_build_cache(idle=True)
+    agent.maintain_backups(idle=True)
+
+    saves = 0
+    original_save = agent.save
+
+    def count_save() -> None:
+        nonlocal saves
+        saves += 1
+        original_save()
+
+    monkeypatch.setattr(agent, "save", count_save)
+    agent.maintain_build_cache(idle=True)
+    agent.maintain_backups(idle=True)
+    assert saves == 0
+
+
+def test_step_deploy_restarts_multiple_services_concurrently(harness: Harness) -> None:
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2)
+    restarted: list[str] = []
+    orig_restart = harness.services.restart
+
+    def concurrent_restart(name: str) -> None:
+        barrier.wait()
+        orig_restart(name)
+        restarted.append(name)
+
+    harness.services.restart = concurrent_restart  # type: ignore[method-assign]
+    sha = harness.merge(
+        files={"go/main.go": "package main\n", "web/app/page.tsx": "export default 1;\n"}
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "SUCCEEDED"
+    assert set(restarted) == {"api", "web"}
