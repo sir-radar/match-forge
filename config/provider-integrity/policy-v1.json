@@ -104,6 +104,26 @@
       "providers": ["football_data_uk", "soccerway"],
       "relation": "UNKNOWN",
       "evidence": "No recorded evidence that the two publishers collect separately; their agreement never counts as two votes."
+    },
+    {
+      "providers": ["soccervital", "openfootball"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence about SoccerVital's upstream for historical results; counts as dependent."
+    },
+    {
+      "providers": ["soccervital", "soccerway"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence that SoccerVital and Soccerway collect independently; counts as dependent."
+    },
+    {
+      "providers": ["soccervital", "fotmob"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence that SoccerVital and FotMob collect independently; counts as dependent."
+    },
+    {
+      "providers": ["soccervital", "football_data_uk"],
+      "relation": "UNKNOWN",
+      "evidence": "No recorded evidence that SoccerVital and Football-Data.co.uk collect independently; counts as dependent."
     }
   ],
   "official_results": {
