@@ -278,3 +278,15 @@ func TestExternalLifecycleStateGuardsRetiredSources(t *testing.T) {
 		t.Fatalf("unexpected activation_ready predicate: %s", predicate)
 	}
 }
+
+func TestPredictZHTMLImportValidation(t *testing.T) {
+	application := newAdminTestApp(&syncRunnerStub{})
+	for _, body := range []string{`{}`, `{"html":"   "}`, `not-json`} {
+		request := localAdminTestRequest(http.MethodPost, "/v1/admin/external-sources/predictz/import-html", strings.NewReader(body))
+		recorder := httptest.NewRecorder()
+		application.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("body %s got status %d, want 400 (%s)", body, recorder.Code, recorder.Body.String())
+		}
+	}
+}

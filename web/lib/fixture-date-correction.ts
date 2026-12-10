@@ -166,6 +166,7 @@ const REASON_TEXT: Record<string, string> = {
   KICKOFF_CHANGED_CONCURRENTLY: "Fixture changed concurrently; retry to re-evaluate",
   DATE_ONLY_PLACEHOLDER: "Date-only kickoff awaiting exact time confirmation",
   OUTSIDE_SEASON_BOUNDS: "Kickoff sits outside recorded season bounds; awaiting evidence",
+  IMPOSSIBLE_SCHEDULE_UNCORROBORATED_PLACEHOLDER: "Uncorroborated placeholder schedule conflicts with Soccerway-verified matchdays; awaiting replacement date",
 };
 
 export function explainDateReason(code: string): string {

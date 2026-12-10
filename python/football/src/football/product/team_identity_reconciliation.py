@@ -99,19 +99,51 @@ SYNC_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
 _FAMILY = {"soccerway": "livesport", "flashscore": "livesport"}
 _GENERIC = frozenset({"fc", "cf", "sc", "ac", "afc", "club", "cd", "ud", "sd", "fk", "sk"})
 
+_TEAM_ROOTS_CTE = """
+team_merge_edges AS MATERIALIZED (
+    SELECT DISTINCT ON (absorbed_team_id) absorbed_team_id, survivor_team_id, disposition
+    FROM football.product_team_merge_decisions
+    WHERE reverses_decision_id IS NULL AND decided_at <= statement_timestamp()
+    ORDER BY absorbed_team_id, decided_at DESC, decision_id DESC
+),
+team_roots_walk AS (
+    SELECT absorbed_team_id AS team_id, survivor_team_id AS root_id,
+           ARRAY[absorbed_team_id] AS visited
+    FROM team_merge_edges
+    WHERE disposition = 'MERGED'
+    UNION ALL
+    SELECT w.team_id, e.survivor_team_id, w.visited || e.survivor_team_id
+    FROM team_roots_walk w
+    JOIN team_merge_edges e ON e.absorbed_team_id = w.root_id
+    WHERE e.disposition = 'MERGED' AND NOT (e.survivor_team_id = ANY(w.visited))
+),
+team_roots AS MATERIALIZED (
+    SELECT DISTINCT ON (team_id) team_id, root_id
+    FROM team_roots_walk
+    ORDER BY team_id, array_length(visited, 1) DESC
+)
+"""
+
 # One provider team ID's observed matches against one canonical team's copies:
 # kickoff within the pair window, the same side and a mapped opponent of the same
 # merge group. A native already bound to a fixture of a third team is a conflict.
-_ALIGNMENT = """
-WITH observed AS (
-    SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id, o.kickoff_at,
-           o.provider_home_team_id = %(native)s AS home,
-           CASE WHEN o.provider_home_team_id = %(native)s THEN o.provider_away_team_id
-                ELSE o.provider_home_team_id END AS opponent_native
+_ALIGNMENT = f"""
+WITH RECURSIVE {_TEAM_ROOTS_CTE},
+observed_raw AS (
+    SELECT o.provider_match_id, o.kickoff_at, o.observed_at,
+           true AS home, o.provider_away_team_id AS opponent_native
     FROM football.product_provider_fixture_observations o
-    WHERE o.provider_code = %(provider)s
-      AND %(native)s IN (o.provider_home_team_id, o.provider_away_team_id)
-    ORDER BY o.provider_match_id, o.observed_at DESC
+    WHERE o.provider_code = %(provider)s AND o.provider_home_team_id = %(native)s
+    UNION ALL
+    SELECT o.provider_match_id, o.kickoff_at, o.observed_at,
+           false AS home, o.provider_home_team_id AS opponent_native
+    FROM football.product_provider_fixture_observations o
+    WHERE o.provider_code = %(provider)s AND o.provider_away_team_id = %(native)s
+      AND o.provider_home_team_id <> %(native)s
+), observed AS (
+    SELECT DISTINCT ON (provider_match_id) provider_match_id, kickoff_at, home, opponent_native
+    FROM observed_raw
+    ORDER BY provider_match_id, observed_at DESC
 ), copies AS (
     SELECT c.fixture_id, c.kickoff_at, c.home_team_id = %(team)s AS home,
            CASE WHEN c.home_team_id = %(team)s THEN c.away_team_id ELSE c.home_team_id END
@@ -125,8 +157,9 @@ WITH observed AS (
     JOIN football.providers p ON p.code = %(provider)s
     JOIN football.product_effective_team_mappings m
       ON m.provider_id = p.id AND m.provider_team_id = o.opponent_native AND m.valid_to IS NULL
-    WHERE football.product_team_merge_at(m.effective_team_id, statement_timestamp())
-        = football.product_team_merge_at(c.opponent, statement_timestamp())
+    LEFT JOIN team_roots tr_m ON tr_m.team_id = m.effective_team_id
+    LEFT JOIN team_roots tr_c ON tr_c.team_id = c.opponent
+    WHERE coalesce(tr_m.root_id, m.effective_team_id) = coalesce(tr_c.root_id, c.opponent)
 )
 SELECT count(DISTINCT a.fixture_id),
        count(DISTINCT a.provider_match_id) FILTER (WHERE EXISTS (
@@ -224,25 +257,35 @@ class PairEvaluation:
 
 # Duplicate pairs behind open team-mapping contradictions: the provider team ID
 # maps to one canonical team while the native matched a fixture of another.
-_CONTRADICTION_PAIRS = """
-SELECT s.provider_code, s.provider_match_id, side.fixture_team, m.effective_team_id
-FROM football.native_identity_states s
-JOIN football.product_provider_mapping_decisions d ON d.decision_id = s.open_contradiction_id
-JOIN LATERAL (
-    SELECT provider_home_team_id, provider_away_team_id
+_CONTRADICTION_PAIRS = f"""
+WITH RECURSIVE {_TEAM_ROOTS_CTE},
+contradicted AS MATERIALIZED (
+    SELECT s.provider_code, s.provider_match_id, d.candidate_fixture_id
+    FROM football.native_identity_states s
+    JOIN football.product_provider_mapping_decisions d ON d.decision_id = s.open_contradiction_id
+    WHERE s.state = 'CONTRADICTED' AND d.reason = %s
+), latest_obs AS MATERIALIZED (
+    SELECT DISTINCT ON (o.provider_code, o.provider_match_id)
+           o.provider_code, o.provider_match_id, o.provider_home_team_id, o.provider_away_team_id
     FROM football.product_provider_fixture_observations o
-    WHERE o.provider_code = s.provider_code AND o.provider_match_id = s.provider_match_id
-    ORDER BY o.observed_at DESC LIMIT 1) obs ON true
-JOIN football.product_fixtures f ON f.fixture_id = d.candidate_fixture_id
+    JOIN contradicted c
+      ON c.provider_code = o.provider_code AND c.provider_match_id = o.provider_match_id
+    ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC
+)
+SELECT c.provider_code, c.provider_match_id, side.fixture_team, m.effective_team_id
+FROM contradicted c
+JOIN latest_obs obs
+  ON obs.provider_code = c.provider_code AND obs.provider_match_id = c.provider_match_id
+JOIN football.product_fixtures f ON f.fixture_id = c.candidate_fixture_id
 JOIN LATERAL (VALUES (obs.provider_home_team_id, f.home_team_id),
                      (obs.provider_away_team_id, f.away_team_id)) side(native, fixture_team) ON true
-JOIN football.providers p ON p.code = s.provider_code
+JOIN football.providers p ON p.code = c.provider_code
 JOIN football.product_effective_team_mappings m
   ON m.provider_id = p.id AND m.provider_team_id = side.native AND m.valid_to IS NULL
-WHERE s.state = 'CONTRADICTED' AND d.reason = %s
-  AND m.effective_team_id <> side.fixture_team
-  AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
-      <> football.product_team_merge_at(side.fixture_team, statement_timestamp())
+LEFT JOIN team_roots tr_m ON tr_m.team_id = m.effective_team_id
+LEFT JOIN team_roots tr_f ON tr_f.team_id = side.fixture_team
+WHERE m.effective_team_id <> side.fixture_team
+  AND coalesce(tr_m.root_id, m.effective_team_id) <> coalesce(tr_f.root_id, side.fixture_team)
 """
 
 
@@ -343,10 +386,17 @@ def _copies(connection: Connection[Any], team: UUID) -> list[tuple[Any, ...]]:
 
 def _upcoming_verified(connection: Connection[Any], team: UUID) -> int:
     row = connection.execute(
-        """SELECT count(*) FROM football.product_fixtures
-           WHERE %s IN (home_team_id,away_team_id) AND kickoff_at > statement_timestamp()
-             AND identity_status='VERIFIED' AND status IN ('SCHEDULED','LIVE')""",
-        (team,),
+        """SELECT (
+               SELECT count(*) FROM football.product_fixtures
+               WHERE home_team_id = %(team)s AND kickoff_at > statement_timestamp()
+                 AND identity_status = 'VERIFIED' AND status IN ('SCHEDULED', 'LIVE')
+           ) + (
+               SELECT count(*) FROM football.product_fixtures
+               WHERE away_team_id = %(team)s AND home_team_id <> %(team)s
+                 AND kickoff_at > statement_timestamp()
+                 AND identity_status = 'VERIFIED' AND status IN ('SCHEDULED', 'LIVE')
+           )""",
+        {"team": team},
     ).fetchone()
     return int(row[0]) if row else 0
 
@@ -428,26 +478,34 @@ def planned_roots(plan: dict[UUID, UUID]) -> Iterator[set[tuple[UUID, UUID]]]:
 # kickoff and one side's club, the teams on the other side are copies of one club:
 # a candidate pair (the gates still decide). This surfaces an ID of the club that
 # no contradiction or census names, so its group forms whole.
-_RESOLUTION_PAIRS = """
+_RESOLUTION_PAIRS = f"""
+WITH RECURSIVE {_TEAM_ROOTS_CTE},
+comp_roots AS MATERIALIZED (
+    SELECT competition_id, root_competition_id
+    FROM football.competition_identity_redirects
+    WHERE reversed_at IS NULL
+)
 SELECT DISTINCT
        CASE WHEN m.home_team_id<>p.home_team_id THEN m.home_team_id ELSE m.away_team_id END,
        CASE WHEN m.home_team_id<>p.home_team_id THEN p.home_team_id ELSE p.away_team_id END
 FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures m ON m.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures p ON p.fixture_id=r.representative_fixture_id
+LEFT JOIN comp_roots cm ON cm.competition_id = m.competition_id
+LEFT JOIN comp_roots cp ON cp.competition_id = p.competition_id
+LEFT JOIN team_roots mah ON mah.team_id = m.home_team_id
+LEFT JOIN team_roots pah ON pah.team_id = p.home_team_id
+LEFT JOIN team_roots maa ON maa.team_id = m.away_team_id
+LEFT JOIN team_roots paa ON paa.team_id = p.away_team_id
 WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
   AND r.member_fixture_id<>r.representative_fixture_id
-  AND football.product_competition_root(m.competition_id)
-      = football.product_competition_root(p.competition_id)
+  AND coalesce(cm.root_competition_id, m.competition_id)
+      = coalesce(cp.root_competition_id, p.competition_id)
   AND abs(extract(epoch FROM m.kickoff_at-p.kickoff_at)) <= %(window)s
-  AND ((football.product_team_merge_at(m.away_team_id, statement_timestamp())
-            = football.product_team_merge_at(p.away_team_id, statement_timestamp())
-        AND football.product_team_merge_at(m.home_team_id, statement_timestamp())
-            <> football.product_team_merge_at(p.home_team_id, statement_timestamp()))
-    OR (football.product_team_merge_at(m.home_team_id, statement_timestamp())
-            = football.product_team_merge_at(p.home_team_id, statement_timestamp())
-        AND football.product_team_merge_at(m.away_team_id, statement_timestamp())
-            <> football.product_team_merge_at(p.away_team_id, statement_timestamp())))
+  AND ((coalesce(maa.root_id, m.away_team_id) = coalesce(paa.root_id, p.away_team_id)
+        AND coalesce(mah.root_id, m.home_team_id) <> coalesce(pah.root_id, p.home_team_id))
+    OR (coalesce(mah.root_id, m.home_team_id) = coalesce(pah.root_id, p.home_team_id)
+        AND coalesce(maa.root_id, m.away_team_id) <> coalesce(paa.root_id, p.away_team_id)))
 """
 
 
@@ -457,6 +515,12 @@ WHERE r.active AND r.resolution_status='DUPLICATE_RESOLVED'
 # candidate pair (the gates still decide). Without it the quarantine holds the merges
 # around that club while nothing ever proposes the merge that would settle it.
 _QUARANTINE_TWIN_PAIRS = f"""
+WITH RECURSIVE {_TEAM_ROOTS_CTE},
+comp_roots AS MATERIALIZED (
+    SELECT competition_id, root_competition_id
+    FROM football.competition_identity_redirects
+    WHERE reversed_at IS NULL
+)
 SELECT DISTINCT
        CASE WHEN home.same THEN f.away_team_id ELSE f.home_team_id END,
        CASE WHEN home.same THEN g.away_team_id ELSE g.home_team_id END
@@ -464,16 +528,20 @@ FROM football.fixture_identity_resolutions r
 JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
 JOIN football.product_fixtures g
   ON g.fixture_id<>f.fixture_id
- AND football.product_competition_root(g.competition_id)
-     = football.product_competition_root(f.competition_id)
  AND {_TWIN_KICKOFF}
+LEFT JOIN comp_roots cf ON cf.competition_id = f.competition_id
+LEFT JOIN comp_roots cg ON cg.competition_id = g.competition_id
+LEFT JOIN team_roots fah ON fah.team_id = f.home_team_id
+LEFT JOIN team_roots gah ON gah.team_id = g.home_team_id
+LEFT JOIN team_roots faa ON faa.team_id = f.away_team_id
+LEFT JOIN team_roots gaa ON gaa.team_id = g.away_team_id
 CROSS JOIN LATERAL (VALUES (
-    football.product_team_merge_at(f.home_team_id, statement_timestamp())
-        = football.product_team_merge_at(g.home_team_id, statement_timestamp()),
-    football.product_team_merge_at(f.away_team_id, statement_timestamp())
-        = football.product_team_merge_at(g.away_team_id, statement_timestamp())
+    coalesce(fah.root_id, f.home_team_id) = coalesce(gah.root_id, g.home_team_id),
+    coalesce(faa.root_id, f.away_team_id) = coalesce(gaa.root_id, g.away_team_id)
 )) home(same, away_same)
 WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "r.resolution_")}
+  AND coalesce(cf.root_competition_id, f.competition_id)
+      = coalesce(cg.root_competition_id, g.competition_id)
   AND home.same <> home.away_same
 """
 
@@ -512,30 +580,42 @@ def _exclusions(
         # as a duplicate copy of another fixture stays on that row and is unchanged by
         # a merge; every other quarantine (a disputed or corrupt result) still holds.
         quarantined = connection.execute(
-            """SELECT 1 FROM football.product_result_quarantines q
-               JOIN football.product_fixtures f ON f.fixture_id=q.fixture_id
-               WHERE %s IN (f.home_team_id,f.away_team_id) AND q.released_at IS NULL
+            """WITH team_fixtures AS (
+                   SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = %(team)s
+                   UNION ALL
+                   SELECT fixture_id FROM football.product_fixtures
+                   WHERE away_team_id = %(team)s AND home_team_id <> %(team)s
+               )
+               SELECT 1 FROM team_fixtures f
+               JOIN football.product_result_quarantines q ON q.fixture_id = f.fixture_id
+               WHERE q.released_at IS NULL
                  AND NOT (q.reason='OPERATOR_HOLD'
                           AND coalesce(q.evidence->>'categories','') <> ''
                           AND string_to_array(q.evidence->>'categories','+')
-                              <@ %s::text[])
+                              <@ %(cats)s::text[])
                LIMIT 1""",
-            (team, list(DUPLICATE_COPY_QUARANTINES)),
+            {"team": team, "cats": list(DUPLICATE_COPY_QUARANTINES)},
         ).fetchone()
         if quarantined:
             reasons.append(f"QUARANTINED_RESULT:{team}")
         held = connection.execute(
-            """SELECT r.resolution_status FROM football.fixture_identity_resolutions r
-               JOIN football.product_fixtures f ON f.fixture_id=r.member_fixture_id
-               WHERE r.active AND %s IN (f.home_team_id,f.away_team_id)
+            """WITH team_fixtures AS (
+                   SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = %(team)s
+                   UNION ALL
+                   SELECT fixture_id FROM football.product_fixtures
+                   WHERE away_team_id = %(team)s AND home_team_id <> %(team)s
+               )
+               SELECT r.resolution_status FROM team_fixtures f
+               JOIN football.fixture_identity_resolutions r ON r.member_fixture_id = f.fixture_id
+               WHERE r.active
                  AND r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
                  -- AUTONOMOUS_DUPLICATE_PREREQUISITES_V1: a provisional provider-identity
                  -- quarantine stays on its row and a merge leaves it unchanged; one on a
                  -- copy of a match the other ID holds is judged with the pair instead.
                  AND NOT (r.resolution_status='AMBIGUOUS_QUARANTINED'
                           AND r.resolution_reason='PROVISIONAL_PROVIDER_IDENTITY')
-                 AND f.fixture_id::text <> ALL(%s) LIMIT 1""",
-            (team, list(explained)),
+                 AND f.fixture_id::text <> ALL(%(explained)s) LIMIT 1""",
+            {"team": team, "explained": list(explained)},
         ).fetchone()
         if held:
             reasons.append(f"ACTIVE_RESOLUTION:{held[0]}:{team}")
@@ -561,14 +641,20 @@ def _exclusions(
     # counts only when another ID of the club has a fixture that could be that match;
     # a kickoff question about a fixture only one ID plays leaves identity untouched.
     unrelated = connection.execute(
-        f"""SELECT count(*) FROM football.native_identity_states s
-            JOIN football.product_fixtures f ON f.fixture_id=s.candidate_fixture_id
+        f"""WITH pair_fixtures AS (
+                SELECT fixture_id, home_team_id, away_team_id, competition_id, kickoff_at
+                FROM football.product_fixtures
+                WHERE home_team_id IN (%(a)s, %(b)s) AND kickoff_at > statement_timestamp()
+                UNION
+                SELECT fixture_id, home_team_id, away_team_id, competition_id, kickoff_at
+                FROM football.product_fixtures
+                WHERE away_team_id IN (%(a)s, %(b)s) AND kickoff_at > statement_timestamp()
+            )
+            SELECT count(*) FROM football.native_identity_states s
+            JOIN pair_fixtures f ON f.fixture_id=s.candidate_fixture_id
             LEFT JOIN football.product_provider_mapping_decisions d
               ON d.decision_id=s.open_contradiction_id
-            WHERE (%(a)s IN (f.home_team_id,f.away_team_id)
-                   OR %(b)s IN (f.home_team_id,f.away_team_id))
-              AND f.kickoff_at > statement_timestamp()
-              AND s.state IN ('CONTRADICTED','REVIEW_REQUIRED')
+            WHERE s.state IN ('CONTRADICTED','REVIEW_REQUIRED')
               AND NOT (s.state='CONTRADICTED' AND d.reason=%(reason)s
                        AND football.native_contradiction_explained_by(s.provider_code,
                                s.provider_match_id,%(a)s,%(b)s))
@@ -724,11 +810,15 @@ def _tiebreak_profile(connection: Connection[Any], team: UUID) -> tuple[int, int
     """Verified identity, eligible history, continuous span (days), dependents."""
     history = _team_history(connection, team)
     dependents = connection.execute(
-        """SELECT (SELECT count(*) FROM football.product_fixtures
-                   WHERE %(t)s IN (home_team_id,away_team_id))
+        """WITH team_fixtures AS (
+               SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = %(t)s
+               UNION ALL
+               SELECT fixture_id FROM football.product_fixtures
+               WHERE away_team_id = %(t)s AND home_team_id <> %(t)s
+           )
+           SELECT (SELECT count(*) FROM team_fixtures)
                 + (SELECT count(*) FROM football.product_forecasts fc
-                   JOIN football.product_fixtures f ON f.fixture_id=fc.fixture_id
-                   WHERE %(t)s IN (f.home_team_id,f.away_team_id))""",
+                   JOIN team_fixtures f ON f.fixture_id = fc.fixture_id)""",
         {"t": team},
     ).fetchone()
     assert dependents is not None

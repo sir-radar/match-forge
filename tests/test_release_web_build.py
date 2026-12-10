@@ -22,7 +22,11 @@ FAKE_PNPM = """#!/bin/sh
 set -eu
 case "$1" in
 --version) echo 10.19.0 ;;
-install) echo install >> "$FAKE_LOG" ;;
+install)
+    mkdir -p node_modules
+    touch node_modules/.modules.yaml
+    echo install >> "$FAKE_LOG"
+    ;;
 build)
     if [ -d .next/cache/webpack ]; then echo "build warm" >> "$FAKE_LOG"
     else echo "build cold" >> "$FAKE_LOG"; fi
@@ -122,7 +126,9 @@ def test_cold_then_warm_build_compiles_each_exact_commit(setup: Setup, tmp_path:
     # Compiler caches stay in the build directory; build keys go with the release.
     assert not (release / "cache/webpack").exists() and not (release / "cache/swc").exists()
     assert not (release / "cache/matchforge-cache-key").exists()
+    assert not (release / "cache/matchforge-pnpm-lock-hash").exists()
     assert (release / "cache/.previewinfo").exists()
+    assert "install" in setup.log.read_text().splitlines()
     # Only web/ (and top-level files) are checked out to build.
     assert not (setup.build / "go").exists()
 
@@ -131,6 +137,8 @@ def test_cold_then_warm_build_compiles_each_exact_commit(setup: Setup, tmp_path:
     assert result.returncode == 0, result.stderr
     assert setup.status.read_text() == "WARM\n"
     assert setup.builds() == ["build warm"]
+    # Warm build with unchanged lockfile skips redundant pnpm install.
+    assert "install" not in setup.log.read_text().splitlines()
     page = (tmp_path / "r2/web/.next/server/page.js").read_text()
     assert page == f"{second}\ntwo\n"
     # The earlier release is untouched; fetched data never carries across releases.
