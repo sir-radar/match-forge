@@ -209,8 +209,8 @@ def converge_all_providers(
                 )
                 result["providers"][code] = provider_result
                 _record_attempt(sync, code, None, prefix="convergence-run:")
-            except Error as error:
-                # One provider's failure never stops the others.
+            except (Error, OSError, ValueError, RuntimeError) as error:
+                # One provider's failure (including missing snapshot) never stops the others.
                 connection.rollback()
                 result["providers"][code] = {
                     "error": f"{type(error).__name__}: {error}"[:300],
@@ -264,7 +264,7 @@ def converge_provider_mappings(
         try:
             with sync.connection.transaction():
                 fixture = sync.reconcile_retained_observation(source)
-        except (Error, ValueError) as error:
+        except (Error, ValueError, OSError) as error:
             fixture = None
             reason = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
         else:

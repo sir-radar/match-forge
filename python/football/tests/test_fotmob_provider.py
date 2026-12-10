@@ -925,3 +925,146 @@ def test_cli_dispatches_fotmob_remediation_commands(monkeypatch: pytest.MonkeyPa
         ("fotmob-backlog-remediate", 5),
         ("fotmob-coach-backfill", 5),
     ]
+
+
+def test_sync_dates_isolates_single_day_fetch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+    from pathlib import Path
+    from uuid import uuid4
+
+    from football.product import operational_details
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.providers.base import ProviderFetchError
+
+    class _FakeCursor:
+        def fetchone(self) -> None:
+            return None
+
+    class _FakeConn:
+        def execute(self, *_args: object, **_kwargs: object) -> _FakeCursor:
+            return _FakeCursor()
+
+        def commit(self) -> None:
+            pass
+
+        def transaction(self) -> Any:
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+    monkeypatch.setattr(operational_details, "require_provider_permission", lambda *_a, **_kw: None)
+    monkeypatch.setattr(operational_details, "reconcile_product_fixtures", lambda *_a, **_kw: None)
+    monkeypatch.setattr(operational_details, "settle_fixture_identity", lambda *_a, **_kw: None)
+    monkeypatch.setattr(operational_details, "supersede_provider_finals", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        operational_details, "discover_unmatched_external_fixtures", lambda *_a, **_kw: {}
+    )
+    monkeypatch.setattr(operational_details, "settle_external_predictions", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        operational_details,
+        "refresh_competition_geography",
+        lambda *_a, **_kw: {"invalid_snapshots": 0},
+    )
+
+    sync = OperationalProviderSync(
+        _FakeConn(),  # type: ignore[arg-type]
+        Path("/tmp"),
+        provider_code="fotmob",
+    )
+    monkeypatch.setattr(sync, "_record_response", lambda *_a, **_kw: uuid4())
+    monkeypatch.setattr(sync, "_calendar_rows", lambda rows, *_a, **_kw: rows)
+    monkeypatch.setattr(sync, "_ingest_observations", lambda *_a, **_kw: [])
+    monkeypatch.setattr(
+        sync,
+        "_fetch_prioritized_details",
+        lambda *_a, **_kw: (operational_details.DetailCounts(), 0, 0),
+    )
+    monkeypatch.setattr(sync, "_recover_unresolved", lambda *_a, **_kw: [])
+    monkeypatch.setattr(sync, "_sync_diagnostics", lambda *_a, **_kw: {})
+
+    def flaky_fetch(day: date) -> object:
+        if day == date(2026, 12, 11):
+            raise ProviderFetchError("every FotMob league page failed for 2026-12-11")
+        return object()
+
+    result = sync._sync_dates(
+        date(2026, 12, 10),
+        date(2026, 12, 11),
+        fetch=flaky_fetch,
+        normalize=lambda _resp: (),
+        detail=lambda _item: None,
+        details_limit=0,
+        live_details_limit=0,
+        competition_id=None,
+    )
+    assert result["current_acquisition"]["successful_requests"] == 1
+    assert result["current_acquisition"]["failed"] == 1
+    assert "2026-12-11" in result["recoverable_gap_dates"]
+    assert result["days"]["2026-12-11"]["status"] == "FAILED"
+
+
+def _fake_convergence_conn(sql: str, *_args: object, **_kwargs: object) -> Any:
+    class _FakeResult:
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self._rows = rows
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    if "pg_try_advisory_lock" in sql:
+        return _FakeResult([(True,)])
+    return _FakeResult([("fotmob", None), ("soccerway", None)])
+
+
+def test_converge_all_providers_isolates_missing_snapshot_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from types import SimpleNamespace
+
+    from football.product import mapping_convergence
+
+    conn = SimpleNamespace(
+        execute=_fake_convergence_conn,
+        commit=lambda: None,
+        rollback=lambda: None,
+    )
+    allow = SimpleNamespace(level="FULL", allows=lambda _level: True)
+    monkeypatch.setattr(mapping_convergence, "provider_permission", lambda *_a, **_kw: allow)
+    monkeypatch.setattr(mapping_convergence, "_record_attempt", lambda *_a, **_kw: None)
+
+    def fake_converge(sync: object, **_kw: object) -> dict[str, object]:
+        if getattr(sync, "provider_code", "") == "fotmob":
+            raise FileNotFoundError("missing fotmob snapshot")
+        return {"bound": 3}
+
+    monkeypatch.setattr(mapping_convergence, "converge_provider_mappings", fake_converge)
+    res = mapping_convergence.converge_all_providers(conn, tmp_path)  # type: ignore[arg-type]
+    assert "FileNotFoundError" in res["providers"]["fotmob"]["error"]
+    assert res["providers"]["soccerway"]["bound"] == 3
+
+
+def test_remediate_fotmob_backlog_limits_candidates_before_observation_join() -> None:
+    from football.product.fotmob_details import remediate_fotmob_backlog
+
+    seen_sql: list[str] = []
+
+    class _FakeResult:
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return []
+
+    class _FakeSync:
+        class _Conn:
+            def execute(self, sql: str, *_args: object, **_kwargs: object) -> _FakeResult:
+                seen_sql.append(sql)
+                return _FakeResult()
+
+        connection = _Conn()
+
+    out = remediate_fotmob_backlog(_FakeSync(), limit=25)  # type: ignore[arg-type]
+    assert out == {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
+    assert len(seen_sql) == 1
+    assert "WITH candidates AS" in seen_sql[0]
+    assert "JOIN LATERAL" in seen_sql[0]
