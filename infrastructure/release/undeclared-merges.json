@@ -50,6 +50,11 @@
       "sha": "91dac7e1ebbd9112d3499a8c242a4d85b7973386",
       "pull_request": 1055,
       "reason": "PR #1055. No release operation file"
+    },
+    {
+      "sha": "add066ab08f420c3611af66f6f4c74b7c06f3f21",
+      "pull_request": 1072,
+      "reason": "Frontend-only cleanup PR #1072 (17 files under web/: removed unused exports and extracted shared poll-wait helper). No backend code, migration, data change or post-deployment operation; PR #1072 omitted its NONE declaration."
     }
   ]
 }
