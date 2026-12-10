@@ -989,6 +989,8 @@ def _apply_relocation(
     now: datetime,
     apply: bool,
     summary: _Summary,
+    *,
+    competition_root: UUID | None = None,
 ) -> None:
     fixture_id: UUID = row["fixture_id"]
     ids = [fixture_id, *(row.get("absorbed") or ())]
@@ -1065,17 +1067,21 @@ def _apply_relocation(
         )
     _recover_verified_result_or_status(connection, row, target, now, apply, summary)
     if apply:
-        _consolidate_relocated_duplicates(connection, fixture_id, summary)
+        _consolidate_relocated_duplicates(
+            connection, fixture_id, summary, competition_root=competition_root
+        )
 
 
 def _consolidate_relocated_duplicates(
     connection: Connection[Any],
     fixture_id: UUID,
     summary: _Summary,
+    *,
+    competition_root: UUID | None = None,
 ) -> None:
     """Re-evaluate duplicate candidates around the relocated fixture's new kickoff."""
     for item in matchday_integrity.consolidate_awaiting_same_day_twins(
-        connection, [fixture_id], apply=True, actor=ACTOR
+        connection, [fixture_id], competition_root=competition_root, apply=True, actor=ACTOR
     ):
         survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
         for member_id in item.get("fixture_ids", []):
@@ -1153,10 +1159,21 @@ def _process_assessed_fixture(
     now: datetime,
     apply: bool,
     summary: _Summary,
+    *,
+    competition_root: UUID | None = None,
 ) -> None:
     if ruling["status"] == kickoff_authority.ACCEPTED:
         summary.incorrectly_dated_identified += 1
-        _apply_relocation(connection, row, ruling, zone, now, apply, summary)
+        _apply_relocation(
+            connection,
+            row,
+            ruling,
+            zone,
+            now,
+            apply,
+            summary,
+            competition_root=competition_root,
+        )
         return
     if ruling["status"] == kickoff_authority.CONFIRMED:
         if apply and row["has_unresolved_kickoff"]:
@@ -1212,10 +1229,22 @@ def _run_assessed(
     now: datetime,
     apply: bool,
     summary: _Summary,
+    *,
+    competition_root: UUID | None = None,
 ) -> None:
     for row, ruling, signals in assessed:
         try:
-            _process_assessed_fixture(connection, row, ruling, signals, zone, now, apply, summary)
+            _process_assessed_fixture(
+                connection,
+                row,
+                ruling,
+                signals,
+                zone,
+                now,
+                apply,
+                summary,
+                competition_root=competition_root,
+            )
         except (ValueError, psycopg.errors.OperationalError) as error:
             if connection.info.transaction_status != TransactionStatus.IDLE:
                 connection.rollback()
@@ -1266,7 +1295,11 @@ def correct_matchday_dates(
         row["fixture_id"] for row in remaining if row["fixture_id"] in summary.awaiting_ids
     ]
     for item in matchday_integrity.consolidate_awaiting_same_day_twins(
-        connection, awaiting_remaining, apply=apply, actor=ACTOR
+        connection,
+        awaiting_remaining,
+        competition_root=competition_root,
+        apply=apply,
+        actor=ACTOR,
     ):
         survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
         for fid in item["fixture_ids"]:
@@ -1310,7 +1343,9 @@ def correct_matchday_dates(
         for item in assessed
         if item[1]["status"] not in {kickoff_authority.ACCEPTED, kickoff_authority.CONFIRMED}
     ]
-    _run_assessed(connection, immediate, zone, now, apply, summary)
+    _run_assessed(
+        connection, immediate, zone, now, apply, summary, competition_root=competition_root
+    )
 
     if (
         query_providers
@@ -1334,7 +1369,15 @@ def correct_matchday_dates(
         deferred_candidates = _assess_rows(connection, refreshed_rows, datetime.now(UTC))
         report("provider_refresh", {"provider_errors": len(summary.provider_errors)})
 
-    _run_assessed(connection, deferred_candidates, zone, datetime.now(UTC), apply, summary)
+    _run_assessed(
+        connection,
+        deferred_candidates,
+        zone,
+        datetime.now(UTC),
+        apply,
+        summary,
+        competition_root=competition_root,
+    )
 
     _idle(connection)
     remaining_actionable = summary.awaiting_evidence + summary.owner_intervention_required

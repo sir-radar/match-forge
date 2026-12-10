@@ -46,6 +46,7 @@ PROVIDER_HOLD_HANDLER = "provider-integrity-holds@1"
 PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
+GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -313,6 +314,24 @@ HANDLERS = {
         ),
         job_timeout_seconds=24 * 3600,
         execution="DETACHED",
+    ),
+    GLOBAL_RECONCILIATION_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/global_reconciliation.py",
+            "python/football/src/football/product/fixture_date_correction.py",
+            "python/football/src/football/product/fixture_matchday_duplicates.py",
+        ),
+        10,
+        "All candidate matchdays in the global reconciliation checkpoint are COMPLETED"
+        " with date corrections and duplicate consolidations applied.",
+        "Keep committed day checkpoints. Investigate any recorded failed day and retry"
+        " the operation from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
     ),
 }
 

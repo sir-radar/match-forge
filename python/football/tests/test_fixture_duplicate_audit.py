@@ -2,6 +2,7 @@ import io
 import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -442,3 +443,99 @@ def test_verified_aliases_spanish_reserve_phrases_and_elsewhere_not_played() -> 
     assert "RESERVE" in name_form("Sevilla Atletico").markers
     assert "RESERVE" not in name_form("Atletico Madrid").markers
     assert "POSTPONED" in reports._ELSEWHERE
+
+
+def test_global_reconciliation_checkpoint_resumable_and_manifest_valid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    from datetime import date
+
+    from football.product import (
+        fixture_date_correction,
+        global_reconciliation,
+        matchday_integrity,
+    )
+
+    # 1. Competition-scoped _consolidate_relocated_duplicates forwards competition_root
+    seen_roots: list[object] = []
+
+    def fake_twins(_c: object, _ids: object, **kw: object) -> list[dict[str, object]]:
+        seen_roots.append(kw.get("competition_root"))
+        return []
+
+    monkeypatch.setattr(matchday_integrity, "consolidate_awaiting_same_day_twins", fake_twins)
+    comp_root = UUID(int=77)
+    fixture_date_correction._consolidate_relocated_duplicates(
+        _FakeConn([]),
+        UUID(int=10),
+        fixture_date_correction._Summary(),
+        competition_root=comp_root,  # type: ignore[arg-type]
+    )
+    assert seen_roots == [comp_root]
+
+    # 2. Checkpointed, resumable, idempotent global reconciliation
+    days = [date(2026, 12, 10), date(2026, 12, 9), date(2026, 12, 8)]
+    monkeypatch.setattr(global_reconciliation, "discover_candidate_days", lambda *_a, **_kw: days)
+    monkeypatch.setattr(
+        global_reconciliation,
+        "reconcile_matchday",
+        lambda _c, d, **_kw: {
+            "date": d.isoformat(),
+            "fixtures_examined": 5,
+            "incorrectly_dated_identified": 1,
+            "relocated": 0,
+            "date_duplicates_consolidated": 0,
+            "statuses_corrected": 1,
+            "duplicates_resolved": 1,
+            "dispositions": {"RESOLVED": 1},
+            "remaining_count": 0,
+            "errors": [],
+        },
+    )
+    ckpt = tmp_path / "checkpoint.json"
+    conn = _FakeConn([])
+    first = global_reconciliation.run_global_reconciliation(
+        conn,
+        checkpoint_path=ckpt,
+        batch_days=2,
+        apply=True,  # type: ignore[arg-type]
+    )
+    assert first["status"] == "IN_PROGRESS"
+    assert first["completed_days"] == 2
+    assert first["remaining_days"] == 1
+    second = global_reconciliation.run_global_reconciliation(
+        conn,
+        checkpoint_path=ckpt,
+        batch_days=2,
+        apply=True,  # type: ignore[arg-type]
+    )
+    assert second["status"] == "COMPLETED"
+    assert second["completed_days"] == 3
+    assert second["remaining_days"] == 0
+    third = global_reconciliation.run_global_reconciliation(
+        conn,
+        checkpoint_path=ckpt,
+        batch_days=2,
+        apply=True,  # type: ignore[arg-type]
+    )
+    assert third["status"] == "COMPLETED"
+    assert third["batch_processed"] == 0
+
+    # 3. Validate the PR's post-deployment operation manifest
+    worktree_root = Path(__file__).resolve().parents[3]
+    if str(worktree_root) not in sys.path:
+        sys.path.insert(0, str(worktree_root))
+    from scripts import release_operations
+
+    manifest_path = (
+        worktree_root
+        / "infrastructure"
+        / "release"
+        / "operations"
+        / "unified-fixture-dedup-reconciliation.json"
+    )
+    ops = release_operations.parse_manifest(manifest_path.read_text(encoding="utf-8"), set())
+    assert len(ops) == 1
+    release_operations.validate_new_declaration(ops[0])
+    assert ops[0]["handler"] == release_operations.GLOBAL_RECONCILIATION_HANDLER

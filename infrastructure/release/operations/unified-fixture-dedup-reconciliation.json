@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "unified-fixture-dedup-reconciliation",
+      "handler": "global-fixture-reconciliation@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Run checkpointed global fixture date correction and duplicate reconciliation using the unified V3 services after deployment.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
