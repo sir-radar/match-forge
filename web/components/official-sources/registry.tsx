@@ -8,7 +8,7 @@ import { DiscoveryControls } from "./discovery-controls";
 import { OFFICIAL_PATH, href, strict, when, type OfficialQuery } from "./shared";
 import { ScopeWorkspace } from "./workspace";
 
-export { OFFICIAL_PATH, type OfficialQuery };
+export { type OfficialQuery };
 
 
 export async function OfficialSources({ query }: { query: OfficialQuery }) {

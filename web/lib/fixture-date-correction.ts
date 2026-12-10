@@ -63,7 +63,7 @@ export type FixtureDateCorrection = {
   result?: FixtureDateCorrectionResult;
 };
 
-export class FixtureDateCorrectionError extends Error {
+class FixtureDateCorrectionError extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
 }
 

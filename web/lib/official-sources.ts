@@ -49,7 +49,7 @@ export type OfficialAutomation = {
 };
 
 // Plain-language diagnoses; anything else falls back to the code.
-export const DIAGNOSIS_TEXT: Record<string, string> = {
+const DIAGNOSIS_TEXT: Record<string, string> = {
   ACTIVATED: "Admitted and scheduled automatically",
   EXTRACTABLE: "Parses fixtures; waiting for score basis or evidence",
   FIXTURE_ROUTE_CLIENT_RENDERED: "Fixture page found, but neither its APIs nor its rendered page gave parsable matches",
@@ -344,7 +344,7 @@ function urls(value: unknown, field: string): string[] {
   return value === null || value === undefined ? [] : texts(value, field);
 }
 
-export function parseSourceState(value: unknown): OfficialSourceState {
+function parseSourceState(value: unknown): OfficialSourceState {
   const item = object(value, "state");
   const field = (key: string) => optionalText(item[key], key);
   return {

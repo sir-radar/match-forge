@@ -46,7 +46,7 @@ export function OwnerSessionProvider({ initialExpiry, children }: { initialExpir
   return <OwnerContext.Provider value={value}>{children}</OwnerContext.Provider>;
 }
 
-export function useOwnerSession(): OwnerSession {
+function useOwnerSession(): OwnerSession {
   const value = useContext(OwnerContext);
   if (!value) throw new Error("OwnerSessionProvider is missing");
   return value;
@@ -100,7 +100,7 @@ type Perform = () => Promise<ActionResult | void>;
 
 // Runs one action at a time. When the owner session is locked, the same
 // submission unlocks it and then performs the action.
-export function useOwnerAction(owner: boolean) {
+function useOwnerAction(owner: boolean) {
   const session = useOwnerSession();
   const router = useRouter();
   const [pending, setPending] = useState(false);

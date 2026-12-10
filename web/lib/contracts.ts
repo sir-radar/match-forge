@@ -2040,7 +2040,7 @@ export function parseRivalryLinkQueue(value: unknown): { clubs: RivalryMissingCl
 const SCORE_AVAILABILITY = ["AVAILABLE", "AWAITING_PROVIDER_UPDATE", "SOURCE_NOT_COVERED", "IDENTITY_REVIEW_REQUIRED", "SOURCE_FRESHNESS_UNKNOWN"] as const;
 export type ScoreAvailability = (typeof SCORE_AVAILABILITY)[number];
 
-export const FIXTURE_VISIBILITY = ["DUPLICATE_UNCONSOLIDATED", "PROVISIONAL_UNMAPPED"] as const;
+const FIXTURE_VISIBILITY = ["DUPLICATE_UNCONSOLIDATED", "PROVISIONAL_UNMAPPED"] as const;
 export type FixtureVisibility = (typeof FIXTURE_VISIBILITY)[number];
 
 function isFixtureVisibility(value: unknown): value is FixtureVisibility {

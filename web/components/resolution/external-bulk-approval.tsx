@@ -12,7 +12,7 @@ import { SectionFailure } from "@/components/resolution/section-state";
 // not a confirmation of its exact proposed fixture, so this list only explains.
 
 export const EXTERNAL_BULK_LIMIT = 100;
-export const CATEGORY_LABELS: Record<BulkCategory, string> = { CONTEXTUAL_MATCH: "Contextual Matches", NEEDS_REVIEW: "Needs Review" };
+const CATEGORY_LABELS: Record<BulkCategory, string> = { CONTEXTUAL_MATCH: "Contextual Matches", NEEDS_REVIEW: "Needs Review" };
 export type BulkRow = { case_key: string; title: string; subtitle: string; proposal: BulkProposal };
 type Prepared = Preview & { request_id: string };
 type Excluded = { case_key: string; error: string; outcome: BulkOutcome };
@@ -25,7 +25,7 @@ const RESULT_GROUPS: { outcome: BulkOutcome; label: string }[] = [
 ];
 const DEFAULT_REASON = "Reviewed each listed pick and confirmed its proposed fixture in bulk.";
 
-export function AssociationLine({ row }: { row: BulkRow }) {
+function AssociationLine({ row }: { row: BulkRow }) {
   const candidate = row.proposal.candidate;
   return <div className="grid gap-1">
     <p><span className="mf-muted">External pick:</span> <strong>{row.title}</strong>{row.subtitle && <span className="mf-muted"> · {row.subtitle}</span>}</p>

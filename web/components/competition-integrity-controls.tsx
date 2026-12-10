@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { waitForPoll } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
@@ -189,7 +190,7 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
         setSlot({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!isFinished(kind, run) && Date.now() < deadline && !controller.signal.aborted) {
-          await wait(POLL_MS, controller.signal);
+          await waitForPoll(POLL_MS, controller.signal);
           if (controller.signal.aborted) return;
           run = await poll(run.run_id, controller.signal);
           if (isFinished(kind, run)) {
@@ -381,11 +382,4 @@ export function CompetitionIntegrityFeedback({
       ))}
     </div>
   );
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
-  });
 }
