@@ -11,26 +11,22 @@ const SETTLEMENT_META: Record<
   WON: {
     label: "WON",
     icon: "✓",
-    classes:
-      "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:border-[#4edea3]/40 dark:bg-emerald-950/40 dark:text-[#4edea3]",
+    classes: "border-[#4edea3]/40 bg-emerald-950/40 text-[#4edea3]",
   },
   LOST: {
     label: "LOST",
     icon: "✕",
-    classes:
-      "border-rose-500/40 bg-rose-500/15 text-rose-700 dark:border-[#ffb4ab]/40 dark:bg-rose-950/40 dark:text-[#ffb4ab]",
+    classes: "border-[#ffb4ab]/40 bg-rose-950/40 text-[#ffb4ab]",
   },
   PENDING: {
     label: "PENDING",
     icon: "◷",
-    classes:
-      "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/30 dark:text-amber-300",
+    classes: "border-amber-400/40 bg-amber-950/30 text-amber-300",
   },
   VOID: {
     label: "VOID",
     icon: "—",
-    classes:
-      "border-slate-400/40 bg-slate-500/15 text-slate-700 dark:border-[#86948a]/40 dark:bg-[#262a34] dark:text-[#bbcabf]",
+    classes: "border-slate-500/40 bg-slate-900/70 text-slate-200",
   },
 };
 

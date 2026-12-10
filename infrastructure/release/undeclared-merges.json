@@ -65,6 +65,11 @@
       "sha": "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d",
       "pull_request": 1066,
       "reason": "Reviewed Go API, React, and OpenAPI only PR #1066 (#1064). No migration, data change or post-deployment operation; PR #1066 omitted its NONE declaration."
+    },
+    {
+      "sha": "add066ab08f420c3611af66f6f4c74b7c06f3f21",
+      "pull_request": 1072,
+      "reason": "Frontend-only Fallow cleanup PR #1072 (web components, hooks, and lib only). No migration, data change or post-deployment operation; PR #1072 omitted its NONE declaration."
     }
   ]
 }

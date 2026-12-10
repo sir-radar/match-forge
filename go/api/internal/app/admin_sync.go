@@ -1891,7 +1891,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 		),
 		enrichment_agg AS (
 			SELECT r.provider_code,
-			       (f.kickoff_at AT TIME ZONE 'UTC')::date AS matchday,
+			       (f.kickoff_at AT TIME ZONE 'UTC')::date::text AS matchday,
 			       count(DISTINCT r.canonical_fixture_id) FILTER (WHERE r.resource_type = 'STATISTICS') AS enriched_count
 			FROM football.product_provider_resource_observations r
 			JOIN football.product_effective_fixtures f ON f.fixture_id = r.canonical_fixture_id
@@ -1902,7 +1902,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 		),
 		coach_agg AS (
 			SELECT provider AS provider_code,
-			       (effective_at AT TIME ZONE 'UTC')::date AS matchday,
+			       (effective_at AT TIME ZONE 'UTC')::date::text AS matchday,
 			       count(*) AS coach_observations
 			FROM football.product_coach_observations
 			WHERE provider IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
@@ -2673,5 +2673,8 @@ func (application *App) writeSyncError(response http.ResponseWriter, err error) 
 		return
 	}
 	status, message := syncErrorResponse(err)
+	if status >= http.StatusInternalServerError && application.logger != nil {
+		application.logger.Error("sync request failed", "error", err)
+	}
 	application.writeJSON(response, status, map[string]string{"error": message})
 }

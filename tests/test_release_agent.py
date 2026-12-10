@@ -1462,6 +1462,7 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "91dac7e1ebbd9112d3499a8c242a4d85b7973386": 1055,
         "4b1f26eb1220148e7dbc6acd6151f831834de50c": 1059,
         "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d": 1066,
+        "add066ab08f420c3611af66f6f4c74b7c06f3f21": 1072,
     }
 
 
