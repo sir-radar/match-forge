@@ -35,6 +35,7 @@ from football.product.operational_support import (
 )
 from football.product.provider_admission import require_provider_permission
 from football.product.result_supersession import supersede_provider_finals
+from football.providers.base import ProviderFetchError
 from football.providers.fotmob import (
     FotmobClient,
     FotmobLiveScore,
@@ -396,6 +397,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         counts = SyncCounts()
         resolved_batch: dict[str, tuple[FixtureObservation, UUID | None]] = {}
         days_completeness: dict[str, dict[str, object]] = {}
+        last_fetch_error: Exception | None = None
         day = through_date
         while day >= from_date:
             # Before each date window, so a decision taken during the run stops it here.
@@ -404,7 +406,26 @@ class OperationalDetailMixin(OperationalObservationMixin):
             self.progress(f"Fetching {self.provider_code} fixtures for {day.isoformat()}")
             self.pacer.wait()
             counts.attempted_requests += 1
-            response = fetch(day)
+            try:
+                response = fetch(day)
+            except ProviderFetchError as error:
+                last_fetch_error = error
+                counts.failed += 1
+                _record_sync_date_state(
+                    self.connection, self.provider_code, day, error=str(error)
+                )
+                days_completeness[day.isoformat()] = {
+                    "status": "FAILED",
+                    "fetched": 0,
+                    "matched": 0,
+                    "unmatched": 0,
+                    "failed": 1,
+                    "error": str(error)[:200],
+                    "retry_recorded": True,
+                }
+                self.connection.commit()
+                day -= timedelta(days=1)
+                continue
             counts.successful_requests += 1
             snapshot_id = self._record_response(f"fixtures-{day.isoformat()}", response)
             self.connection.commit()
@@ -427,8 +448,11 @@ class OperationalDetailMixin(OperationalObservationMixin):
             days_completeness[day.isoformat()] = _day_completeness_entry(
                 len(rows), before_day, counts
             )
+            _record_sync_date_state(self.connection, self.provider_code, day, error=None)
             self.connection.commit()
             day -= timedelta(days=1)
+        if counts.successful_requests == 0 and last_fetch_error is not None:
+            raise last_fetch_error
         # Reconciliation is global, so one pass after every day is ingested
         # covers the whole range without re-taking the identity lock per day.
         self.progress("Reconciling duplicate fixtures")
@@ -532,6 +556,146 @@ def _day_completeness_entry(
         "enumeration_complete": enumeration_complete,
         "status": "COMPLETE" if enumeration_complete and missing == 0 else "COMPLETED_WITH_GAPS",
     }
+
+
+MAX_SYNC_DATE_RETRIES = 8
+SYNC_DATE_CLAIM_LEASE = timedelta(minutes=15)
+
+
+def _record_sync_date_state(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    day: date,
+    *,
+    error: str | None,
+) -> None:
+    """Persist failed or succeeded sync-date state for durable retry discovery."""
+    resource_name = f"sync-date:{day.isoformat()}"
+    err_text = error[:300] if error is not None else None
+    connection.execute(
+        """INSERT INTO football.product_provider_refresh_state AS s (
+               provider_code, resource_name, last_attempt_at, last_success_at,
+               next_attempt_at, failed_requests, last_error
+           ) VALUES (
+               %(provider)s, %(resource)s, clock_timestamp(),
+               CASE WHEN %(error)s::text IS NULL THEN clock_timestamp() ELSE NULL END,
+               CASE WHEN %(error)s::text IS NULL THEN NULL
+                    ELSE clock_timestamp() + interval '15 minutes' END,
+               CASE WHEN %(error)s::text IS NULL THEN 0 ELSE 1 END,
+               %(error)s
+           )
+           ON CONFLICT (provider_code, resource_name) DO UPDATE SET
+               last_attempt_at = excluded.last_attempt_at,
+               last_success_at = COALESCE(excluded.last_success_at, s.last_success_at),
+               failed_requests = CASE WHEN %(error)s::text IS NULL THEN 0
+                                      ELSE s.failed_requests + 1 END,
+               next_attempt_at = CASE
+                   WHEN %(error)s::text IS NULL THEN NULL
+                   ELSE clock_timestamp() + least(
+                       interval '24 hours',
+                       interval '15 minutes' * power(2, least(s.failed_requests, 6))
+                   )
+               END,
+               last_error = excluded.last_error""",
+        {"provider": provider_code, "resource": resource_name, "error": err_text},
+    )
+
+
+def due_failed_sync_dates(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    *,
+    limit: int = 7,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
+) -> list[date]:
+    """Return failed sync dates whose backoff window has elapsed and retries remain."""
+    rows = connection.execute(
+        """SELECT substring(resource_name from 11)
+           FROM football.product_provider_refresh_state
+           WHERE provider_code = %s
+             AND resource_name LIKE 'sync-date:%%'
+             AND failed_requests > 0
+             AND failed_requests < %s
+             AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
+           ORDER BY next_attempt_at ASC NULLS FIRST, resource_name DESC
+           LIMIT %s""",
+        (provider_code, max_attempts, limit),
+    ).fetchall()
+    dates: list[date] = []
+    for (raw,) in rows:
+        try:
+            dates.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    return dates
+
+
+def claim_due_failed_sync_dates(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    *,
+    limit: int = 7,
+    lease: timedelta = SYNC_DATE_CLAIM_LEASE,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
+) -> list[date]:
+    """Atomically claim due failed sync dates with a processing lease (SKIP LOCKED)."""
+    rows = connection.execute(
+        """WITH due AS (
+               SELECT resource_name
+               FROM football.product_provider_refresh_state
+               WHERE provider_code = %s
+                 AND resource_name LIKE 'sync-date:%%'
+                 AND failed_requests > 0
+                 AND failed_requests < %s
+                 AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
+               ORDER BY next_attempt_at ASC NULLS FIRST, resource_name DESC
+               LIMIT %s
+               FOR UPDATE SKIP LOCKED
+           )
+           UPDATE football.product_provider_refresh_state s
+           SET last_attempt_at = clock_timestamp(),
+               next_attempt_at = clock_timestamp() + %s
+           FROM due
+           WHERE s.provider_code = %s AND s.resource_name = due.resource_name
+           RETURNING substring(s.resource_name from 11)""",
+        (provider_code, max_attempts, limit, lease, provider_code),
+    ).fetchall()
+    connection.commit()
+    dates: list[date] = []
+    for (raw,) in rows:
+        try:
+            dates.append(date.fromisoformat(str(raw)))
+        except ValueError:
+            continue
+    return dates
+
+
+def exhausted_failed_sync_dates(
+    connection: psycopg.Connection[Any],
+    provider_code: str,
+    *,
+    max_attempts: int = MAX_SYNC_DATE_RETRIES,
+) -> list[dict[str, Any]]:
+    """Return failed sync dates that exhausted automatic retries for operator recovery."""
+    rows = connection.execute(
+        """SELECT substring(resource_name from 11), failed_requests,
+                  last_attempt_at, last_error
+           FROM football.product_provider_refresh_state
+           WHERE provider_code = %s
+             AND resource_name LIKE 'sync-date:%%'
+             AND failed_requests >= %s
+           ORDER BY last_attempt_at DESC NULLS LAST, resource_name DESC""",
+        (provider_code, max_attempts),
+    ).fetchall()
+    return [
+        {
+            "date": str(r[0]),
+            "failed_requests": int(r[1]),
+            "last_attempt_at": r[2].isoformat() if r[2] else None,
+            "last_error": r[3],
+        }
+        for r in rows
+    ]
 
 
 def _sync_run_status(counts: SyncCounts, invalid_snapshots: object, gap_dates: list[str]) -> str:

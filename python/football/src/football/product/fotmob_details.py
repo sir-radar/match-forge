@@ -11,11 +11,20 @@ import psycopg
 from psycopg import Connection
 
 from football.product.domain import fold, stable_id
+from football.product.enrichment_materialization import (
+    _provider_id,
+    materialize_lineup_payload,
+)
 from football.product.live_resources import normalize_events, normalize_statistics
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import _fotmob_resources
 from football.providers.base import ProviderFetchError
-from football.providers.fotmob import FotmobClient, FotmobPayloadError, FotmobResponse
+from football.providers.fotmob import (
+    FotmobAccessError,
+    FotmobClient,
+    FotmobPayloadError,
+    FotmobResponse,
+)
 
 _ENRICHMENT_CATEGORIES = (
     "match_info",
@@ -259,6 +268,39 @@ def _record_refresh_state(
     )
 
 
+def _materialize_lineups_if_present(
+    sync: OperationalProviderSync,
+    fixture_id: UUID,
+    kickoff_at: datetime,
+    payload: Any,
+    response: FotmobResponse,
+    snapshot: UUID,
+) -> None:
+    if not isinstance(payload, Mapping):
+        return
+    provider_id = _provider_id(sync.connection, "fotmob")
+    fixture_row = sync.connection.execute(
+        "SELECT home_team_id, away_team_id FROM football.product_effective_fixtures"
+        " WHERE fixture_id = %s",
+        (fixture_id,),
+    ).fetchone()
+    if provider_id is not None and fixture_row is not None:
+        materialize_lineup_payload(
+            sync.connection,
+            provider_code="fotmob",
+            provider_id=provider_id,
+            fixture_id=fixture_id,
+            home_team_id=fixture_row[0],
+            away_team_id=fixture_row[1],
+            kickoff_at=kickoff_at,
+            payload=payload,
+            observed_at=response.fetched_at,
+            known_at=response.fetched_at,
+            snapshot_id=snapshot,
+            checksum=response.sha256,
+        )
+
+
 def enrich_fotmob_fixture(
     sync: OperationalProviderSync,
     client: FotmobClient,
@@ -334,6 +376,10 @@ def enrich_fotmob_fixture(
                         snapshot,
                         eligibility=eligibility,
                     )
+                elif rtype == "LINEUPS":
+                    _materialize_lineups_if_present(
+                        sync, fixture_id, kickoff_at, payload, response, snapshot
+                    )
             stored += 1
         except (TypeError, ValueError, KeyError, AttributeError, psycopg.DataError):
             continue
@@ -392,6 +438,8 @@ def recover_fotmob_details(
     sync: OperationalProviderSync, client: FotmobClient, *, limit: int = 50
 ) -> dict[str, int]:
     """Run bounded priority-ordered FotMob match enrichment recovery."""
+    if not getattr(client, "_access_approved", True):
+        return {"checked": 0, "enriched": 0, "failed": 0, "resources_stored": 0, "skipped": 1}
     targets = due_fotmob_details(sync.connection, limit=limit)
     counts = {"checked": 0, "enriched": 0, "failed": 0, "resources_stored": 0}
     for fixture_id, native_id, kickoff_at, status, home_pid, away_pid in targets:
@@ -410,7 +458,7 @@ def recover_fotmob_details(
             )
             counts["enriched"] += 1
             counts["resources_stored"] += int(res["stored_families"])
-        except (ProviderFetchError, FotmobPayloadError, ValueError) as error:
+        except (ProviderFetchError, FotmobAccessError, FotmobPayloadError, ValueError) as error:
             counts["failed"] += 1
             _record_refresh_state(
                 sync.connection, str(native_id), success=False, error=str(error)[:200]
@@ -419,63 +467,125 @@ def recover_fotmob_details(
     return counts
 
 
+_BACKLOG_BUCKETS = (
+    "d.reason = 'provider season label unavailable'",
+    "d.reason = 'no exact canonical candidate'",
+    (
+        "d.disposition = 'CONTRADICTORY' AND d.reason NOT IN "
+        "('provider season label unavailable', 'no exact canonical candidate')"
+    ),
+    (
+        "d.disposition = 'REVIEW_REQUIRED' AND d.reason NOT IN "
+        "('provider season label unavailable', 'no exact canonical candidate')"
+    ),
+)
+
+
 def remediate_fotmob_backlog(
     sync: OperationalProviderSync,
     *,
     limit: int = 100,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Replay prioritized FotMob REVIEW_REQUIRED/CONTRADICTORY observations."""
-    rows = sync.connection.execute(
-        """WITH latest AS (
-               SELECT DISTINCT ON (o.provider_match_id)
-                      o.provider_match_id, o.provider_competition_id,
-                      o.provider_home_team_id, o.provider_away_team_id,
-                      o.provider_home_team_name, o.provider_away_team_name,
-                      o.kickoff_at, o.canonical_status, o.provider_status,
-                      o.home_score, o.away_score, o.match_minute, o.added_time,
-                      o.period, o.source_updated_at, o.observed_at,
-                      o.provider_competition_name, o.source_snapshot_id,
-                      o.result_score_basis,
-                      d.disposition, d.reason
-               FROM football.native_latest_mapping_decisions d
-               JOIN football.product_provider_fixture_observations o
-                 ON o.provider_code = d.provider_code
-                AND o.provider_match_id = d.provider_match_id
-               LEFT JOIN football.product_provider_history_discovery disp
-                 ON disp.provider_code = 'fotmob'
-                AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
-               WHERE d.provider_code = 'fotmob'
-                 AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
-                 AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
-               ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
-           )
-           SELECT * FROM latest
-           ORDER BY
-             (reason = 'provider season label unavailable') DESC,
-             (reason = 'no exact canonical candidate') DESC,
-             (disposition = 'CONTRADICTORY') DESC,
-             kickoff_at DESC
-           LIMIT %s""",
-        (limit,),
-    ).fetchall()
-    counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
-    for row in rows:
-        counts["checked"] += 1
-        source = row[:19]
-        native_id = str(source[0])
-        try:
-            with sync.connection.transaction():
-                fixture_id = sync.reconcile_retained_observation(source, create_missing=True)
-            if fixture_id is not None:
-                counts["resolved"] += 1
-            else:
-                counts["still_held"] += 1
-                _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
-        except Exception as error:
-            counts["errors"] += 1
-            _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
+    lock = sync.connection.execute(
+        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", ("fotmob-backlog-remediate",)
+    ).fetchone()
+    sync.connection.commit()
+    if lock is None or not lock[0]:
+        return {
+            "skipped_reason": "CONCURRENT_PASS",
+            "checked": 0,
+            "resolved": 0,
+            "still_held": 0,
+            "errors": 0,
+        }
+    try:
+        rows: list[tuple[Any, ...]] = []
+        for bucket_pred in _BACKLOG_BUCKETS:
+            remaining = limit - len(rows)
+            if remaining <= 0:
+                break
+            batch = sync.connection.execute(
+                f"""WITH eligible AS (
+                       SELECT d.provider_match_id, d.disposition, d.reason
+                       FROM football.native_latest_mapping_decisions d
+                       LEFT JOIN football.product_provider_history_discovery disp
+                         ON disp.provider_code = 'fotmob'
+                        AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
+                       WHERE d.provider_code = 'fotmob'
+                         AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+                         AND ({bucket_pred})
+                         AND (disp.next_attempt_at IS NULL
+                              OR disp.next_attempt_at <= clock_timestamp())
+                   )
+                   SELECT o.provider_match_id, o.provider_competition_id,
+                          o.provider_home_team_id, o.provider_away_team_id,
+                          o.provider_home_team_name, o.provider_away_team_name,
+                          o.kickoff_at, o.canonical_status, o.provider_status,
+                          o.home_score, o.away_score, o.match_minute, o.added_time,
+                          o.period, o.source_updated_at, o.observed_at,
+                          o.provider_competition_name, o.source_snapshot_id,
+                          o.result_score_basis,
+                          e.disposition, e.reason
+                   FROM eligible e
+                   JOIN LATERAL (
+                       SELECT o.provider_match_id, o.provider_competition_id,
+                              o.provider_home_team_id, o.provider_away_team_id,
+                              o.provider_home_team_name, o.provider_away_team_name,
+                              o.kickoff_at, o.canonical_status, o.provider_status,
+                              o.home_score, o.away_score, o.match_minute, o.added_time,
+                              o.period, o.source_updated_at, o.observed_at,
+                              o.provider_competition_name, o.source_snapshot_id,
+                              o.result_score_basis
+                       FROM football.product_provider_fixture_observations o
+                       WHERE o.provider_code = 'fotmob'
+                         AND o.provider_match_id = e.provider_match_id
+                       ORDER BY o.observed_at DESC, o.observation_id DESC
+                       LIMIT 1
+                   ) o ON true
+                   ORDER BY o.kickoff_at DESC, o.provider_match_id ASC
+                   LIMIT %s""",
+                (remaining,),
+            ).fetchall()
+            rows.extend(batch)
+        counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
+        for row in rows:
+            counts["checked"] += 1
+            source = row[:19]
+            native_id = str(source[0])
+            try:
+                with sync.connection.transaction():
+                    fixture_id = sync.reconcile_retained_observation(source, create_missing=True)
+                if fixture_id is not None:
+                    counts["resolved"] += 1
+                    with sync.connection.transaction():
+                        _clear_backlog_cooldown(sync.connection, native_id)
+                else:
+                    counts["still_held"] += 1
+                    with sync.connection.transaction():
+                        _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
+            except (psycopg.Error, OSError, ValueError, RuntimeError) as error:
+                counts["errors"] += 1
+                with sync.connection.transaction():
+                    _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
+            sync.connection.commit()
+        return counts
+    finally:
+        sync.connection.execute(
+            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", ("fotmob-backlog-remediate",)
+        )
         sync.connection.commit()
-    return counts
+
+
+def _clear_backlog_cooldown(connection: Connection[Any], native_id: str) -> None:
+    connection.execute(
+        """UPDATE football.product_provider_history_discovery
+           SET last_attempt_at = clock_timestamp(),
+               next_attempt_at = NULL,
+               last_error = NULL
+           WHERE provider_code = 'fotmob' AND resource_name = %s""",
+        (f"backlog-replay:{native_id}",),
+    )
 
 
 def _record_backlog_cooldown(connection: Connection[Any], native_id: str, reason: str) -> None:
