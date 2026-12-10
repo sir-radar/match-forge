@@ -189,6 +189,10 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
+	mux.HandleFunc("GET /v1/admin/provider-coverage", application.getProviderCoverage)
+	mux.HandleFunc("POST /v1/admin/sync/coverage-audit", application.startSync(SyncProviderCoverageAudit))
+	mux.HandleFunc("POST /v1/admin/sync/repair-coverage-gaps", application.startSync(SyncCoverageGapRepair))
+	mux.HandleFunc("POST /v1/admin/sync/retry-recoverable-mappings", application.startSync(SyncRetryRecoverableMappings))
 	mux.HandleFunc("POST /v1/admin/sync/all", application.startSync(SyncAllData))
 	// CORS wraps the deadline so a timed-out response stays readable by the browser;
 	// otherwise the timeout body lacks CORS headers and fetch reports "Failed to fetch".

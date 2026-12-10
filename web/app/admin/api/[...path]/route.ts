@@ -10,7 +10,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
-  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
+  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/, /^provider-coverage$/];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
@@ -23,6 +23,9 @@ const POSTS = new Map<string, string>([
   ["resolution/apply", "/v1/admin/resolution/apply"],
   ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+  ["sync/coverage-audit", "/v1/admin/sync/coverage-audit"],
+  ["sync/repair-coverage-gaps", "/v1/admin/sync/repair-coverage-gaps"],
+  ["sync/retry-recoverable-mappings", "/v1/admin/sync/retry-recoverable-mappings"],
   ["sync/rivalry-maintenance", "/v1/admin/sync/rivalry-maintenance"],
   ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
   ["rivalries/bulk", "/v1/admin/rivalries/bulk"],

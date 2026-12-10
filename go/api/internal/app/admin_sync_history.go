@@ -59,7 +59,8 @@ var (
 		SyncContextReports, SyncPublicReports, SyncExternalPredictions, SyncExternalSettlement, SyncFotMob, SyncPitchAPI,
 		SyncAllData, SyncStorageLifecycle, SyncResultRecovery, SyncRivalryMaintenance,
 		SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures, SyncStatisticsRecovery,
-		SyncProviderIntegrity}
+		SyncProviderIntegrity, SyncProviderCoverageAudit, SyncCoverageGapRepair,
+		SyncRetryRecoverableMappings}
 )
 
 func parseSyncRunHistoryFilters(request *http.Request) (SyncRunHistoryFilters, error) {

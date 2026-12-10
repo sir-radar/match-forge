@@ -48,6 +48,10 @@ func syncProvider(request SyncRequest) string {
 		return "soccerway"
 	case SyncHistoryBackfill:
 		return request.HistoryProvider
+	case SyncProviderCoverageAudit, SyncCoverageGapRepair, SyncRetryRecoverableMappings:
+		if request.HistoryProvider != "" && request.HistoryProvider != "all" {
+			return request.HistoryProvider
+		}
 	}
 	return ""
 }
