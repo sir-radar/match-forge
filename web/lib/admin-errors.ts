@@ -97,7 +97,6 @@ export function failureFromException(error: unknown): AdminFailure {
 
 export class AdminRequestError extends Error {
   constructor(readonly failure: AdminFailure) { super(failure.message); }
-  get status() { return this.failure.status; }
 }
 
 // A response whose shape breaks the contract: never shown as an empty result.
