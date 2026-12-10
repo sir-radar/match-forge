@@ -107,7 +107,7 @@ NUMERICAL = (
     "python/football/tests/test_dixon_coles_shared_match_pace.py",
     "python/football/tests/test_market_projection.py",
 )
-PYTHON_RUNTIME = STORAGE | {"python", "go", "frontend", "browser", "live"}
+PYTHON_RUNTIME = STORAGE | {"python", "live"}
 WEB_LIVE = (
     "web/app/api/*",
     "web/lib/api.ts",
@@ -224,10 +224,6 @@ class Selection:
             jobs |= scope.jobs | self.shard_jobs(scope)
             if scope.go_database and scope.jobs:
                 jobs.add("storage")  # the core shard runs the Go database suites
-        if jobs & INTEGRATION:
-            jobs.add("go")
-        if "live" in jobs:
-            jobs.update(("frontend", "browser"))
         if "browser" in jobs:
             jobs.add("frontend")
         return jobs
@@ -241,6 +237,12 @@ class Selection:
         for job, tests in focus.items():
             if tests == "none" and not (job == "storage" and self.go_database):
                 jobs.discard(job)
+        if jobs & INTEGRATION:
+            jobs.add("go")
+        if "live" in jobs:
+            jobs.update(("frontend", "browser"))
+        if "browser" in jobs:
+            jobs.add("frontend")
         # A full core run (or its Go database suites) includes the Go serving checks.
         if "storage" in jobs and (focus.get("storage") == "all" or self.go_database):
             jobs.discard("go-serving")
@@ -942,6 +944,29 @@ def web_scope(path: str) -> Scope:
     return Scope("web-ui-and-accessibility", frozenset({"frontend", "browser"}))
 
 
+GO_DB_TEST_PATTERN = re.compile(
+    r"func Test(?:Database|StorageDatabase|StorageAdmin|ReadCacheRedis)"
+    r"|TEST_DATABASE_URL|\btestdb\."
+)
+
+
+def _go_test_is_unit_only(path: str, revisions: tuple[str, str]) -> bool:
+    if path.endswith("_database_test.go"):
+        return False
+    for rev in reversed(revisions):
+        if not rev:
+            continue
+        probe = subprocess.run(
+            ["git", "cat-file", "-e", f"{rev}:{path}"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode == 0:
+            data = blobs(rev, [path])[path].decode("utf-8", "replace")
+            return not bool(GO_DB_TEST_PATTERN.search(data))
+    return False
+
+
 def owned_path(path: str, revisions: tuple[str, str], runtime: dict[str, set[str]]) -> Scope:
     if path.startswith("scripts/"):
         return script_scope(path, runtime)
@@ -959,7 +984,10 @@ def owned_path(path: str, revisions: tuple[str, str], runtime: dict[str, set[str
         return doc
     for patterns, classify in OWNERS:
         if matches(path, patterns):
-            return classify(path)
+            scope = classify(path)
+            if scope.reason == "go-db-tests" and _go_test_is_unit_only(path, revisions):
+                return Scope("go-unit-tests", frozenset({"go"}), go_checks=True)
+            return scope
     return input_scope(path, revisions, "unclassified-path")
 
 

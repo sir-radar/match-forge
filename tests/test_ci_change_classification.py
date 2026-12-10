@@ -185,7 +185,7 @@ def test_ci_checks_whitespace_for_documentation_json(repository: Path) -> None:
             False,
             True,
         ),
-        (("go/api/internal/app/list_test.go",), {"go", "storage"}, True, False),
+        (("go/api/internal/app/list_test.go",), {"go"}, True, False),
         (("go/api/internal/app/http_limits.go",), {"go", "go-serving"}, True, False),
         ((".golangci.yml",), {"go"}, True, False),
         (
@@ -1038,7 +1038,7 @@ def test_developer_tooling_target_selects_only_the_scripts_it_runs(repository: P
     result = classify(repository, base)
     plan = set(json.loads(result["plan"]))
     assert result["reason"] != "makefile-shared"
-    assert plan != FULL and not plan & {"rust", "browser", "frontend"}, plan
+    assert plan != FULL and not plan & {"rust", "browser", "frontend"}
 
 
 def test_env_example_runs_only_what_reads_it(repository: Path) -> None:
@@ -1144,3 +1144,58 @@ def test_local_ci_full_makefile_target_uses_tooling_classification(repository: P
     plan = set(json.loads(result["plan"]))
     assert result["reason"] != "makefile-shared"
     assert plan != FULL and not plan & {"rust", "browser", "frontend"}
+
+
+def test_pure_go_unit_test_omits_storage_and_db_test_keeps_it(repository: Path) -> None:
+    base = commit(
+        repository,
+        {
+            "go/api/internal/app/pure_test.go": "package app\nfunc TestPure(t *testing.T) {}\n",
+            "go/api/internal/app/store_test.go": (
+                "package app\nfunc TestDatabaseStore(t *testing.T) {}\n"
+            ),
+        },
+    )
+    commit(
+        repository,
+        {
+            "go/api/internal/app/pure_test.go": (
+                "package app\nfunc TestPure(t *testing.T) { _ = 1 }\n"
+            ),
+        },
+    )
+    unit_plan = classify(repository, base)
+    assert json.loads(unit_plan["plan"]) == ["go"]
+    assert unit_plan["go_database"] == "false"
+
+    after_unit = rev(repository, "HEAD")
+    commit(
+        repository,
+        {
+            "go/api/internal/app/store_test.go": (
+                "package app\nfunc TestDatabaseStore(t *testing.T) { _ = 1 }\n"
+            ),
+        },
+    )
+    db_plan = classify(repository, after_unit)
+    assert set(json.loads(db_plan["plan"])) == {"go", "storage"}
+    assert db_plan["go_database"] == "true"
+
+
+def test_narrow_python_product_change_omits_frontend_browser_and_unrelated_go(
+    repository: Path,
+) -> None:
+    base = commit(
+        repository,
+        {
+            "python/football/src/football/product/narrow.py": "VALUE = 1\n",
+            "python/football/tests/test_narrow.py": "from football.product import narrow\n",
+            "scripts/storage-integration-tests.txt": "feature tests/integration/test_narrow.py\n",
+            "tests/integration/test_narrow.py": "from football.product import narrow\n",
+        },
+    )
+    commit(repository, {"python/football/src/football/product/narrow.py": "VALUE = 2\n"})
+    result = classify(repository, base)
+    plan = set(json.loads(result["plan"]))
+    assert plan == {"go", "python", "storage"}
+    assert not plan & {"frontend", "browser", "live"}

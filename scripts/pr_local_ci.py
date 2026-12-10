@@ -878,7 +878,7 @@ class Runner:
                 "command -v shellcheck >/dev/null || echo 'NOTE: shellcheck unavailable'",
                 "actionlint -pyflakes=",
                 # Older trees predate some suites; run every listed suite that exists.
-                f"PYTEST_XDIST_AUTO_NUM_WORKERS=4 {gate} --label test-policy -- "
+                f"PYTEST_XDIST_AUTO_NUM_WORKERS=6 {gate} --label test-policy -- "
                 f"{uv} pytest -q -n auto "
                 f"$(for f in {POLICY_TESTS}; do [ ! -e $f ] || echo $f; done)",
             ],
@@ -891,7 +891,10 @@ class Runner:
             + (["make lint-migrations"] if flag["integration"] else [])
             + (["make format-check-go lint-go test-go"] if flag["go_checks"] else []),
             "rust": ["make format-check-rust lint-rust test-rust build-rust"],
-            "frontend": ["cd web && pnpm lint && pnpm typecheck && pnpm test && pnpm build"],
+            "frontend": [
+                "cd web && (pnpm lint & p1=$!; pnpm typecheck & p2=$!; pnpm test & p3=$!; "
+                "wait $p1 && wait $p2 && wait $p3) && pnpm build"
+            ],
             "browser": ["cd web && pnpm test:e2e"],
         }
         selected.add("baseline")
@@ -911,14 +914,19 @@ class Runner:
             found = "" if tests == "all" else f"INTEGRATION_TESTS='{tests}' "
             if job == "storage" and plan.get("go_database") == "true":
                 found += "GO_DATABASE_TESTS=1 "
+            if job == "storage" and plan.get("reason") in {"migrations", "no-comparison"}:
+                found += "INTEGRATION_FRESH_MIGRATIONS=1 "
             return found
 
+        run_recovery = (
+            focus.get("storage-recovery") == "all" or plan.get("reason") == "no-comparison"
+        )
         # Shards share one Compose stack: each uses its own disposable databases, and
         # the checkout's stack is removed once with the checkout.
         integration = {
             job: (
                 f"integration-{shard}",
-                (recovery if shard == "recovery" else [])
+                (recovery if shard == "recovery" and run_recovery else [])
                 + [f"{env(job)}INTEGRATION_SHARD={shard} make integration-check"],
             )
             for job, shard in SHARDS.items()
@@ -968,10 +976,19 @@ class Runner:
         started = time.monotonic()
         try:
             with (log.parent / f"{log.stem}.dependencies.log").open("w") as handle:
-                for command in commands:
-                    handle.write(f"$ {command}\n")
-                    handle.flush()
+                lock = threading.Lock()
+
+                def run_cmd(command: str) -> None:
+                    with lock:
+                        handle.write(f"$ {command}\n")
+                        handle.flush()
                     self.shell(work, command, sandbox=False, log=handle)
+
+                if len(commands) == 1:
+                    run_cmd(commands[0])
+                else:
+                    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+                        list(pool.map(run_cmd, commands))
         except (JobFailed, subprocess.TimeoutExpired) as error:
             raise RuntimeError(f"dependency preparation failed: {error}") from error
         self.setup_seconds = round(time.monotonic() - started, 1)
@@ -1012,12 +1029,85 @@ class Runner:
             }
             LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
 
+    def _exact_hit_record(
+        self, tree: str, started_at: str, started: float
+    ) -> dict[str, Any] | None:
+        try:
+            existing = read_evidence(self.state, self.base, tree)
+        except (OSError, ValueError, KeyError):
+            return None
+        if (
+            not existing
+            or existing.get("status") != "success"
+            or existing.get("only")
+            or existing.get("runner") != runner_digest()
+            or existing.get("host") != os.uname().nodename
+            or existing.get("config") != config_digest(self.state)
+        ):
+            return None
+        key = key_for(self.base, tree)
+        reused_jobs: list[dict[str, Any]] = []
+        reused_names: list[str] = []
+        for job in existing.get("jobs", ()):
+            name = str(job.get("name", ""))
+            status = job.get("status")
+            if status in ("success", "reused"):
+                detail = str(job.get("detail") or key) if status == "reused" else key
+                reused_jobs.append(
+                    {"name": name, "status": "reused", "seconds": 0.0, "detail": detail}
+                )
+                if name not in UNREUSABLE:
+                    reused_names.append(name)
+            elif status == "not_run":
+                reused_jobs.append(dict(job))
+        total_seconds = round(time.monotonic() - started, 1)
+        LOG.info(
+            "CI summary (success in %.1fs; exact signed evidence reuse): reused=%s omitted=%s",
+            total_seconds,
+            sorted(reused_names),
+            existing.get("omitted", []),
+        )
+        return {
+            "version": EVIDENCE_VERSION,
+            "policy": "ZERO_SPEND_CI_WINDOW",
+            "base": self.base,
+            "head": self.head,
+            "tree": tree,
+            "runner": runner_digest(),
+            "config": config_digest(self.state),
+            "host": os.uname().nodename,
+            "started_at": started_at,
+            "commit": existing.get("commit", ""),
+            "plan": existing.get("plan", []),
+            "reason": existing.get("reason", ""),
+            "flags": existing.get("flags", []),
+            "python_tests": existing.get("python_tests", "all"),
+            "integration_tests": existing.get("integration_tests", "all"),
+            "integration_focus": existing.get("integration_focus", {}),
+            "wide_reasons": existing.get("wide_reasons", []),
+            "omitted": existing.get("omitted", []),
+            "status": "success",
+            "jobs": reused_jobs,
+            "reused": sorted(reused_names),
+            "skipped_envs": list(ENV_NAMES),
+            "setup_seconds": 0.0,
+            "finished_at": utcnow(),
+            "seconds": total_seconds,
+            "log": existing.get("log", str(self.state / "runs" / key)),
+        }
+
     # -- entry point ---------------------------------------------------------
     def run(self) -> dict[str, Any]:
         started_at, started = utcnow(), time.monotonic()
         self.prepare_mirror()
         with locked(self.state / "locks" / "mirror.lock", wait=True):
             tree = self.tree = merge_tree(self.mirror, self.base, self.head)
+        if (
+            not self.full
+            and not self.only
+            and (cached := self._exact_hit_record(tree, started_at, started))
+        ):
+            return cached
         record: dict[str, Any] = {
             "version": EVIDENCE_VERSION,
             "policy": "ZERO_SPEND_CI_WINDOW",
