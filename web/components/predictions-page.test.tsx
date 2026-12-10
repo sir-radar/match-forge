@@ -157,7 +157,7 @@ describe("PredictionsPage", () => {
     expect(screen.getByText("43.9%")).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /TacticalQuant Lab/ })[0]).toHaveAttribute("href", source.url);
     expect(screen.queryByRole("heading", { name: "Source Access & Adapter Performance Audit" })).not.toBeInTheDocument();
-    expect(screen.getByText("0.0%", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getByText("Model influence: 0.00%")).toBeInTheDocument();
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
     expect(screen.getByRole("option", { name: "Unmapped Provider Market" })).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith(
