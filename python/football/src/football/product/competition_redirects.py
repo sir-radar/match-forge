@@ -191,14 +191,35 @@ WHERE f.competition_id = %(competition)s AND f.identity_status = ANY(%(statuses)
 """
 
 
+_PHASE_WORDS = frozenset(
+    {
+        "phase",
+        "stage",
+        "play",
+        "offs",
+        "playoffs",
+        "playoff",
+        "regular",
+        "season",
+        "qualification",
+        "qualifiers",
+        "preliminary",
+        "elite",
+    }
+)
+
+
 def _words(name: str, country: str) -> frozenset[str]:
-    """Name words without the country, season years and the ``uefa`` prefix."""
+    """Name words without the country, season years, the ``uefa`` prefix, and
+    non-identifying phase/stage qualifiers when other distinguishing words remain."""
     drop = set(competition_name_key(country).words) | {"uefa"}
-    return frozenset(
+    base = frozenset(
         word
         for word in competition_name_key(name).words
         if word not in drop and not _YEAR.fullmatch(word)
     )
+    trimmed = base - _PHASE_WORDS
+    return trimmed if trimmed else base
 
 
 def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple[Any, ...]]]:
