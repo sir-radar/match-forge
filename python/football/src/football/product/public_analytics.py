@@ -399,8 +399,14 @@ def selection_agreement(
     # The public policy permits selection-only lookup even with a legacy market tag.
     # domain.agreement_for_selection has a different, market-specific contract.
     selection = selection.strip().upper()
-    if selection in ("HOME_OR_DRAW", "DRAW_OR_AWAY"):
-        first, second = ("home", "draw") if selection == "HOME_OR_DRAW" else ("draw", "away")
+    if selection in ("HOME_OR_DRAW", "DRAW_OR_AWAY", "HOME_OR_AWAY"):
+        first, second = (
+            ("home", "draw")
+            if selection == "HOME_OR_DRAW"
+            else ("draw", "away")
+            if selection == "DRAW_OR_AWAY"
+            else ("home", "away")
+        )
         probability = (
             values[first] + values[second] if first in values and second in values else None
         )
