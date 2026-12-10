@@ -266,7 +266,7 @@ describe("PredictionsPage", () => {
     fireEvent.change(screen.getByLabelText("Search predictions"), { target: { value: "Arsenal" } });
     fireEvent.change(screen.getByLabelText("Settlement"), { target: { value: "WON" } });
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
+      expect.stringMatching(/archive\?date=2026-09-28&exclude_sources=soccervital%2Cpredictz&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
     await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
@@ -478,6 +478,31 @@ describe("PredictionsPage", () => {
         body: JSON.stringify({ html: "<html><body>PredictZ</body></html>" }),
       }),
     );
+  });
+
+  it("excludes soccervital and predictz on the overview page and includes them on dedicated pages", async () => {
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("external-predictions/archive?date=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
+      expect.any(Object),
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("external-prediction-sources?date_from=2026-09-28&date_to=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
+      expect.any(Object),
+    );
+
+    vi.mocked(fetch).mockClear();
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="soccervital" />);
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining("external-predictions/archive?date=2026-09-28&source=soccervital"),
+        expect.any(Object),
+      );
+    });
+    const dedicatedUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(dedicatedUrls.every((url) => !url.includes("exclude_sources"))).toBe(true);
   });
 });
 
