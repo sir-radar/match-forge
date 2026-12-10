@@ -20,6 +20,7 @@ import json
 import re
 import threading
 import time as clock
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
@@ -48,6 +49,8 @@ ACQUISITION_METHODS = ("auto", "api", "web")
 API = "API"
 WEB_PAGE = "WEB_PAGE"
 WEB_LEAGUE_PAGES = "WEB_LEAGUE_PAGES"
+SITEMAP = "SITEMAP"
+BROWSER_DOM = "BROWSER_DOM"
 
 
 class FotmobAccessError(RuntimeError):
@@ -100,6 +103,8 @@ class FotmobResponse:
     cache_max_age_seconds: int | None = None
     content_type: str = "application/json"
     acquisition_method: str = API
+    source_freshness_class: str = "UNKNOWN"
+    response_age_seconds: int | None = None
 
 
 @dataclass(slots=True)
@@ -111,6 +116,13 @@ class FotmobAcquisitionState:
     api_refusal: str | None = None
     web_requests: int = 0
     web_failures: list[str] = field(default_factory=list)
+    browser_activations: int = 0
+    browser_successes: int = 0
+    browser_failures: list[str] = field(default_factory=list)
+    browser_reasons: dict[str, int] = field(default_factory=dict)
+    unique_pathway_recoveries: dict[str, int] = field(default_factory=dict)
+    cross_path_discrepancies: int = 0
+    sitemap_leagues_discovered: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +131,13 @@ class FotmobAcquisitionState:
             "api_refusal": self.api_refusal,
             "web_requests": self.web_requests,
             "web_failures": self.web_failures[-20:],
+            "browser_activations": self.browser_activations,
+            "browser_successes": self.browser_successes,
+            "browser_failures": self.browser_failures[-20:],
+            "browser_reasons": dict(self.browser_reasons),
+            "unique_pathway_recoveries": dict(self.unique_pathway_recoveries),
+            "cross_path_discrepancies": self.cross_path_discrepancies,
+            "sitemap_leagues_discovered": self.sitemap_leagues_discovered,
         }
 
 
@@ -148,11 +167,13 @@ class FotmobLiveScore:
     result_score_basis: str = "UNKNOWN"
     round_name: str | None = None
     season_label: str | None = None
+    country_code: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
         result.pop("round_name")
         result.pop("season_label")
+        result.pop("country_code")
         for key in (
             "kickoff_at",
             "source_updated_at",
@@ -190,6 +211,9 @@ class FotmobClient:
         web_max_leagues: int = 200,
         web_min_interval_seconds: float = 1.0,
         web_max_tbd_checks: int = 40,
+        browser_league_fetcher: Callable[[str, str | None], FotmobResponse] | None = None,
+        browser_match_fetcher: Callable[[str], FotmobResponse] | None = None,
+        max_browser_fallbacks: int = 5,
     ) -> None:
         if timeout_seconds <= 0 or max_bytes <= 0 or web_max_bytes <= 0:
             raise ValueError("FotMob transport limits must be positive")
@@ -206,6 +230,7 @@ class FotmobClient:
             user_agent="MatchForge/0.1 approved-provider-adapter",
             accept="text/html",
             compressed=True,
+            keep_alive=True,
         )
         self._timeout_seconds = timeout_seconds
         self._max_bytes = max_bytes
@@ -219,6 +244,9 @@ class FotmobClient:
         self._page_cache: FotmobPageCache | None = None
         self._tbd_checks = 0
         self._web_max_tbd_checks = web_max_tbd_checks
+        self._browser_league_fetcher = browser_league_fetcher
+        self._browser_match_fetcher = browser_match_fetcher
+        self._max_browser_fallbacks = max(0, max_browser_fallbacks)
         self._web_lock = threading.Lock()
         self.acquisition = FotmobAcquisitionState(preferred=acquisition)
 
@@ -284,24 +312,74 @@ class FotmobClient:
     def attach_page_cache(self, cache: FotmobPageCache | None) -> None:
         self._page_cache = cache
 
+    def discover_sitemap_leagues(self, *, max_shards: int = 11) -> list[dict[str, Any]]:
+        """Discover public FotMob league IDs, slugs, and seasons from XML sitemaps."""
+        if not self._access_approved:
+            raise FotmobAccessError("FotMob access disabled: enable the development provider")
+        index_url = f"{_WEB_BASE_URL}/sitemap/en/leagues.xml"
+        raw_index, _ = self._throttled_web_fetch(index_url)
+        shard_urls = _parse_sitemap_locs(raw_index)[:max_shards]
+        leagues: dict[str, dict[str, Any]] = {}
+        for shard_url in shard_urls:
+            if not shard_url.startswith(f"{_WEB_BASE_URL}/sitemap/"):
+                continue
+            try:
+                raw_shard, _ = self._throttled_web_fetch(shard_url)
+            except (ProviderFetchError, OSError, ValueError) as error:
+                with self._web_lock:
+                    self.acquisition.web_failures.append(f"sitemap: {str(error)[:150]}")
+                continue
+            for loc in _parse_sitemap_locs(raw_shard):
+                parsed = _parse_sitemap_league_url(loc)
+                if parsed is None:
+                    continue
+                lid, slug, season = parsed
+                entry = leagues.setdefault(
+                    lid, {"league_id": lid, "slug": slug, "seasons": []}
+                )
+                if season and season not in entry["seasons"]:
+                    entry["seasons"].append(season)
+        result = sorted(leagues.values(), key=lambda item: int(item["league_id"]))
+        self.acquisition.sitemap_leagues_discovered = len(result)
+        return result
+
+    def _reserve_web_slot(self) -> None:
+        """Reserve the next rate-limited request slot under lock, then sleep outside lock."""
+        wait = 0.0
+        with self._web_lock:
+            now = clock.monotonic()
+            if self._web_last_request is not None:
+                target = max(now, self._web_last_request + self._web_min_interval)
+                wait = target - now
+                self._web_last_request = target
+            else:
+                self._web_last_request = now
+            self.acquisition.web_requests += 1
+        if wait > 0:
+            clock.sleep(wait)
+
+    def _throttled_web_fetch(self, url: str) -> tuple[bytes, str | None]:
+        self._reserve_web_slot()
+        raw, cache_control, _ = self._web_fetch_with_age(url)
+        return raw, cache_control
+
     def prefetch_web_leagues(self, days: Sequence[date], *, max_workers: int = 4) -> None:
-        """Prefetch deduplicated FotMob league pages across ``days`` with bounded concurrency."""
+        """Prefetch deduplicated FotMob league pages across ``days`` with incremental caching."""
         if not self._should_prefetch_web(days):
             return
         to_fetch = self._uncached_league_ids(days)
         if not to_fetch:
             return
         workers = max(1, min(max_workers, len(to_fetch)))
-        fetched: list[tuple[str, FotmobResponse | Exception]] = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(self._web_league, lid, None): lid for lid in to_fetch}
             for future in as_completed(futures):
                 lid = futures[future]
                 try:
-                    fetched.append((lid, future.result()))
+                    result: FotmobResponse | Exception = future.result()
                 except (ProviderFetchError, FotmobPayloadError) as error:
-                    fetched.append((lid, error))
-        self._store_prefetched_leagues(fetched)
+                    result = error
+                self._store_prefetched_leagues([(lid, result)])
 
     def _should_prefetch_web(self, days: Sequence[date]) -> bool:
         if not self._access_approved or self._web_league_ids is None or not days:
@@ -390,15 +468,9 @@ class FotmobClient:
         url = f"{_WEB_BASE_URL}{path}"
         if params:
             url += "?" + urlencode(sorted(params.items()))
-        with self._web_lock:
-            if self._web_last_request is not None:
-                wait = self._web_min_interval - (clock.monotonic() - self._web_last_request)
-                if wait > 0:
-                    clock.sleep(wait)
-            self._web_last_request = clock.monotonic()
-            self.acquisition.web_requests += 1
+        self._reserve_web_slot()
         try:
-            raw, cache_control = self._web_fetch(url)
+            raw, cache_control, age_seconds = self._web_fetch_with_age(url)
         except ProviderFetchError as error:
             with self._web_lock:
                 self.acquisition.web_failures.append(f"{path}: {str(error)[:200]}")
@@ -409,32 +481,77 @@ class FotmobClient:
             raise ProviderFetchError("FotMob page transport failed") from error
         if len(raw) > self._web_max_bytes:
             raise FotmobPayloadError("FotMob page exceeded configured byte limit")
+        self._last_age_seconds = age_seconds
         return _page_props(raw, path), url, cache_control or ""
 
-    def _web_fetch(self, url: str) -> tuple[bytes, str | None]:
+    def _web_fetch_with_age(self, url: str) -> tuple[bytes, str | None, int | None]:
         if not hasattr(self._web_transport, "get_response"):
             raw = self._web_transport.get(
                 url, timeout_seconds=self._timeout_seconds, max_bytes=self._web_max_bytes
             )
-            return raw, None
+            return raw, None, None
         result = cast(HttpResponseTransport, self._web_transport).get_response(
             url, timeout_seconds=self._timeout_seconds, max_bytes=self._web_max_bytes
         )
-        return result.payload, result.cache_control
+        age_header = result.headers.get("age") or result.headers.get("Age")
+        age = int(age_header) if age_header and age_header.strip().isdigit() else None
+        return result.payload, result.cache_control, age
 
     def _web_response(
         self, url: str, data: Mapping[str, Any], cache_control: str, method: str = WEB_PAGE
     ) -> FotmobResponse:
         raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+        max_age = _cache_max_age(cache_control or None)
+        freshness = (
+            "CACHED_DELAYED"
+            if max_age is not None and max_age >= 300
+            else ("LIVE_CAPABLE" if max_age is not None else "UNKNOWN")
+        )
         return FotmobResponse(
             resource_url=url,
             fetched_at=datetime.now(UTC),
             sha256=hashlib.sha256(raw).hexdigest(),
             raw=raw,
             data=data,
-            cache_max_age_seconds=_cache_max_age(cache_control or None),
+            cache_max_age_seconds=max_age,
             acquisition_method=method,
+            source_freshness_class=freshness,
+            response_age_seconds=getattr(self, "_last_age_seconds", None),
         )
+
+    def _try_browser_fallback(
+        self, reason: str, fetch: Callable[[], FotmobResponse]
+    ) -> FotmobResponse | None:
+        with self._web_lock:
+            if self.acquisition.browser_activations >= self._max_browser_fallbacks:
+                return None
+            self.acquisition.browser_activations += 1
+            self.acquisition.browser_reasons[reason] = (
+                self.acquisition.browser_reasons.get(reason, 0) + 1
+            )
+        try:
+            response = fetch()
+        except Exception as error:
+            with self._web_lock:
+                self.acquisition.browser_failures.append(f"{reason}: {str(error)[:160]}")
+            return None
+        with self._web_lock:
+            self.acquisition.browser_successes += 1
+        return response
+
+    def _web_league_fallback(
+        self, key: tuple[str, str | None], league_id: str, season: str | None, reason: str
+    ) -> FotmobResponse | None:
+        if self._browser_league_fetcher is None:
+            return None
+        fallback = self._try_browser_fallback(
+            reason,
+            lambda: self._browser_league_fetcher(league_id, season),  # type: ignore[misc]
+        )
+        if fallback is not None:
+            with self._web_lock:
+                self._league_pages[key] = fallback
+        return fallback
 
     def _web_league(self, league_id: str, season: str | None) -> FotmobResponse:
         key = (league_id, season)
@@ -448,7 +565,32 @@ class FotmobClient:
             if "http_status=404" in str(error):
                 # Stage IDs have no league page; FotMob answers 404 for them.
                 raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}") from error
+            if (
+                fallback := self._web_league_fallback(
+                    key, league_id, season, "league_fetch_error"
+                )
+            ) is not None:
+                return fallback
             raise
+        except FotmobPayloadError:
+            if (
+                fallback := self._web_league_fallback(
+                    key, league_id, season, "league_payload_error"
+                )
+            ) is not None:
+                return fallback
+            raise
+        return self._build_league_response(key, league_id, season, props, url, cache)
+
+    def _build_league_response(
+        self,
+        key: tuple[str, str | None],
+        league_id: str,
+        season: str | None,
+        props: Mapping[str, Any],
+        url: str,
+        cache: str,
+    ) -> FotmobResponse:
         details = props.get("details")
         if not isinstance(details, Mapping) or not details.get("id"):
             raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}")
@@ -470,7 +612,16 @@ class FotmobClient:
         return response
 
     def _web_match(self, match_id: str) -> FotmobResponse:
-        props, url, cache = self._web_page(f"/match/{match_id}", {})
+        try:
+            props, url, cache = self._web_page(f"/match/{match_id}", {})
+        except (ProviderFetchError, FotmobPayloadError) as error:
+            if "http_status=404" not in str(error) and self._browser_match_fetcher is not None:
+                fallback = self._try_browser_fallback(
+                    "match_web_error", lambda: self._browser_match_fetcher(match_id)  # type: ignore[misc]
+                )
+                if fallback is not None:
+                    return fallback
+            raise
         general = _object(props.get("general"), "match page general")
         if str(general.get("matchId")) != match_id:
             raise FotmobPayloadError("FotMob match page returned a different match")
@@ -679,6 +830,10 @@ class FotmobClient:
         return result.payload, result.content_type, result.cache_control
 
 
+def _optional_str(value: Any) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, ...]:
     """Fail closed on malformed rows; do not guess canonical team or fixture IDs."""
     if not isinstance(response.data, Mapping):
@@ -692,12 +847,9 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
         if not isinstance(league, Mapping) or not isinstance(league.get("matches"), list):
             raise FotmobPayloadError("invalid league match list")
         league_id = _provider_id(league.get("primaryId", league.get("id")))
-        league_name = league.get("name")
-        if not isinstance(league_name, str) or not league_name.strip():
-            league_name = None
-        season_label = league.get("season")
-        if not isinstance(season_label, str) or not season_label.strip():
-            season_label = None
+        league_name = _optional_str(league.get("name"))
+        season_label = _optional_str(league.get("season"))
+        country_code = _optional_str(league.get("ccode"))
         for row in league["matches"]:
             if not isinstance(row, Mapping):
                 raise FotmobPayloadError("invalid match row")
@@ -708,6 +860,7 @@ def normalize_daily_matches(response: FotmobResponse) -> tuple[FotmobLiveScore, 
                 response.cache_max_age_seconds,
                 league_name,
                 season_label=season_label,
+                country_code=country_code,
             )
             if observation.provider_match_id in seen:
                 raise FotmobPayloadError("duplicate FotMob match ID")
@@ -742,6 +895,7 @@ def _normalize_match(
     league_name: str | None,
     *,
     season_label: str | None = None,
+    country_code: str | None = None,
 ) -> FotmobLiveScore:
     home = _object(row.get("home"), "home team")
     away = _object(row.get("away"), "away team")
@@ -795,6 +949,7 @@ def _normalize_match(
         provider_competition_name=league_name,
         result_score_basis=_result_score_basis(provider_status, status),
         season_label=season_label,
+        country_code=country_code,
     )
 
 
@@ -1026,3 +1181,63 @@ def _score(value: Any) -> int | None:
     if type(value) is not int or value < 0:
         raise FotmobPayloadError("invalid match score")
     return value
+
+
+def _parse_sitemap_locs(raw: bytes) -> list[str]:
+    """Extract <loc> URLs from a FotMob XML sitemap or sitemap index."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as error:
+        raise FotmobPayloadError("FotMob sitemap was not valid XML") from error
+    locs: list[str] = []
+    for elem in root.iter():
+        if elem.tag.endswith("loc") and elem.text and elem.text.strip():
+            locs.append(elem.text.strip())
+    return locs
+
+
+def _parse_sitemap_league_url(url: str) -> tuple[str, str, str | None] | None:
+    """Parse /leagues/<id>/overview/<slug>[?season=<season>] from a sitemap URL."""
+    from urllib.parse import parse_qs, urlparse
+
+    parsed = urlparse(url)
+    match = re.match(r"^/leagues/(\d{1,20})/[^/]+/([^/?#]+)", parsed.path)
+    if match is None:
+        return None
+    qs = parse_qs(parsed.query)
+    season_vals = qs.get("season")
+    season = season_vals[0].strip() if season_vals and season_vals[0].strip() else None
+    return match.group(1), match.group(2), season
+
+
+def infer_season_from_league_page(
+    data: Mapping[str, Any], kickoff_at: datetime, match_id: str | None = None
+) -> str | None:
+    """Return the FotMob season label when a cached league page proves it."""
+    details = data.get("details")
+    fixtures = data.get("fixtures")
+    if not isinstance(details, Mapping) or not isinstance(fixtures, Mapping):
+        return None
+    selected = details.get("selectedSeason")
+    if not isinstance(selected, str) or not selected.strip():
+        return None
+    selected = selected.strip()
+    matches = fixtures.get("allMatches")
+    if not isinstance(matches, list):
+        return None
+    if match_id is not None:
+        for row in matches:
+            if isinstance(row, Mapping) and str(row.get("id")) == match_id:
+                return selected
+    kickoffs = [
+        ko
+        for row in matches
+        if isinstance(row, Mapping)
+        and isinstance(row.get("status"), Mapping)
+        and (ko := _optional_datetime(row["status"].get("utcTime"))) is not None
+    ]
+    if kickoffs and (
+        min(kickoffs) - timedelta(days=2) <= kickoff_at <= max(kickoffs) + timedelta(days=2)
+    ):
+        return selected
+    return None
