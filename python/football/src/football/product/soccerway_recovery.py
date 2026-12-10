@@ -631,7 +631,9 @@ def repair_soccerway_mappings(
     sync.connection.commit()
     outcomes: dict[str, int] = {}
     applied = 0
-    for competition, _ in rows:
+    total = len(rows)
+    for idx, (competition, _) in enumerate(rows, start=1):
+        sync.progress(f"Repairing Soccerway competition mappings ({idx}/{total})")
         outcome = _corroborate_retained(sync, competition, counts)
         reason = str(outcome.get("reason"))
         outcomes[reason] = outcomes.get(reason, 0) + 1
