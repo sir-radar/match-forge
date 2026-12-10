@@ -360,6 +360,14 @@ function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegrity
         {integrity.latest_hybrid_acquisition && <p className="mt-1 text-muted-foreground">
           Pathway: {String(integrity.latest_hybrid_acquisition.pathway_used ?? "DIRECT_FEED")} · Browser activations: {String(integrity.latest_hybrid_acquisition.browser_activations ?? 0)}
         </p>}
+        {(integrity.total_active_fixtures ?? 0) > 0 && <p className="mt-1 text-muted-foreground">
+          Mapped: {countLabel(integrity.mapped_fixtures ?? 0)} / {countLabel(integrity.total_active_fixtures ?? 0)} · Unbound obs: {countLabel(integrity.unbound_observed_matches ?? 0)} · Stale live: {countLabel(integrity.stale_live_fixtures ?? 0)}
+        </p>}
+        {integrity.cohort_coverage && <ul className="mt-1 space-y-0.5 text-muted-foreground">
+          {Object.entries(integrity.cohort_coverage).map(([cohort, counts]) => (
+            <li key={cohort}>{cohort}: {countLabel(counts.mapped)}/{countLabel(counts.total)}</li>
+          ))}
+        </ul>}
       </div>
     </div>
   </section>;
