@@ -295,3 +295,43 @@ def test_cli_materialize_enrichment_skips_disabled_provider_without_blocking(
     payload = json.loads(capsys.readouterr().out)
     assert payload["fotmob"]["skipped_reason"] == "DISABLED_SUSPENDED"
     assert payload["soccerway"]["lineups"] == 2
+
+
+def test_materialize_lineup_payload_resolves_full_multi_digit_player_ids() -> None:
+    ppm_native_ids: list[str] = []
+    plp_writes: list[tuple[Any, ...]] = []
+
+    def fake_exec(sql: str, params: Any = ()) -> _FakeResult:
+        if "FROM football.player_provider_mappings" in sql:
+            return _FakeResult([])
+        if "INSERT INTO football.player_provider_mappings" in sql:
+            ppm_native_ids.extend(params[7])
+        if "INSERT INTO football.product_lineup_players" in sql:
+            plp_writes.append(tuple(params))
+        return _FakeResult(rowcount=1)
+
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    payload = {
+        "homeTeam": {"starters": [{"id": 795630, "positionStringShort": "GK"}]},
+        "awayTeam": {"starters": [{"id": 1387439, "positionStringShort": "FWD"}]},
+    }
+    res = em.materialize_lineup_payload(
+        SimpleNamespace(execute=fake_exec),  # type: ignore[arg-type]
+        provider_code="fotmob",
+        provider_id=uuid4(),
+        fixture_id=uuid4(),
+        home_team_id=uuid4(),
+        away_team_id=uuid4(),
+        kickoff_at=now,
+        payload=payload,
+        observed_at=now,
+        known_at=now,
+        snapshot_id=uuid4(),
+        checksum="chk-multi",
+    )
+    assert res["unresolved"] == 0
+    assert ppm_native_ids == ["1387439", "795630"]
+    assert len(plp_writes) == 2
+    for write in plp_writes:
+        assert all(pid is not None for pid in write[1])
+        assert write[7] == ["RESOLVED"]

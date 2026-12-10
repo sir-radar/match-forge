@@ -252,7 +252,7 @@ def materialize_lineup_payload(
     # Cross-team contradiction: same native player ID listed on both sides in one fixture.
     side_pids = [{p[0] for p in plist} for _, _, plist in parsed_sides]
     conflicting_pids = set.intersection(*side_pids) if len(side_pids) > 1 else set()
-    all_pids = sorted({p[0] for plist in side_pids for p in plist} - conflicting_pids)
+    all_pids = sorted({pid for plist in side_pids for pid in plist} - conflicting_pids)
     player_map, unresolved_count = _ensure_player_mappings(
         connection, provider_id, provider_code, all_pids, snapshot_id, observed_at
     )
