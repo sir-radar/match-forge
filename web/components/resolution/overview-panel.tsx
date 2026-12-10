@@ -19,8 +19,8 @@ function checkedAt(value: string) {
 function PriorityList({ label, items, empty }: { label: string; items: OverviewPriority[]; empty: string }) {
   return <section aria-label={label} className="grid gap-2">
     <h3 className="text-base font-semibold">{label}</h3>
-    {items.length ? <ol aria-label={label} className="grid gap-px bg-[var(--high)]">
-      {items.map((item) => <li key={`${item.tab}-${item.title}`} className="flex flex-wrap items-center gap-3 bg-[var(--container)] p-3">
+    {items.length ? <ol aria-label={label} className="grid gap-px bg-mf-high">
+      {items.map((item) => <li key={`${item.tab}-${item.title}`} className="flex flex-wrap items-center gap-3 bg-mf-container p-3">
         <span className="mf-badge" data-priority={item.priority}>{PRIORITY_LABELS[item.priority]}</span>
         <div className="min-w-0 flex-1">
           <p className="font-semibold">{item.title} <span className="tabular-nums">({item.count.toLocaleString("en-GB")})</span></p>
@@ -44,8 +44,8 @@ export async function OverviewPanel() {
     </div>
     {!!unavailable.length && <p role="status" className="mf-notice mf-notice-warning">Some counts are unavailable ({unavailable.join(", ")}). Other figures are from this snapshot.</p>}
     {Object.entries(overview.stale).map(([name, item]) => <p key={name} role="status" className="mf-notice mf-notice-warning">{name} counts are from an earlier check ({checkedAt(item.checked_at)}); the latest read did not finish.</p>)}
-    <dl className="grid grid-cols-2 gap-px bg-[var(--high)] md:grid-cols-4">
-      {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-[var(--container)] p-3">
+    <dl className="grid grid-cols-2 gap-px bg-mf-high md:grid-cols-4">
+      {overview.categories.map((category) => <div key={category.key} className="grid gap-1 bg-mf-container p-3">
         <dt className="mf-muted text-xs">{category.label}</dt>
         <dd className="text-xl font-semibold tabular-nums">{category.count === null ? <span className="text-sm font-normal">Unavailable</span> : category.count.toLocaleString("en-GB")}</dd>
         <dd className="mf-muted text-xs">{category.description}</dd>

@@ -82,7 +82,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
       <span role="status" className="text-xs">Updated {formatTime(view.observed_at)}</span>
     </div>
     {error && <div className="sync-error" role="alert"><strong>Provider status unavailable</strong><span>{error} Showing the last loaded status.</span></div>}
-    <div className="grid gap-[14px] lg:grid-cols-3">
+    <div className="grid gap-3.5 lg:grid-cols-3">
       {view.providers.map((provider) => <ProviderCard key={provider.provider} provider={provider} enabled={enabled(view, provider.provider)} livePolling={provider.provider === "pitchapi" ? view.configuration.pitchapi_live_enabled : null} configuration={view.configuration} />)}
     </div>
     {view.delivery && <EventDelivery delivery={view.delivery} />}

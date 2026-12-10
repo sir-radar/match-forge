@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useTransition, type ChangeEvent, type FormEvent } from "react";
 import { Input } from "@/components/ui/input";
 
-const select = "h-9 rounded-sm border border-[var(--highest)] bg-[var(--lowest)] px-2";
+const select = "h-9 rounded-sm border border-mf-highest bg-mf-lowest px-2";
 
 // Market and competition apply as soon as they change; the URL stays the
 // source of truth so the server renders the filtered result.

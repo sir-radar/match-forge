@@ -132,7 +132,7 @@ function FixtureToolbar({ date, count, moveDate, setDate, scoreRefresh, duplicat
     <div className="fixture-title"><Icon name="calendar" /><div><h2>Football Fixtures</h2><small>{count} matching fixtures · {dayLabel(date)}</small></div></div>
     <div className="date-bar">
       <button aria-label="Previous day" onClick={() => moveDate(-1)}><Icon name="chevron-left" /><span>Prev Day</span></button>
-      <label><span>Selected date</span><input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
+      <label><span className="sr-only">Selected date</span><input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button aria-label="Next day" onClick={() => moveDate(1)}><span>Next Day</span><Icon name="chevron-right" /></button>
       <ScoreRefreshButton control={scoreRefresh} />
       <DuplicateResolutionButton control={duplicateResolution} />
@@ -219,20 +219,20 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
   return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
-      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-[var(--high)] px-1.5 py-0.5 text-xs text-[var(--warning)]">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-[var(--high)] px-1.5 py-0.5 text-xs text-[var(--warning)]" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
       <Icon name={expanded ? "chevron-up" : "chevron-down"} className="chevron" />
     </button>
     {expanded && <div id={panelId}>
-      {possibleDuplicates && <section aria-label="Fixture records for this kickoff" className="mx-3 my-2 rounded border border-[var(--high)] p-2">
+      {possibleDuplicates && <section aria-label="Fixture records for this kickoff" className="mx-3 my-2 rounded border border-mf-high p-2">
         <p className="text-sm">These records share a competition, teams, and kickoff.</p>
         <ul className="mt-1 space-y-1">
           {possibleDuplicates.map((record) => <li key={record.id} className="flex flex-wrap gap-x-2 text-xs">
             <code className="break-all">{record.id}</code>
             <span>{record.provider ?? "Provider unavailable"}</span>
-            {record.id === fixture.id && <span className="text-[var(--muted)]">This fixture</span>}
+            {record.id === fixture.id && <span className="text-mf-muted">This fixture</span>}
           </li>)}
         </ul>
       </section>}

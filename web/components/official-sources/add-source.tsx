@@ -97,7 +97,7 @@ export function AddOfficialSource({ publishers }: { publishers: Array<{ code: st
         {plan.duplicates.length > 0 && <ul className="text-sm">{plan.duplicates.map((item, index) =>
           <li key={index}>{item.blocking ? "Blocked" : "Warning"} ({item.kind.toLowerCase()}): {item.message}</li>)}</ul>}
       </div>}
-      {error && <p role="alert" className="text-sm text-[var(--error)]">{error}</p>}
+      {error && <p role="alert" className="text-sm text-mf-error">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className="mf-button mf-button-primary" disabled={pending || (plan !== null && !plan.accepted)}>
           {pending ? "Checking…" : plan === null ? "Check for duplicates" : "Add and inspect"}</button>

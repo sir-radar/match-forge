@@ -20,7 +20,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   if (pathname === "/predictions" || pathname.startsWith("/predictions/")) {
     return (
-      <div className="min-h-screen bg-[#0f131c]">
+      <div className="min-h-screen bg-mf-surface">
         <a className="skip-link" href="#main">Skip to content</a>
         {children}
         <MobileNavigation pathname={pathname} />

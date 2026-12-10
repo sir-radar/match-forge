@@ -13,8 +13,8 @@ import { countLabel, formatTime, SETTLEMENT_BLOCKER_LABELS } from "@/lib/sync-la
 
 export function ExternalSettlementControl({ day, source }: { day: string; source: string }) {
   const [open, setOpen] = useState(false);
-  return <details className="mx-4 my-3 scroll-mt-16 rounded border border-[#353943]" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer px-3 py-2 font-semibold focus-visible:outline-2 focus-visible:outline-[#7bd0ff]">Settle predictions</summary>
+  return <details className="mx-4 my-3 scroll-mt-16 rounded border border-mf-bright" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer px-3 py-2 font-semibold focus-visible:outline-2 focus-visible:outline-mf-secondary">Settle predictions</summary>
     {open && <SettlementOperation day={day} source={source} />}
   </details>;
 }
@@ -79,7 +79,7 @@ function SettlementPanel({ day, source, run, disabledReason, errorMessage, onSet
         <label>To<input type="date" value={selected.date ?? ""} min={selected.from_date || undefined} onChange={(event) => setScope({ ...selected, date: event.target.value || undefined })} /></label>
       </>}
       <label>Source code<input value={selected.source ?? ""} placeholder="All sources" onChange={(event) => setScope({ ...selected, source: event.target.value.trim() || undefined })} /></label>
-      <button type="button" className="min-h-9 bg-[var(--primary)] px-4 font-extrabold text-[#003824] disabled:opacity-40"
+      <button type="button" className="min-h-9 bg-mf-primary px-4 font-extrabold text-mf-on-primary disabled:opacity-40"
         disabled={Boolean(disabledReason) || invalidRange || !preview || starting || active}
         aria-describedby={disabledReason ? "settlement-blocked" : undefined} onClick={() => void settle()}>
         {starting ? "Starting…" : active ? "Settling…" : "Settle Predictions"}

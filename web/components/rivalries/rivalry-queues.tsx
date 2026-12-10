@@ -117,7 +117,7 @@ export async function VerifiedList({ page, search }: { page: string; search: str
     <h2 id="verified-heading">Verified rivalries</h2>
     <form action={basePath} className="flex flex-wrap items-end gap-2">
       <input type="hidden" name="view" value="verified" />
-      <label className="grid gap-1">Search<input name="q" defaultValue={search} maxLength={120} placeholder="Rivalry, club or country" className="min-h-11 rounded-sm border border-[var(--line)] bg-[var(--low)] px-2" /></label>
+      <label className="grid gap-1">Search<input name="q" defaultValue={search} maxLength={120} placeholder="Rivalry, club or country" className="min-h-11 rounded-sm border border-mf-line bg-mf-low px-2" /></label>
       <button className="mf-button" type="submit">Search</button>
     </form>
     {rivalries.length === 0 ? <EmptyMessage title="No verified rivalries match" /> : <ul className="space-y-2">{rivalries.map((item) => <li key={item.id} className="mf-notice">

@@ -36,25 +36,25 @@ export function ForecastReading({ interpretation, teams }: { interpretation: Int
     <header><h4>What MatchForge expects</h4><small>Built from this forecast&apos;s published values</small></header>
     <ClaimList claims={by(["SUMMARY"])} teams={teams} />
     <details className="mt-3">
-      <summary className="cursor-pointer text-[11px] font-semibold uppercase">Other outcomes that remain possible</summary>
+      <summary className="cursor-pointer text-mf-11 font-semibold uppercase">Other outcomes that remain possible</summary>
       <ClaimList claims={by(["COUNTER", "MARKET"])} teams={teams} />
     </details>
     <details className="mt-2">
-      <summary className="cursor-pointer text-[11px] font-semibold uppercase">What the model used</summary>
+      <summary className="cursor-pointer text-mf-11 font-semibold uppercase">What the model used</summary>
       <ClaimList claims={by(["EVIDENCE"])} teams={teams} />
-      {evidence.not_used.length > 0 && <p className="mt-2 text-[var(--muted)]">This model does not use {evidence.not_used.join(", ")}. Those appear in other tabs as context only.</p>}
+      {evidence.not_used.length > 0 && <p className="mt-2 text-mf-muted">This model does not use {evidence.not_used.join(", ")}. Those appear in other tabs as context only.</p>}
     </details>
     <details className="mt-2">
-      <summary className="cursor-pointer text-[11px] font-semibold uppercase">Uncertainty and limits</summary>
+      <summary className="cursor-pointer text-mf-11 font-semibold uppercase">Uncertainty and limits</summary>
       <ClaimList claims={by(["UNCERTAINTY"])} teams={teams} />
     </details>
   </section>;
 }
 
 function ClaimList({ claims, teams }: { claims: Claim[]; teams: Teams }) {
-  if (!claims.length) return <p className="mt-2 text-[var(--muted)]">No statement of this kind is available for this forecast.</p>;
-  return <ul className="mt-2 grid gap-2 pl-0" style={{ listStyle: "none" }}>
-    {claims.map((claim) => <li key={claim.id} className="grid gap-0.5"><span>{withTeams(claim.text, teams.home, teams.away)}</span><small className="font-mono text-[9px] uppercase">{BASIS_LABEL[claim.basis]}</small></li>)}
+  if (!claims.length) return <p className="mt-2 text-mf-muted">No statement of this kind is available for this forecast.</p>;
+  return <ul className="mt-2 grid list-none gap-2 pl-0">
+    {claims.map((claim) => <li key={claim.id} className="grid gap-0.5"><span>{withTeams(claim.text, teams.home, teams.away)}</span><small className="font-mono text-mf-9 uppercase">{BASIS_LABEL[claim.basis]}</small></li>)}
   </ul>;
 }
 
@@ -122,7 +122,7 @@ export function MarketExplorer({ interpretation, teams, competitionId }: { inter
     <section className="panel" aria-labelledby={`${ids}-summary`}>
       <header><h4 id={`${ids}-summary`}>Forecast summary</h4><small>Issued {formatTime(interpretation.issued_at)} · knowledge cutoff {formatTime(interpretation.knowledge_cutoff)}</small></header>
       {summary && <p>{name(summary.text)}</p>}
-      <p className="mt-2 text-[var(--muted)]">Every probability below is calculated by MatchForge from this one forecast&apos;s score distribution. A probability is not a betting price, a value signal or a record of past accuracy.</p>
+      <p className="mt-2 text-mf-muted">Every probability below is calculated by MatchForge from this one forecast&apos;s score distribution. A probability is not a betting price, a value signal or a record of past accuracy.</p>
     </section>
 
     <section className="panel grid gap-3" aria-label="Market filters">
@@ -130,27 +130,27 @@ export function MarketExplorer({ interpretation, teams, competitionId }: { inter
         {FAMILIES.map((item) => <button key={item.key} type="button" aria-pressed={family === item.key} onClick={() => setFamily(item.key)}>{item.label}</button>)}
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <label className="grid gap-1 text-[10px] uppercase">Search markets<input className="min-h-9 bg-[var(--lowest)] px-2 normal-case" type="search" value={query} placeholder="e.g. GG, double chance, 1X" onChange={(event) => setQuery(event.target.value)} /></label>
-        <label className="grid gap-1 text-[10px] uppercase">Goal line<select className="min-h-9 bg-[var(--lowest)] px-2" value={String(line)} onChange={(event) => setLine(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">All lines</option>{lines.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label className="grid gap-1 text-[10px] uppercase">Asian handicap ({teams.home})<select className="min-h-9 bg-[var(--lowest)] px-2" value={String(handicap)} onChange={(event) => setHandicap(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">All lines</option>{handicaps.map((value) => <option key={value} value={value}>{value > 0 ? `+${value}` : value}</option>)}</select></label>
-        <label className="grid gap-1 text-[10px] uppercase">Team<select className="min-h-9 bg-[var(--lowest)] px-2" value={team} onChange={(event) => setTeam(event.target.value as "ALL" | "HOME" | "AWAY")}><option value="ALL">Both teams</option><option value="HOME">{teams.home}</option><option value="AWAY">{teams.away}</option></select></label>
+        <label className="grid gap-1 text-mf-10 uppercase">Search markets<input className="min-h-9 bg-mf-lowest px-2 normal-case" type="search" value={query} placeholder="e.g. GG, double chance, 1X" onChange={(event) => setQuery(event.target.value)} /></label>
+        <label className="grid gap-1 text-mf-10 uppercase">Goal line<select className="min-h-9 bg-mf-lowest px-2" value={String(line)} onChange={(event) => setLine(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">All lines</option>{lines.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label className="grid gap-1 text-mf-10 uppercase">Asian handicap ({teams.home})<select className="min-h-9 bg-mf-lowest px-2" value={String(handicap)} onChange={(event) => setHandicap(event.target.value === "ALL" ? "ALL" : Number(event.target.value))}><option value="ALL">All lines</option>{handicaps.map((value) => <option key={value} value={value}>{value > 0 ? `+${value}` : value}</option>)}</select></label>
+        <label className="grid gap-1 text-mf-10 uppercase">Team<select className="min-h-9 bg-mf-lowest px-2" value={team} onChange={(event) => setTeam(event.target.value as "ALL" | "HOME" | "AWAY")}><option value="ALL">Both teams</option><option value="HOME">{teams.home}</option><option value="AWAY">{teams.away}</option></select></label>
       </div>
-      <div className="grid gap-1"><span className="text-[10px] uppercase">Minimum probability: {threshold === null ? "any" : `${threshold}%`}</span><Slider aria-label="Minimum market probability" aria-valuetext={threshold === null ? "any probability" : `at least ${threshold}%`} min={0} max={95} step={5} value={[threshold ?? 0]} onValueChange={([value]) => setThreshold(value === 0 ? null : value)} /></div>
+      <div className="grid gap-1"><span className="text-mf-10 uppercase">Minimum probability: {threshold === null ? "any" : `${threshold}%`}</span><Slider aria-label="Minimum market probability" aria-valuetext={threshold === null ? "any probability" : `at least ${threshold}%`} min={0} max={95} step={5} value={[threshold ?? 0]} onValueChange={([value]) => setThreshold(value === 0 ? null : value)} /></div>
     </section>
 
     {family !== "UNAVAILABLE" && <section className="panel" aria-labelledby={`${ids}-ranked`}>
       <header><h4 id={`${ids}-ranked`}>Most probable supported outcomes</h4><small>Ranked by model probability only</small></header>
-      <p className="mb-2 text-[var(--muted)]">This ranks how likely each outcome is under the forecast. It is not a ranking by betting value, return or historical reliability, and very likely outcomes are often the least informative.</p>
+      <p className="mb-2 text-mf-muted">This ranks how likely each outcome is under the forecast. It is not a ranking by betting value, return or historical reliability, and very likely outcomes are often the least informative.</p>
       {ranked.length ? <ol className="grid gap-1 pl-5">{ranked.map(({ market, selection }) => <li key={`${indexOf(market)}-${selection.key}`}><span className="flex justify-between gap-3"><span>{name(market.label)}: <b>{name(selection.label)}</b></span><b className="font-mono">{formatBounds(selection.bounds)}</b></span></li>)}</ol> : <p>No supported selection meets the current filters.</p>}
     </section>}
 
     {compared.length > 0 && <section className="panel" aria-labelledby={`${ids}-compare`}>
-      <header><h4 id={`${ids}-compare`}>Side-by-side comparison</h4><button type="button" className="text-[10px] underline" onClick={() => setCompare([])}>Clear</button></header>
+      <header><h4 id={`${ids}-compare`}>Side-by-side comparison</h4><button type="button" className="text-mf-10 underline" onClick={() => setCompare([])}>Clear</button></header>
       <div className="table-scroll"><table className="w-full"><thead><tr><th scope="col">Market</th><th scope="col">Selection</th><th scope="col">Wins</th><th scope="col">Stake returned or split</th></tr></thead><tbody>{compared.map(({ key, market, selection }) => <tr key={key}><td>{name(market.label)}</td><td>{name(selection.label)}</td><td>{formatBounds(selection.settlements.FULL_WIN ?? selection.bounds)}</td><td>{partialText(selection)}</td></tr>)}</tbody></table></div>
     </section>}
 
     {competitionId && <details className="panel" onToggle={(event) => setShowHistory(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-[11px] font-semibold uppercase">How these markets have performed in this competition</summary>
+      <summary className="cursor-pointer text-mf-11 font-semibold uppercase">How these markets have performed in this competition</summary>
       {showHistory && <HistoricalReliability competitionId={competitionId} teams={teams} />}
     </details>}
     {family === "UNAVAILABLE" || (family === "ALL" && !query) ? <Unavailable interpretation={interpretation} /> : null}
@@ -170,7 +170,7 @@ function MarketCard({ market, index, teams, compare, toggle }: { market: Market;
   const split = market.selections.some((selection) => selection.settlement !== "BINARY");
   return <section className="panel" aria-label={name(market.label)}>
     <header><h4>{name(market.label)}</h4>{market.combination && <span className="status-badge muted">{market.combination === "AND" ? "Both must happen" : "Either can happen"}</span>}</header>
-    <p className="mb-2 text-[var(--muted)]">{name(market.meaning)}</p>
+    <p className="mb-2 text-mf-muted">{name(market.meaning)}</p>
     {market.selections.map((selection) => {
       const key = `${index}|${selection.key}`;
       const win = selection.settlements.FULL_WIN ?? selection.bounds;
@@ -178,12 +178,12 @@ function MarketCard({ market, index, teams, compare, toggle }: { market: Market;
         <div><span>{name(selection.label)}</span><b>{formatBounds(win)}</b></div>
         <i><span className="home" style={{ width: `${win.lower * 100}%` }} /></i>
         {selection.settlement !== "BINARY" && <small className="mt-1 block">{partialText(selection)} · loses {formatBounds(selection.settlements.FULL_LOSS ?? { lower: 0, upper: 0 })}</small>}
-        <label className="mt-1 flex items-center gap-1 text-[10px]"><input type="checkbox" checked={compare.includes(key)} onChange={() => toggle(key)} />Compare</label>
+        <label className="mt-1 flex items-center gap-1 text-mf-10"><input type="checkbox" checked={compare.includes(key)} onChange={() => toggle(key)} />Compare</label>
       </div>;
     })}
     <details className="mt-2">
-      <summary className="cursor-pointer text-[10px] uppercase">How this is calculated</summary>
-      <ul className="mt-1 grid gap-1 pl-4 text-[var(--muted)]">
+      <summary className="cursor-pointer text-mf-10 uppercase">How this is calculated</summary>
+      <ul className="mt-1 grid gap-1 pl-4 text-mf-muted">
         {published && <li>Uses the probabilities published with the forecast; related markets are sums of those values.</li>}
         <li>Other values add up every final score in the forecast where the selection wins, without new modelling or multiplying separate markets.</li>
         {market.combination === "AND" && <li>Both conditions must hold in the same final score, so this is never more likely than either condition alone.</li>}
@@ -218,17 +218,17 @@ function HistoricalReliability({ competitionId }: { competitionId: string; teams
   const report = resource.data?.reliability;
   if (!report) return <p className="mt-2">{resource.data?.status === "PENDING" ? "Market history for this competition is being prepared." : "No settled MatchForge forecasts are recorded for this competition yet."}</p>;
   return <div className="mt-2 grid gap-2">
-    <p className="text-[var(--muted)]">Settled pre-match forecasts in this competition: {report.matches}. Average forecast probability is compared with how often the outcome happened; a lower Brier score is better. {report.dependence} This is history for this competition, not a guarantee for this match.</p>
+    <p className="text-mf-muted">Settled pre-match forecasts in this competition: {report.matches}. Average forecast probability is compared with how often the outcome happened; a lower Brier score is better. {report.dependence} This is history for this competition, not a guarantee for this match.</p>
     <div className="table-scroll"><table className="w-full"><thead><tr><th scope="col">Selection</th><th scope="col">Matches</th><th scope="col">Average forecast</th><th scope="col">Happened</th><th scope="col">Brier</th><th scope="col">Sample</th></tr></thead>
       <tbody>{report.selections.map((row) => <tr key={`${row.market_id}-${row.selection}-${JSON.stringify(row.parameters)}`}><td>{reliabilityLabel(row)}</td><td>{row.matches}</td><td>{row.mean_probability === null ? "—" : `${(row.mean_probability * 100).toFixed(1)}%`}</td><td>{row.observed_rate === null ? "—" : `${(row.observed_rate * 100).toFixed(1)}%`}</td><td>{row.brier === null ? "—" : row.brier.toFixed(3)}</td><td>{SAMPLE_TEXT[row.sample]}</td></tr>)}</tbody></table></div>
-    {report.inconsistent_forecasts > 0 && <p className="text-[var(--muted)]">{report.inconsistent_forecasts} stored forecast(s) were excluded because their score grid did not match their published probabilities.</p>}
+    {report.inconsistent_forecasts > 0 && <p className="text-mf-muted">{report.inconsistent_forecasts} stored forecast(s) were excluded because their score grid did not match their published probabilities.</p>}
   </div>;
 }
 
 function Unavailable({ interpretation }: { interpretation: Interpretation }) {
   return <section className="panel unavailable-registry" aria-label="Markets MatchForge cannot estimate yet">
     <header><h4>Not available yet</h4><small>No probability is shown or implied</small></header>
-    <div className="grid gap-3 md:grid-cols-2">{interpretation.unavailable.map((group) => <div key={group.reason_code}><p>{group.reason}</p><p className="mt-1 text-[10px]">{group.markets.map((market) => market.label).join(" · ")}</p></div>)}</div>
+    <div className="grid gap-3 md:grid-cols-2">{interpretation.unavailable.map((group) => <div key={group.reason_code}><p>{group.reason}</p><p className="mt-1 text-mf-10">{group.markets.map((market) => market.label).join(" · ")}</p></div>)}</div>
   </section>;
 }
 

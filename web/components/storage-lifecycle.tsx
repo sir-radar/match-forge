@@ -8,21 +8,21 @@ import {
   type LifecyclePlan, type LifecyclePlanItem, type LifecycleRecord, type LifecycleState, type LifecycleStatus, type MaintenanceReport, type MaintenanceStatus,
 } from "@/lib/storage-management";
 
-const panel = "rounded-sm border border-[var(--outline)] p-4";
-const button = "min-h-11 rounded-sm border border-[var(--outline)] px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
+const panel = "rounded-sm border border-mf-outline p-4";
+const button = "min-h-11 rounded-sm border border-mf-outline px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mf-secondary disabled:cursor-not-allowed disabled:opacity-50";
 const stateTone: Record<LifecycleState, string> = {
-  ACTIVE: "border-[var(--primary)] text-[var(--primary)]",
-  WAITING: "border-[var(--outline)]",
-  ELIGIBLE: "border-[var(--secondary)] text-[var(--secondary)]",
-  DELETING: "border-[var(--secondary)] text-[var(--secondary)]",
-  BLOCKED: "border-[var(--warning)] text-[var(--warning)]",
-  DELETED: "border-[var(--outline)]",
-  ABSENT: "border-[var(--outline)]",
+  ACTIVE: "border-mf-primary text-mf-primary",
+  WAITING: "border-mf-outline",
+  ELIGIBLE: "border-mf-secondary text-mf-secondary",
+  DELETING: "border-mf-secondary text-mf-secondary",
+  BLOCKED: "border-mf-warning text-mf-warning",
+  DELETED: "border-mf-outline",
+  ABSENT: "border-mf-outline",
 };
 const stateLabel: Record<LifecycleState, string> = {
   ACTIVE: "Active", WAITING: "Waiting", ELIGIBLE: "Eligible", BLOCKED: "Blocked", DELETING: "Deleting", DELETED: "Deleted", ABSENT: "Gone",
 };
-const severityTone = { INFO: "", WARNING: "text-[var(--warning)]", CRITICAL: "text-[var(--error)]" };
+const severityTone = { INFO: "", WARNING: "text-mf-warning", CRITICAL: "text-mf-error" };
 
 /** Remaining time until a deadline, in hours and minutes; "due" once it passed. */
 export function countdown(deadline: string | null, now: number): string {
@@ -96,12 +96,12 @@ function PlanView({ plan }: { plan: LifecyclePlan }) {
       {plan.pressure_free_bytes_below == null && "."}
     </p>
     <TableScroll label="Selected for deletion">
-      <table className="w-full min-w-[40rem] text-left text-sm">
+      <table className="w-full min-w-160 text-left text-sm">
         <caption className="sr-only">Resources selected by this plan, in deletion order</caption>
         <thead><tr><th scope="col">Order</th><th scope="col">Resource</th><th scope="col">Estimated</th><th scope="col">Outcome</th><th scope="col">Reclaimed</th></tr></thead>
         <tbody>
           {plan.selected.length === 0 && <tr><td colSpan={5}>Nothing is eligible.</td></tr>}
-          {plan.selected.map((item, i) => <tr key={item.identity_key} className="border-t border-[var(--outline)] align-top">
+          {plan.selected.map((item, i) => <tr key={item.identity_key} className="border-t border-mf-outline align-top">
             <td>{i + 1}</td>
             <td><span className="font-semibold">{classLabel[item.resource_class] ?? item.resource_class}</span><br /><span className="break-all">{item.location}</span></td>
             <td>{sizeOf(item)}</td>
@@ -131,11 +131,11 @@ function PlanView({ plan }: { plan: LifecyclePlan }) {
 function RunHistory({ runs, onView }: { runs: LifecyclePlan[]; onView: (plan: LifecyclePlan) => void }) {
   if (runs.length === 0) return <p className="text-sm">No cleanup checks have selected anything yet, and no dry run has been recorded.</p>;
   return <TableScroll label="Cleanup run history">
-    <table className="w-full min-w-[48rem] text-left text-sm">
+    <table className="w-full min-w-192 text-left text-sm">
       <caption className="sr-only">Lifecycle cleanup runs and dry runs, newest first</caption>
       <thead><tr><th scope="col">Planned</th><th scope="col">Run</th><th scope="col">Pressure</th><th scope="col">Selected</th>
         <th scope="col">Estimated</th><th scope="col">Deleted / failed</th><th scope="col">Reclaimed</th><th scope="col"><span className="sr-only">Plan</span></th></tr></thead>
-      <tbody>{runs.map((r) => <tr key={r.run_id ?? r.planned_at} className="border-t border-[var(--outline)]">
+      <tbody>{runs.map((r) => <tr key={r.run_id ?? r.planned_at} className="border-t border-mf-outline">
         <td>{formatStorageTime(r.planned_at)}</td><td>{runKind(r)}</td><td>{r.pressure ? "Yes" : "No"}</td>
         <td>{r.selected.length}{r.deferred.length ? ` (+${r.deferred.length} deferred)` : ""}</td>
         <td>{formatStorageBytes(r.estimated_bytes)}</td>
@@ -164,7 +164,7 @@ function LastCleanupCheck({ run }: { run: LifecycleStatus["last_run"] }) {
   return <p className="mt-1 text-sm">
     Last scheduled {run.dry_run ? "dry run" : "check"} at {formatStorageTime(run.checked_at)}. {run.tracked} tracked, {run.eligible} eligible.
     {" "}{run.dry_run ? "Nothing deleted." : `${run.deleted} deleted, ${run.failed} failed, ${formatStorageBytes(run.reclaimed_bytes)} reclaimed.`}
-    {run.error && <> <span className="text-[var(--error)]">Check stopped. {run.error}</span></>}
+    {run.error && <> <span className="text-mf-error">Check stopped. {run.error}</span></>}
   </p>;
 }
 
@@ -189,7 +189,7 @@ export function LifecyclePanel() {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  if (error) return <p role="alert" className="text-[var(--error)]">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>;
+  if (error) return <p role="alert" className="text-mf-error">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>;
   if (!value) return <p>Loading five-hour cleanup…</p>;
   if (!value.deployed) return <p className={panel}>The lifecycle migration has not been deployed. Nothing is tracked or deleted automatically.</p>;
   const p = value.policy;
@@ -222,13 +222,13 @@ export function LifecyclePanel() {
       <RunHistory runs={value.runs} onView={setShown} />
     </section>}
     <TableScroll label="Tracked resources">
-      <table className="w-full min-w-[56rem] text-left text-sm">
+      <table className="w-full min-w-224 text-left text-sm">
         <caption className="sr-only">Resources tracked by the five-hour cleanup policy</caption>
         <thead><tr><th scope="col">Resource</th><th scope="col">State</th><th scope="col">Owner</th><th scope="col">Last activity</th>
           <th scope="col">Eligible in</th><th scope="col">Blockers</th><th scope="col">Reclaimed</th></tr></thead>
         <tbody>
           {value.resources.length === 0 && <tr><td colSpan={7}>No tracked resources.</td></tr>}
-          {value.resources.map((r) => <tr key={r.identity_key} className="border-t border-[var(--outline)] align-top">
+          {value.resources.map((r) => <tr key={r.identity_key} className="border-t border-mf-outline align-top">
             <td><span className="font-semibold">{classLabel[r.resource_class]}</span><br /><span className="break-all">{r.location}</span></td>
             <td><span className={`inline-block rounded-sm border px-2 text-xs font-semibold ${stateTone[r.state]}`}>{stateLabel[r.state]}</span></td>
             <td>{owner(r)}</td>
@@ -264,9 +264,9 @@ function ReportCard({ report }: { report: MaintenanceReport }) {
   return <li className={panel}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h4 className="font-semibold">{report.cadence[0] + report.cadence.slice(1).toLowerCase()} report {report.slot}</h4>
-      <span className={report.alerts ? "text-[var(--warning)]" : ""}>{report.state === "RUNNING" ? "Running" : `${report.alerts} alert${report.alerts === 1 ? "" : "s"}`}</span>
+      <span className={report.alerts ? "text-mf-warning" : ""}>{report.state === "RUNNING" ? "Running" : `${report.alerts} alert${report.alerts === 1 ? "" : "s"}`}</span>
     </div>
-    {report.error && <p role="alert" className="text-[var(--error)]">Check failed: {report.error}</p>}
+    {report.error && <p role="alert" className="text-mf-error">Check failed: {report.error}</p>}
     <ul className="mt-2 grid gap-1 text-sm">{report.findings.map((f, i) => <li key={`${f.task}-${i}`} className={severityTone[f.severity]}>
       <span className="font-semibold">{f.severity === "INFO" ? "" : `${f.severity}: `}{f.task.replace(/_/g, " ")}</span> — {f.message}
       {f.bytes != null && ` (${formatStorageBytes(f.bytes)})`}{f.count != null && ` · ${f.count}`}
@@ -278,7 +278,7 @@ function ReportCard({ report }: { report: MaintenanceReport }) {
 
 export function MaintenancePanel() {
   const { value, error, refresh } = useLoader<MaintenanceStatus>(storageManagement.maintenance);
-  if (error) return <p role="alert" className="text-[var(--error)]">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>;
+  if (error) return <p role="alert" className="text-mf-error">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>;
   if (!value) return <p>Loading maintenance reports…</p>;
   return <div className="grid gap-4">
     <div className={panel}>

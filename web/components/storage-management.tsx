@@ -9,14 +9,14 @@ import {
   type CompareStatus, type ManagedResource, type StorageActionName, type StorageInventory, type StorageManagementSnapshot, type StorageOperation, type StoragePlan,
 } from "@/lib/storage-management";
 
-const button = "min-h-11 rounded-sm border border-[var(--outline)] px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
-const danger = `${button} border-[var(--error)] text-[var(--error)]`;
-const field = "min-h-11 w-full rounded-sm border border-[var(--outline)] bg-[var(--lowest)] px-3 text-sm";
-const panel = "rounded-sm border border-[var(--outline)] p-4";
+const button = "min-h-11 rounded-sm border border-mf-outline px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mf-secondary disabled:cursor-not-allowed disabled:opacity-50";
+const danger = `${button} border-mf-error text-mf-error`;
+const field = "min-h-11 w-full rounded-sm border border-mf-outline bg-mf-lowest px-3 text-sm";
+const panel = "rounded-sm border border-mf-outline p-4";
 const badgeTone: Record<string, string> = {
-  PROTECTED: "border-[var(--primary)] text-[var(--primary)]",
-  REVIEW_REQUIRED: "border-[var(--warning)] text-[var(--warning)]",
-  ELIGIBLE: "border-[var(--secondary)] text-[var(--secondary)]",
+  PROTECTED: "border-mf-primary text-mf-primary",
+  REVIEW_REQUIRED: "border-mf-warning text-mf-warning",
+  ELIGIBLE: "border-mf-secondary text-mf-secondary",
 };
 const actionLabel: Record<StorageActionName, string> = { DELETE: "Delete", QUARANTINE: "Quarantine", RESTORE: "Restore", PURGE: "Permanently delete" };
 type Tab = "databases" | "resources" | "operations" | "lifecycle" | "maintenance";
@@ -116,15 +116,15 @@ export function StorageManagement({ initial }: { initial?: Partial<StorageManage
       <button type="button" className={button} disabled={busy} onClick={() => void run(() => load(true))}>Re-measure resources</button>
     </div>
     <Overview inventory={inventory} />
-    {measuring > 0 && <p className={`${panel} border-[var(--warning)] text-sm`} role="status">
+    {measuring > 0 && <p className={`${panel} border-mf-warning text-sm`} role="status">
       Measuring sizes in the background ({String(measuringNow ?? measuring)} remaining). Those resources stay under review and cannot be selected until they are measured; this page updates when measurement finishes.
     </p>}
     <div role="status" aria-live="polite">{notice}</div>
-    {error && <p role="alert" className="text-[var(--error)]">{error}</p>}
+    {error && <p role="alert" className="text-mf-error">{error}</p>}
     {plan && <PlanPanel key={plan.plan_sha256} plan={plan} onClose={() => setPlan(null)} onDone={async (message) => { setPlan(null); setSelected(new Set()); setNotice(message); setTab("operations"); await load(); }} />}
     <div role="tablist" aria-label="Storage views" className="flex flex-wrap gap-2">
       {STORAGE_TABS.map((name, index) => <button key={name} ref={(node) => { tabRefs.current[name] = node; }} type="button" role="tab" id={`tab-${name}`}
-        aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} className={`${button} ${tab === name ? "bg-[var(--high)]" : ""}`}
+        aria-selected={tab === name} aria-controls={`panel-${name}`} tabIndex={tab === name ? 0 : -1} className={`${button} ${tab === name ? "bg-mf-high" : ""}`}
         onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
           let nextIndex: number | null = null;
           if (event.key === "ArrowRight") nextIndex = (index + 1) % STORAGE_TABS.length;
@@ -163,7 +163,7 @@ function Overview({ inventory }: { inventory: StorageInventory }) {
     ["Verified reclaimed", formatStorageBytes(s.verified_reclaimed_bytes)],
   ];
   return <div className="space-y-3">
-    <p className={`${panel} ${a.verified ? "" : "border-[var(--error)]"}`}>
+    <p className={`${panel} ${a.verified ? "" : "border-mf-error"}`}>
       {a.verified
         ? <>Authoritative operating database: <strong>{a.database}</strong> (OID {a.oid}, cluster {a.system_identifier}). <Badge value="PROTECTED" /> Deletion is permanently disabled.</>
         : <>Authoritative database identity is unverified. Database deletion is disabled. {a.problem}</>}
@@ -261,7 +261,7 @@ function ResourceRow({ r, databases, checked, onToggle, open, onOpen, compare, b
     <tr>
       <td><input type="checkbox" className="h-5 w-5" checked={checked} disabled={!r.actions.length} onChange={onToggle}
         aria-label={r.actions.length ? `Select ${r.name}` : `${r.name} cannot be selected: ${classificationLabel[r.classification]}`} /></td>
-      <th scope="row" className="max-w-[22rem] whitespace-normal [overflow-wrap:anywhere]">{r.name}{r.role === "AUTHORITATIVE_OPERATING_DATABASE" && " (operating)"}{r.quarantine && " (quarantined)"}<br /><small>{r.purpose}</small></th>
+      <th scope="row" className="max-w-88 whitespace-normal [overflow-wrap:anywhere]">{r.name}{r.role === "AUTHORITATIVE_OPERATING_DATABASE" && " (operating)"}{r.quarantine && " (quarantined)"}<br /><small>{r.purpose}</small></th>
       <td><SizeCell r={r} /></td>
       <td><Badge value={r.classification} /></td>
       <td className="whitespace-normal">{recoveryLabel[r.recovery] ?? r.recovery}</td>
@@ -269,13 +269,13 @@ function ResourceRow({ r, databases, checked, onToggle, open, onOpen, compare, b
       <td>{r.active_consumers}</td>
       <td><button type="button" className={button} aria-expanded={open} onClick={onOpen}>{open ? "Hide" : "Details"}<span className="sr-only"> for {r.name}</span></button></td>
     </tr>
-    {open && <tr><td colSpan={8} className="whitespace-normal bg-[var(--low)]"><ResourceDetails r={r} busy={busy} onPreview={onPreview} onCompare={onCompare} onChanged={onChanged} /></td></tr>}
+    {open && <tr><td colSpan={8} className="whitespace-normal bg-mf-low"><ResourceDetails r={r} busy={busy} onPreview={onPreview} onCompare={onCompare} onChanged={onChanged} /></td></tr>}
   </>;
 }
 
 function SizeCell({ r }: { r: ManagedResource }) {
   const state = measurementState(r);
-  if (state === "PENDING") return <span className="text-[var(--warning)]">{measurementLabel.PENDING}</span>;
+  if (state === "PENDING") return <span className="text-mf-warning">{measurementLabel.PENDING}</span>;
   if (state === "NOT_MEASURED") return <>{measurementLabel.NOT_MEASURED}</>;
   return <>{state === "INCOMPLETE" && <abbr title={measurementLabel.INCOMPLETE}>≥ </abbr>}{formatStorageBytes(r.allocated_bytes)}</>;
 }
@@ -367,7 +367,7 @@ function PlanPanel({ plan, onClose, onDone }: { plan: StoragePlan; onClose: () =
       await onDone(`${actionLabel[plan.action]} started for ${String(batch.operations)} resource(s). Progress is shown under Operations.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Not executed."); setBusy(false); }
   }
-  return <section aria-labelledby="plan-heading" className={`${panel} space-y-3 ${plan.irreversible ? "border-[var(--error)]" : ""}`}>
+  return <section aria-labelledby="plan-heading" className={`${panel} space-y-3 ${plan.irreversible ? "border-mf-error" : ""}`}>
     <h3 id="plan-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">{actionLabel[plan.action]}: review {plan.items.length} resource(s)</h3>
     {plan.items.length > 0 && <ul className="list-disc pl-5 text-sm">{plan.items.map((i) => <li key={i.resource_id} className="[overflow-wrap:anywhere]">
       {i.name || i.location} — {formatStorageBytes(i.expected_bytes)}{i.overlaps && ` (inside ${i.overlaps}; counted once)`}</li>)}</ul>}
@@ -382,7 +382,7 @@ function PlanPanel({ plan, onClose, onDone }: { plan: StoragePlan; onClose: () =
       <label className="flex items-center gap-2 sm:col-span-2"><input type="checkbox" className="h-5 w-5" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
         I approve exactly these resources{plan.irreversible ? " and understand this cannot be undone" : ""}.</label>
     </div>}
-    {error && <p role="alert" className="text-[var(--error)]">{error}</p>}
+    {error && <p role="alert" className="text-mf-error">{error}</p>}
     <div className="flex flex-wrap gap-2">
       {plan.items.length > 0 && <button type="button" className={plan.irreversible ? danger : button} disabled={busy || !ready} onClick={() => void execute()}>
         {actionLabel[plan.action]} {plan.items.length} resource(s)</button>}
@@ -401,7 +401,7 @@ function OperationsTable({ operations, onCancel }: { operations: StorageOperatio
       <thead><tr><th scope="col">Requested</th><th scope="col">Action</th><th scope="col">Resource</th><th scope="col">State</th><th scope="col">Expected</th><th scope="col">Verified reclaimed</th><th scope="col">Detail</th></tr></thead>
       <tbody>{operations.map((o) => <tr key={o.operation_id}>
         <th scope="row">{formatStorageTime(o.created_at)}</th><td>{actionLabel[o.action]}</td>
-        <td className="max-w-[20rem] whitespace-normal [overflow-wrap:anywhere]">{o.location}</td><td>{o.state}</td>
+        <td className="max-w-80 whitespace-normal [overflow-wrap:anywhere]">{o.location}</td><td>{o.state}</td>
         <td>{formatStorageBytes(o.expected_bytes)}</td><td>{o.state === "SUCCEEDED" ? formatStorageBytes(o.reclaimed_bytes) : "—"}</td>
         <td className="whitespace-normal">{o.error ?? (typeof o.measurement.method === "string" ? o.measurement.method : "")}</td>
       </tr>)}</tbody>

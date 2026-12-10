@@ -186,12 +186,12 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
     {!!data.groups.length && <RootCauses groups={data.groups} go={go} />}
     {stale && <p className="mf-notice mf-notice-warning">These results may be out of date. <RetryButton label="Check again" /></p>}
     {bulk && (rows.some((row) => row.item) || bulk.selection.size > 0) && <BulkSelectionBar label="Bulk approval" selected={bulk.selection.size} hidden={hiddenCount(bulk.selection, data.items.map((item) => item.case_key))} limit={bulk.limit} displayedEligible={eligible.filter((row) => !bulk.selection.has(row.key)).length} onSelectDisplayed={() => bulk.selectDisplayed(eligible)} onClear={bulk.clear} onApprove={onApproveSelected} />}
-    <ul aria-label="Resolution cases" className="grid gap-px bg-[var(--high)]">
+    <ul aria-label="Resolution cases" className="grid gap-px bg-mf-high">
       {data.items.map((item) => {
         const key = item.case_key, open = query.open === key, region = `case-${cssId(key)}`;
         const row = bulk ? rows.find((entry) => entry.key === key)?.item ?? null : null;
         const chosen = bulk?.selection.has(key) ?? false;
-        return <li key={`${key}:${String(item.event_id ?? "")}`} className="bg-[var(--container)]">
+        return <li key={`${key}:${String(item.event_id ?? "")}`} className="bg-mf-container">
           <div className="grid items-start gap-2 p-3 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto_auto] md:items-center">
             <div className="flex min-w-0 items-start gap-2">
               {selectable && <input type="checkbox" className="mt-1" value={key} aria-label={`Select ${title(item)}`} checked={selected.includes(key)} disabled={!selected.includes(key) && selected.length >= 20} onChange={() => setSelected(selected.includes(key) ? selected.filter((value) => value !== key) : [...selected, key])} />}
@@ -205,7 +205,7 @@ function Results({ view, query, data, review, go, pending, stale, selected, setS
             <span className="mf-badge justify-self-start">{plainLabel(item.status)}</span>
             <button type="button" className="mf-button justify-self-start" aria-expanded={open} aria-controls={region} onClick={() => go({ open: open ? "" : key })}>{open ? "Close" : item.next_step}</button>
           </div>
-          {open && <div id={region} className="border-t border-[var(--high)] px-3">
+          {open && <div id={region} className="border-t border-mf-high px-3">
             {view === "results" && item.kind !== "result_review" ? <ResultRecovery item={item} />
               : view === "history" ? <HistoryEntry item={item} />
               : pending && !review ? <p role="status" className="py-3">Loading case…</p> : review}
