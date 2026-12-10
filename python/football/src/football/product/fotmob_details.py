@@ -581,7 +581,7 @@ def _clear_backlog_cooldown(connection: Connection[Any], native_id: str) -> None
     connection.execute(
         """UPDATE football.product_provider_history_discovery
            SET last_attempt_at = clock_timestamp(),
-               next_attempt_at = NULL,
+               next_attempt_at = clock_timestamp(),
                last_error = NULL
            WHERE provider_code = 'fotmob' AND resource_name = %s""",
         (f"backlog-replay:{native_id}",),

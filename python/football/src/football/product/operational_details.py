@@ -579,7 +579,7 @@ def _record_sync_date_state(
            ) VALUES (
                %(provider)s, %(resource)s, clock_timestamp(),
                CASE WHEN %(error)s::text IS NULL THEN clock_timestamp() ELSE NULL END,
-               CASE WHEN %(error)s::text IS NULL THEN NULL
+               CASE WHEN %(error)s::text IS NULL THEN clock_timestamp()
                     ELSE clock_timestamp() + interval '15 minutes' END,
                CASE WHEN %(error)s::text IS NULL THEN 0 ELSE 1 END,
                %(error)s
@@ -590,7 +590,7 @@ def _record_sync_date_state(
                failed_requests = CASE WHEN %(error)s::text IS NULL THEN 0
                                       ELSE s.failed_requests + 1 END,
                next_attempt_at = CASE
-                   WHEN %(error)s::text IS NULL THEN NULL
+                   WHEN %(error)s::text IS NULL THEN clock_timestamp()
                    ELSE clock_timestamp() + least(
                        interval '24 hours',
                        interval '15 minutes' * power(2, least(s.failed_requests, 6))
