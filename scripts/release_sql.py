@@ -340,14 +340,40 @@ def calls_functions(code: str) -> bool:
     return False
 
 
+_IDENT = r'(?:"[A-Za-z_][A-Za-z_0-9]*"|[A-Za-z_][A-Za-z_0-9]*)'
+_TABLE_REF = rf"({_IDENT}(?:\s*\.\s*{_IDENT})?)"
+_TABLE_PATTERNS = (
+    re.compile(rf"\bUPDATE\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+    re.compile(rf"\bINSERT\s+INTO\s+{_TABLE_REF}", re.IGNORECASE),
+    re.compile(rf"\bDELETE\s+FROM\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+    re.compile(rf"\bMERGE\s+INTO\s+{_TABLE_REF}", re.IGNORECASE),
+    re.compile(rf"\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+    re.compile(rf"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+    re.compile(
+        rf"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{_IDENT}\s+)?ON\s+(?:ONLY\s+)?{_TABLE_REF}",
+        re.IGNORECASE,
+    ),
+    re.compile(rf"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_TABLE_REF}", re.IGNORECASE),
+)
+
+
 class Analyzer:
     def __init__(self) -> None:
         self.findings: list[Finding] = []
+        self.target_tables: list[str] = []
 
     def add(self, s: Statement, effect: str, reason: str, timing: str = IMMEDIATE) -> None:
         self.findings.append(Finding(s.line, effect, timing, s.summary, reason))
 
+    def _collect_tables(self, code: str) -> None:
+        for pattern in _TABLE_PATTERNS:
+            for match in pattern.finditer(code):
+                raw = re.sub(r"\s+", "", match.group(1)).replace('"', "").lower()
+                if raw and raw not in self.target_tables:
+                    self.target_tables.append(raw)
+
     def statement(self, s: Statement) -> None:  # noqa: C901, PLR0911, PLR0912 - one dispatch table
+        self._collect_tables(s.code)
         words = s.words
         if not words:
             return
@@ -632,6 +658,7 @@ class Analysis:
     effect: str  # the strongest effect found; UNSUPPORTED is reported separately
     findings: tuple[Finding, ...]
     unsupported: tuple[Finding, ...]
+    target_tables: tuple[str, ...] = ()
 
     @property
     def immediate_data_change(self) -> bool:
@@ -648,6 +675,7 @@ class Analysis:
             "detected_effect": self.effect,
             "immediate_data_change": self.immediate_data_change,
             "runtime_behavior_change": self.runtime_behavior_change,
+            "target_tables": list(self.target_tables),
             "findings": [f.describe() for f in (*self.unsupported, *self.findings)],
         }
 
@@ -660,4 +688,4 @@ def analyze(up_sql: str, first_line: int = 1) -> Analysis:
     unsupported = tuple(f for f in analyzer.findings if f.effect == "UNSUPPORTED")
     findings = tuple(f for f in analyzer.findings if f.effect != "UNSUPPORTED")
     effect = max((f.effect for f in findings), key=rank, default="ADDITIVE_MIGRATION")
-    return Analysis(effect, findings, unsupported)
+    return Analysis(effect, findings, unsupported, tuple(analyzer.target_tables))

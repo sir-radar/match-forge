@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -59,6 +59,7 @@ export function ReleaseAdmin({ page = 1, initial, initialError = null, createSou
       <ActiveOperations operations={view.active_operations} worker={view.operation_worker} />
       {candidate && ACTIVE.has(candidate.state) && (!view.deployment_pause?.paused || view.agent.activity === "WORKING") && <ActiveRelease record={candidate} />}
       {view.latest_merged && <ReleaseDetail record={view.latest_merged} />}
+      {view.performance_comparison && <DeploymentPerformanceSummary comparison={view.performance_comparison} />}
       <RecoveryReadiness view={view} />
       <BackupStorage view={view} />
       {view.build_cache && <BuildCaches view={view} requestPrune={requestPrune} />}
@@ -360,6 +361,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
     <h2 id="release-active">Release in progress: {shortSha(record.sha)}</h2>
     <p role="status">{statusLabel(record)} · {stepLabel(record.state === "CI_PENDING" ? "CI" : record.step)}{record.blocked_reason ? ` — ${record.blocked_reason}` : ""}</p>
     {record.step_started_at && <p>Stage started {date(record.step_started_at)}.</p>}
+    {record.lock_contention && <p>Lock contention: waiting on <code>{record.lock_contention.lock_name}</code> (PID {record.lock_contention.holder_pid}{record.lock_contention.holder_alive ? ", active" : ", stale"}){record.lock_contention.waited_seconds !== undefined && record.lock_contention.waited_seconds !== null && ` · waited ${seconds(record.lock_contention.waited_seconds)}`}.</p>}
     {record.backup_progress && !record.backup_progress.finished_at && <BackupProgress progress={record.backup_progress} />}
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
@@ -371,7 +373,7 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
 function hasReleaseFacts(record: ReleaseRecord) {
   if (record.service_deployed_at || record.mother_pr_exemption) return true;
   return [
-    record.environment, record.added_migrations?.length, record.backup_point, record.build_preparation,
+    record.environment, record.added_migrations?.length, record.backup_point, record.backup_decision, record.deployment_impact, record.performance_summary, record.build_preparation,
     record.included_merges?.length, record.superseded_by, record.timings, record.duration_seconds !== undefined,
     record.gates.recovery === "FORWARD_RECOVERY_REQUIRED",
   ].some(Boolean);
@@ -469,10 +471,13 @@ function ReleaseFacts({ record }: { record: ReleaseRecord }) {
     <ReleaseMembership record={record} />
     {record.mother_pr_exemption && <MotherPRExemptionSummary exemption={record.mother_pr_exemption} />}
     <ReleaseMilestones record={record} details />
+    {record.deployment_impact && <DeploymentImpactSection record={record} />}
+    {record.backup_decision && <BackupDecisionSection decision={record.backup_decision} />}
     {record.environment && <EnvironmentReadiness record={record} />}
     {Boolean(record.added_migrations?.length) && <MigrationSafety record={record} />}
     {record.backup_point && <BackupTimeline point={record.backup_point} />}
     {record.build_preparation && <BuildPreparation preparation={record.build_preparation} />}
+    {record.performance_summary && <ReleasePerformanceSection summary={record.performance_summary} lock={record.lock_contention} />}
     {record.timings && <StepTimings record={record} />}
     {record.duration_seconds !== undefined && <p>Discovery to finish: {seconds(record.duration_seconds)} (includes waiting for CI and blocked time).</p>}
     {record.gates.recovery === "FORWARD_RECOVERY_REQUIRED" && <p role="alert">Application rollback is unsafe on this schema; the next merged fix is released automatically.</p>}
@@ -563,8 +568,11 @@ function BuildPreparation({ preparation }: { preparation: NonNullable<ReleaseRec
   return <div>
     <h3>Build preparation</h3>
     <p>{preparation.reused ? "Reused a verified build for this commit." : "Built for this commit."}
-      {preparation.web_build_cache && ` Next.js cache: ${{ WARM: "warm", COLD: "cold", RESET: "warm build failed, rebuilt cold" }[preparation.web_build_cache]}.`}
+      {preparation.web_build_cache && ` Next.js cache: ${{ WARM: "warm", COLD: "cold", RESET: "warm build failed, rebuilt cold", REUSED: "reused unchanged build" }[preparation.web_build_cache]}.`}
       {preparation.stage_mode === "SERIAL" && ` Stages ran one at a time: ${preparation.available_memory_mb ?? "?"} MB of memory was available.`}</p>
+    {preparation.reused_artifacts && Object.keys(preparation.reused_artifacts).length > 0 && (
+      <p>Artifacts: {Object.entries(preparation.reused_artifacts).map(([k, v]) => `${k} (${v.toLowerCase()})`).join(" · ")}.</p>
+    )}
     {stages.length > 0 && <>
       {preparation.reused && <p>Timings from the original build.</p>}
       <dl className="grid gap-2 sm:grid-cols-2">
@@ -572,6 +580,57 @@ function BuildPreparation({ preparation }: { preparation: NonNullable<ReleaseRec
       </dl>
     </>}
   </div>;
+}
+
+function DeploymentImpactSection({ record }: { record: ReleaseRecord }) {
+  const impact = record.deployment_impact!;
+  return <div>
+    <h3>Change-aware scope</h3>
+    <p>{impact.docs_only ? "Documentation or non-runtime change only." : impact.fallback_full_build ? `Full build fallback: ${impact.fallback_reason ?? "unspecified"}.` : "Incremental component deployment."}</p>
+    <dl className="grid gap-2 sm:grid-cols-2">
+      <div><dt>Affected</dt><dd>{impact.affected_components.length ? impact.affected_components.join(", ") : "None"}</dd></div>
+      <div><dt>Unaffected</dt><dd>{impact.unaffected_components.length ? impact.unaffected_components.join(", ") : "None"}</dd></div>
+      <div><dt>Reused artifacts</dt><dd>{impact.reusable_artifacts.length ? impact.reusable_artifacts.join(", ") : "None"}</dd></div>
+      <div><dt>Services</dt><dd>Restarted: {(record.restarted_services ?? impact.services_to_restart).join(", ") || "None"}{record.kept_services?.length ? ` · Kept: ${record.kept_services.join(", ")}` : ""}</dd></div>
+    </dl>
+  </div>;
+}
+
+function BackupDecisionSection({ decision }: { decision: NonNullable<ReleaseRecord["backup_decision"]> }) {
+  return <div>
+    <h3>Database backup decision</h3>
+    <p><strong>Risk {decision.risk_level}</strong> · {backupMethodLabel(decision.method)}</p>
+    <p>{decision.reason}</p>
+    {decision.reused_snapshot_id && <p>Reused verified point <code>{shortSha(decision.reused_snapshot_id)}</code>{decision.reused_captured_at && ` captured ${date(decision.reused_captured_at)}`}.</p>}
+    {decision.target_tables && decision.target_tables.length > 0 && <p>Target tables: <code>{decision.target_tables.join(", ")}</code>.</p>}
+    {decision.escalated && <p role="alert">Escalated: {decision.escalation_reason ?? "Routine recovery protection was unavailable."}</p>}
+  </div>;
+}
+
+function ReleasePerformanceSection({ summary, lock }: { summary: NonNullable<ReleaseRecord["performance_summary"]>; lock?: ReleaseRecord["lock_contention"] }) {
+  return <div>
+    <h3>Deployment performance breakdown</h3>
+    <dl className="grid gap-2 sm:grid-cols-3">
+      <div><dt>Active execution</dt><dd>{seconds(summary.active_execution_seconds)}</dd></div>
+      <div><dt>Queue / waiting</dt><dd>{seconds(summary.queue_wait_seconds)}</dd></div>
+      <div><dt>Backup wait</dt><dd>{seconds(summary.backup_wait_seconds)}</dd></div>
+      {summary.slowest_stage && <div><dt>Slowest stage</dt><dd>{stepLabel(summary.slowest_stage)} ({seconds(summary.slowest_stage_seconds ?? undefined)})</dd></div>}
+      {summary.recovered_stages && summary.recovered_stages.length > 0 && <div><dt>Recovered stages</dt><dd>{summary.recovered_stages.map(stepLabel).join(", ")}</dd></div>}
+      {lock && <div><dt>Lock contention</dt><dd><code>{lock.lock_name}</code> (PID {lock.holder_pid}){lock.waited_seconds !== undefined && lock.waited_seconds !== null && ` · ${seconds(lock.waited_seconds)}`}</dd></div>}
+    </dl>
+    {summary.bottlenecks && summary.bottlenecks.length > 0 && <p>Bottlenecks: {summary.bottlenecks.join(" · ")}.</p>}
+  </div>;
+}
+
+function DeploymentPerformanceSummary({ comparison }: { comparison: NonNullable<ReleaseView["performance_comparison"]> }) {
+  return <section className={panel} aria-labelledby="release-performance-comparison">
+    <h2 id="release-performance-comparison">Deployment performance</h2>
+    <dl className="grid gap-3 sm:grid-cols-3">
+      <div><dt>Baseline average</dt><dd>{comparison.baseline_average_seconds !== undefined ? `${seconds(comparison.baseline_average_seconds)} (${comparison.baseline_sample_count} releases)` : "Not enough history"}</dd></div>
+      <div><dt>Accelerated average</dt><dd>{comparison.recent_average_seconds !== undefined ? `${seconds(comparison.recent_average_seconds)} (${comparison.recent_sample_count} releases)` : "Awaiting first accelerated release"}{comparison.duration_improvement_percent !== undefined && ` · ${Math.round(comparison.duration_improvement_percent)}% faster`}</dd></div>
+      <div><dt>Backup wait average</dt><dd>{comparison.baseline_backup_wait_avg_seconds !== undefined ? seconds(comparison.baseline_backup_wait_avg_seconds) : "–"} → {comparison.recent_backup_wait_avg_seconds !== undefined ? seconds(comparison.recent_backup_wait_avg_seconds) : "–"}{comparison.backup_wait_reduction_percent !== undefined && ` (${Math.round(comparison.backup_wait_reduction_percent)}% reduction)`}</dd></div>
+    </dl>
+  </section>;
 }
 
 function StepTimings({ record }: { record: ReleaseRecord }) {

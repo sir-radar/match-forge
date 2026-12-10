@@ -622,8 +622,12 @@ var buildTime = "unknown"
 
 func (application *App) version(response http.ResponseWriter, _ *http.Request) {
 	response.Header().Set("Cache-Control", "no-store")
+	commitSHA := application.config.CodeCommitSHA
+	if commitSHA == "" {
+		commitSHA = buildCommitSHA
+	}
 	application.writeJSON(response, http.StatusOK, map[string]string{
-		"version": application.config.Version, "code_commit_sha": buildCommitSHA,
+		"version": application.config.Version, "code_commit_sha": commitSHA,
 		"dependency_lock_sha256": buildDependencyLockSHA256, "worktree_state": buildWorktreeState,
 		"deployed_at": application.config.DeployedAt, "built_at": buildTime,
 		"release_id": application.config.ReleaseID, "migration_version": application.config.MigrationVersion,
