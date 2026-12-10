@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
@@ -366,12 +366,13 @@ function ActiveRelease({ record }: { record: ReleaseRecord }) {
     {record.state === "BLOCKED_ENVIRONMENT" && <p>Deployment is paused while the previous release keeps serving.</p>}
     {record.next_attempt_at && <p>Automatic retry {record.attempts} scheduled for {date(record.next_attempt_at)}.</p>}
     <GateList record={record} />
+    <ExemptDeploymentControl record={record} />
     {record.mother_pr_exemption && <MotherPRExemptionSummary exemption={record.mother_pr_exemption} />}
   </section>;
 }
 
 function hasReleaseFacts(record: ReleaseRecord) {
-  if (record.service_deployed_at || record.mother_pr_exemption) return true;
+  if (record.service_deployed_at || record.mother_pr_exemption || record.undeclared_exemptions?.length) return true;
   return [
     record.environment, record.added_migrations?.length, record.backup_point, record.backup_decision, record.deployment_impact, record.performance_summary, record.build_preparation,
     record.included_merges?.length, record.superseded_by, record.timings, record.duration_seconds !== undefined,
@@ -399,7 +400,71 @@ function ReleaseAttempt({ record }: { record: ReleaseRecord }) {
     {action?.token ? <RetryRelease key={action.token} record={record} token={action.token} />
       : action?.reason && ["CI_FAILED", "CI_PENDING", "BLOCKED", "BLOCKED_ENVIRONMENT", "FAILED", "ROLLED_BACK"].includes(record.state) &&
         <p>Retry unavailable. {action.reason !== record.blocked_reason && action.reason}</p>}
+    <ExemptDeploymentControl record={record} />
   </>;
+}
+
+const EXEMPTION_LABELS = {
+  MISSING_OPERATION_DECLARATION: "Missing operation declaration",
+  INVALID_OPERATION_DECLARATION: "Invalid operation declaration",
+} as const;
+
+function ExemptDeploymentControl({ record }: { record: ReleaseRecord }) {
+  const action = record.state === "BLOCKED" ? record.exemption_action : undefined;
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(() =>
+    action ? `Reviewed PR #${action.pull_request} (${shortSha(action.merge_sha)}): no post-deployment operation required.` : "",
+  );
+  const [submitted, setSubmitted] = useState(false);
+  if (!action) return null;
+
+  async function submit() {
+    if (!action) return;
+    const outcome = await requestReleaseExemption({
+      release_id: record.release_id,
+      sha: record.sha,
+      merge_sha: action.merge_sha,
+      pull_request: action.pull_request,
+      code: action.code,
+      token: action.token,
+      reason,
+    });
+    if (!outcome.ok) throw new SourceActionError(outcome.error, outcome.code);
+    return { status: "exempted" };
+  }
+
+  return <div className="mt-2 space-y-2">
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        className="mf-button inline-flex items-center gap-1.5"
+        aria-label={`Exempt blocked PR #${action.pull_request}`}
+        title={`Exempt PR #${action.pull_request} (${shortSha(action.merge_sha)})`}
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <span className="sr-only">Exempt deployment</span>
+      </button>
+      {submitted && <p role="status">Exemption recorded for PR #{action.pull_request}. The release agent will unblock this deployment on its next cycle.</p>}
+    </div>
+    {open && <div className="rounded-sm border border-[var(--highest)] p-3 text-sm space-y-2">
+      <p><strong>{EXEMPTION_LABELS[action.code]}</strong> · PR #{action.pull_request} · <code>{shortSha(action.merge_sha)}</code></p>
+      <p>Exempts only this operation declaration check. Migration, backup, configuration, and health checks still run.</p>
+      <label className="grid gap-1">Exemption reason
+        <textarea className="rounded border border-[var(--highest)] bg-[var(--lowest)] p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <ActionButton label="Exempt deployment" owner perform={submit} disabled={submitted || !reason.trim()}
+          confirm={`Exempt PR #${action.pull_request} (${shortSha(action.merge_sha)}) from the operation declaration check?`}
+          onResult={() => setSubmitted(true)} />
+        <button type="button" className="mf-button" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </div>}
+  </div>;
 }
 
 function RetryRelease({ record, token }: { record: ReleaseRecord; token: string }) {
@@ -466,10 +531,22 @@ function MotherPRExemptionSummary({ exemption }: { exemption: ReleaseMotherPRExe
   </div>;
 }
 
+function ManualExemptionsSummary({ exemptions }: { exemptions: ReleaseManualExemption[] }) {
+  return <div className="mt-3 rounded-sm border border-[var(--highest)] p-3 text-sm space-y-1">
+    <p><strong>Owner operation-declaration exemptions applied ({exemptions.length})</strong></p>
+    <ul className="list-disc ps-5">
+      {exemptions.map((item) => <li key={item.sha}>
+        PR #{item.pull_request} (<code>{shortSha(item.sha)}</code>) · {item.reason} · {date(item.exempted_at)}
+      </li>)}
+    </ul>
+  </div>;
+}
+
 function ReleaseFacts({ record }: { record: ReleaseRecord }) {
   return <>
     <ReleaseMembership record={record} />
     {record.mother_pr_exemption && <MotherPRExemptionSummary exemption={record.mother_pr_exemption} />}
+    {record.undeclared_exemptions && record.undeclared_exemptions.length > 0 && <ManualExemptionsSummary exemptions={record.undeclared_exemptions} />}
     <ReleaseMilestones record={record} details />
     {record.deployment_impact && <DeploymentImpactSection record={record} />}
     {record.backup_decision && <BackupDecisionSection decision={record.backup_decision} />}
@@ -766,7 +843,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
 function HistoryOutcome({ record, showDetails }: { record: ReleaseRecord; showDetails: boolean }) {
   return <>
     {record.blocked_reason ?? record.outcome ?? record.ci_detail ?? ""}
-    {showDetails && <ReleaseAttempt record={record} />}
+    {showDetails ? <ReleaseAttempt record={record} /> : <ExemptDeploymentControl record={record} />}
     {record.duration_seconds !== undefined && <p>Release duration: {seconds(record.duration_seconds)}</p>}
     {showDetails && hasReleaseFacts(record) && <details className="mt-2">
       <summary className="cursor-pointer font-semibold">Release details<span className="sr-only"> for {shortSha(record.sha)}</span></summary>

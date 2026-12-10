@@ -267,6 +267,23 @@ type ReleasePerformanceComparison struct {
 	RecentSampleCount        int      `json:"recent_sample_count"`
 }
 
+type ReleaseExemptionAction struct {
+	Token       string `json:"token"`
+	Code        string `json:"code"`
+	MergeSHA    string `json:"merge_sha"`
+	PullRequest int    `json:"pull_request"`
+	Detail      string `json:"detail"`
+}
+
+type ReleaseManualExemption struct {
+	SHA         string `json:"sha"`
+	PullRequest int    `json:"pull_request"`
+	Code        string `json:"code"`
+	Reason      string `json:"reason"`
+	ExemptedBy  string `json:"exempted_by"`
+	ExemptedAt  string `json:"exempted_at"`
+}
+
 type ReleaseRecord struct {
 	OperationsState           string   `json:"operations_state,omitempty"`
 	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
@@ -277,6 +294,8 @@ type ReleaseRecord struct {
 	OperationIDs          []string                   `json:"operation_ids,omitempty"`
 	Operations            []ReleaseOperation         `json:"operations,omitempty"`
 	MotherPRExemption     *ReleaseMotherPRExemption  `json:"mother_pr_exemption,omitempty"`
+	ExemptionAction       *ReleaseExemptionAction    `json:"exemption_action,omitempty"`
+	UndeclaredExemptions  []ReleaseManualExemption   `json:"undeclared_exemptions,omitempty"`
 
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
