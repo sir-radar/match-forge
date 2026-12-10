@@ -21,6 +21,13 @@ import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateBu
 import { DuplicateResolutionButton, DuplicateResolutionStatus, type DuplicateResolutionControl, useDuplicateResolution } from "@/components/duplicate-resolution";
 import { CorrectFixtureDatesButton, CorrectFixtureDatesStatus, type FixtureDateCorrectionControl, useFixtureDateCorrection } from "@/components/fixture-date-correction";
 import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
+import {
+  CompetitionIntegrityButtons,
+  CompetitionIntegrityFeedback,
+  type CompetitionIntegrityControls,
+  useCompetitionIntegrity,
+} from "@/components/competition-integrity-controls";
+import { DismissAllNotificationsButton } from "@/components/operation-feedback";
 
 export function FixtureExplorer({ initialDate }: { initialDate: string }) {
   const [date, setDate] = useState(initialDate);
@@ -43,10 +50,20 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
     setChanges((current) => ({ ...current, [expanded.fixtureId]: countChanges(current[expanded.fixtureId], ["live", "context", "interpretation"]) }));
   }, [expanded]);
   const fixtures = useFixtureDay(date, onFixtureChange, onSnapshotRecovery);
-  const scoreRefresh = useScoreRefresh(date, fixtures.retry);
+  const scoreRefresh = useScoreRefresh(date, fixtures.refresh);
   // Other affected days reload from the server when selected; this one reloads now.
-  const duplicateResolution = useDuplicateResolution(date, fixtures.retry);
-  const dateCorrection = useFixtureDateCorrection(date, fixtures.retry);
+  const duplicateResolution = useDuplicateResolution(date, fixtures.refresh);
+  const dateCorrection = useFixtureDateCorrection(date, fixtures.refresh);
+  const competitionIntegrity = useCompetitionIntegrity(date, fixtures.refresh);
+  const allFeedbackKeys = useMemo(
+    () => [
+      ...(scoreRefresh.feedbackKey ? [scoreRefresh.feedbackKey] : []),
+      ...(duplicateResolution.feedbackKey ? [duplicateResolution.feedbackKey] : []),
+      ...(dateCorrection.feedbackKey ? [dateCorrection.feedbackKey] : []),
+      ...competitionIntegrity.feedbackKeys,
+    ],
+    [scoreRefresh.feedbackKey, duplicateResolution.feedbackKey, dateCorrection.feedbackKey, competitionIntegrity.feedbackKeys],
+  );
   const now = useMinuteClock();
   const groups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], filters), [fixtures.data, filters]);
   const statusGroups = useMemo(() => filterFixtureGroups(fixtures.data ?? [], { ...filters, status: "ALL" }), [fixtures.data, filters]);
@@ -65,6 +82,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
       <section className="fixture-workbench" aria-label="Football fixtures">
         <div className="environment-strip"><span>Environment: <b>Production pre-match</b></span><i /> <span>Forecasts: immutable published records</span></div>
         <FixtureToolbar date={date} count={fixtures.data === null ? "—" : fixtureCount(groups)} moveDate={moveDate} setDate={selectDate} scoreRefresh={scoreRefresh} duplicateResolution={duplicateResolution} dateCorrection={dateCorrection} />
+        <DismissAllNotificationsButton keys={allFeedbackKeys} />
         <ScoreRefreshStatus control={scoreRefresh} />
         <DuplicateResolutionStatus control={duplicateResolution} />
         <CorrectFixtureDatesStatus control={dateCorrection} />
@@ -75,7 +93,7 @@ export function FixtureExplorer({ initialDate }: { initialDate: string }) {
         <FixtureCount groups={groups} state={fixtures} />
         <DuplicateWorkbenchLauncher />
         <div className="engine-strip"><Icon name="monitoring" /><b>Probability engine</b><i>Real published MatchForge forecast data · no bookmaker odds</i></div>
-        <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} />
+        <FixtureResults state={fixtures} expanded={expanded} setExpanded={setExpanded} groups={groups} changes={changes} now={now} competitionIntegrity={competitionIntegrity} />
       </section>
     </div>
     </DuplicateSelectionProvider>
@@ -160,7 +178,7 @@ function possibleFixtureDuplicates(groups: FixtureGroup[]) {
   return possibleDuplicates;
 }
 
-function FixtureResults({ state, expanded, setExpanded, groups, changes, now }: { state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number }) {
+function FixtureResults({ state, expanded, setExpanded, groups, changes, now, competitionIntegrity }: { state: FixtureDayState; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; groups: FixtureGroup[]; changes: Record<string, FixtureChanges>; now: number; competitionIntegrity: CompetitionIntegrityControls }) {
   const possibleDuplicates = useMemo(() => possibleFixtureDuplicates(state.data ?? []), [state.data]);
   if (state.loading) return <ResourceLoading label="Loading fixtures" />;
   if (state.error && state.data === null) return <ResourceError message={state.error} retry={state.retry} />;
@@ -168,15 +186,22 @@ function FixtureResults({ state, expanded, setExpanded, groups, changes, now }: 
   if (!groups.length) return <>{refreshError}<EmptyState title="No fixtures found" detail="No fixtures match the selected date and filters. Lower the minimum probability, change the result or use Reset Filters." /></>;
   return <>
     {refreshError}
-    {groups.map((group, index) => <FixtureGroupView key={JSON.stringify([group.competition.id, index])} group={group} groupIndex={index} possibleDuplicates={possibleDuplicates} expanded={expanded} setExpanded={setExpanded} changes={changes} now={now} />)}
+    {groups.map((group, index) => <FixtureGroupView key={JSON.stringify([group.competition.id, index])} group={group} groupIndex={index} possibleDuplicates={possibleDuplicates} expanded={expanded} setExpanded={setExpanded} changes={changes} now={now} competitionIntegrity={competitionIntegrity} />)}
   </>;
 }
 
-function FixtureGroupView({ group, groupIndex, possibleDuplicates, expanded, setExpanded, changes, now }: { group: FixtureGroup; groupIndex: number; possibleDuplicates: Map<string, Fixture[]>; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; changes: Record<string, FixtureChanges>; now: number }) {
+function FixtureGroupView({ group, groupIndex, possibleDuplicates, expanded, setExpanded, changes, now, competitionIntegrity }: { group: FixtureGroup; groupIndex: number; possibleDuplicates: Map<string, Fixture[]>; expanded: ExpandedRow | null; setExpanded: (row: ExpandedRow | null) => void; changes: Record<string, FixtureChanges>; now: number; competitionIntegrity: CompetitionIntegrityControls }) {
   const headingId = useId();
   const occurrences = new Map<string, number>();
   return <section className="fixture-group" aria-labelledby={headingId}>
-    <header><div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{formatCompetitionDisplayName(group.competition.country, group.competition.name)}</h2><small>{group.competition.season}</small></div><span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span></header>
+    <header>
+      <div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{formatCompetitionDisplayName(group.competition.country, group.competition.name)}</h2><small>{group.competition.season}</small></div>
+      <div className="fixture-group-meta">
+        <span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span>
+        <CompetitionIntegrityButtons competitionId={group.competition.id} controls={competitionIntegrity} />
+      </div>
+    </header>
+    <CompetitionIntegrityFeedback competitionId={group.competition.id} controls={competitionIntegrity} />
     <div className="fixture-columns" aria-hidden="true"><span>Status / time</span><span>Fixture identity</span><span>Score</span><span>Probabilistic 3-way</span><span>Poisson model xG</span><span>Inspect</span></div>
     {group.fixtures.map((fixture) => {
       const occurrence = occurrences.get(fixture.id) ?? 0;

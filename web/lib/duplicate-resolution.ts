@@ -37,6 +37,7 @@ export type DuplicateResolution = {
   status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
   date: string;
   timezone: string;
+  competition_id?: string;
   reused: boolean;
   result?: DuplicateResolutionResult;
 };
@@ -52,7 +53,7 @@ const count = (value: unknown) => (typeof value === "number" ? value : 0);
 export function parseDuplicateResolution(value: unknown): DuplicateResolution {
   if (typeof value !== "object" || value === null) throw new Error("invalid duplicate resolution");
   const record = value as Record<string, unknown>;
-  const { run_id: runId, status, date, timezone } = record;
+  const { run_id: runId, status, date, timezone, competition_id: competitionId } = record;
   if (typeof runId !== "string" || typeof status !== "string" || !STATUSES.has(status) || typeof date !== "string" || typeof timezone !== "string") throw new Error("invalid duplicate resolution");
   const raw = record.result as Record<string, unknown> | undefined;
   const result: DuplicateResolutionResult | undefined = raw && typeof raw === "object" ? {
@@ -66,7 +67,7 @@ export function parseDuplicateResolution(value: unknown): DuplicateResolution {
     unexamined_clusters: count(raw.unexamined_clusters), cluster_errors: list(raw.cluster_errors),
     duration_ms: count(raw.duration_ms), affected_dates: list(raw.affected_dates),
   } : undefined;
-  return { run_id: runId, status: status as DuplicateResolution["status"], date, timezone, reused: record.reused === true, result };
+  return { run_id: runId, status: status as DuplicateResolution["status"], date, timezone, ...(typeof competitionId === "string" && competitionId ? { competition_id: competitionId } : {}), reused: record.reused === true, result };
 }
 
 export const duplicateResolutionFinished = (run: DuplicateResolution) => run.status === "SUCCEEDED" || run.status === "FAILED" || run.status === "CANCELLED";
@@ -83,8 +84,8 @@ async function call(path: string, init?: RequestInit): Promise<DuplicateResoluti
   return parseDuplicateResolution(body);
 }
 
-export const startDuplicateResolution = (date: string, signal?: AbortSignal) =>
-  call("duplicate-resolution", { method: "POST", body: JSON.stringify({ date, timezone: DISPLAY_TIME_ZONE }), signal });
+export const startDuplicateResolution = (date: string, signal?: AbortSignal, competitionId?: string) =>
+  call("duplicate-resolution", { method: "POST", body: JSON.stringify({ date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }), signal });
 export const duplicateResolution = (runId: string, signal?: AbortSignal) =>
   call(`duplicate-resolution/${encodeURIComponent(runId)}`, { signal });
 

@@ -246,8 +246,9 @@ export function useFixtureDay(date: string, onFixtureChange?: FixtureChangeListe
   }, [hasUnsettled, load, safetyInterval, state.error]);
 
   const retry = useCallback(() => { load(false); }, [load]);
+  const refresh = useCallback(() => { load(true); }, [load]);
   const current = state.date === date ? state : { date, groups: null, checkpoint: null, loading: true, refreshing: false, error: null };
-  return { data: current.groups, loading: current.loading, refreshing: current.refreshing, error: current.error, live: current.checkpoint !== null, retry };
+  return { data: current.groups, loading: current.loading, refreshing: current.refreshing, error: current.error, live: current.checkpoint !== null, retry, refresh };
 }
 
 function idsOf(groups: FixtureGroup[], excluded: Set<string>): Set<string> {

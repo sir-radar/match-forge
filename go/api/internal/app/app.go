@@ -30,10 +30,10 @@ type App struct {
 	shutdown        chan struct{}
 	shutdownOnce    sync.Once
 	externalStreams chan struct{}
-	scoreRefreshMu  sync.Mutex
-	scoreRefreshAt  time.Time
-	scoreRefreshDay string
-	scoreRefreshTZ  string
+	scoreRefreshMu     sync.Mutex
+	scoreRefreshStarts map[string]time.Time
+	scoreRefreshDay    string
+	scoreRefreshTZ     string
 }
 
 // New constructs the operational API without starting network listeners.

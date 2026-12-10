@@ -425,6 +425,7 @@ def _urgent_provisional_targets(
     *,
     fixture_ids: Sequence[UUID] | None,
     window: tuple[datetime, datetime] | None,
+    competition_root: UUID | None = None,
     now: datetime,
     limit: int,
 ) -> list[tuple[UUID, UUID, UUID]]:
@@ -435,6 +436,8 @@ def _urgent_provisional_targets(
                    football.product_team_merge_at(f.away_team_id,statement_timestamp())
             FROM football.product_fixtures f
             WHERE f.identity_status='PROVISIONAL'
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id)=%(competition_root)s)
               AND ((%(ids)s::uuid[] IS NOT NULL AND f.fixture_id=ANY(%(ids)s::uuid[]))
                    OR (%(ids)s::uuid[] IS NULL
                        AND f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s))
@@ -448,6 +451,7 @@ def _urgent_provisional_targets(
             "ids": list(fixture_ids) if fixture_ids is not None else None,
             "start": start,
             "end": end,
+            "competition_root": competition_root,
             "limit": limit,
         },
     ).fetchall()
@@ -609,6 +613,7 @@ def reconcile_urgent_identities(
     *,
     fixture_ids: Sequence[UUID] | None = None,
     window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
     now: datetime | None = None,
     budget: timedelta = timedelta(seconds=15),
     max_fixtures: int = 64,
@@ -625,7 +630,12 @@ def reconcile_urgent_identities(
     deadline = started + max(budget.total_seconds(), 0.5)
     _idle(connection)
     targets = _urgent_provisional_targets(
-        connection, fixture_ids=fixture_ids, window=window, now=moment, limit=max_fixtures
+        connection,
+        fixture_ids=fixture_ids,
+        window=window,
+        competition_root=competition_root,
+        now=moment,
+        limit=max_fixtures,
     )
     if not targets:
         return {

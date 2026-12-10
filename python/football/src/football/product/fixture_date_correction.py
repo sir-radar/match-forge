@@ -46,7 +46,7 @@ from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_requalification import PRIORITY_TIER_SQL
 from football.product.fixture_same_day import SERVED
 from football.product.provider_admission import ProviderSuspendedError, provider_permission
-from football.product.score_refresh import matchday_window
+from football.product.score_refresh import matchday_window, resolve_competition_root
 from football.storage.locks import (
     FIXTURE_CROSSWALK_LOCK,
     IDENTITY_ADMISSION_LOCK,
@@ -99,6 +99,8 @@ JOIN football.product_competitions c ON c.competition_id=f.competition_id
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
+  AND (%(competition_root)s::uuid IS NULL
+       OR football.product_competition_root(f.competition_id)=%(competition_root)s)
 ORDER BY {priority},f.kickoff_at,f.fixture_id
 """.format(served=SERVED.format(f="f"), priority=PRIORITY_TIER_SQL.format(f="f"))
 
@@ -158,10 +160,59 @@ def _idle(connection: Connection[Any]) -> None:
 
 
 def _load_matchday_fixtures(
-    connection: Connection[Any], start: datetime, end: datetime
+    connection: Connection[Any],
+    start: datetime,
+    end: datetime,
+    competition_root: UUID | None = None,
 ) -> list[dict[str, Any]]:
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-        return cursor.execute(_MATCHDAY_FIXTURES, {"start": start, "end": end}).fetchall()
+        rows = cursor.execute(
+            _MATCHDAY_FIXTURES,
+            {"start": start, "end": end, "competition_root": competition_root},
+        ).fetchall()
+        if competition_root is None:
+            return rows
+        seen = {row["fixture_id"] for row in rows}
+        # Bounded adjacent-day discovery for fixtures missing from this matchday
+        # because their stored kickoff sits on an adjacent day while provider
+        # evidence places them inside [start, end).
+        adj_start = start - timedelta(days=2)
+        adj_end = end + timedelta(days=2)
+        adj_ids = [
+            r[0]
+            for r in cursor.execute(
+                f"""SELECT DISTINCT f.fixture_id
+                    FROM football.product_fixtures f
+                    JOIN football.match_provider_mappings mp
+                      ON mp.match_id=f.fixture_id AND mp.valid_to IS NULL
+                    JOIN football.providers p ON p.id=mp.provider_id
+                    JOIN football.product_provider_fixture_observations o
+                      ON o.provider_code=p.code AND o.provider_match_id=mp.provider_match_id
+                    WHERE football.product_competition_root(f.competition_id)=%(competition_root)s
+                      AND f.kickoff_at>=%(adj_start)s AND f.kickoff_at<%(adj_end)s
+                      AND (f.kickoff_at<%(start)s OR f.kickoff_at>=%(end)s)
+                      AND o.kickoff_at>=%(start)s AND o.kickoff_at<%(end)s
+                      AND {SERVED.format(f="f")}""",
+                {
+                    "competition_root": competition_root,
+                    "adj_start": adj_start,
+                    "adj_end": adj_end,
+                    "start": start,
+                    "end": end,
+                },
+            ).fetchall()
+            if r[0] not in seen
+        ]
+        if not adj_ids:
+            return rows
+        extra = cursor.execute(
+            _MATCHDAY_FIXTURES.replace(
+                "WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND",
+                "WHERE f.fixture_id=ANY(%(fixture_ids)s::uuid[]) AND",
+            ),
+            {"fixture_ids": adj_ids, "competition_root": competition_root},
+        ).fetchall()
+        return [*rows, *extra]
 
 
 def _has_kickoff_conflict(ruling: dict[str, Any]) -> bool:
@@ -831,6 +882,7 @@ def correct_matchday_dates(
     day: date,
     timezone: str = "UTC",
     *,
+    competition_id: UUID | None = None,
     apply: bool = True,
     query_providers: bool = True,
     data_root: Path | None = None,
@@ -840,10 +892,11 @@ def correct_matchday_dates(
     started = clock.monotonic()
     zone = ZoneInfo(timezone)
     start, end = matchday_window(day, timezone)
+    competition_root = resolve_competition_root(connection, competition_id)
     report = progress or (lambda _stage, _detail: None)
     summary = _Summary(affected_dates={day.isoformat()})
 
-    rows = _load_matchday_fixtures(connection, start, end)
+    rows = _load_matchday_fixtures(connection, start, end, competition_root)
     now = datetime.now(UTC)
     summary.fixtures_examined = len(rows)
     summary.awaiting_ids = {
@@ -913,7 +966,7 @@ def correct_matchday_dates(
         deferred_ids = {row["fixture_id"] for row, _r, _s in deferred_candidates}
         refreshed_rows = [
             r
-            for r in _load_matchday_fixtures(connection, start, end)
+            for r in _load_matchday_fixtures(connection, start, end, competition_root)
             if r["fixture_id"] in deferred_ids
         ]
         new_orphans = _consolidate_reassigned_orphans(
@@ -961,4 +1014,5 @@ def correct_matchday_dates(
         "affected_dates": sorted(summary.affected_dates),
         "provider_errors": summary.provider_errors,
         "errors": summary.errors[:20],
+        **({"competition_id": str(competition_root)} if competition_root is not None else {}),
     }

@@ -164,6 +164,8 @@ type SyncRequest struct {
 	// Fixtures Correct Fixture Dates: governed kickoff correction for one local matchday.
 	DateCorrectionMatchday string `json:"-"`
 	DateCorrectionTimezone string `json:"-"`
+	// Optional canonical competition root UUID scoping score refresh, duplicate resolution or date correction.
+	IntegrityCompetitionID string `json:"-"`
 	// Mark as Duplicate queued submit/reverse fallback when identity locks are busy.
 	DuplicateSubmitOperation string `json:"-"`
 	DuplicateSubmitActor     string `json:"-"`
@@ -668,6 +670,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"duplicate_resolution_deletion": map[bool]string{true: "true"}[request.DuplicateResolutionDeletion],
 		"date_correction_matchday":      request.DateCorrectionMatchday,
 		"date_correction_timezone":      request.DateCorrectionTimezone,
+		"competition_id":                request.IntegrityCompetitionID,
 		"duplicate_submit_operation":    request.DuplicateSubmitOperation,
 		"duplicate_submit_actor":        request.DuplicateSubmitActor,
 		"duplicate_submit_payload":      request.DuplicateSubmitPayload,
@@ -1237,6 +1240,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ScoreRefreshTimezone = stringParameter(run.Parameters, "score_refresh_timezone")
 	request.DateCorrectionMatchday = stringParameter(run.Parameters, "date_correction_matchday")
 	request.DateCorrectionTimezone = stringParameter(run.Parameters, "date_correction_timezone")
+	request.IntegrityCompetitionID = stringParameter(run.Parameters, "competition_id")
 	request.DuplicateSubmitOperation = stringParameter(run.Parameters, "duplicate_submit_operation")
 	request.DuplicateSubmitActor = stringParameter(run.Parameters, "duplicate_submit_actor")
 	request.DuplicateSubmitPayload = stringParameter(run.Parameters, "duplicate_submit_payload")
@@ -2231,6 +2235,9 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		if request.ScoreRefreshMatchday != "" {
 			args = append(args, "--matchday", request.ScoreRefreshMatchday,
 				"--timezone", request.ScoreRefreshTimezone)
+			if request.IntegrityCompetitionID != "" {
+				args = append(args, "--competition-id", request.IntegrityCompetitionID)
+			}
 		}
 	case SyncForecastRefresh, SyncExternalSettlement:
 		if request.PendingOnly {
@@ -2259,8 +2266,12 @@ func dateCorrectionArgs(request SyncRequest) ([]string, bool) {
 		return nil, false
 	}
 	tz := valueOrDefault(request.DateCorrectionTimezone, "UTC")
-	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "correct-fixture-dates",
-		"--matchday", request.DateCorrectionMatchday, "--timezone", tz}, true
+	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "correct-fixture-dates",
+		"--matchday", request.DateCorrectionMatchday, "--timezone", tz}
+	if request.IntegrityCompetitionID != "" {
+		args = append(args, "--competition-id", request.IntegrityCompetitionID)
+	}
+	return args, true
 }
 
 // duplicateResolutionArgs runs Resolve Duplicates for a result recovery run that
@@ -2271,6 +2282,9 @@ func duplicateResolutionArgs(request SyncRequest) ([]string, bool) {
 	}
 	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
 		"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}
+	if request.IntegrityCompetitionID != "" {
+		args = append(args, "--competition-id", request.IntegrityCompetitionID)
+	}
 	if request.DuplicateResolutionDeletion {
 		args = append(args, "--governed-deletion-minutes", strconv.Itoa(duplicateResolutionDeletionMinutes))
 	}

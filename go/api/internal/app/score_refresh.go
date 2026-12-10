@@ -7,6 +7,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,8 +33,75 @@ var errScoreRefreshBusy = errors.New("another matchday's score refresh is runnin
 var scoreRefreshCooldown = 5 * time.Second
 
 type scoreRefreshInput struct {
-	Date     string `json:"date"`
-	Timezone string `json:"timezone"`
+	Date          string `json:"date"`
+	Timezone      string `json:"timezone"`
+	CompetitionID string `json:"competition_id,omitempty"`
+}
+
+var integrityCompetitionUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+type competitionRootResolver interface {
+	ResolveCompetitionRoot(ctx context.Context, competitionID string) (string, error)
+}
+
+type activeMatchdayRunFinder interface {
+	ActiveMatchdayIntegrityRun(ctx context.Context, kind, day, timezone string) (SyncRun, bool, error)
+}
+
+func (runner *CommandSyncRunner) ResolveCompetitionRoot(ctx context.Context, competitionID string) (string, error) {
+	var root string
+	err := runner.pool.QueryRow(ctx, `
+		SELECT football.product_competition_root(pc.competition_id)::text
+		FROM football.product_competitions pc
+		WHERE pc.competition_id = $1::uuid`, competitionID).Scan(&root)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", errors.New("unknown competition_id")
+		}
+		return "", err
+	}
+	return root, nil
+}
+
+func (runner *CommandSyncRunner) ActiveMatchdayIntegrityRun(ctx context.Context, kind, day, timezone string) (SyncRun, bool, error) {
+	var filter string
+	switch kind {
+	case "score_refresh":
+		filter = "parameters->>'score_refresh_matchday' = $1 AND parameters->>'score_refresh_timezone' = $2"
+	case "duplicate_resolution":
+		filter = "parameters->>'duplicate_resolution_matchday' = $1 AND parameters->>'duplicate_resolution_timezone' = $2 AND COALESCE(parameters->>'date_correction_matchday', '') = '' AND COALESCE(parameters->>'duplicate_submit_payload', '') = ''"
+	case "date_correction":
+		filter = "parameters->>'date_correction_matchday' = $1 AND parameters->>'date_correction_timezone' = $2"
+	default:
+		return SyncRun{}, false, nil
+	}
+	run, err := scanSyncRun(runner.pool.QueryRow(ctx, syncRunSelect+`
+		WHERE sync_type = 'RESULT_RECOVERY' AND status IN ('QUEUED', 'RUNNING')
+		  AND COALESCE(parameters->>'competition_id', '') = ''
+		  AND `+filter+`
+		ORDER BY requested_at DESC LIMIT 1`, day, timezone))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SyncRun{}, false, nil
+		}
+		return SyncRun{}, false, err
+	}
+	return run, true, nil
+}
+
+func (application *App) resolveIntegrityCompetition(ctx context.Context, competitionID string) (string, error) {
+	trimmed := strings.TrimSpace(competitionID)
+	if trimmed == "" {
+		return "", nil
+	}
+	if !integrityCompetitionUUID.MatchString(trimmed) {
+		return "", errors.New("competition_id must be a UUID")
+	}
+	normalized := strings.ToLower(trimmed)
+	if resolver, ok := application.syncRunner.(competitionRootResolver); ok {
+		return resolver.ResolveCompetitionRoot(ctx, normalized)
+	}
+	return normalized, nil
 }
 
 type scoreRefreshStatus struct {
@@ -40,6 +109,7 @@ type scoreRefreshStatus struct {
 	Status        string            `json:"status"`
 	Date          string            `json:"date"`
 	Timezone      string            `json:"timezone"`
+	CompetitionID string            `json:"competition_id,omitempty"`
 	Reused        bool              `json:"reused"`
 	RequestedAt   time.Time         `json:"requested_at"`
 	FinishedAt    *time.Time        `json:"finished_at"`
@@ -53,13 +123,23 @@ type recentScoreRefreshRunner interface {
 	RecentScoreRefresh(ctx context.Context, day, timezone string, within time.Duration) (SyncRun, bool, error)
 }
 
+type recentScopedScoreRefreshRunner interface {
+	RecentScopedScoreRefresh(ctx context.Context, day, timezone, competitionID string, within time.Duration) (SyncRun, bool, error)
+}
+
 func (runner *CommandSyncRunner) RecentScoreRefresh(ctx context.Context, day, timezone string, within time.Duration) (SyncRun, bool, error) {
+	return runner.RecentScopedScoreRefresh(ctx, day, timezone, "", within)
+}
+
+func (runner *CommandSyncRunner) RecentScopedScoreRefresh(ctx context.Context, day, timezone, competitionID string, within time.Duration) (SyncRun, bool, error) {
 	run, err := scanSyncRun(runner.pool.QueryRow(ctx, syncRunSelect+`
 		WHERE sync_type = 'RESULT_RECOVERY' AND status = 'SUCCEEDED'
 		  AND parameters->>'score_refresh_matchday' = $1
 		  AND parameters->>'score_refresh_timezone' = $2
-		  AND finished_at > clock_timestamp() - $3::interval
-		ORDER BY finished_at DESC LIMIT 1`, day, timezone, within.String()))
+		  AND (COALESCE(parameters->>'competition_id', '') = $3
+		       OR ($3 <> '' AND COALESCE(parameters->>'competition_id', '') = ''))
+		  AND finished_at > clock_timestamp() - $4::interval
+		ORDER BY finished_at DESC LIMIT 1`, day, timezone, competitionID, within.String()))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SyncRun{}, false, nil
@@ -123,8 +203,27 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 		application.publicError(response, http.StatusBadRequest, err.Error())
 		return
 	}
-	if recent, ok := application.syncRunner.(recentScoreRefreshRunner); ok {
-		run, found, err := recent.RecentScoreRefresh(request.Context(), input.Date, input.Timezone, scoreRefreshReuseWindow)
+	resolvedComp, err := application.resolveIntegrityCompetition(request.Context(), input.CompetitionID)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	input.CompetitionID = resolvedComp
+	if input.CompetitionID != "" {
+		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
+			active, found, err := finder.ActiveMatchdayIntegrityRun(request.Context(), "score_refresh", input.Date, input.Timezone)
+			if err != nil {
+				application.writeSyncError(response, err)
+				return
+			}
+			if found {
+				application.writeJSON(response, http.StatusAccepted, scoreRefreshView(active, true))
+				return
+			}
+		}
+	}
+	if recent, ok := application.syncRunner.(recentScopedScoreRefreshRunner); ok {
+		run, found, err := recent.RecentScopedScoreRefresh(request.Context(), input.Date, input.Timezone, input.CompetitionID, scoreRefreshReuseWindow)
 		if err != nil {
 			application.writeSyncError(response, err)
 			return
@@ -132,6 +231,18 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 		if found {
 			application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
 			return
+		}
+	} else if input.CompetitionID == "" {
+		if recent, ok := application.syncRunner.(recentScoreRefreshRunner); ok {
+			run, found, err := recent.RecentScoreRefresh(request.Context(), input.Date, input.Timezone, scoreRefreshReuseWindow)
+			if err != nil {
+				application.writeSyncError(response, err)
+				return
+			}
+			if found {
+				application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
+				return
+			}
 		}
 	}
 	now := time.Now()
@@ -143,6 +254,7 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type: SyncResultRecovery, Initiator: scoreRefreshInitiator,
 		ScoreRefreshMatchday: input.Date, ScoreRefreshTimezone: input.Timezone,
+		IntegrityCompetitionID: input.CompetitionID,
 	})
 	var conflict syncConflictError
 	if errors.As(err, &conflict) {
@@ -163,24 +275,45 @@ func (application *App) startScoreRefresh(response http.ResponseWriter, request 
 	application.writeJSON(response, http.StatusAccepted, scoreRefreshView(run, false))
 }
 
+func scoreRefreshCooldownKey(input scoreRefreshInput) string {
+	if input.CompetitionID == "" {
+		return "__matchday__"
+	}
+	return "comp|" + input.Date + "|" + input.Timezone + "|" + input.CompetitionID
+}
+
 func (application *App) allowScoreRefreshStart(input scoreRefreshInput, now time.Time) bool {
 	if scoreRefreshCooldown <= 0 {
 		return true
 	}
+	key := scoreRefreshCooldownKey(input)
 	application.scoreRefreshMu.Lock()
 	defer application.scoreRefreshMu.Unlock()
-	if application.scoreRefreshAt.IsZero() || now.Sub(application.scoreRefreshAt) >= scoreRefreshCooldown {
+	if application.scoreRefreshStarts == nil {
 		return true
 	}
-	// Requests for the same matchday still fall through to join the active run.
-	return application.scoreRefreshDay == input.Date && application.scoreRefreshTZ == input.Timezone
+	if input.CompetitionID == "" {
+		last, ok := application.scoreRefreshStarts[key]
+		if !ok || now.Sub(last) >= scoreRefreshCooldown {
+			return true
+		}
+		return application.scoreRefreshDay == input.Date && application.scoreRefreshTZ == input.Timezone
+	}
+	last, ok := application.scoreRefreshStarts[key]
+	return !ok || now.Sub(last) >= scoreRefreshCooldown
 }
 
 func (application *App) recordScoreRefreshStart(input scoreRefreshInput, now time.Time) {
+	key := scoreRefreshCooldownKey(input)
 	application.scoreRefreshMu.Lock()
-	application.scoreRefreshAt = now
-	application.scoreRefreshDay = input.Date
-	application.scoreRefreshTZ = input.Timezone
+	if application.scoreRefreshStarts == nil {
+		application.scoreRefreshStarts = map[string]time.Time{}
+	}
+	application.scoreRefreshStarts[key] = now
+	if input.CompetitionID == "" {
+		application.scoreRefreshDay = input.Date
+		application.scoreRefreshTZ = input.Timezone
+	}
 	application.scoreRefreshMu.Unlock()
 }
 
@@ -200,7 +333,8 @@ func (application *App) scoreRefreshStatus(response http.ResponseWriter, request
 func isScoreRefreshOf(run SyncRun, input scoreRefreshInput) bool {
 	return run.Type == SyncResultRecovery &&
 		parameterString(run.Parameters, "score_refresh_matchday") == input.Date &&
-		parameterString(run.Parameters, "score_refresh_timezone") == input.Timezone
+		parameterString(run.Parameters, "score_refresh_timezone") == input.Timezone &&
+		parameterString(run.Parameters, "competition_id") == input.CompetitionID
 }
 
 func parameterString(parameters map[string]interface{}, key string) string {
@@ -213,9 +347,10 @@ func parameterString(parameters map[string]interface{}, key string) string {
 func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 	view := scoreRefreshStatus{
 		RunID: run.ID, Status: run.Status, Reused: reused,
-		Date:        parameterString(run.Parameters, "score_refresh_matchday"),
-		Timezone:    parameterString(run.Parameters, "score_refresh_timezone"),
-		RequestedAt: run.RequestedAt, FinishedAt: run.FinishedAt,
+		Date:          parameterString(run.Parameters, "score_refresh_matchday"),
+		Timezone:      parameterString(run.Parameters, "score_refresh_timezone"),
+		CompetitionID: parameterString(run.Parameters, "competition_id"),
+		RequestedAt:   run.RequestedAt, FinishedAt: run.FinishedAt,
 	}
 	if recovered, ok := run.Summary["recovered"].(float64); ok {
 		count := int(recovered)
