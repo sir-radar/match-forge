@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OwnerSessionProvider } from "@/components/external-sources/owner-actions";
 import { ReleaseAdmin } from "@/components/release-admin";
 import { parseReleaseView, type ReleaseView } from "@/lib/releases";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
 const serving = "a".repeat(40), next = "b".repeat(40);
 const gates = { ci: "PASS", backup: "BLOCKED", migration: "PENDING", service: "PENDING", recovery: "PENDING" };
@@ -537,4 +540,74 @@ it("displays change-aware scope, backup decision, performance breakdown and comp
   expect(screen.getByText(/Deployment performance breakdown/)).toBeInTheDocument();
   expect(screen.getByText(/90% faster/)).toBeInTheDocument();
   expect(screen.getByText(/100% reduction/)).toBeInTheDocument();
+});
+
+it("renders an exempt icon button only on exemptable blocked deployments and submits owner exemption", async () => {
+  const token = "f".repeat(32);
+  const exemptable = {
+    ...blocked,
+    step: "DEPLOY",
+    blocked_reason: `Invalid operation declaration for ${next.slice(0, 12)}: Each PR must add one uniquely named operation declaration JSON file.`,
+    pull_request: { number: 1072, url: "https://github.com/example/repo/pull/1072" },
+    exemption_action: {
+      token,
+      code: "MISSING_OPERATION_DECLARATION" as const,
+      merge_sha: next,
+      pull_request: 1072,
+      detail: `Invalid operation declaration for ${next.slice(0, 12)}: Each PR must add one uniquely named operation declaration JSON file.`,
+    },
+  };
+  const request = vi.fn(async () => new Response(JSON.stringify({ sha: next, pull_request: 1072, code: "MISSING_OPERATION_DECLARATION" }), { status: 202 }));
+  vi.stubGlobal("fetch", request);
+  vi.stubGlobal("confirm", vi.fn(() => true));
+
+  const expiry = new Date(Date.now() + 60_000).toISOString();
+
+  // Non-exemptable blocked deployment renders no exempt icon button.
+  const { unmount } = render(
+    <OwnerSessionProvider initialExpiry={expiry}>
+      <ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: blocked, releases: [blocked] })} createSource={() => fakeSource().source} />
+    </OwnerSessionProvider>,
+  );
+  expect(screen.queryByRole("button", { name: /Exempt blocked PR/ })).toBeNull();
+  unmount();
+
+  render(
+    <OwnerSessionProvider initialExpiry={expiry}>
+      <ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: exemptable, releases: [exemptable] })} createSource={() => fakeSource().source} />
+    </OwnerSessionProvider>,
+  );
+  const iconButtons = screen.getAllByRole("button", { name: "Exempt blocked PR #1072" });
+  expect(iconButtons.length).toBeGreaterThan(0);
+  fireEvent.click(iconButtons[0]);
+
+  expect(screen.getByText("Missing operation declaration")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Exempt deployment" }));
+
+  await waitFor(() => expect(request).toHaveBeenCalledWith("/admin/api/releases/exemptions", expect.objectContaining({
+    method: "POST",
+    body: expect.stringContaining(`"token":"${token}"`),
+  })));
+  expect(await screen.findByText(/Exemption recorded for PR #1072/)).toBeVisible();
+});
+
+it("displays applied owner operation-declaration exemptions in release details", () => {
+  const succeeded = {
+    ...blocked,
+    state: "SUCCEEDED",
+    step: "VERIFY",
+    blocked_reason: null,
+    outcome: "Deployed.",
+    undeclared_exemptions: [{
+      sha: next,
+      pull_request: 1072,
+      code: "MISSING_OPERATION_DECLARATION",
+      reason: "Frontend-only cleanup; no operation required.",
+      exempted_by: "admin-owner",
+      exempted_at: "2026-12-10T10:00:00Z",
+    }],
+  };
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: succeeded, releases: [succeeded] })} createSource={() => fakeSource().source} />);
+  expect(screen.getByText("Owner operation-declaration exemptions applied (1)")).toBeVisible();
+  expect(screen.getByText(/Frontend-only cleanup; no operation required\./)).toBeVisible();
 });
