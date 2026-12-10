@@ -41,6 +41,12 @@ test("shows one primary action per source and searches without reloading", async
   await expect(source.getByRole("button", { name: "Fix Mapping" })).toBeVisible();
   await expect(source.getByRole("button", { name: "Pause" })).toBeVisible();
   await expect(source.getByRole("button", { name: /Resume|Remove Draft/ })).toHaveCount(0);
+  if (test.info().project.name === "mobile") {
+    await page.setViewportSize({ width: 320, height: 800 });
+    const registry = page.getByRole("region", { name: "Source registry table" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    expect(await registry.evaluate((element) => element.scrollWidth)).toBeGreaterThan(await registry.evaluate((element) => element.clientWidth));
+  }
   const details = source.locator("summary").filter({ hasText: "Details" });
   await details.focus();
   await page.keyboard.press("Enter");

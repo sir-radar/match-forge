@@ -27,6 +27,11 @@ test("performance uses the approved analytics system", async ({ page }) => {
   if (test.info().project.name === "mobile") await page.setViewportSize({ width: 320, height: 800 });
   await page.goto("/performance");
   await expect(page.getByRole("heading", { name: "League-level performance" })).toBeVisible();
+  if (test.info().project.name === "mobile") {
+    const filters = page.locator(".filter-strip");
+    expect(await filters.evaluate((element) => element.scrollWidth)).toBe(await filters.evaluate((element) => element.clientWidth));
+    await expect(filters.locator("label")).toHaveCount(6);
+  }
   await expect(page.getByRole("rowheader", { name: /League 1$/ })).toBeVisible();
   await expect(page.locator("table tbody tr")).toHaveCount(20);
   await expect(page.getByText("Showing 1–20 of 45 · Page 1 of 3")).toBeVisible();
