@@ -9,7 +9,8 @@ domain="gui/$(id -u)"
 # launchctl bootout returns before launchd has removed the job; a bootstrap in
 # that window fails with "Input/output error" (seen after a migration fence,
 # 22 Nov 2026). Wait for the removal and retry the bootstrap, briefly.
-attempts=${MATCHFORGE_LAUNCHD_ATTEMPTS:-20}
+attempts=${MATCHFORGE_LAUNCHD_ATTEMPTS:-80}
+poll=${MATCHFORGE_LAUNCHD_POLL_SECONDS:-0.25}
 
 loaded() {
     launchctl print "$domain/$label" >/dev/null 2>&1
@@ -25,7 +26,7 @@ case "$action" in
                 launchctl bootstrap "$domain" "$plist"
                 break
             fi
-            sleep 1
+            sleep "$poll"
         done
         launchctl kickstart -k "$domain/$label"
         ;;
@@ -37,7 +38,7 @@ case "$action" in
         tries=0
         while loaded && [ "$tries" -lt "$attempts" ]; do
             tries=$((tries + 1))
-            sleep 1
+            sleep "$poll"
         done
         ;;
     *) exit 2 ;;
