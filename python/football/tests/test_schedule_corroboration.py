@@ -130,3 +130,21 @@ def test_final_played_on_another_date_moves_only_a_unique_unfinished_fixture() -
     assert rescheduled(observed, {played.match}, [(stale, False)], unadmitted, set()) == []
     far = replace(stale, kickoff=played.kickoff - timedelta(days=8))
     assert rescheduled(observed, {played.match}, [(far, False)], teams, set()) == []
+
+
+def test_split_team_with_trusted_mapping_aligns_while_recording_duplicates() -> None:
+    observed, canonical, names = season()
+    duplicate = uuid5(NAMESPACE, "Alpha Town duplicate")
+    names[duplicate] = "Alpha Town"
+    updated_canonical = [
+        Canonical(
+            c.fixture_id, c.competition_id, duplicate, c.home_names, c.away, c.away_names, c.kickoff
+        )
+        if c.home == team("Alpha Town") and index % 2
+        else c
+        for index, c in enumerate(canonical)
+    ]
+    result = align(observed, updated_canonical, {"pA": team("Alpha Town")}, names=names)
+    assert result.reason == "ALIGNED"
+    assert result.teams["pA"] == team("Alpha Town")
+    assert result.evidence["canonical_duplicate_teams"] == ["pA"]
