@@ -1654,15 +1654,27 @@ def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
 
 
 def _run_materialize_enrichment(args: argparse.Namespace) -> int:
-    from football.product.enrichment_materialization import materialize_retained_lineups
+    from football.product.enrichment_materialization import (
+        audit_lineup_materialization,
+        materialize_retained_lineups,
+    )
+    from football.product.provider_admission import provider_permission
 
     providers = ("fotmob", "soccerway") if args.provider == "all" else (args.provider,)
     summary: dict[str, Any] = {}
     with psycopg.connect(args.database_url) as connection:
         for provider in providers:
+            permission = provider_permission(connection, provider, "CANONICAL")
+            connection.commit()
+            if not permission.allows("FULL"):
+                summary[provider] = {"skipped_reason": f"DISABLED_{permission.level}"}
+                continue
             summary[provider] = materialize_retained_lineups(
                 connection, provider_code=provider, limit=args.limit
             )
+        summary["audit"] = audit_lineup_materialization(
+            connection, provider_code=None if args.provider == "all" else args.provider
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

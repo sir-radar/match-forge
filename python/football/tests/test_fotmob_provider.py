@@ -1121,7 +1121,7 @@ def test_materialize_lineup_payload_creates_players_and_lineups() -> None:
         snapshot_id=uuid4(),
         checksum="abc123",
     )
-    assert res == {"lineups": 2, "players": 3}
+    assert res == {"lineups": 2, "players": 3, "unresolved": 0, "contradictory": 0}
     assert writes.count("INSERT") >= 8
 
 
