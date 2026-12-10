@@ -15,7 +15,7 @@ umask 077
 config=${1:?usage: run_release_agent.sh CONFIG RELEASES_ROOT}
 releases=${2:?Specify the releases directory}
 supervisor_release=$(cd "$(dirname "$0")/.." && pwd -P) || exit 1
-cycle_interval=${MATCHFORGE_CYCLE_INTERVAL:-60}
+cycle_interval=${MATCHFORGE_CYCLE_INTERVAL:-15}
 
 cycle=
 sleeper=

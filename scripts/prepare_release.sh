@@ -15,12 +15,27 @@ helpers=$(cd "$(dirname "$0")" && pwd -P)
 # The release agent passes its Git mirror and the operating toolchain.
 source=${MATCHFORGE_RELEASE_SOURCE:-$(cd "$(dirname "$0")/.." && pwd -P)}
 tools=$(cd "${MATCHFORGE_RELEASE_TOOLS:-$source/.tools}" && pwd -P)
+reuse_release=${MATCHFORGE_REUSE_RELEASE:-}
+affected_components=${MATCHFORGE_AFFECTED_COMPONENTS-}
 
 if ! printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' ||
     ! git --git-dir="$(git -C "$source" rev-parse --absolute-git-dir)" cat-file -e "$commit^{commit}"; then
     echo "Expected a full, locally available commit SHA." >&2
     exit 2
 fi
+
+component_affected() {
+    # When MATCHFORGE_AFFECTED_COMPONENTS is unset or empty, do a full build.
+    [ -n "$affected_components" ] || return 0
+    case ",$affected_components," in
+        *",$1,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+clone_tree() {
+    cp -cR "$1" "$2" 2>/dev/null || cp -a "$1" "$2"
+}
 
 started=$(date +%s)
 release="$releases/$commit"
@@ -43,10 +58,15 @@ export FOOTBALL_PROJECT_ROOT
 . ./scripts/toolchain.sh
 mkdir .local
 profile="$release/.local/preparation.tsv"
+reused_file="$release/.local/reused-artifacts.tsv"
+: > "$reused_file"
 record_stage() {
     finished=$(date +%s)
     printf '%s\t%s\n' "$1" "$((finished - started))" >> "$profile"
     started=$finished
+}
+record_reused() {
+    printf '%s\t%s\n' "$1" "$2" >> "$reused_file"
 }
 record_stage checkout
 
@@ -63,7 +83,7 @@ available_mb() {
         awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo
     else
         vm_stat | awk '/page size of/ { size = $8 }
-            /^Pages (free|inactive|speculative):/ { gsub(/\./, "", $NF); pages += $NF }
+            /^Pages (free|inactive|speculative|purgeable):/ { gsub(/\./, "", $NF); pages += $NF }
             END { print int(pages * size / 1048576) }'
     fi
 }
@@ -92,11 +112,50 @@ finish_background() {
     return "$result"
 }
 
+reuse_python_env() {
+    src=$1
+    dst=$2
+    clone_tree "$src/.venv" "$dst/.venv" || return 1
+    python3 - "$src" "$dst" <<'PY' || return 1
+import sys
+from pathlib import Path
+
+src, dst = sys.argv[1], sys.argv[2]
+venv = Path(dst) / ".venv"
+for pth in venv.glob("lib/python*/site-packages/_editable_impl_*.pth"):
+    text = pth.read_text()
+    if src in text:
+        pth.write_text(text.replace(src, dst))
+for direct in venv.glob("lib/python*/site-packages/*/direct_url.json"):
+    text = direct.read_text()
+    if src in text:
+        direct.write_text(text.replace(src, dst))
+for script in (venv / "bin").iterdir():
+    if not script.is_file() or script.is_symlink():
+        continue
+    try:
+        raw = script.read_bytes()
+    except OSError:
+        continue
+    if raw.startswith(b"#!") and src.encode() in raw.splitlines()[0]:
+        script.write_bytes(raw.replace(src.encode(), dst.encode(), 1))
+PY
+    "$dst/.venv/bin/python" -c 'import football, scripts.manual_backup' >/dev/null 2>&1
+}
+
 python_environment() {
+    if ! component_affected python_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/.venv" ]; then
+        if reuse_python_env "$reuse_release" "$release"; then
+            record_reused python_env REUSED
+            return 0
+        fi
+        rm -rf "$release/.venv"
+    fi
     # Python creates bytecode on import. Compiling every installed dependency
     # ahead of time adds a full environment scan before a release can start.
     UV_COMPILE_BYTECODE=false uv sync --locked
     uv run --locked --no-sync python -c 'import scripts.manual_backup'
+    record_reused python_env BUILT
 }
 in_background python_environment python_environment
 python_job=$!
@@ -105,43 +164,87 @@ if [ "$mode" = SERIAL ]; then
     python_job=
 fi
 
-# CI builds the Python distribution and Rust workspace when applicable.
-# The services run from the locked Python environment and the two Go binaries.
 built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-in_background go_build make build-go CODE_COMMIT_SHA="$commit" \
-    API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
+go_environment() {
+    if ! component_affected go && [ -n "$reuse_release" ] &&
+        [ -f "$reuse_release/.build/bin/football-api" ] &&
+        [ -f "$reuse_release/.build/bin/matchforge-storage" ]; then
+        mkdir -p .local/bin
+        cp -p "$reuse_release/.build/bin/football-api" "$reuse_release/.build/bin/matchforge-storage" .local/bin/
+        basename "$reuse_release" > .local/reused-go-sha
+        record_reused go_bins REUSED
+        return 0
+    fi
+    make build-go CODE_COMMIT_SHA="$commit" \
+        API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
+    record_reused go_bins BUILT
+}
+in_background go_build go_environment
 go_job=$!
 if [ "$mode" = SERIAL ]; then
     finish_background go_build "$go_job"
     go_job=
 fi
-# The release's own node_modules serve next start; the build uses its own.
-in_background web_runtime_dependencies make web-install
-web_job=$!
-if [ "$mode" = SERIAL ]; then
-    finish_background web_runtime_dependencies "$web_job"
-    web_job=
+
+web_job=
+if ! component_affected web && ! component_affected web_deps && [ -n "$reuse_release" ] &&
+    [ -f "$reuse_release/web/.next/BUILD_ID" ] && [ -d "$reuse_release/web/node_modules" ]; then
+    begun=$(date +%s)
+    clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
+    clone_tree "$reuse_release/web/.next" "$release/web/.next"
+    cat "$release/web/.next/BUILD_ID" > "$release/.local/reused-web-sha"
+    printf 'REUSED\n' > "$release/.local/web-build-cache"
+    record_reused web_deps REUSED
+    record_reused web_build REUSED
+    printf 'next_build\t%s\n' "$(($(date +%s) - begun))" >> "$profile"
+    started=$(date +%s)
+else
+    web_runtime_deps() {
+        if ! component_affected web_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/web/node_modules" ]; then
+            clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
+            record_reused web_deps REUSED
+            return 0
+        fi
+        make web-install
+        record_reused web_deps BUILT
+    }
+    in_background web_runtime_dependencies web_runtime_deps
+    web_job=$!
+    if [ "$mode" = SERIAL ]; then
+        finish_background web_runtime_dependencies "$web_job"
+        web_job=
+    fi
+
+    # The persistent build directory keeps the webpack, SWC and TypeScript caches
+    # warm across releases (see scripts/release_web_build.sh).
+    MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
+        NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
+        "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
+        "$release/web"
+    record_reused web_build BUILT
+    record_stage next_build
 fi
 
-# The persistent build directory keeps the webpack, SWC and TypeScript caches
-# warm across releases (see scripts/release_web_build.sh).
-MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
-    NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
-    "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
-    "$release/web"
-record_stage next_build
 finish_background web_runtime_dependencies "$web_job"
 finish_background go_build "$go_job"
 finish_background python_environment "$python_job"
 record_stage background_wait
 
-test "$(cat web/.next/BUILD_ID)" = "$commit"
+if [ -f .local/reused-web-sha ]; then
+    test "$(cat web/.next/BUILD_ID)" = "$(cat .local/reused-web-sha)"
+else
+    test "$(cat web/.next/BUILD_ID)" = "$commit"
+fi
 dirty=$(git status --porcelain)
 test -z "$dirty"
 mv .local .build
 ln -s "$workspace/.local" .local
 printf '%s\n' "$built_at" > .build/build-time
-shasum -a 256 .build/bin/football-api .build/bin/matchforge-storage .build/build-time web/.next/BUILD_ID > .build/sha256
+checksum_targets=".build/bin/football-api .build/bin/matchforge-storage .build/build-time web/.next/BUILD_ID"
+[ -f .build/reused-web-sha ] && checksum_targets="$checksum_targets .build/reused-web-sha"
+[ -f .build/reused-go-sha ] && checksum_targets="$checksum_targets .build/reused-go-sha"
+# shellcheck disable=SC2086
+shasum -a 256 $checksum_targets > .build/sha256
 profile="$release/.build/preparation.tsv"
 record_stage artifact_checks
 printf '%s\n' "$release"

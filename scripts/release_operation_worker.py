@@ -3028,13 +3028,40 @@ def main() -> None:
     Worker(build_agent(config), environment, args.config).cycle()
 
 
+def _release_is_active(state_dir: Path) -> bool:
+    state_path = state_dir / "state.json"
+    if not state_path.exists():
+        return False
+    try:
+        state = json.loads(state_path.read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+    if (state.get("agent") or {}).get("activity") == "WORKING":
+        return True
+    idle_states = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED", "CI_FAILED"}
+    return any(
+        r.get("kind") == "MERGE" and r.get("state") not in idle_states
+        for r in state.get("releases", [])
+    )
+
+
 def operation_backup(config: Config, key: str, receipt: Path) -> int:
     """The detached job body: take one verified, restore-rehearsed operation point."""
     signal.signal(signal.SIGTERM, terminate)
+    if _release_is_active(config.state_dir):
+        return BACKUP_LOCK_BUSY
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)
     agent = build_agent(config)
     assert isinstance(agent.backups, ResticBackups)
+    recent = agent.backups.recent_verified_point(
+        max_age_seconds=3600,
+        require_restore=True,
+        applied_migrations=agent.database.applied(),
+    )
+    if recent is not None:
+        write_private(receipt, recent)
+        return 0
     with resource_lock(config.state_dir, "release-backups") as acquired:
         if not acquired:
             return BACKUP_LOCK_BUSY

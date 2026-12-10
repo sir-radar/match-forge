@@ -28,10 +28,11 @@ type Config struct {
 	RedisAddress    string
 	Version         string
 	DeployedAt      string
-	// ReleaseID and MigrationVersion identify the release agent's deployment;
-	// both are empty outside a controlled release.
-	ReleaseID               string
-	MigrationVersion        string
+	// ReleaseID, MigrationVersion, and CodeCommitSHA identify the release agent's
+	// deployment; they are empty outside a controlled release.
+	ReleaseID        string
+	MigrationVersion string
+	CodeCommitSHA    string
 	RepoRoot                string
 	DependencyTimeout       time.Duration
 	ReadHeaderTimeout       time.Duration
@@ -140,6 +141,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
 		ReleaseID:                  os.Getenv("MATCHFORGE_RELEASE_ID"),
 		MigrationVersion:           os.Getenv("MATCHFORGE_MIGRATION_VERSION"),
+		CodeCommitSHA:              strings.TrimSpace(os.Getenv("FOOTBALL_CODE_COMMIT_SHA")),
 		RepoRoot:                   repoRoot,
 		DependencyTimeout:          dependencyTimeout,
 		ReadHeaderTimeout:          readHeaderTimeout,
