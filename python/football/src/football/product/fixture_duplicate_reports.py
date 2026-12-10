@@ -2062,6 +2062,7 @@ JOIN football.product_fixtures o
  AND (o.home_team_id=ANY(team.aliases) OR o.away_team_id=ANY(team.aliases))
  AND ({oh} IN (team.home,team.away) OR {oa} IN (team.home,team.away))
 WHERE f.fixture_id=ANY(%(ids)s::uuid[]) AND o.fixture_id<>ALL(%(ids)s::uuid[])
+  AND o.status NOT IN ('POSTPONED','CANCELLED','ABANDONED')
   AND {served}
 LIMIT 1
 """.format(

@@ -415,3 +415,30 @@ def test_promesas_reserve_marker_and_impossible_schedule_remediation(
     assert summary.statuses_corrected == 2
     assert summary.awaiting_evidence == 1
     assert [r["action"] for r in summary.relocations] == ["QUARANTINED", "POSTPONED"]
+
+
+def test_verified_aliases_spanish_reserve_phrases_and_elsewhere_not_played() -> None:
+    from football.product import fixture_duplicate_reports as reports
+    from football.product.domain import normalize_team_name, similar_names
+    from football.product.external_match_context import name_form
+
+    assert similar_names(
+        {normalize_team_name("Hapoel Katamon")},
+        {normalize_team_name("Hapoel Jerusalem FC")},
+    )
+    assert similar_names(
+        {normalize_team_name("Dep. Fabril")},
+        {normalize_team_name("Deportivo La Coruña II")},
+    )
+    assert similar_names(
+        {normalize_team_name("Sevilla Atletico")},
+        {normalize_team_name("Sevilla FC B")},
+    )
+    assert similar_names(
+        {normalize_team_name("TRA United")},
+        {normalize_team_name("Tabora United")},
+    )
+    assert "RESERVE" in name_form("Dep. Fabril").markers
+    assert "RESERVE" in name_form("Sevilla Atletico").markers
+    assert "RESERVE" not in name_form("Atletico Madrid").markers
+    assert "POSTPONED" in reports._ELSEWHERE

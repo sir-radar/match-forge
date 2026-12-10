@@ -655,6 +655,13 @@ def _consolidate_impossible_twin(
         )
         if not consolidated:
             return False
+    else:
+        from football.product import fixture_duplicate_reports as reports
+        from football.product.fixture_matchday_duplicates import ACCEPTED_WARNINGS
+
+        record = reports._automatic(connection, [fid, twin_id], False, ACCEPTED_WARNINGS, ACTOR)
+        if record.get("refusal") is not None:
+            return False
     summary.incorrectly_dated_identified += 1
     summary.duplicates_consolidated += 1
     summary.mark_remediated(fid, row["identity_status"])

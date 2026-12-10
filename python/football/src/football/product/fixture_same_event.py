@@ -298,6 +298,7 @@ SELECT k.team_id,k.kickoff_at,f.fixture_id
 FROM unnest(%s::uuid[],%s::timestamptz[]) k(team_id,kickoff_at)
 JOIN football.product_fixtures f ON f.kickoff_at=k.kickoff_at
  AND k.team_id IN (f.home_team_id,f.away_team_id)
+ AND f.status NOT IN ('POSTPONED','CANCELLED','ABANDONED')
 WHERE NOT EXISTS (
     SELECT 1 FROM football.fixture_identity_resolutions r
     WHERE r.member_fixture_id=f.fixture_id AND r.active
@@ -772,9 +773,9 @@ def _season_conflicts(members: Sequence[Member]) -> list[str]:
         for member in members
     ):
         reasons.append("ANCHOR_COMPETITION_UNRESOLVED")
-    seasons: dict[UUID | None, list[Member]] = defaultdict(list)
+    seasons: dict[UUID, list[Member]] = defaultdict(list)
     for member in members:
-        seasons[member.anchor_competition_id].append(member)
+        seasons[member.anchor_competition_id or member.competition_id].append(member)
     if any(
         len({member.season_id for member in group}) > 1
         and len({member.kickoff_at for member in group}) > 1

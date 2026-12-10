@@ -244,6 +244,12 @@ def normalize_team_name(value: str) -> str:
         "mokpo": "mokpo city",
         "cd suchitepequez": "suchitepequez",
         "deportivo mixco": "mixco",
+        "hapoel katamon": "hapoel jerusalem",
+        "hapoel katamon jerusalem": "hapoel jerusalem",
+        "dep fabril": "deportivo la coruna ii",
+        "deportivo fabril": "deportivo la coruna ii",
+        "sevilla atletico": "sevilla b",
+        "tra united": "tabora united",
     }
     return aliases.get(normalized, normalized)
 
