@@ -737,6 +737,9 @@ def main(argv: list[str] | None = None) -> int:
         "team-reconciliation",
         "team-reconciliation-activate",
         "standardize-competitions",
+        "fotmob-enrich-backfill",
+        "fotmob-backlog-remediate",
+        "fotmob-coach-backfill",
     }:
         return {
             "team-duplicate-census": run_census,
