@@ -153,7 +153,7 @@ export const api = {
   predictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions?${query}`, parsePredictionPage, { signal }),
   predictionChunk: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, { signal }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
-  startScoreRefresh: (date: string, signal?: AbortSignal) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE }, signal }),
+  startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }, signal }),
   scoreRefresh: (runId: string, signal?: AbortSignal) => request(`/v1/score-refresh/${encodeURIComponent(runId)}`, parseScoreRefresh, { signal }),
   startMvpSync: (body: Record<string, string>) => startSync("mvp", body),
   startOpenFootballSync: (body: Record<string, string>) => startSync("openfootball", body),

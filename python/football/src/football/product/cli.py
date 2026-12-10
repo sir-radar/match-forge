@@ -178,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     duplicates.add_argument("--matchday", type=date.fromisoformat, required=True)
     duplicates.add_argument("--timezone", default="UTC", help="time zone of --matchday")
     duplicates.add_argument(
+        "--competition-id",
+        type=UUID,
+        help="canonical or member competition UUID to scope duplicate resolution",
+    )
+    duplicates.add_argument(
         "--to-date",
         type=date.fromisoformat,
         help="historical sweep: every UTC day from --matchday to this day that holds a "
@@ -198,6 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     date_correction.add_argument("--matchday", type=date.fromisoformat, required=True)
     date_correction.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    date_correction.add_argument(
+        "--competition-id",
+        type=UUID,
+        help="canonical or member competition UUID to scope fixture date correction",
+    )
     date_correction.add_argument(
         "--dry-run",
         action="store_true",
@@ -265,6 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="score refresh: recover missing results of this local day only",
     )
     recovery.add_argument("--timezone", default="UTC", help="time zone of --matchday")
+    recovery.add_argument(
+        "--competition-id",
+        type=UUID,
+        help="canonical or member competition UUID to scope score refresh",
+    )
     recovery.add_argument("--limit", type=int, default=8, help="maximum UTC dates per provider")
     recovery.add_argument(
         "--soccerway-route",
@@ -1343,7 +1358,9 @@ RecoveryStep = Callable[[psycopg.Connection[Any]], dict[str, object]]
 
 
 def _recovery_steps(
-    args: argparse.Namespace, window: tuple[datetime, datetime] | None
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime] | None,
+    competition_root: UUID | None = None,
 ) -> list[tuple[str, RecoveryStep]]:
     """Each enabled provider's recovery pass, in preference order, on a given connection."""
     steps: list[tuple[str, RecoveryStep]] = []
@@ -1382,6 +1399,7 @@ def _recovery_steps(
                 day=args.date,
                 fixture_id=args.fixture_id,
                 window=window,
+                competition_root=competition_root,
             )
 
         steps.append((provider, run_provider))
@@ -1397,6 +1415,7 @@ def _recovery_steps(
                 fixture_id=args.fixture_id,
                 routes=tuple(getattr(args, "soccerway_route", ()) or ()),
                 window=window,
+                competition_root=competition_root,
             )
 
         steps.append(("soccerway", run_soccerway))
@@ -1424,6 +1443,7 @@ def _recovery_steps(
                 window_days=_api_football_recovery_window(),
                 reserve=_api_football_recovery_reserve(),
                 window=window,
+                competition_root=competition_root,
             )
 
         steps.append(("api_football", run_api_football))
@@ -1447,13 +1467,16 @@ def _refresh_scores(
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
     errors: dict[str, str] = {}
     from football.product.fixture_requalification import reconcile_urgent_identities
+    from football.product.score_refresh import prepare_matchday_scores, resolve_competition_root
 
+    competition_root = resolve_competition_root(connection, getattr(args, "competition_id", None))
     identity_reconciliation: dict[str, object]
     try:
         identity_reconciliation = dict(
             reconcile_urgent_identities(
                 connection,
                 window=window,
+                competition_root=competition_root,
                 budget=timedelta(seconds=10),
                 max_fixtures=64,
                 max_merges=8,
@@ -1472,17 +1495,20 @@ def _refresh_scores(
 
         return run
 
-    from football.product.score_refresh import prepare_matchday_scores
-
-    prepass = prepare_matchday_scores(connection, window)
-    steps = [(name, isolated(name, step)) for name, step in _recovery_steps(args, window)]
+    prepass = prepare_matchday_scores(connection, window, competition_root=competition_root)
+    steps = [
+        (name, isolated(name, step))
+        for name, step in _recovery_steps(args, window, competition_root=competition_root)
+    ]
     if any(name == "api_football" for name, _ in steps):
         # Load API-Football's forecasting dependencies while the others fetch.
         steps.append(("api_football_import", lambda: {"loaded": _product_sync() is not None}))
     results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
-    summary = refresh_summary(connection, window, results, errors, prepass=prepass)
+    summary = refresh_summary(
+        connection, window, results, errors, prepass=prepass, competition_root=competition_root
+    )
     summary["identity_reconciliation"] = identity_reconciliation
     return summary
 
@@ -1497,15 +1523,23 @@ def _resolve_duplicates(
         ZoneInfo(args.timezone)
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    competition_id = getattr(args, "competition_id", None)
     if getattr(args, "to_date", None) is not None:
         from football.product.fixture_matchday_duplicates import resolve_range
 
         result = resolve_range(connection, args.matchday, args.to_date)
     else:
-        result = resolve_matchday(connection, args.matchday, args.timezone)
+        result = resolve_matchday(
+            connection, args.matchday, args.timezone, competition_id=competition_id
+        )
     minutes = getattr(args, "governed_deletion_minutes", None)
     connection.commit()
-    result = {**result, "kickoff_reassessment": _reassess_kickoffs(connection, args, bool(minutes))}
+    result = {
+        **result,
+        "kickoff_reassessment": _reassess_kickoffs(
+            connection, args, bool(minutes), competition_id=competition_id
+        ),
+    }
     if minutes:
         from football.product import fixture_deletion, matchday_integrity
 
@@ -1603,20 +1637,28 @@ def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
 
 
 def _reassess_kickoffs(
-    connection: psycopg.Connection[Any], args: argparse.Namespace, census: bool
+    connection: psycopg.Connection[Any],
+    args: argparse.Namespace,
+    census: bool,
+    *,
+    competition_id: UUID | None = None,
 ) -> dict[str, int]:
     """Kickoffs the evidence now decides (#910): the matchday's, or every served
     fixture's on the nightly run, so a wrongly dated fixture anywhere in history is
     corrected once its in-play or final reports agree."""
     from football.product.fixture_kickoff_authority import reassess_kickoffs
+    from football.product.score_refresh import resolve_competition_root
 
+    competition_root = resolve_competition_root(connection, competition_id)
     if census:
         outcomes = reassess_kickoffs(connection, limit=100000)
     else:
         start = datetime.combine(args.matchday, datetime.min.time(), ZoneInfo(args.timezone))
         last = getattr(args, "to_date", None) or args.matchday
         end = datetime.combine(last, datetime.min.time(), ZoneInfo(args.timezone))
-        outcomes = reassess_kickoffs(connection, start=start, end=end + timedelta(days=1))
+        outcomes = reassess_kickoffs(
+            connection, start=start, end=end + timedelta(days=1), competition_root=competition_root
+        )
     connection.commit()
     return {
         "candidates": len(outcomes),
@@ -1640,6 +1682,7 @@ def _correct_fixture_dates(
         connection,
         args.matchday,
         args.timezone,
+        competition_id=getattr(args, "competition_id", None),
         apply=not getattr(args, "dry_run", False),
         query_providers=not getattr(args, "no_provider_query", False),
         data_root=getattr(args, "data_root", None),

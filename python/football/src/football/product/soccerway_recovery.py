@@ -251,6 +251,7 @@ def recover_soccerway_results(
     fixture_id: UUID | None = None,
     routes: Sequence[str] = (),
     window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
 ) -> dict[str, object]:
     """One bounded Soccerway acquisition, alignment and recovery pass.
 
@@ -284,7 +285,7 @@ def recover_soccerway_results(
             operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
             requestable=client.requestable,
         ),
-        RecoveryRequest(limit, day, fixture_id, window),
+        RecoveryRequest(limit, day, fixture_id, window, competition_root),
     )
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)

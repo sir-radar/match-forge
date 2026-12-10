@@ -167,3 +167,38 @@ func TestScoreRefreshValidatesOriginContentTypeAndCrossMatchdayCooldown(t *testi
 		t.Fatalf("cross-matchday cooldown: %d retry-after=%q started=%d", response.Code, response.Header().Get("Retry-After"), len(runner.started))
 	}
 }
+
+func TestScoreRefreshCompetitionScopedStartsConcurrentlyAndRejectsInvalidUUID(t *testing.T) {
+	runner := &scoreRefreshRunnerStub{}
+	application := newAdminTestApp(runner)
+
+	badResp, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"not-a-uuid"}`)
+	if badResp.Code != http.StatusBadRequest || len(runner.started) != 0 {
+		t.Fatalf("invalid competition_id: %d started=%d", badResp.Code, len(runner.started))
+	}
+
+	compA := "11111111-1111-4111-8111-111111111111"
+	compB := "22222222-2222-4222-8222-222222222222"
+	respA, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`)
+	respB, _ := postScoreRefresh(t, application, `{"date":"2026-11-29","timezone":"Africa/Lagos","competition_id":"`+compB+`"}`)
+	if respA.Code != http.StatusAccepted || respB.Code != http.StatusAccepted || len(runner.started) != 2 {
+		t.Fatalf("concurrent competitions: A=%d B=%d started=%d", respA.Code, respB.Code, len(runner.started))
+	}
+	if runner.started[0].IntegrityCompetitionID != compA || runner.started[1].IntegrityCompetitionID != compB {
+		t.Fatalf("competition_id in started: %+v", runner.started)
+	}
+	view := scoreRefreshView(SyncRun{
+		ID: "run-a", Type: SyncResultRecovery, Status: "SUCCEEDED",
+		Parameters: syncParameters(runner.started[0]),
+	}, false)
+	if view.CompetitionID != compA {
+		t.Fatalf("view.CompetitionID = %q", view.CompetitionID)
+	}
+	argsA, err := syncCommandArgs(runner.started[0])
+	if err != nil || !strings.Contains(strings.Join(argsA, " "), "--competition-id "+compA) {
+		t.Fatalf("argsA = %v %v", argsA, err)
+	}
+	if params := syncParameters(runner.started[0]); params["competition_id"] != compA {
+		t.Fatalf("paramsA = %v", params)
+	}
+}
