@@ -250,3 +250,6 @@ def test_canonical_coach_identity_and_backfill() -> None:
     connection.execute.return_value.rowcount = 1
     result = backfill_soccerway_coach_observations(connection, limit=10)
     assert result == {"checked": 1, "inserted": 1}
+    select_sql = connection.execute.call_args_list[0].args[0]
+    assert "r.last_fetched_at" in select_sql
+    assert "r.fetched_at" not in select_sql
