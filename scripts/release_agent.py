@@ -3891,9 +3891,7 @@ class Agent:
             }
         return {}
 
-    def compute_deployment_impact(
-        self, sha: str, build: dict[str, str] | None
-    ) -> dict[str, Any]:
+    def compute_deployment_impact(self, sha: str, build: dict[str, str] | None) -> dict[str, Any]:
         running = self.state.get("running") or {}
         running_sha = running.get("sha")
         wanted = fingerprint(build) if build is not None else None

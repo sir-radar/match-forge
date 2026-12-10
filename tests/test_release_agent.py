@@ -2313,8 +2313,7 @@ def test_release_impact_classifies_docs_single_component_and_fallback() -> None:
     assert py_only["affected_components"] == ["python_code"]
     assert py_only["services_to_restart"] == ["api"]
     assert (
-        "go_bins" in py_only["reusable_artifacts"]
-        and "web_build" in py_only["reusable_artifacts"]
+        "go_bins" in py_only["reusable_artifacts"] and "web_build" in py_only["reusable_artifacts"]
     )
 
     unknown = analyze_impact(["some/unexpected/file.bin"])

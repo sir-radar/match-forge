@@ -16,20 +16,20 @@ import (
 
 // App owns the operational HTTP surface and lifecycle.
 type App struct {
-	config          Config
-	logger          *slog.Logger
-	readiness       ReadinessChecker
-	product         ProductStore
-	syncRunner      SyncRunner
-	handler         http.Handler
-	storage         *storage.Manager
-	storagePool     *pgxpool.Pool
-	events          *eventHub
-	eventPool       *pgxpool.Pool
-	cache           *readCache
-	shutdown        chan struct{}
-	shutdownOnce    sync.Once
-	externalStreams chan struct{}
+	config             Config
+	logger             *slog.Logger
+	readiness          ReadinessChecker
+	product            ProductStore
+	syncRunner         SyncRunner
+	handler            http.Handler
+	storage            *storage.Manager
+	storagePool        *pgxpool.Pool
+	events             *eventHub
+	eventPool          *pgxpool.Pool
+	cache              *readCache
+	shutdown           chan struct{}
+	shutdownOnce       sync.Once
+	externalStreams    chan struct{}
 	scoreRefreshMu     sync.Mutex
 	scoreRefreshStarts map[string]time.Time
 	scoreRefreshDay    string

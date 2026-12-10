@@ -44,7 +44,7 @@ func TestExternalArchiveRejectsInvalidChunkBeforeQuerying(t *testing.T) {
 	}
 }
 
-func TestExternalMinProbabilityFilter(t *testing.T) {
+func TestExternalMinProbabilityFilterValidation(t *testing.T) {
 	for query, wantValid := range map[string]bool{
 		"":                     true,
 		"min_probability=0":    true,
@@ -64,21 +64,19 @@ func TestExternalMinProbabilityFilter(t *testing.T) {
 		if err == nil && query == "" && filters.MinProbability != nil {
 			t.Fatalf("empty query should leave MinProbability nil, got %v", *filters.MinProbability)
 		}
-		if err == nil && query == "min_probability=0.7" {
-			if filters.MinProbability == nil || *filters.MinProbability != 0.7 {
-				t.Fatalf("expected MinProbability=0.7, got %v", filters.MinProbability)
-			}
-			sql, args := filteredExternalPredictions(filters)
-			if !strings.Contains(sql, externalProbabilitySQL+">=$1") {
-				t.Fatalf("expected probability predicate in SQL, got %s", sql)
-			}
-			if len(args) != 1 || args[0] != 0.7 {
-				t.Fatalf("expected args [0.7], got %v", args)
-			}
-			countSQL := externalPredictionCountScope(sql, filters)
-			if !strings.Contains(countSQL, "comparison.record_bytes") {
-				t.Fatalf("expected count scope to retain comparison join when min_probability is set")
-			}
-		}
+	}
+}
+
+func TestExternalMinProbabilityFilterSQL(t *testing.T) {
+	filters, err := externalFilters(httptest.NewRequest(http.MethodGet, "/v1/external-predictions/archive?min_probability=0.7", nil))
+	if err != nil || filters.MinProbability == nil || *filters.MinProbability != 0.7 {
+		t.Fatalf("expected MinProbability=0.7, got %v (err=%v)", filters.MinProbability, err)
+	}
+	sql, args := filteredExternalPredictions(filters)
+	if !strings.Contains(sql, externalProbabilitySQL+">=$1") || len(args) != 1 || args[0] != 0.7 {
+		t.Fatalf("unexpected probability SQL/args: %s %v", sql, args)
+	}
+	if !strings.Contains(externalPredictionCountScope(sql, filters), "comparison.record_bytes") {
+		t.Fatalf("expected count scope to retain comparison join when min_probability is set")
 	}
 }
