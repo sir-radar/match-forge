@@ -165,3 +165,56 @@ def test_incremental_prepare_reuses_unaffected_go_and_web_artifacts(
         ).returncode
         == 0
     )
+
+
+def test_incremental_prepare_symlinks_web_artifacts_and_stays_parallel_under_low_memory(
+    tmp_path: Path, source: Path
+) -> None:
+    first_result = prepare(tmp_path, source, MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0")
+    assert first_result.returncode == 0, first_result.stdout + first_result.stderr
+    first_commit = git(source, "rev-parse", "HEAD")
+    first_release = tmp_path / "releases" / first_commit
+    artifacts_root = tmp_path / "releases" / ".artifacts"
+    assert (first_release / "web/node_modules").is_symlink()
+    assert (first_release / "web/.next").is_symlink()
+    assert (first_release / "web/node_modules").resolve().is_relative_to(artifacts_root)
+    assert (first_release / "web/.next").resolve().is_relative_to(artifacts_root)
+
+    (source / "worker.py").write_text("VALUE = 1\n")
+    git(source, "add", "worker.py")
+    git(source, "commit", "-q", "-m", "python only")
+    second_commit = git(source, "rev-parse", "HEAD")
+
+    second_result = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="99999999",
+        MATCHFORGE_REUSE_RELEASE=str(first_release),
+        MATCHFORGE_AFFECTED_COMPONENTS="python_code",
+        FAIL_GO="1",
+    )
+    assert second_result.returncode == 0, second_result.stdout + second_result.stderr
+    second_release = tmp_path / "releases" / second_commit
+    assert (second_release / ".build/preparation-mode").read_text().split()[0] == "PARALLEL"
+    assert (second_release / "web/node_modules").is_symlink()
+    assert (second_release / "web/.next").is_symlink()
+    assert (second_release / "web/node_modules").resolve() == (
+        first_release / "web/node_modules"
+    ).resolve()
+    assert (second_release / "web/.next").resolve() == (first_release / "web/.next").resolve()
+    reused = dict(
+        line.split("\t", 1)
+        for line in (second_release / ".build/reused-artifacts.tsv").read_text().splitlines()
+    )
+    assert reused == {
+        "python_env": "REUSED",
+        "go_bins": "REUSED",
+        "web_deps": "REUSED",
+        "web_build": "REUSED",
+    }
+    assert (
+        subprocess.run(
+            ["shasum", "-a", "256", "-c", ".build/sha256"], cwd=second_release, capture_output=True
+        ).returncode
+        == 0
+    )

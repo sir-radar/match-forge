@@ -34,7 +34,59 @@ component_affected() {
 }
 
 clone_tree() {
-    cp -cR "$1" "$2" 2>/dev/null || cp -a "$1" "$2"
+    rm -rf "$2"
+    if cp -cR "$1" "$2" 2>/dev/null; then
+        return 0
+    fi
+    rm -rf "$2"
+    cp -a "$1" "$2"
+}
+
+artifacts_root="$releases/.artifacts"
+
+store_artifact() {
+    kind=$1
+    key=$2
+    path=$3
+    target="$artifacts_root/$kind/$key"
+    if [ ! -e "$target" ]; then
+        mkdir -p "$artifacts_root/$kind"
+        staging="$artifacts_root/$kind/.staging.$$.$key"
+        rm -rf "$staging"
+        mv "$path" "$staging"
+        if mv "$staging" "$target" 2>/dev/null; then :; else rm -rf "$staging"; fi
+    else
+        rm -rf "$path"
+    fi
+    ln -s "$target" "$path"
+}
+
+link_or_seed_artifact() {
+    kind=$1
+    key=$2
+    reuse_path=$3
+    dst_path=$4
+    target="$artifacts_root/$kind/$key"
+    if [ -d "$target" ]; then
+        ln -s "$target" "$dst_path"
+        return 0
+    fi
+    if [ -n "$reuse_path" ] && [ -L "$reuse_path" ]; then
+        resolved=$(readlink "$reuse_path")
+        if [ -d "$resolved" ]; then
+            ln -s "$resolved" "$dst_path"
+            return 0
+        fi
+    fi
+    if [ -n "$reuse_path" ] && [ -d "$reuse_path" ]; then
+        mkdir -p "$artifacts_root/$kind"
+        staging="$artifacts_root/$kind/.staging.$$.$key"
+        clone_tree "$reuse_path" "$staging"
+        if mv "$staging" "$target" 2>/dev/null; then :; else rm -rf "$staging"; fi
+        ln -s "$target" "$dst_path"
+        return 0
+    fi
+    return 1
 }
 
 started=$(date +%s)
@@ -89,8 +141,10 @@ available_mb() {
 }
 available=$(available_mb 2>/dev/null || echo 0)
 mode=PARALLEL
-if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_PARALLEL_MIN_MB:-6144}" ]; then
-    mode=SERIAL
+if [ -z "$reuse_release" ] || component_affected go || component_affected web || component_affected web_deps; then
+    if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_PARALLEL_MIN_MB:-6144}" ]; then
+        mode=SERIAL
+    fi
 fi
 printf '%s\t%s\n' "$mode" "${available:-0}" > "$release/.local/preparation-mode"
 echo "Preparation stages: $mode (${available:-0} MB of memory available)."
@@ -112,47 +166,16 @@ finish_background() {
     return "$result"
 }
 
-reuse_python_env() {
-    src=$1
-    dst=$2
-    clone_tree "$src/.venv" "$dst/.venv" || return 1
-    python3 - "$src" "$dst" <<'PY' || return 1
-import sys
-from pathlib import Path
-
-src, dst = sys.argv[1], sys.argv[2]
-venv = Path(dst) / ".venv"
-for pth in venv.glob("lib/python*/site-packages/_editable_impl_*.pth"):
-    text = pth.read_text()
-    if src in text:
-        pth.write_text(text.replace(src, dst))
-for direct in venv.glob("lib/python*/site-packages/*/direct_url.json"):
-    text = direct.read_text()
-    if src in text:
-        direct.write_text(text.replace(src, dst))
-for script in (venv / "bin").iterdir():
-    if not script.is_file() or script.is_symlink():
-        continue
-    try:
-        raw = script.read_bytes()
-    except OSError:
-        continue
-    if raw.startswith(b"#!") and src.encode() in raw.splitlines()[0]:
-        script.write_bytes(raw.replace(src.encode(), dst.encode(), 1))
-PY
-    "$dst/.venv/bin/python" -c 'import football, scripts.manual_backup' >/dev/null 2>&1
-}
-
 python_environment() {
-    if ! component_affected python_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/.venv" ]; then
-        if reuse_python_env "$reuse_release" "$release"; then
-            record_reused python_env REUSED
-            return 0
-        fi
-        rm -rf "$release/.venv"
-    fi
     # Python creates bytecode on import. Compiling every installed dependency
     # ahead of time adds a full environment scan before a release can start.
+    # uv installs from the shared cache in parallel using APFS reflinks/hardlinks,
+    # which is much faster than single-threaded recursive cloning of an old .venv.
+    if ! component_affected python_deps && UV_COMPILE_BYTECODE=false uv sync --locked --offline; then
+        uv run --locked --no-sync python -c 'import scripts.manual_backup'
+        record_reused python_env REUSED
+        return 0
+    fi
     UV_COMPILE_BYTECODE=false uv sync --locked
     uv run --locked --no-sync python -c 'import scripts.manual_backup'
     record_reused python_env BUILT
@@ -187,11 +210,13 @@ if [ "$mode" = SERIAL ]; then
 fi
 
 web_job=
+web_deps_key=$(shasum -a 256 web/pnpm-lock.yaml | cut -d " " -f 1)
 if ! component_affected web && ! component_affected web_deps && [ -n "$reuse_release" ] &&
     [ -f "$reuse_release/web/.next/BUILD_ID" ] && [ -d "$reuse_release/web/node_modules" ]; then
     begun=$(date +%s)
-    clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
-    clone_tree "$reuse_release/web/.next" "$release/web/.next"
+    reuse_web_id=$(cat "$reuse_release/web/.next/BUILD_ID")
+    link_or_seed_artifact web-deps "$web_deps_key" "$reuse_release/web/node_modules" "$release/web/node_modules"
+    link_or_seed_artifact web-build "$reuse_web_id" "$reuse_release/web/.next" "$release/web/.next"
     cat "$release/web/.next/BUILD_ID" > "$release/.local/reused-web-sha"
     printf 'REUSED\n' > "$release/.local/web-build-cache"
     record_reused web_deps REUSED
@@ -200,12 +225,13 @@ if ! component_affected web && ! component_affected web_deps && [ -n "$reuse_rel
     started=$(date +%s)
 else
     web_runtime_deps() {
-        if ! component_affected web_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/web/node_modules" ]; then
-            clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
+        if ! component_affected web_deps &&
+            link_or_seed_artifact web-deps "$web_deps_key" "${reuse_release:+$reuse_release/web/node_modules}" "$release/web/node_modules"; then
             record_reused web_deps REUSED
             return 0
         fi
         make web-install
+        store_artifact web-deps "$web_deps_key" "$release/web/node_modules"
         record_reused web_deps BUILT
     }
     in_background web_runtime_dependencies web_runtime_deps
@@ -221,6 +247,7 @@ else
         NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
         "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
         "$release/web"
+    store_artifact web-build "$commit" "$release/web/.next"
     record_reused web_build BUILT
     record_stage next_build
 fi
