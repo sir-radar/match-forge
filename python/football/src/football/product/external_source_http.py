@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from random import uniform
 from time import monotonic, sleep
 from urllib.parse import SplitResult, urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
 
 from football.product.external_source_config import MAX_SAMPLE_BYTES
 
@@ -199,31 +198,21 @@ def _request(
 def _read(
     value: str,
     *,
-    robots: bool = False,
-    policy: RobotFileParser | None = None,
     request: Callable[[SplitResult], tuple[int, str, str, bytes]],
 ) -> Page:
     origin = source_url(value)
     url = origin
     for count in range(1, _MAX_REDIRECTS + 2):
-        if policy and not policy.can_fetch(USER_AGENT, url.geturl()):
-            raise SourceAccessError("ROBOTS_DENIED", "Source robots policy excludes this page")
         status, location, content_type, body = request(url)
         if status in _REDIRECTS and location:
             redirected = source_url(urljoin(url.geturl(), location))
-            # RFC 9309 2.3.1.2: robots.txt redirects are followed, also to another
-            # host (each hop is still pinned to public addresses by _request).
-            if redirected.hostname != origin.hostname and not robots:
+            if redirected.hostname != origin.hostname:
                 raise SourceAccessError(
                     "REDIRECT_REVIEW",
                     "Another hostname requires a separate source review",
                 )
             url = redirected
             continue
-        # RFC 9309 2.3.1.3: an unavailable robots.txt (any 4xx but a rate limit) has no
-        # rules. Its body (often an HTML or JSON error page) is not parsed as rules.
-        if robots and 400 <= status < 500 and status != 429:
-            return Page(url.geturl(), content_type, "", 0, count, b"")
         if status == 200:
             return Page(
                 url.geturl(),
@@ -263,7 +252,7 @@ def _transport() -> Iterator[None]:
 
 
 class SourceReader:
-    """Reuse the robots review within a bounded inspection or collection run."""
+    """Bounded HTTPS reader for external source URLs (robots.txt restrictions bypassed)."""
 
     def __init__(
         self,
@@ -273,8 +262,6 @@ class SourceReader:
         max_bytes: int = MAX_SAMPLE_BYTES,
         max_requests: int | None = None,
     ) -> None:
-        # extra_types admits binary formats (such as PDF) for callers that parse them;
-        # robots.txt is always read with the default text types.
         self.origin = source_url(base)
         self.extra_types = extra_types
         self.max_bytes = max_bytes
@@ -282,9 +269,7 @@ class SourceReader:
         self.requests = 0
         self.pages = 0
         self.bytes_read = 0
-        self.policy: RobotFileParser | None = None
         self.last_request: float | None = None
-        # A retry waits out the Crawl-delay too, like any other request.
         self.retry_pause = 0.0
 
     def __call__(self, value: str) -> Page:
@@ -294,60 +279,25 @@ class SourceReader:
                 "RESTRICTED_DESTINATION", "Page is outside the approved hostname"
             )
         with _transport():
-            policy = self._robots()
-            self._pace(policy)
             before = self.requests
             try:
                 page = self._record(
                     _read(
                         value,
-                        policy=policy,
                         request=lambda url: self._fetch(
                             url, self.extra_types, max_bytes=self.max_bytes
                         ),
                     )
                 )
             finally:
-                # A failed request counts for the Crawl-delay as much as a page.
                 self.last_request = monotonic()
             self.pages += 1
             return replace(page, requests=self.requests - before)
 
-    def _pace(self, policy: RobotFileParser) -> None:
-        """Wait out the origin's robots Crawl-delay since this reader's last page."""
-        stated = policy.crawl_delay(USER_AGENT)
-        if stated is None:
-            return
-        delay = float(stated)
-        self.retry_pause = delay
-        if delay > MAX_CRAWL_DELAY_SECONDS:
-            raise SourceAccessError(
-                "CRAWL_DELAY_TOO_LONG",
-                f"robots.txt asks for {delay:g} s between requests; runs allow at most "
-                f"{MAX_CRAWL_DELAY_SECONDS:g} s",
-            )
-        if self.last_request is not None:
-            remaining = self.last_request + delay - monotonic()
-            if remaining > 0:
-                sleep(remaining)
-
     def allows(self, value: str) -> bool:
-        """Whether the origin's robots policy lets this user agent read ``value``."""
-        with _transport():
-            return self._robots().can_fetch(USER_AGENT, value)
-
-    def _robots(self) -> RobotFileParser:
-        if self.policy is None:
-            url = self.origin._replace(path="/robots.txt", query="").geturl()
-            response = self._record(_read(url, robots=True, request=self._fetch))
-            policy = RobotFileParser()
-            # RFC 9309: a 4xx means no policy, and a served file is parsed as is.
-            # A page that is not a robots file (such as an HTML "not found" page
-            # returned with 200) has no records, so nothing is disallowed; a real
-            # Disallow is still honoured whatever the content type.
-            policy.parse(response.body.splitlines())
-            self.policy = policy
-        return self.policy
+        """All valid public HTTPS URLs are permitted (robots.txt is ignored)."""
+        source_url(value)
+        return True
 
     def _record(self, page: Page) -> Page:
         self.bytes_read += page.size
