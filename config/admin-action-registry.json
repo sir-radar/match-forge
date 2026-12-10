@@ -56,6 +56,7 @@
     "POST /v1/admin/releases/operations/retry": { "domain": "Releases", "class": "ROUTINE", "automation": "OWNER_INITIATED", "evidence": "RELEASE_LEDGER" },
     "POST /v1/admin/releases/operations/resume-review": { "domain": "Releases", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "RELEASE_LEDGER" },
     "POST /v1/admin/releases/operations/pause": { "domain": "Releases", "class": "ROUTINE", "automation": "OWNER_INITIATED", "evidence": "RELEASE_LEDGER" },
+    "POST /v1/admin/releases/exemptions": { "domain": "Releases", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "RELEASE_LEDGER" },
     "POST /v1/admin/releases/build-cache/prune": { "domain": "Releases", "class": "ROUTINE", "automation": "OWNER_INITIATED", "evidence": "NONE" },
     "POST /v1/admin/backup/preview": { "domain": "Backup & Recovery", "class": "READ_ONLY", "automation": "OWNER_INITIATED", "evidence": "NONE" },
     "POST /v1/admin/backup": { "domain": "Backup & Recovery", "class": "ROUTINE", "automation": "AUTOMATIC", "evidence": "WORK_LEDGER" },

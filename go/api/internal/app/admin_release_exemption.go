@@ -51,6 +51,14 @@ func validReleaseExemptionRequest(form releaseExemptionRequest) bool {
 		form.ExemptedBy == "" && form.ExemptedAt == ""
 }
 
+func releaseExemptionMatches(action *ReleaseExemptionAction, form releaseExemptionRequest) bool {
+	return action != nil &&
+		action.Token == form.Token &&
+		action.Code == form.Code &&
+		action.MergeSHA == form.MergeSHA &&
+		action.PullRequest == form.PullRequest
+}
+
 func releaseExemptionEligible(root string, form releaseExemptionRequest) (bool, string) {
 	const changed = "Exemption eligibility changed. Refresh Releases and try again."
 	body, _, _ := readReleaseState(root)
@@ -62,14 +70,7 @@ func releaseExemptionEligible(root string, form releaseExemptionRequest) (bool, 
 		if record.SHA != form.SHA || record.ReleaseID != form.ReleaseID {
 			continue
 		}
-		if record.State != "BLOCKED" || record.ExemptionAction == nil {
-			return false, changed
-		}
-		action := record.ExemptionAction
-		if action.Token == form.Token &&
-			action.Code == form.Code &&
-			action.MergeSHA == form.MergeSHA &&
-			action.PullRequest == form.PullRequest {
+		if record.State == "BLOCKED" && releaseExemptionMatches(record.ExemptionAction, form) {
 			return true, ""
 		}
 		return false, changed

@@ -2484,7 +2484,11 @@ def test_non_exemptable_block_does_not_publish_exemption_action(harness: Harness
 
     harness.backups.create = blocked_backup  # type: ignore[method-assign]
     sha = harness.merge(
-        {"infrastructure/migrations/202611200100_example.sql": declared_migration("BEHAVIOR_CHANGE", "SELECT 1;")}
+        {
+            "infrastructure/migrations/202611200100_example.sql": declared_migration(
+                "BEHAVIOR_CHANGE", "SELECT 1;"
+            )
+        }
     )
     harness.cycle()
     record = harness.record(sha)
