@@ -2824,7 +2824,9 @@ class Agent:
     ) -> None:
         if not exemptions:
             return
-        latest_exemption = exemptions.get(target["sha"]) or exemptions[included[-1]["sha"]]
+        latest_exemption = exemptions.get(target["sha"]) or next(
+            exemptions[merge["sha"]] for merge in reversed(included) if merge["sha"] in exemptions
+        )
         target["mother_pr_exemption"] = latest_exemption
         self.event(
             target,
