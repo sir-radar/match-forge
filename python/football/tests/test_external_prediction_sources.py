@@ -593,6 +593,26 @@ def test_soccervital_parser_extracts_tips_skips_odds_and_guards_dates() -> None:
             "https://www.soccervital.com/",
         )
 
+    script_dated_html = html.replace(
+        '<input id="date_picker" value="30-09-2026" />',
+        '<input type="text" id="date_picker" readonly>'
+        '<script>$("#date_picker").datepicker(\'setDate\', \'30-09-2026\');</script>',
+    )
+    script_rows = parse_soccervital(script_dated_html, TARGET_DATE, "https://www.soccervital.com/")
+    assert len(script_rows) == 3
+    assert script_rows[0].original_date_text == "30-09-2026"
+    with pytest.raises(SourceDateMismatchError):
+        parse_soccervital(script_dated_html, date(2026, 9, 29), "https://www.soccervital.com/")
+
+    heading_dated_html = html.replace(
+        '<input id="date_picker" value="30-09-2026" />',
+        "<h2>Soccer Predictions for Wednesday, 30th of September 2026</h2>",
+    )
+    heading_rows = parse_soccervital(
+        heading_dated_html, TARGET_DATE, "https://www.soccervital.com/soccer-games/?date=30-09-2026"
+    )
+    assert len(heading_rows) == 3
+
 
 def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
     from football.product.external_prediction_providers import extract_predictz_match_kickoff

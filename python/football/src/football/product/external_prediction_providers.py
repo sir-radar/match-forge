@@ -54,6 +54,9 @@ _ODDS_RE = re.compile(r"^\d+\.\d+$")
 _SCORE_RE = re.compile(r"^(\d+)\s*[:-]\s*(\d+)$")
 _TIME_RE = re.compile(r"^(?:[01]?\d|2[0-3]):[0-5]\d$")
 _PREDICTZ_TIP_RE = re.compile(r"^(Home|Away|Draw)\s+(\d+)-(\d+)$", re.IGNORECASE)
+_SOCCERVITAL_DATEPICKER_RE = re.compile(
+    r"\.datepicker\(\s*['\"]setDate['\"]\s*,\s*['\"](\d{2})-(\d{2})-(\d{4})['\"]\s*\)"
+)
 _SOCCERVITAL_PAST_DAYS = -30
 _SOCCERVITAL_FUTURE_DAYS = 2
 
@@ -202,12 +205,29 @@ def parse_predictz(
     return tuple(rows)
 
 
+def _parse_dmy_dash(value: str) -> date | None:
+    match = re.fullmatch(r"(\d{2})-(\d{2})-(\d{4})", value.strip())
+    if not match:
+        return None
+    try:
+        return date(int(match[3]), int(match[2]), int(match[1]))
+    except ValueError:
+        return None
+
+
 def _soccervital_page_date(root: Element) -> tuple[date, str]:
     for inp in _elements(root, tag="input"):
-        if inp.attrs.get("id") == "date_picker" and (val := inp.attrs.get("value", "").strip()):
-            match = re.fullmatch(r"(\d{2})-(\d{2})-(\d{4})", val)
-            if match:
-                return date(int(match[3]), int(match[2]), int(match[1])), val
+        if (
+            inp.attrs.get("id") == "date_picker"
+            and (val := inp.attrs.get("value", "").strip())
+            and (parsed := _parse_dmy_dash(val))
+        ):
+            return parsed, val
+    for script in _elements(root, tag="script"):
+        if match := _SOCCERVITAL_DATEPICKER_RE.search(_text(script)):
+            raw = f"{match[1]}-{match[2]}-{match[3]}"
+            if parsed := _parse_dmy_dash(raw):
+                return parsed, raw
     for tag in ("h1", "h2", "title"):
         for node in _elements(root, tag=tag):
             text = _text(node)
@@ -455,9 +475,9 @@ def _parse_english_date(text: str) -> date | None:
             return date(int(mdy[3]), month, int(mdy[2]))
         except ValueError:
             return None
-    # Format: "12th December 2026" or "10 Dec 2026"
+    # Format: "12th December 2026", "11th of December 2026", or "10 Dec 2026"
     dmy = re.search(
-        r"\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+),?\s+(\d{4})\b", cleaned, re.IGNORECASE
+        r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([A-Za-z]+),?\s+(\d{4})\b", cleaned, re.IGNORECASE
     )
     if dmy and (month := _MONTHS.get(dmy[2].casefold())):
         try:
