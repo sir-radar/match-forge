@@ -512,6 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
             else None
         ),
     )
+    external.add_argument("--import-html-file", type=Path)
     recovery = commands.add_parser("recover-external-bindings")
     recovery.add_argument("--archive", type=Path, required=True)
     recovery.add_argument("--apply", action="store_true")
@@ -2761,11 +2762,15 @@ def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
 
 
 def _run_external_predictions(args: argparse.Namespace) -> int:
-    if args.from_date is not None and (args.source_operation or args.import_file is not None):
+    if args.from_date is not None and (
+        args.source_operation or args.import_file is not None or args.import_html_file is not None
+    ):
         print("error: --from-date is only supported for automated collection", file=sys.stderr)
         return 2
     if args.source_operation:
         return _run_external_source_review(args)
+    if args.import_html_file is not None:
+        return _run_external_html_import(args)
     if args.import_file is not None:
         return _run_external_import(args)
     summary, exit_code = _external_collection_summary(args)
@@ -2972,6 +2977,57 @@ def _run_external_import(args: argparse.Namespace) -> int:
                 "requested_date": args.date.isoformat(),
                 "requested_source": args.source,
                 "status": "IMPORTED",
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _run_external_html_import(args: argparse.Namespace) -> int:
+    if args.source != "predictz":
+        print("error: --import-html-file only supports --source predictz", file=sys.stderr)
+        return 2
+    from collections import Counter
+
+    import football.product.external_prediction_sources as external_sources
+    from football.product.external_prediction_providers import (
+        detect_predictz_page_date,
+        parse_predictz,
+    )
+    from football.product.external_predictions import retain_predictions
+
+    try:
+        html = args.import_html_file.read_text(encoding="utf-8", errors="replace")
+        prediction_date = detect_predictz_page_date(html)
+        rejected: Counter[str] = Counter()
+        rows = parse_predictz(
+            html, prediction_date, "https://www.predictz.com/predictions/", rejected
+        )
+        with psycopg.connect(args.database_url) as connection:
+            pub = retain_predictions(
+                connection,
+                rows,
+                source_code="predictz",
+                collected_at=datetime.now(UTC),
+                commit=True,
+                date_validated=True,
+            )
+    except (external_sources.ParserBrokenError, OSError, psycopg.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    competitions = sorted({row.competition for row in rows if row.competition})
+    print(
+        json.dumps(
+            {
+                "status": "IMPORTED",
+                "source": "predictz",
+                "prediction_date": prediction_date.isoformat(),
+                "parsed": len(rows),
+                "inserted": pub.inserted,
+                "existing": pub.existing,
+                "rejected": dict(rejected),
+                "competitions": competitions,
             },
             sort_keys=True,
         )

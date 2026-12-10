@@ -615,7 +615,10 @@ def test_soccervital_parser_extracts_tips_skips_odds_and_guards_dates() -> None:
 
 
 def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
-    from football.product.external_prediction_providers import extract_predictz_match_kickoff
+    from football.product.external_prediction_providers import (
+        detect_predictz_page_date,
+        extract_predictz_match_kickoff,
+    )
 
     truncated_html = """
     <h1>Football Predictions For Wednesday, September 30th, 2026</h1>
@@ -647,6 +650,10 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
           <a class="btnstsm" data-home="Arsenal" data-away="Chelsea" data-odds="1.75">1.75</a>
         </div>
       </div>
+      <div class="pttrnh">
+        <div class="pttd ptlg"><h2>
+          <a href="/predictions/england/championship/">Championship Tips</a></h2></div>
+      </div>
       <div class="pttr ptcnt">
         <div class="pttd ptprd"><div class="ptpredboxsml nyellow">Draw 1-1</div></div>
         <div class="pttd ptgame">
@@ -663,12 +670,13 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
         TARGET_DATE, requested_source="predictz", fetcher=fetch_ok, today=TARGET_DATE
     )
     assert (full.status, full.date_verified, len(full.rows)) == ("ENABLED", True, 4)
-    assert [(r.market, r.selection) for r in full.rows] == [
-        ("RESULT_1X2", "HOME_WIN"),
-        ("CORRECT_SCORE", "SCORE_2_0"),
-        ("RESULT_1X2", "DRAW"),
-        ("CORRECT_SCORE", "SCORE_1_1"),
+    assert [(r.competition, r.market, r.selection) for r in full.rows] == [
+        ("Premier League", "RESULT_1X2", "HOME_WIN"),
+        ("Premier League", "CORRECT_SCORE", "SCORE_2_0"),
+        ("Championship", "RESULT_1X2", "DRAW"),
+        ("Championship", "CORRECT_SCORE", "SCORE_1_1"),
     ]
+    assert detect_predictz_page_date(all_games_html) == TARGET_DATE
 
     def fetch_stale(url: str) -> str:
         return stale_all_games_html if url.endswith("/all-games/") else truncated_html

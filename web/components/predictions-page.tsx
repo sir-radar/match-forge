@@ -128,7 +128,16 @@ export function PredictionsPage({
     <div className="min-h-screen bg-[#0f131c] text-[#dfe2ef] antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
-        <Intro day={day} lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
+        <Intro
+          day={day}
+          lockedSource={lockedSource}
+          title={pageTitle}
+          subtitle={pageSubtitle}
+          onImported={lockedSource === "predictz" ? (importedDate) => {
+            setDay(importedDate);
+            refresh();
+          } : undefined}
+        />
         <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
         <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
@@ -232,11 +241,13 @@ function Intro({
   lockedSource,
   title,
   subtitle,
+  onImported,
 }: {
   day: string;
   lockedSource?: "soccervital" | "predictz";
   title?: string;
   subtitle?: string;
+  onImported?: (importedDate: string) => void;
 }) {
   const tabs: Array<{ href: string; label: string; active: boolean }> = [
     { href: "/predictions", label: "Overview", active: !lockedSource },
@@ -258,22 +269,25 @@ function Intro({
             <span className={`hidden text-[10px] text-[#86948a] md:inline ${mono}`}>{day}</span>
           </div>
           <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities."}</p>
-          <nav aria-label="External prediction sources" className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {tabs.map((tab) => (
-              <Link
-                key={tab.href}
-                href={tab.href}
-                aria-current={tab.active ? "page" : undefined}
-                className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
-                  tab.active
-                    ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
-                    : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
-                }`}
-              >
-                {tab.label}
-              </Link>
-            ))}
-          </nav>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
+              {tabs.map((tab) => (
+                <Link
+                  key={tab.href}
+                  href={tab.href}
+                  aria-current={tab.active ? "page" : undefined}
+                  className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
+                    tab.active
+                      ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
+                      : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
+                  }`}
+                >
+                  {tab.label}
+                </Link>
+              ))}
+            </nav>
+            {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
@@ -289,6 +303,81 @@ function Intro({
         </div>
       </div>
     </section>
+  );
+}
+
+type PredictZImportResult = {
+  prediction_date?: string;
+  parsed?: number;
+  inserted?: number;
+  existing?: number;
+  competitions?: string[];
+  error?: string;
+};
+
+function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string) => void }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const html = await file.text();
+      const response = await fetch("/admin/api/external-sources/predictz/import-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ html }),
+      });
+      const data = (await response.json()) as PredictZImportResult;
+      if (!response.ok) {
+        setStatus({ kind: "error", text: data.error ?? "Import failed" });
+        return;
+      }
+      const dateLabel = data.prediction_date ?? "selected date";
+      const count = data.parsed ?? 0;
+      const comps = data.competitions?.length ?? 0;
+      setStatus({
+        kind: "ok",
+        text: `Imported ${count} predictions (${comps} leagues) for ${dateLabel}`,
+      });
+      if (data.prediction_date) onImported(data.prediction_date);
+    } catch {
+      setStatus({ kind: "error", text: "Could not upload PredictZ HTML file" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".html,.htm,text/html"
+        aria-label="PredictZ HTML file"
+        className="sr-only"
+        onChange={handleFileChange}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        aria-label="Import PredictZ HTML"
+        onClick={() => inputRef.current?.click()}
+        className={`rounded-sm border border-[#4edea3]/60 bg-[#4edea3]/15 px-3 py-1 text-[11px] font-semibold text-[#4edea3] transition-colors hover:bg-[#4edea3]/25 disabled:opacity-50 ${mono}`}
+      >
+        {busy ? "Importing…" : "Import HTML"}
+      </button>
+      {status && (
+        <span className={`text-[11px] ${mono} ${status.kind === "error" ? "text-[#ffb4ab]" : "text-[#4edea3]"}`}>
+          {status.text}
+        </span>
+      )}
+    </div>
   );
 }
 
