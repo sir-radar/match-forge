@@ -62,6 +62,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product.competition_identity import competition_markers
 from football.product.domain import normalize_team_name, sha256_json, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
@@ -84,6 +85,7 @@ from football.product.fixture_same_event import (
     _team_pair_conflicts,
     clusters,
     corroborated,
+    development_markers_compatible,
     markers,
     markers_disagree,
     member_records,
@@ -313,6 +315,16 @@ SELECT f.fixture_id,
        football.product_season_root(m.season_id) AS season_id,
        football.product_team_merge_at(f.home_team_id,statement_timestamp()) AS canonical_home,
        football.product_team_merge_at(f.away_team_id,statement_timestamp()) AS canonical_away,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id IN (
+                     f.home_team_id,
+                     football.product_team_merge_at(f.home_team_id, statement_timestamp())
+                 )), '{}') AS home_aliases,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id IN (
+                     f.away_team_id,
+                     football.product_team_merge_at(f.away_team_id, statement_timestamp())
+                 )), '{}') AS away_aliases,
        r.canonical_real_fixture_id,r.resolution_version
 FROM football.product_fixtures f
 JOIN football.matches m ON m.id=f.fixture_id
@@ -397,6 +409,38 @@ JOIN football.product_fixtures other
 WHERE f.fixture_id=ANY(%(ids)s::uuid[])
 """
 
+# Served fixtures in the same competition root and exact kickoff sharing one team ID
+# while the other side has a different team ID whose name/aliases may match.
+_SHARED_TEAM_SLOT = f"""
+SELECT other.fixture_id,
+       oh.name AS other_home, oa.name AS other_away,
+       fh.name AS sel_home, fa.name AS sel_away,
+       f.home_team_id = other.home_team_id AS same_home,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id = other.home_team_id),'{{}}') AS other_home_aliases,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id = other.away_team_id),'{{}}') AS other_away_aliases,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id = f.home_team_id),'{{}}') AS sel_home_aliases,
+       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
+                 WHERE a.team_id = f.away_team_id),'{{}}') AS sel_away_aliases
+FROM football.product_fixtures f
+JOIN football.product_teams fh ON fh.team_id=f.home_team_id
+JOIN football.product_teams fa ON fa.team_id=f.away_team_id
+JOIN football.product_fixtures other
+  ON other.kickoff_at=f.kickoff_at
+ AND other.fixture_id<>f.fixture_id
+ AND football.product_competition_root(other.competition_id)
+     =football.product_competition_root(f.competition_id)
+ AND ((other.home_team_id=f.home_team_id AND other.away_team_id<>f.away_team_id)
+      OR (other.away_team_id=f.away_team_id AND other.home_team_id<>f.home_team_id))
+JOIN football.product_teams oh ON oh.team_id=other.home_team_id
+JOIN football.product_teams oa ON oa.team_id=other.away_team_id
+WHERE f.fixture_id=ANY(%(ids)s::uuid[])
+  AND other.fixture_id<>ALL(%(ids)s::uuid[])
+  AND {SERVED.format(f="other")}
+"""
+
 
 def load_members(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, Member]:
     with connection.cursor(row_factory=dict_row) as cursor:
@@ -429,6 +473,24 @@ def _candidates(connection: Connection[Any], ids: Sequence[UUID]) -> dict[UUID, 
         if set(group) & set(ids):
             for fixture in group:
                 found.setdefault(fixture, "SAME_EVENT_CLUSTER")
+    with connection.cursor(row_factory=dict_row) as cursor:
+        for row in cursor.execute(_SHARED_TEAM_SLOT, {"ids": list(ids)}):
+            side = "away" if row["same_home"] else "home"
+            left_names = {
+                n
+                for n in (normalize_team_name(row[f"sel_{side}"]), *row[f"sel_{side}_aliases"])
+                if n
+            }
+            right_names = {
+                n
+                for n in (
+                    normalize_team_name(row[f"other_{side}"]),
+                    *row[f"other_{side}_aliases"],
+                )
+                if n
+            }
+            if similar_names(left_names, right_names):
+                found.setdefault(row["fixture_id"], "SHARED_TEAM_SAME_SLOT")
     return {fixture: reason for fixture, reason in found.items() if fixture not in set(ids)}
 
 
@@ -619,20 +681,25 @@ def _shared_team_same_day(evidence: Evidence, left: Member, right: Member) -> bo
     )
 
 
+def _side_names(evidence: Evidence, member: Member, side: str) -> set[str]:
+    aliases = evidence.support.get(member.fixture_id, {}).get(f"{side}_aliases") or ()
+    return {n for n in (normalize_team_name(getattr(member, side)), *aliases) if n}
+
+
 def _alias_side(evidence: Evidence, left: Member, right: Member, side: str) -> bool:
     """The side's two IDs may be one club: never met, no contradicting schedule, not
-    keyed apart, the same category markers and a similar name."""
+    keyed apart, compatible category markers and a similar name."""
     teams = frozenset((getattr(left, side + "_team_id"), getattr(right, side + "_team_id")))
     schedule = evidence.facts.teams.get(teams)
     if teams in evidence.facts.met or (
         schedule is not None and (schedule.different or schedule.contradictions)
     ):
         return False
-    names = (
-        {normalize_team_name(getattr(left, side))},
-        {normalize_team_name(getattr(right, side))},
-    )
-    return markers(left, side) == markers(right, side) and similar_names(*names)
+    names = (_side_names(evidence, left, side), _side_names(evidence, right, side))
+    comp_markers = competition_markers(left.competition) | competition_markers(right.competition)
+    return development_markers_compatible(
+        markers(left, side), markers(right, side), comp_markers
+    ) and similar_names(*names)
 
 
 def _cross_kickoff_occurrence(evidence: Evidence, left: Member, right: Member) -> bool:
@@ -948,8 +1015,14 @@ def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, 
                 "source_team_id": str(team),
             }
             # RESERVE_ALIAS_V1: a corroborated reserve side may carry its own name.
+            comp_markers = competition_markers(member.competition) | competition_markers(
+                chosen.competition
+            )
             safe = corroborated(evidence.facts, team, target, chosen.kickoff_at) and (
-                markers(member, side) ^ markers(chosen, side) <= {"RESERVE"}
+                (markers(member, side) ^ markers(chosen, side) <= {"RESERVE"})
+                or development_markers_compatible(
+                    markers(member, side), markers(chosen, side), comp_markers
+                )
             )
             plan["aliases" if safe else "alias_candidates"].append(entry)
     return plan

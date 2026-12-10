@@ -93,6 +93,50 @@ TRANSLITERATION = str.maketrans(
 )  # fmt: skip
 # Letters a provider may spell out with a trailing "e" (Soenderjyske, Muenchen, Koeln).
 _SPELLED_OUT = re.compile(r"(?<=[a-z])([aou])e")
+_GENERIC_SHORT_TOKENS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "del",
+        "los",
+        "las",
+        "dos",
+        "das",
+        "van",
+        "von",
+        "der",
+        "den",
+        "ter",
+        "ten",
+        "san",
+        "sao",
+        "new",
+        "old",
+        "pro",
+        "red",
+        "afc",
+        "cfc",
+        "fsc",
+        "vfb",
+        "vfl",
+        "ssv",
+        "bsc",
+        "hnk",
+        "hsk",
+        "ofk",
+        "pfc",
+        "rsc",
+        "u19",
+        "u20",
+        "u21",
+        "u23",
+        "res",
+        "fem",
+        "sub",
+        "iii",
+    }
+)
 
 
 def fold(text: str) -> str:
@@ -102,24 +146,58 @@ def fold(text: str) -> str:
     return "".join(character for character in decomposed if not unicodedata.combining(character))
 
 
+def _normalize_transliteration_token(token: str) -> str:
+    """Normalize common transliteration and plural endings for token comparison."""
+    value = _SPELLED_OUT.sub(r"\1", token)
+    if len(value) >= 5 and (
+        value.endswith("ah") or (value.endswith("s") and not value.endswith("ss"))
+    ):
+        value = value[:-1]
+    return value
+
+
 def _spelling_variants(name: str) -> set[str]:
-    """The name, and the name with spelled-out umlauts ("oe", "ae", "ue") contracted."""
-    return {name, _SPELLED_OUT.sub(r"\1", name)}
+    """The name, and transliteration/umlaut variants for equivalence comparison."""
+    umlaut = _SPELLED_OUT.sub(r"\1", name)
+    arabic = re.sub(r"\bel\b", "al", name)
+    arabic = re.sub(r"([a-z]{3,})ah\b", r"\1a", arabic)
+    return {name, umlaut, arabic, _SPELLED_OUT.sub(r"\1", arabic)}
+
+
+def _distinctive_tokens(name: str) -> set[str]:
+    tokens: set[str] = set()
+    for word in name.split():
+        if len(word) >= MIN_NAME_TOKEN or (len(word) == 3 and word not in _GENERIC_SHORT_TOKENS):
+            tokens.add(_normalize_transliteration_token(word))
+    return tokens
+
+
+def _token_matches(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    return min(len(left), len(right)) >= 5 and (left.startswith(right) or right.startswith(left))
 
 
 def similar_names(left: set[str], right: set[str]) -> bool:
     """Equal normalized names or aliases, or one name's distinctive words inside the
-    other's, also when one provider spells an umlaut out ("oe") and another drops it.
+    other's, handling umlaut spelling, Arabic El/Al/-ah, plural -s, and stem prefixes.
     Only a reason to look closer: schedules and occurrence evidence decide."""
     left = {variant for name in left for variant in _spelling_variants(name)}
     right = {variant for name in right for variant in _spelling_variants(name)}
     if left & right:
         return True
     for a in left:
+        tokens_a = _distinctive_tokens(a)
+        if not tokens_a:
+            continue
         for b in right:
-            words_a = {w for w in a.split() if len(w) >= MIN_NAME_TOKEN}
-            words_b = {w for w in b.split() if len(w) >= MIN_NAME_TOKEN}
-            if words_a and words_b and (words_a <= words_b or words_b <= words_a):
+            tokens_b = _distinctive_tokens(b)
+            if not tokens_b:
+                continue
+            short, long = (
+                (tokens_a, tokens_b) if len(tokens_a) <= len(tokens_b) else (tokens_b, tokens_a)
+            )
+            if all(any(_token_matches(w, other) for other in long) for w in short):
                 return True
     return False
 

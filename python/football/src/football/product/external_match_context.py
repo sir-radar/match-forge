@@ -40,7 +40,7 @@ _AFFIXES = frozenset(
     | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
     | {"fbc", "vfb", "vfl", "ssv", "bsc"}
 )
-_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong"})
+_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong", "promesas"})
 _TOKEN_VARIANTS = {
     "utd": "united",
     "turkiye": "turkey",

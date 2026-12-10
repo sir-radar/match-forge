@@ -39,9 +39,11 @@ from psycopg import Connection
 from psycopg.errors import CheckViolation
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product import fixture_reschedule, matchday_integrity
+from football.product.domain import sha256_json
 from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_requalification import PRIORITY_TIER_SQL
 from football.product.fixture_same_day import SERVED
@@ -72,6 +74,10 @@ OWNER_REASONS = frozenset(
     }
 )
 MAX_DETAIL_ITEMS = 100
+IMPOSSIBLE_SCHEDULE_VERSION = "FixtureDateCorrectionV1:ImpossibleSchedule"
+IMPOSSIBLE_SCHEDULE_REASON = "IMPOSSIBLE_SCHEDULE_UNCORROBORATED_PLACEHOLDER"
+SCHEDULE_CONFLICT_WINDOW = timedelta(hours=36)
+TWIN_LOOKAHEAD_WINDOW = timedelta(days=30)
 
 _MATCHDAY_FIXTURES = """
 SELECT f.fixture_id,f.kickoff_at,f.status,f.home_score,f.away_score,f.result_score_basis,
@@ -454,6 +460,321 @@ def _refresh_missing_evidence(
         return refreshed
 
 
+_UNCORROBORATED_SCHEDULE_CONFLICTS = f"""
+WITH targets AS MATERIALIZED (
+    SELECT f.fixture_id, f.kickoff_at, f.status, f.competition_id,
+           football.product_competition_root(f.competition_id) AS root,
+           football.product_team_merge_at(f.home_team_id, statement_timestamp()) AS home,
+           football.product_team_merge_at(f.away_team_id, statement_timestamp()) AS away
+    FROM football.product_fixtures f
+    WHERE f.fixture_id = ANY(%(fixture_ids)s::uuid[])
+      AND f.status IN ('SCHEDULED', 'POSTPONED')
+      AND f.home_score IS NULL
+      AND {SERVED.format(f="f")}
+      AND NOT EXISTS (
+          SELECT 1 FROM football.match_provider_mappings mp
+          JOIN football.providers p ON p.id = mp.provider_id
+          WHERE mp.match_id = f.fixture_id AND mp.valid_to IS NULL AND p.code = 'soccerway'
+      )
+)
+SELECT t.fixture_id,
+       EXISTS (
+           SELECT 1 FROM football.product_fixtures sw
+           JOIN football.match_provider_mappings mp
+             ON mp.match_id = sw.fixture_id AND mp.valid_to IS NULL
+           JOIN football.providers p ON p.id = mp.provider_id AND p.code = 'soccerway'
+           WHERE football.product_competition_root(sw.competition_id) = t.root
+             AND sw.kickoff_at BETWEEN t.kickoff_at - %(window)s AND t.kickoff_at + %(window)s
+             AND {SERVED.format(f="sw")}
+       ) AS soccerway_covered,
+       twin.fixture_id AS twin_id,
+       twin.kickoff_at AS twin_kickoff_at,
+       conflict.fixture_id AS conflict_id,
+       conflict.kickoff_at AS conflict_kickoff_at,
+       (
+           EXISTS (SELECT 1 FROM football.product_forecasts pf WHERE pf.fixture_id = t.fixture_id)
+           OR EXISTS (SELECT 1 FROM football.external_predictions ep
+                      WHERE ep.fixture_id = t.fixture_id AND ep.match_status = 'MATCHED')
+           OR EXISTS (SELECT 1 FROM football.external_prediction_bindings eb
+                      WHERE eb.fixture_id = t.fixture_id AND eb.match_status = 'MATCHED')
+       ) AS has_dependents
+FROM targets t
+LEFT JOIN LATERAL (
+    SELECT o.fixture_id, o.kickoff_at
+    FROM football.product_fixtures o
+    JOIN football.match_provider_mappings mp ON mp.match_id = o.fixture_id AND mp.valid_to IS NULL
+    JOIN football.providers p ON p.id = mp.provider_id AND p.code = 'soccerway'
+    WHERE football.product_competition_root(o.competition_id) = t.root
+      AND o.fixture_id <> t.fixture_id
+      AND o.status IN ('SCHEDULED', 'FINISHED', 'AWARDED')
+      AND o.kickoff_at BETWEEN t.kickoff_at - %(twin_window)s AND t.kickoff_at + %(twin_window)s
+      AND football.product_team_merge_at(o.home_team_id, statement_timestamp()) = t.home
+      AND football.product_team_merge_at(o.away_team_id, statement_timestamp()) = t.away
+      AND {SERVED.format(f="o")}
+    ORDER BY abs(extract(epoch FROM (o.kickoff_at - t.kickoff_at))), o.fixture_id
+    LIMIT 1
+) twin ON true
+LEFT JOIN LATERAL (
+    SELECT c.fixture_id, c.kickoff_at
+    FROM football.product_fixtures c
+    JOIN football.match_provider_mappings mp ON mp.match_id = c.fixture_id AND mp.valid_to IS NULL
+    JOIN football.providers p ON p.id = mp.provider_id AND p.code = 'soccerway'
+    WHERE football.product_competition_root(c.competition_id) = t.root
+      AND c.fixture_id <> t.fixture_id
+      AND c.kickoff_at BETWEEN t.kickoff_at - %(window)s AND t.kickoff_at + %(window)s
+      AND (
+          football.product_team_merge_at(c.home_team_id, statement_timestamp()) IN (t.home, t.away)
+          OR football.product_team_merge_at(c.away_team_id, statement_timestamp())
+             IN (t.home, t.away)
+      )
+      AND NOT (
+          football.product_team_merge_at(c.home_team_id, statement_timestamp()) = t.home
+          AND football.product_team_merge_at(c.away_team_id, statement_timestamp()) = t.away
+      )
+      AND {SERVED.format(f="c")}
+    ORDER BY abs(extract(epoch FROM (c.kickoff_at - t.kickoff_at))), c.fixture_id
+    LIMIT 1
+) conflict ON true
+"""
+
+
+def _quarantine_impossible_schedule(
+    connection: Connection[Any],
+    row: dict[str, Any],
+    conflict_id: UUID,
+    conflict_kickoff: datetime,
+) -> None:
+    fixture_id: UUID = row["fixture_id"]
+    evidence = {
+        "policy_version": IMPOSSIBLE_SCHEDULE_VERSION,
+        "reason": IMPOSSIBLE_SCHEDULE_REASON,
+        "fixture_id": str(fixture_id),
+        "kickoff_at": row["kickoff_at"].isoformat(),
+        "conflicting_soccerway_fixture_id": str(conflict_id),
+        "conflicting_kickoff_at": conflict_kickoff.isoformat(),
+    }
+    _idle(connection)
+    with bounded_critical_section(
+        connection,
+        (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+        operation="fixture_date_correction_impossible_schedule",
+    ):
+        connection.execute(
+            """UPDATE football.fixture_identity_resolutions
+               SET active = false
+               WHERE member_fixture_id = %s AND active AND resolution_status = 'UNIQUE'""",
+            (fixture_id,),
+        )
+        connection.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id, member_fixture_id, representative_fixture_id,
+                   resolution_status, selected_competition_id, resolution_reason, evidence_json,
+                   evidence_sha256, resolution_version, active, created_at)
+               SELECT %s, %s, %s, 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED', %s, %s, %s, %s, %s, true,
+                      clock_timestamp()
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM football.fixture_identity_resolutions
+                   WHERE member_fixture_id = %s AND active
+               )""",
+            (
+                fixture_id,
+                fixture_id,
+                fixture_id,
+                row["competition_id"],
+                IMPOSSIBLE_SCHEDULE_REASON,
+                Jsonb(evidence),
+                sha256_json(evidence),
+                IMPOSSIBLE_SCHEDULE_VERSION,
+                fixture_id,
+            ),
+        )
+        kickoff_authority.record_unresolved(
+            connection,
+            {
+                "status": kickoff_authority.INCONCLUSIVE,
+                "authority": IMPOSSIBLE_SCHEDULE_REASON,
+                "survivor_kickoff_at": row["kickoff_at"].isoformat(),
+                "recommended_kickoff_at": None,
+                "differs": False,
+                "rejected_kickoffs": [],
+                "evidence": [],
+            },
+            fixture_id,
+            str(uuid4()),
+            POLICY,
+            ACTOR,
+        )
+
+
+def _postpone_impossible_schedule(
+    connection: Connection[Any],
+    row: dict[str, Any],
+) -> None:
+    fixture_id: UUID = row["fixture_id"]
+    _idle(connection)
+    with connection.transaction():
+        connection.execute(
+            """UPDATE football.product_fixtures
+               SET status = 'POSTPONED', updated_at = clock_timestamp()
+               WHERE fixture_id = %s AND status = 'SCHEDULED'""",
+            (fixture_id,),
+        )
+        kickoff_authority.record_unresolved(
+            connection,
+            {
+                "status": kickoff_authority.INCONCLUSIVE,
+                "authority": IMPOSSIBLE_SCHEDULE_REASON,
+                "survivor_kickoff_at": row["kickoff_at"].isoformat(),
+                "recommended_kickoff_at": None,
+                "differs": False,
+                "rejected_kickoffs": [],
+                "evidence": [],
+            },
+            fixture_id,
+            str(uuid4()),
+            POLICY,
+            ACTOR,
+        )
+
+
+def _consolidate_impossible_twin(
+    connection: Connection[Any],
+    row: dict[str, Any],
+    twin_id: UUID,
+    twin_kickoff: datetime,
+    zone: ZoneInfo,
+    apply: bool,
+    summary: _Summary,
+) -> bool:
+    fid: UUID = row["fixture_id"]
+    old_day = _local_day(row["kickoff_at"], zone)
+    new_day = _local_day(twin_kickoff, zone)
+    if apply:
+        consolidated, _ = kickoff_authority._consolidate_with_destination_twin(
+            connection, fid, [twin_id], ACTOR
+        )
+        if not consolidated:
+            return False
+    summary.incorrectly_dated_identified += 1
+    summary.duplicates_consolidated += 1
+    summary.mark_remediated(fid, row["identity_status"])
+    summary.affected_dates.update({old_day, new_day})
+    if len(summary.relocations) < MAX_DETAIL_ITEMS:
+        summary.relocations.append(
+            {
+                "fixture_id": str(fid),
+                "representative_fixture_id": str(twin_id),
+                "home": row["home_name"],
+                "away": row["away_name"],
+                "competition": row["competition_name"],
+                "old_kickoff_at": row["kickoff_at"].isoformat(),
+                "new_kickoff_at": twin_kickoff.isoformat(),
+                "old_matchday": old_day,
+                "new_matchday": new_day,
+                "authority": IMPOSSIBLE_SCHEDULE_REASON,
+                "action": "CONSOLIDATED",
+            }
+        )
+    return True
+
+
+def _remediate_one_schedule_conflict(
+    connection: Connection[Any],
+    row: dict[str, Any],
+    item: dict[str, Any],
+    zone: ZoneInfo,
+    apply: bool,
+    summary: _Summary,
+) -> bool:
+    if item["twin_id"] is not None:
+        return _consolidate_impossible_twin(
+            connection, row, item["twin_id"], item["twin_kickoff_at"], zone, apply, summary
+        )
+    if row["status"] != "SCHEDULED" or not item["soccerway_covered"] or item["conflict_id"] is None:
+        return False
+    fid: UUID = item["fixture_id"]
+    old_day = _local_day(row["kickoff_at"], zone)
+    summary.incorrectly_dated_identified += 1
+    summary.statuses_corrected += 1
+    summary.mark_remediated(fid, row["identity_status"])
+    action = "POSTPONED" if item["has_dependents"] else "QUARANTINED"
+    if apply:
+        if item["has_dependents"]:
+            _postpone_impossible_schedule(connection, row)
+        else:
+            _quarantine_impossible_schedule(
+                connection, row, item["conflict_id"], item["conflict_kickoff_at"]
+            )
+    if len(summary.relocations) < MAX_DETAIL_ITEMS:
+        summary.relocations.append(
+            {
+                "fixture_id": str(fid),
+                "home": row["home_name"],
+                "away": row["away_name"],
+                "competition": row["competition_name"],
+                "old_kickoff_at": row["kickoff_at"].isoformat(),
+                "new_kickoff_at": row["kickoff_at"].isoformat(),
+                "old_matchday": old_day,
+                "new_matchday": old_day,
+                "authority": IMPOSSIBLE_SCHEDULE_REASON,
+                "action": action,
+            }
+        )
+    if item["has_dependents"]:
+        summary.awaiting_evidence += 1
+        if len(summary.unresolved_cases) < MAX_DETAIL_ITEMS:
+            summary.unresolved_cases.append(
+                {
+                    "fixture_id": str(fid),
+                    "home": row["home_name"],
+                    "away": row["away_name"],
+                    "competition": row["competition_name"],
+                    "kickoff_at": row["kickoff_at"].isoformat(),
+                    "disposition": "AWAITING_EVIDENCE",
+                    "reason": IMPOSSIBLE_SCHEDULE_REASON,
+                }
+            )
+    return True
+
+
+def _remediate_uncorroborated_schedule_conflicts(
+    connection: Connection[Any],
+    rows: Sequence[dict[str, Any]],
+    zone: ZoneInfo,
+    apply: bool,
+    summary: _Summary,
+) -> set[UUID]:
+    """Identify uncorroborated fixtures whose teams play Soccerway-verified matches nearby."""
+    candidates = {
+        row["fixture_id"]: row
+        for row in rows
+        if row["status"] in {"SCHEDULED", "POSTPONED"}
+        and row["home_score"] is None
+        and not row["quarantined"]
+        and not row["official_in_force"]
+    }
+    if not candidates:
+        return set()
+    _idle(connection)
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+        found = cursor.execute(
+            _UNCORROBORATED_SCHEDULE_CONFLICTS,
+            {
+                "fixture_ids": list(candidates),
+                "window": SCHEDULE_CONFLICT_WINDOW,
+                "twin_window": TWIN_LOOKAHEAD_WINDOW,
+            },
+        ).fetchall()
+    handled: set[UUID] = set()
+    for item in found:
+        fid: UUID = item["fixture_id"]
+        if _remediate_one_schedule_conflict(
+            connection, candidates[fid], item, zone, apply, summary
+        ):
+            handled.add(fid)
+    return handled
+
+
 def _assess_rows(
     connection: Connection[Any],
     rows: Sequence[dict[str, Any]],
@@ -736,6 +1057,24 @@ def _apply_relocation(
             }
         )
     _recover_verified_result_or_status(connection, row, target, now, apply, summary)
+    if apply:
+        _consolidate_relocated_duplicates(connection, fixture_id, summary)
+
+
+def _consolidate_relocated_duplicates(
+    connection: Connection[Any],
+    fixture_id: UUID,
+    summary: _Summary,
+) -> None:
+    """Re-evaluate duplicate candidates around the relocated fixture's new kickoff."""
+    for item in matchday_integrity.consolidate_awaiting_same_day_twins(
+        connection, [fixture_id], apply=True, actor=ACTOR
+    ):
+        survivor = UUID(str(item["survivor_id"])) if item.get("survivor_id") else None
+        for member_id in item.get("fixture_ids", []):
+            if member_id != survivor:
+                summary.duplicates_consolidated += 1
+                summary.mark_remediated(member_id)
 
 
 def _try_consolidate_destination(
@@ -931,12 +1270,17 @@ def correct_matchday_dates(
     remaining = [row for row in remaining if row["fixture_id"] not in same_day_twins]
     consolidated = _consolidate_reschedule_twins(connection, remaining, zone, apply, summary)
     remaining = [row for row in remaining if row["fixture_id"] not in consolidated]
+    impossible = _remediate_uncorroborated_schedule_conflicts(
+        connection, remaining, zone, apply, summary
+    )
+    remaining = [row for row in remaining if row["fixture_id"] not in impossible]
     report(
         "reschedule_twins",
         {
             "orphans_consolidated": len(orphans),
             "same_day_twins_consolidated": len(same_day_twins),
             "reschedule_consolidated": len(consolidated),
+            "impossible_schedule_remediated": len(impossible),
         },
     )
 
@@ -944,7 +1288,10 @@ def correct_matchday_dates(
     # external provider call so verified fixes commit fast and never wait on slow fetches.
     assessed = _assess_rows(connection, remaining, now)
     summary.suspicious_detected = (
-        sum(1 for _r, _u, sigs in assessed if sigs) + len(orphans) + len(consolidated)
+        sum(1 for _r, _u, sigs in assessed if sigs)
+        + len(orphans)
+        + len(consolidated)
+        + len(impossible)
     )
     immediate = [
         item

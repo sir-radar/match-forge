@@ -136,3 +136,18 @@ def test_names_agree_isolates_confederations_and_categories() -> None:
     men = competition_name_variants("Championship", "england")
     assert not any(names_agree(a, b) for a in uefa for b in caf)
     assert not any(names_agree(a, b) for a in women for b in men)
+
+
+def test_competition_name_key_normalizes_number_words_and_redirect_phase_words() -> None:
+    from football.product.competition_identity import competition_name_key
+    from football.product.competition_redirects import _words
+
+    assert competition_name_key("AFC Champions League Two") == competition_name_key(
+        "AFC Champions League 2"
+    )
+    assert _words("CONCACAF Central American Cup - Play Offs", "North & Central America") == _words(
+        "CONCACAF Central American Cup", "North & Central America"
+    )
+    assert _words("AFC Champions League Elite", "Asia") == _words(
+        "AFC Champions League - League phase", "Asia"
+    )
