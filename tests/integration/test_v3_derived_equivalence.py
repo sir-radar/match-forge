@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import psycopg
+import pytest
 from football.product.derived_standings import calculate_standings
 from psycopg import Connection
 
@@ -17,9 +20,26 @@ from tests.integration.test_migration_20261122024430 import (
     _sync,
     writes_allowed,
 )
-from tests.integration.test_operational_provider_sync import _finished_with_history, connection
+from tests.integration.test_operational_provider_sync import _finished_with_history
+from tests.integration.test_team_identity_correction import isolated_database
 
 __all__ = ["connection", "writes_allowed"]
+
+
+@pytest.fixture(scope="module")
+def _equivalence_database() -> Iterator[str]:
+    with isolated_database() as url:
+        yield url
+
+
+@pytest.fixture
+def connection(_equivalence_database: str) -> Iterator[Connection[Any]]:
+    with (
+        psycopg.connect(_equivalence_database) as database_connection,
+        database_connection.transaction(force_rollback=True),
+    ):
+        yield database_connection
+
 
 STANDINGS = """SELECT team_id,played,won,drawn,lost,goals_for,goals_against,points
                  FROM football.product_standings WHERE competition_id=%s ORDER BY team_id"""

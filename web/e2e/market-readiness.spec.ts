@@ -7,7 +7,7 @@ import { screenshots } from "./screenshots";
 // the readiness report itself is requested on demand by the browser.
 async function chooseScope(page: import("@playwright/test").Page) {
   // A label that wraps a select also names it with the selected option.
-  await page.getByRole("combobox", { name: /^Competition/ }).selectOption({ label: "Premier League · England" });
+  await page.getByRole("combobox", { name: /^Competition/ }).selectOption({ label: "England — Premier League" });
   await expect(page.getByRole("combobox", { name: /^Season/ })).toHaveValue(fixture.season_id);
   await page.getByText("Advanced", { exact: true }).click();
   const at = new Date(fixture.knowledge_cutoff);

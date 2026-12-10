@@ -11,6 +11,7 @@ from psycopg import Connection
 from psycopg.errors import DeadlockDetected
 
 from football.product import competition_redirects, competition_rehoming
+from football.product.competition_geography import db_geographic_scope
 from football.product.competition_identity import normalize_canonical_competition
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -97,7 +98,11 @@ def _desired_fields(
     new_name = name if status == "VERIFIED" and norm.name == name else norm.name
     new_country = norm.country if norm.country != "Unknown" else (country or "Unknown")
     new_continent = norm.continent if norm.continent != "Unknown" else (continent or "Unknown")
-    new_geo = norm.geographic_scope if norm.geographic_scope is not None else geo_scope
+    new_geo = (
+        db_geographic_scope(norm.geographic_scope)
+        if norm.geographic_scope is not None
+        else geo_scope
+    )
     if (new_name, new_country, new_continent, new_geo) == (name, country, continent, geo_scope):
         return None
     return (cid, new_name, new_country, new_continent, new_geo)

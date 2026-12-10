@@ -902,27 +902,33 @@ func TestSyncRunStatusHelpers(t *testing.T) {
 	}
 }
 
-func TestProviderMatchdayDerived(t *testing.T) {
+func TestProviderMatchdayDerivedComplete(t *testing.T) {
 	source10 := 10
 	complete := ProviderMatchdayCoverage{SourceCount: &source10, AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
 	populateProviderMatchdayDerived(&complete)
 	if complete.CoveragePct != 100.0 || complete.AcquisitionPct == nil || *complete.AcquisitionPct != 100.0 || complete.MappingPct == nil || *complete.MappingPct != 100.0 || complete.RecoverableGaps != 2 || complete.EnumerationStatus != "VERIFIED_COMPLETE" || complete.RecoveryProgress != "COMPLETE" {
 		t.Fatalf("unexpected complete coverage: %+v", complete)
 	}
+}
 
+func TestProviderMatchdayDerivedUnknownSource(t *testing.T) {
 	unknown := ProviderMatchdayCoverage{AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
 	populateProviderMatchdayDerived(&unknown)
 	if unknown.AcquisitionPct != nil || unknown.EnumerationStatus != "UNKNOWN_SOURCE_TOTAL" || unknown.RecoveryProgress != "COMPLETE" {
 		t.Fatalf("unexpected unknown-source coverage: %+v", unknown)
 	}
+}
 
+func TestProviderMatchdayDerivedReplay(t *testing.T) {
 	source := 12
 	replay := ProviderMatchdayCoverage{SourceCount: &source, AcquiredCount: 10, MappedCount: 8, MissingCount: 2, CanonicalMissingCount: 1, RequestFailures: 0}
 	populateProviderMatchdayDerived(&replay)
 	if replay.CoveragePct != 80.0 || replay.AcquisitionPct == nil || *replay.AcquisitionPct != float64(10)*100.0/12.0 || replay.RecoverableGaps != 3 || replay.EnumerationStatus != "VERIFIED_COMPLETE" || replay.RecoveryProgress != "REPLAY_ELIGIBLE" {
 		t.Fatalf("unexpected replay coverage: %+v", replay)
 	}
+}
 
+func TestProviderMatchdayDerivedIncomplete(t *testing.T) {
 	incomplete := ProviderMatchdayCoverage{AcquiredCount: 4, MappedCount: 2, MissingCount: 2, RequestFailures: 1}
 	populateProviderMatchdayDerived(&incomplete)
 	if incomplete.EnumerationStatus != "INCOMPLETE_SOURCE_ENUMERATION" || incomplete.RecoveryProgress != "RETRY_DUE" {

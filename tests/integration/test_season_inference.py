@@ -126,7 +126,6 @@ def test_an_unrecognised_season_identity_infers_nothing(
 ) -> None:
     sync, competition, snapshot_id, later = _seeded(connection, tmp_path)
     _add_season(connection, competition, "Apertura 2026", date(2026, 7, 1), date(2026, 12, 15))
-
     assert sync._verified_calendar_season_label(later) is None
     assert sync._create_provider_scoped_fixture(later, snapshot_id) is None
     assert _latest_decision(connection, "m_Later01")[1] == "provider season label unavailable"
@@ -283,7 +282,9 @@ def test_no_inference_beside_a_verified_twin_under_other_team_ids(
 
     assert sync._verified_calendar_season_label(later) is None
     assert sync._create_provider_scoped_fixture(later, snapshot_id) is None
-    assert _latest_decision(connection, "m_Later01")[1] == "provider season label unavailable"
+    assert _latest_decision(connection, "m_Later01")[1] == (
+        "nearby verified fixture requires identity reconciliation"
+    )
 
 
 def test_inference_is_off_unless_switched_on(connection: Connection[Any], tmp_path: Path) -> None:

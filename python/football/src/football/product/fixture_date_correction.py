@@ -179,7 +179,7 @@ def _load_matchday_fixtures(
         adj_start = start - timedelta(days=2)
         adj_end = end + timedelta(days=2)
         adj_ids = [
-            r[0]
+            r["fixture_id"]
             for r in cursor.execute(
                 f"""SELECT DISTINCT f.fixture_id
                     FROM football.product_fixtures f
@@ -201,7 +201,7 @@ def _load_matchday_fixtures(
                     "end": end,
                 },
             ).fetchall()
-            if r[0] not in seen
+            if r["fixture_id"] not in seen
         ]
         if not adj_ids:
             return rows

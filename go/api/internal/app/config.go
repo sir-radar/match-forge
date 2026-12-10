@@ -30,9 +30,9 @@ type Config struct {
 	DeployedAt      string
 	// ReleaseID, MigrationVersion, and CodeCommitSHA identify the release agent's
 	// deployment; they are empty outside a controlled release.
-	ReleaseID        string
-	MigrationVersion string
-	CodeCommitSHA    string
+	ReleaseID               string
+	MigrationVersion        string
+	CodeCommitSHA           string
 	RepoRoot                string
 	DependencyTimeout       time.Duration
 	ReadHeaderTimeout       time.Duration

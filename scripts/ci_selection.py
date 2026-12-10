@@ -626,12 +626,45 @@ def module_name(path: str) -> str:
     return name.removesuffix(".__init__")
 
 
-def imported_names(path: str, data: bytes) -> set[str]:
+MODULE_FLAG = re.compile(r"(?:^|\s)-m\s+(football(?:\.[A-Za-z_][A-Za-z0-9_]*)+)")
+
+
+def executable_dotted_names(path: str, data: bytes, tree: ast.AST | None = None) -> set[str]:
+    """Dotted module names referenced by executable string literals (no docstrings or comments)."""
+    parsed = tree if tree is not None else ast.parse(data, filename=path)
+    docstrings: set[int] = set()
+    for node in ast.walk(parsed):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)
+        ):
+            docstrings.add(id(node.body[0].value))
+    in_tests_or_scripts = path.startswith(("tests/", "python/football/tests/", "scripts/"))
+    found: set[str] = set()
+    for node in ast.walk(parsed):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+        ):
+            stripped = node.value.strip()
+            if DOTTED.fullmatch(stripped):
+                found.add(stripped)
+            elif in_tests_or_scripts:
+                found.update(MODULE_FLAG.findall(node.value))
+    return found
+
+
+def imported_names(path: str, data: bytes, tree: ast.AST | None = None) -> set[str]:
     """Absolute module names a file imports, with relative imports resolved."""
     own = module_name(path)
     package = own if path.endswith("/__init__.py") else own.rpartition(".")[0]
     names: set[str] = set()
-    for node in ast.walk(ast.parse(data, filename=path)):
+    parsed = tree if tree is not None else ast.parse(data, filename=path)
+    for node in ast.walk(parsed):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -694,12 +727,13 @@ class IntegrationGraph:
         go_users = set()
         for path, data in texts.items():
             text = data.decode("utf-8", "replace")
-            names = set(DOTTED.findall(text))
+            tree = ast.parse(data, filename=path)
+            names = executable_dotted_names(path, data, tree=tree)
             if CONSOLE.search(text):
                 names.add("football.cli")
             if path.startswith(INTEGRATION_ROOT) and GO_API_USERS.search(text):
                 go_users.add(path)
-            names |= imported_names(path, data)
+            names |= imported_names(path, data, tree=tree)
             for name in names:
                 for target in targets(name) - {path}:
                     importers.setdefault(target, set()).add(path)
@@ -900,11 +934,11 @@ def python_scope(path: str) -> Scope:
 
 
 def web_scope(path: str) -> Scope:
-    if matches(path, WEB_LIVE):
-        return Scope("web-live-contracts", frozenset({"frontend", "live", "browser"}))
     # A standalone browser spec still needs browsers, regardless of its suffix.
     if not path.startswith("web/e2e/") and matches(path, WEB_STATIC):
         return Scope("web-test-tooling", frozenset({"frontend"}))
+    if matches(path, WEB_LIVE):
+        return Scope("web-live-contracts", frozenset({"frontend", "live", "browser"}))
     return Scope("web-ui-and-accessibility", frozenset({"frontend", "browser"}))
 
 

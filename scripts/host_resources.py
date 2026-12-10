@@ -241,6 +241,9 @@ QUEUE = "queue"
 OVERFLOW = "overflow"
 WAIT_LOG = "waits.jsonl"
 WAIT_LOG_LIMIT = 1_000_000
+LOW_PRIORITY_ENV = "MATCHFORGE_HEAVY_LOW_PRIORITY"
+LOW_PRIORITY_MAX_WAIT_ENV = "MATCHFORGE_HEAVY_LOW_PRIORITY_MAX_WAIT"
+DEFAULT_LOW_PRIORITY_MAX_WAIT = 600.0
 
 
 def _alive(pid: int) -> bool:
@@ -253,10 +256,38 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def queue_position(directory: Path, ticket: Path) -> int:
+def _ticket_sort_key(
+    path: Path, *, now: float, low_priority_max_wait: float
+) -> tuple[int, int, str]:
+    """Order normal (tier 0) tickets ahead of low-priority (tier 1) unless aged."""
+    parts = path.stem.split("-")
+    if len(parts) >= 3:
+        tier = _int(parts[0]) or 0
+        stamp = _int(parts[1]) or 0
+    else:
+        tier = 0
+        stamp = _int(parts[0]) or 0
+    if tier > 0:
+        with contextlib.suppress(OSError):
+            if now - path.stat().st_mtime >= low_priority_max_wait:
+                tier = 0
+    return (tier, stamp, path.name)
+
+
+def queue_position(directory: Path, ticket: Path, *, now: float | None = None) -> int:
     """Waiters ahead of ``ticket``; tickets of processes that died are removed."""
+    low_priority_max_wait = float(
+        os.environ.get(LOW_PRIORITY_MAX_WAIT_ENV, str(DEFAULT_LOW_PRIORITY_MAX_WAIT))
+    )
+    current_time = time.time() if now is None else now
     ahead = 0
-    for path in sorted((directory / QUEUE).glob("*.ticket")):
+    tickets = sorted(
+        (directory / QUEUE).glob("*.ticket"),
+        key=lambda path: _ticket_sort_key(
+            path, now=current_time, low_priority_max_wait=low_priority_max_wait
+        ),
+    )
+    for path in tickets:
         if path == ticket:
             return ahead
         pid = _int(path.stem.rsplit("-", 1)[-1])
@@ -297,9 +328,10 @@ def gate(
     said = None
     directory = state_root() / "heavy-jobs"
     (directory / QUEUE).mkdir(parents=True, exist_ok=True)
-    # First come, first served: a waiter takes a slot only when no older live waiter
-    # could take it, so a steady stream of new jobs cannot starve it.
-    ticket = directory / QUEUE / f"{time.time_ns():020d}-{os.getpid()}.ticket"
+    # First come, first served within each tier: ordinary runs (tier 0) precede
+    # low-priority regression runs (tier 1) unless a tier 1 ticket has aged past its cap.
+    tier = 1 if (not priority and os.environ.get(LOW_PRIORITY_ENV) == "1") else 0
+    ticket = directory / QUEUE / f"{tier}-{time.time_ns():020d}-{os.getpid()}.ticket"
     ticket.touch()
     try:
         while True:

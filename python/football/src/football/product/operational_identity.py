@@ -10,6 +10,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from football.product.competition_geography import (
+    db_geographic_scope,
     infer_competition_geography,
     normalize_geography,
 )
@@ -764,9 +765,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
         return None
 
-    def _collapse_duplicate_candidates(
-        self, exact: Sequence[Sequence[Any]]
-    ) -> list[Sequence[Any]]:
+    def _collapse_duplicate_candidates(self, exact: Sequence[Sequence[Any]]) -> list[Sequence[Any]]:
         """Collapse already-resolved duplicate members to their active representative."""
         candidate_ids = [cast(UUID, item[0]) for item in exact]
         reps = active_representative_map(self.connection, candidate_ids)
@@ -1626,28 +1625,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                        competition_type, season_label, fixtures_available,
                        results_available, availability_status, source_roles, updated_at,
                        metadata_status, geographic_scope
-                   ) VALUES (%s, %s, %s, %s, NULL, 'UNKNOWN', %s, true, %s,
+                   ) VALUES (%s, %s, 'Unknown', 'Unknown', NULL, 'UNKNOWN', %s, true, %s,
                        'SOURCE_DATA_INCOMPLETE', %s::jsonb, %s, 'PROVISIONAL', %s)
                    ON CONFLICT (competition_id) DO UPDATE SET
                        name = CASE WHEN football.product_competitions.metadata_status = 'VERIFIED'
                            THEN football.product_competitions.name
                            ELSE EXCLUDED.name END,
-                       country = CASE
-                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
-                               AND lower(football.product_competitions.country) <> 'unknown'
-                           THEN football.product_competitions.country
-                           ELSE COALESCE(
-                               NULLIF(EXCLUDED.country, 'Unknown'),
-                               football.product_competitions.country
-                           ) END,
-                       continent = CASE
-                           WHEN football.product_competitions.metadata_status = 'VERIFIED'
-                               AND lower(football.product_competitions.continent) <> 'unknown'
-                           THEN football.product_competitions.continent
-                           ELSE COALESCE(
-                               NULLIF(EXCLUDED.continent, 'Unknown'),
-                               football.product_competitions.continent
-                           ) END,
                        geographic_scope = COALESCE(
                            football.product_competitions.geographic_scope,
                            EXCLUDED.geographic_scope),
@@ -1657,8 +1640,6 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (
                     competition_id,
                     normalized_comp.name or row.provider_competition_name,
-                    normalized_comp.country,
-                    normalized_comp.continent,
                     season_label,
                     row.status == "FINISHED" and row.home_score is not None,
                     json.dumps(
@@ -1672,7 +1653,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                         sort_keys=True,
                     ),
                     row.observed_at,
-                    geographic_scope,
+                    db_geographic_scope(geographic_scope),
                 ),
             )
             cursor.execute(
@@ -1967,12 +1948,18 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         ):
             return None
         kickoff = row.kickoff_at.date()
-        covering = self.connection.execute(
-            """SELECT id FROM football.seasons
-               WHERE competition_id = %s AND start_date IS NOT NULL AND end_date IS NOT NULL
-                 AND start_date <= %s AND end_date >= %s""",
-            (competition_id, kickoff, kickoff),
+        seasons = self.connection.execute(
+            """SELECT id, start_date, end_date FROM football.seasons
+               WHERE competition_id = %s""",
+            (competition_id,),
         ).fetchall()
+        covering = [
+            row_season
+            for row_season in seasons
+            if row_season[1] is not None
+            and row_season[2] is not None
+            and row_season[1] <= kickoff <= row_season[2]
+        ]
         if len(covering) > 1 or self._verified_fixture_near(row, competition_id):
             return None
         year = kickoff.year
@@ -1991,7 +1978,9 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 if stable_id("season", competition_id, label) == covering[0][0]
             ]
             return matches[0] if len(matches) == 1 else None
-        # No dated season row covers kickoff yet: use the verified competition's
+        if seasons:
+            return None
+        # No season row exists for the competition yet: use the verified competition's
         # own season_label when it matches the kickoff year, else the cross-year pair.
         if isinstance(current_label, str) and current_label.strip() in {
             str(year - 1),
@@ -2721,9 +2710,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         )
 
 
-def active_representative_map(
-    connection: Any, fixture_ids: Sequence[UUID]
-) -> dict[UUID, UUID]:
+def active_representative_map(connection: Any, fixture_ids: Sequence[UUID]) -> dict[UUID, UUID]:
     """Resolve active duplicate members to their terminal representative, cycle-safe."""
     if not fixture_ids:
         return {}

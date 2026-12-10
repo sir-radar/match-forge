@@ -249,11 +249,11 @@ type ReleasePerformanceSummary struct {
 }
 
 type ReleaseLockContention struct {
-	LockName      string  `json:"lock_name"`
-	HolderPID     int     `json:"holder_pid"`
-	HolderAlive   bool    `json:"holder_alive"`
-	AcquiredAt    string  `json:"acquired_at,omitempty"`
-	WaitedSeconds *int    `json:"waited_seconds,omitempty"`
+	LockName      string `json:"lock_name"`
+	HolderPID     int    `json:"holder_pid"`
+	HolderAlive   bool   `json:"holder_alive"`
+	AcquiredAt    string `json:"acquired_at,omitempty"`
+	WaitedSeconds *int   `json:"waited_seconds,omitempty"`
 }
 
 type ReleasePerformanceComparison struct {
@@ -288,14 +288,14 @@ type ReleaseRecord struct {
 	OperationsState           string   `json:"operations_state,omitempty"`
 	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
 
-	ServiceDeployedAt     string             `json:"service_deployed_at,omitempty"`
-	OperationsCompletedAt string             `json:"operations_completed_at,omitempty"`
-	RolloutState          string             `json:"rollout_state,omitempty"`
-	OperationIDs          []string                   `json:"operation_ids,omitempty"`
-	Operations            []ReleaseOperation         `json:"operations,omitempty"`
-	MotherPRExemption     *ReleaseMotherPRExemption  `json:"mother_pr_exemption,omitempty"`
-	ExemptionAction       *ReleaseExemptionAction    `json:"exemption_action,omitempty"`
-	UndeclaredExemptions  []ReleaseManualExemption   `json:"undeclared_exemptions,omitempty"`
+	ServiceDeployedAt     string                    `json:"service_deployed_at,omitempty"`
+	OperationsCompletedAt string                    `json:"operations_completed_at,omitempty"`
+	RolloutState          string                    `json:"rollout_state,omitempty"`
+	OperationIDs          []string                  `json:"operation_ids,omitempty"`
+	Operations            []ReleaseOperation        `json:"operations,omitempty"`
+	MotherPRExemption     *ReleaseMotherPRExemption `json:"mother_pr_exemption,omitempty"`
+	ExemptionAction       *ReleaseExemptionAction   `json:"exemption_action,omitempty"`
+	UndeclaredExemptions  []ReleaseManualExemption  `json:"undeclared_exemptions,omitempty"`
 
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
@@ -318,12 +318,12 @@ type ReleaseRecord struct {
 	BackupPoint       *ReleaseBackupPoint                  `json:"backup_point,omitempty"`
 	BackupProgress    *ReleaseBackupProgress               `json:"backup_progress,omitempty"`
 	// BackupProgressInterrupted is the last attempt's gate when it did not finish.
-	BackupProgressInterrupted *ReleaseBackupProgress    `json:"backup_progress_interrupted,omitempty"`
-	RestoreComparison         *ReleaseRestoreComparison `json:"restore_comparison,omitempty"`
-	WritersFenced             bool                      `json:"writers_fenced,omitempty"`
-	Rollback                  string                    `json:"rollback,omitempty"`
-	Outcome                   string                    `json:"outcome,omitempty"`
-	BlockedReason             *string                   `json:"blocked_reason,omitempty"`
+	BackupProgressInterrupted *ReleaseBackupProgress     `json:"backup_progress_interrupted,omitempty"`
+	RestoreComparison         *ReleaseRestoreComparison  `json:"restore_comparison,omitempty"`
+	WritersFenced             bool                       `json:"writers_fenced,omitempty"`
+	Rollback                  string                     `json:"rollback,omitempty"`
+	Outcome                   string                     `json:"outcome,omitempty"`
+	BlockedReason             *string                    `json:"blocked_reason,omitempty"`
 	Environment               *ReleaseEnvironment        `json:"environment,omitempty"`
 	Timings                   map[string]float64         `json:"timings,omitempty"`
 	BuildPreparation          *ReleaseBuildPreparation   `json:"build_preparation,omitempty"`
@@ -335,13 +335,13 @@ type ReleaseRecord struct {
 	KeptServices              []string                   `json:"kept_services,omitempty"`
 	FenceWaitedSeconds        *float64                   `json:"fence_waited_seconds,omitempty"`
 	DurationSeconds           *float64                   `json:"duration_seconds,omitempty"`
-	CIDetail                  string                    `json:"ci_detail,omitempty"`
-	PullRequest               *ReleasePullRequest       `json:"pull_request,omitempty"`
-	MigrationVersion          *int64                    `json:"migration_version,omitempty"`
-	CIWorkflow                *ReleaseCIWorkflow        `json:"ci_workflow,omitempty"`
-	RetryAction               *ReleaseRetryAction       `json:"retry_action,omitempty"`
-	Retry                     *ReleaseRetry             `json:"retry,omitempty"`
-	Events                    []ReleaseEvent            `json:"events,omitempty"`
+	CIDetail                  string                     `json:"ci_detail,omitempty"`
+	PullRequest               *ReleasePullRequest        `json:"pull_request,omitempty"`
+	MigrationVersion          *int64                     `json:"migration_version,omitempty"`
+	CIWorkflow                *ReleaseCIWorkflow         `json:"ci_workflow,omitempty"`
+	RetryAction               *ReleaseRetryAction        `json:"retry_action,omitempty"`
+	Retry                     *ReleaseRetry              `json:"retry,omitempty"`
+	Events                    []ReleaseEvent             `json:"events,omitempty"`
 }
 
 type ReleaseBuildPreparation struct {
@@ -476,17 +476,17 @@ type ReleaseView struct {
 	// activated holds operations whose release has deployed; they await the worker.
 	activated map[string]bool
 
-	Installed      bool               `json:"installed"`
-	Message        string             `json:"message,omitempty"`
-	UpdatedAt      string             `json:"updated_at,omitempty"`
-	ServingCommit  string             `json:"serving_commit"`
-	ServingMatches bool               `json:"serving_matches"`
-	Running        *ReleaseRunning    `json:"running"`
-	Previous       *ReleaseRunning    `json:"previous"`
-	Queue          *ReleaseQueue      `json:"queue,omitempty"`
-	LatestMerged   *ReleaseRecord     `json:"latest_merged"`
-	Releases       []ReleaseRecord    `json:"releases"`
-	Pagination     *Pagination        `json:"pagination,omitempty"`
+	Installed             bool                          `json:"installed"`
+	Message               string                        `json:"message,omitempty"`
+	UpdatedAt             string                        `json:"updated_at,omitempty"`
+	ServingCommit         string                        `json:"serving_commit"`
+	ServingMatches        bool                          `json:"serving_matches"`
+	Running               *ReleaseRunning               `json:"running"`
+	Previous              *ReleaseRunning               `json:"previous"`
+	Queue                 *ReleaseQueue                 `json:"queue,omitempty"`
+	LatestMerged          *ReleaseRecord                `json:"latest_merged"`
+	Releases              []ReleaseRecord               `json:"releases"`
+	Pagination            *Pagination                   `json:"pagination,omitempty"`
 	Agent                 ReleaseAgentStatus            `json:"agent"`
 	Recovery              ReleaseRecovery               `json:"recovery"`
 	Backups               *ReleaseBackups               `json:"backups"`
@@ -646,22 +646,33 @@ func compareReleaseRestores(records []ReleaseRecord) {
 	}
 }
 
-func compareReleasePerformance(records []ReleaseRecord) *ReleasePerformanceComparison {
-	var baselineDurations, recentDurations []float64
-	var baselineBackups, recentBackups []float64
+func collectReleasePerformanceSamples(records []ReleaseRecord) (baselineDur, recentDur, baselineBackup, recentBackup []float64) {
 	for _, record := range records {
 		if record.Kind != "MERGE" || record.State != "SUCCEEDED" || record.DurationSeconds == nil {
 			continue
 		}
 		backupSec := record.Timings["BACKUP"]
 		if record.DeploymentImpact != nil || record.PerformanceSummary != nil {
-			recentDurations = append(recentDurations, *record.DurationSeconds)
-			recentBackups = append(recentBackups, backupSec)
+			recentDur = append(recentDur, *record.DurationSeconds)
+			recentBackup = append(recentBackup, backupSec)
 		} else {
-			baselineDurations = append(baselineDurations, *record.DurationSeconds)
-			baselineBackups = append(baselineBackups, backupSec)
+			baselineDur = append(baselineDur, *record.DurationSeconds)
+			baselineBackup = append(baselineBackup, backupSec)
 		}
 	}
+	return baselineDur, recentDur, baselineBackup, recentBackup
+}
+
+func percentImprovement(baseline, recent *float64) *float64 {
+	if baseline == nil || recent == nil || *baseline <= 0 {
+		return nil
+	}
+	pct := (1 - *recent / *baseline) * 100
+	return &pct
+}
+
+func compareReleasePerformance(records []ReleaseRecord) *ReleasePerformanceComparison {
+	baselineDurations, recentDurations, baselineBackups, recentBackups := collectReleasePerformanceSamples(records)
 	if len(baselineDurations) == 0 && len(recentDurations) == 0 {
 		return nil
 	}
@@ -670,25 +681,17 @@ func compareReleasePerformance(records []ReleaseRecord) *ReleasePerformanceCompa
 		RecentSampleCount:   len(recentDurations),
 	}
 	if len(baselineDurations) > 0 {
-		avg := meanFloat64(baselineDurations)
+		avg, bAvg := meanFloat64(baselineDurations), meanFloat64(baselineBackups)
 		comp.BaselineAverageSeconds = &avg
-		bAvg := meanFloat64(baselineBackups)
 		comp.BaselineBackupWaitAvgSec = &bAvg
 	}
 	if len(recentDurations) > 0 {
-		avg := meanFloat64(recentDurations)
+		avg, bAvg := meanFloat64(recentDurations), meanFloat64(recentBackups)
 		comp.RecentAverageSeconds = &avg
-		bAvg := meanFloat64(recentBackups)
 		comp.RecentBackupWaitAvgSec = &bAvg
 	}
-	if comp.BaselineAverageSeconds != nil && comp.RecentAverageSeconds != nil && *comp.BaselineAverageSeconds > 0 {
-		pct := (1 - *comp.RecentAverageSeconds / *comp.BaselineAverageSeconds) * 100
-		comp.DurationImprovementPct = &pct
-	}
-	if comp.BaselineBackupWaitAvgSec != nil && comp.RecentBackupWaitAvgSec != nil && *comp.BaselineBackupWaitAvgSec > 0 {
-		pct := (1 - *comp.RecentBackupWaitAvgSec / *comp.BaselineBackupWaitAvgSec) * 100
-		comp.BackupWaitReductionPct = &pct
-	}
+	comp.DurationImprovementPct = percentImprovement(comp.BaselineAverageSeconds, comp.RecentAverageSeconds)
+	comp.BackupWaitReductionPct = percentImprovement(comp.BaselineBackupWaitAvgSec, comp.RecentBackupWaitAvgSec)
 	return comp
 }
 

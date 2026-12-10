@@ -390,3 +390,120 @@ def test_retained_api_football_replay_validates_bytes_and_uses_exact_fixture_pro
 
 def test_unavailable_result_is_not_scheduled_again() -> None:
     assert next_check("RESULT_UNAVAILABLE", NOW - timedelta(days=15), NOW, 1) is None
+
+
+def test_statistics_recovery_enqueue_drain_and_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import zipfile
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import statistics_recovery as sr
+    from football.product.fixture_statistics import PublicationSummary, SourceResource
+    from football.work.storage import WorkLeaseLost
+
+    with pytest.raises(ValueError):
+        sr.RecoveryLimits(max_items=999)
+    with pytest.raises(ValueError):
+        sr.RecoveryLimits(live_limit=99999)
+
+    r1 = SourceResource(
+        resource_id=uuid4(),
+        snapshot_id=uuid4(),
+        provider_path="football-data/2526/E0.csv",
+        sha256="a" * 64,
+        acquired_at=NOW,
+        archive=False,
+    )
+    r_dup = SourceResource(
+        resource_id=uuid4(),
+        snapshot_id=uuid4(),
+        provider_path="football-data/2526/E0.csv",
+        sha256="a" * 64,
+        acquired_at=NOW,
+        archive=False,
+    )
+    r_miss = SourceResource(
+        resource_id=uuid4(),
+        snapshot_id=uuid4(),
+        provider_path="football-data/2526/E1.csv",
+        sha256="b" * 64,
+        acquired_at=NOW,
+        archive=False,
+    )
+    r_badzip = SourceResource(
+        resource_id=uuid4(),
+        snapshot_id=uuid4(),
+        provider_path="football-data/other.zip",
+        sha256="c" * 64,
+        acquired_at=NOW,
+        archive=True,
+    )
+    assert sr.priority(r1) == 2025
+    assert sr.priority(r_badzip) == 0
+
+    conn = MagicMock()
+    monkeypatch.setattr(sr, "statistic_resources", lambda _c: [r1, r_dup, r_miss, r_badzip])
+    monkeypatch.setattr(
+        sr,
+        "retained_bytes",
+        lambda _root, res: None if res.sha256 == "b" * 64 else b"payload",
+    )
+    monkeypatch.setattr(
+        sr,
+        "resource_members",
+        lambda res, _b: (
+            (_ for _ in ()).throw(zipfile.BadZipFile("bad")) if res.archive else ["E0.csv"]
+        ),
+    )
+    registry = MagicMock()
+    monkeypatch.setattr(sr, "WorkRegistry", lambda _c: registry)
+    enq = sr.enqueue(conn, tmp_path)
+    assert enq == {
+        "resources": 4,
+        "items": 2,
+        "resources_without_bytes": 1,
+        "unreadable": 1,
+        "duplicate_content": 1,
+    }
+
+    c_ok = SimpleNamespace(work_id=uuid4(), semantic_key=sr.semantic_key(r1, "E0.csv"))
+    c_lost = SimpleNamespace(work_id=uuid4(), semantic_key=sr.semantic_key(r1, "E0.csv"))
+    c_bad = SimpleNamespace(work_id=uuid4(), semantic_key=sr.semantic_key(r_badzip, "*"))
+    c_gone = SimpleNamespace(work_id=uuid4(), semantic_key=f"{sr.KEY_PREFIX}{'d' * 64}:x.csv")
+    conn.execute.return_value.fetchall.return_value = [
+        (c_ok.work_id,),
+        (c_lost.work_id,),
+        (c_bad.work_id,),
+        (c_gone.work_id,),
+    ]
+    registry.claim.side_effect = [c_ok, c_lost, c_bad, c_gone, None]
+
+    def fake_publish(
+        _c: Any, _root: Path, _res: SourceResource, item: PublicationSummary, **_k: Any
+    ) -> None:
+        item.rows += 5
+
+    monkeypatch.setattr(sr, "publish_resource", fake_publish)
+    registry.publication.return_value.__enter__.side_effect = [
+        None,
+        WorkLeaseLost("lost"),
+        None,
+    ]
+    drained = sr.drain(conn, tmp_path, sr.RecoveryLimits(max_items=5))
+    assert drained["succeeded"] == 1
+    assert drained["lease_lost"] == 1
+    assert drained["failed"] == 2
+
+    conn.execute.return_value.fetchall.return_value = [("COMPLETED", 3), ("FAILED", 1)]
+    assert sr.backlog(conn) == {"COMPLETED": 3, "FAILED": 1}
+
+    monkeypatch.setattr(sr, "enqueue", lambda _c, _r: {"items": 0})
+    monkeypatch.setattr(sr, "drain", lambda _c, _r, _l: {"failed": 0, "retry": 0})
+    monkeypatch.setattr(sr, "project_live_observations", lambda _c, limit=10: {"projected": 1})
+    monkeypatch.setattr(sr, "reconcile", lambda _c, limit=10: {"reconciled": 1})
+    monkeypatch.setattr(sr, "backlog", lambda _c: {})
+    summary = sr.run(conn, tmp_path, sr.RecoveryLimits(live_limit=10))
+    assert summary["status"] == "COMPLETED"

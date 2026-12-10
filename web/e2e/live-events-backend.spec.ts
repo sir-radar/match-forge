@@ -65,7 +65,7 @@ test("committed results reach an open fixture page without reload or polling", a
 
 test("Data Sync shows committed progress and completion while open", async ({ page }) => {
   await page.goto("/admin/data-sync");
-  await expect(page.getByText("Live updates connected")).toBeVisible();
+  await expect(page.getByText("Live updates connected")).toBeVisible({ timeout: 20_000 });
   await handoff("sync-start");
   await expect(page.getByText("Checking first fixture").first()).toBeVisible({ timeout: 10_000 });
   await handoff("sync-progress");

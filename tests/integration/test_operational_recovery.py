@@ -248,15 +248,16 @@ def test_fotmob_final_commits_while_history_identity_conflict_is_held_once(
     result = sync(0)
     assert result["status"] == "COMPLETED"
     assert result["failed"] == 0 and result["failure_reasons"] == {}
-    assert result["deferred_reasons"] == {"IDENTITY_CONFLICT_BLOCKED": 1}
-    assert result["current_acquisition"]["deferred_reasons"] == result["deferred_reasons"]
-    assert result["historical_recovery"]["deferred_reasons"] == {}
+    assert result["history_held"] == 1
+    assert result["deferred_reasons"] == {}
+    assert result["current_acquisition"]["history_held"] == 1
+    assert result["historical_recovery"]["history_held"] == 0
     # The final is accepted and linked; only its history admission is held, once.
     assert state() == ("FINISHED", 2, 2, 0, 0, "1/0", 1)
 
     # Later polls retry the admission but record nothing new: no retry storm.
     for minutes in (5, 10, 15):
-        assert sync(minutes)["deferred_reasons"] == {"IDENTITY_CONFLICT_BLOCKED": 1}
+        assert sync(minutes)["history_held"] == 1
     assert state() == ("FINISHED", 2, 2, 0, 0, "1/0", 1)
 
     # Identity review resolves the twin into this fixture: the next poll admits history.
@@ -269,7 +270,7 @@ def test_fotmob_final_commits_while_history_identity_conflict_is_held_once(
                    clock_timestamp())""",
         (survivor, competing_fixture, survivor, uuid4().hex * 2),
     )
-    assert sync(20)["deferred_reasons"] == {}
+    assert sync(20)["history_held"] == 0
     assert state() == ("FINISHED", 2, 2, 1, 0, "1/0", 1)
 
 

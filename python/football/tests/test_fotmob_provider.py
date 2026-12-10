@@ -696,8 +696,7 @@ def test_infer_season_from_league_page_matches_id_or_kickoff() -> None:
         == "2026/2027"
     )
     assert (
-        infer_season_from_league_page(page, datetime(2024, 1, 1, 12, 0, tzinfo=UTC), "999")
-        is None
+        infer_season_from_league_page(page, datetime(2024, 1, 1, 12, 0, tzinfo=UTC), "999") is None
     )
 
 
@@ -714,7 +713,7 @@ def test_browser_extraction_reactive_fallback_and_reconciliation() -> None:
     html = (
         b"<html><head><title>Premier League</title></head><body>"
         b"<h1>Premier League</h1>"
-        b'<select><option>2026/2027</option><option>2025/2026</option></select>'
+        b"<select><option>2026/2027</option><option>2025/2026</option></select>"
         b'<a href="/matches/a-vs-b/601">Match 601</a>'
         b'<a href="/matches/c-vs-d/603">Match 603</a>'
         b'<script id="__NEXT_DATA__" type="application/json">'
@@ -804,6 +803,11 @@ def test_freshness_class_and_age_from_headers() -> None:
     from football.providers.base import HttpResponseV1
 
     class CachedWeb:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            return self.get_response(
+                url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
+            ).payload
+
         def get_response(
             self, url: str, *, timeout_seconds: float, max_bytes: int
         ) -> HttpResponseV1:
@@ -905,6 +909,266 @@ def test_extract_fotmob_coaches_folds_accents_and_skips_missing() -> None:
     assert coaches[0]["canonical_coach_id"] == stable_id("coach", "fotmob", "9101")
     assert coaches[0]["normalized_name"] == "jose mourinho"
     assert coaches[0]["formation"] == "4-3-3"
+
+
+def test_fotmob_browser_fetch_and_reconcile() -> None:
+    from football.product.official_source_browser import Document
+    from football.providers.fotmob_browser import (
+        fetch_league_via_browser,
+        fetch_match_via_browser,
+        reconcile_fotmob_pathways,
+    )
+
+    html = (
+        b'<html><body><a href="/matches/a-vs-b/901#43001">M1</a>'
+        b"<option>2026/2027</option></body></html>"
+    )
+    league_json = json.dumps(
+        {"details": {"id": 47}, "fixtures": {"allMatches": [{"id": 901}]}}
+    ).encode()
+    league_docs = [
+        Document(
+            url="https://www.fotmob.com/leagues/47",
+            content_type="text/html",
+            raw=html,
+            method="RENDER",
+        ),
+        Document(
+            url="https://www.fotmob.com/api/data/leagues?id=47",
+            content_type="application/json",
+            raw=league_json,
+            method="GET",
+        ),
+    ]
+    league_resp = fetch_league_via_browser(
+        "47", season="2026/2027", render_fn=lambda _u: league_docs
+    )
+    assert isinstance(league_resp.data, dict)
+    assert league_resp.data["details"]["id"] == 47
+    assert "901" in league_resp.data["_browser_dom"]["visible_match_ids"]
+
+    with pytest.raises(FotmobPayloadError):
+        fetch_league_via_browser(
+            "47",
+            render_fn=lambda _u: [
+                Document(
+                    url="https://www.fotmob.com/leagues/47",
+                    content_type="text/html",
+                    raw=b"<html></html>",
+                    method="RENDER",
+                )
+            ],
+        )
+
+    match_json = json.dumps(
+        {"general": {"matchId": "43001"}, "content": {"stats": {"k": 1}}}
+    ).encode()
+    match_docs = [
+        Document(
+            url="https://www.fotmob.com/match/43001",
+            content_type="text/html",
+            raw=b"<html></html>",
+            method="RENDER",
+        ),
+        Document(
+            url="https://www.fotmob.com/api/data/matchDetails?matchId=43001",
+            content_type="application/json",
+            raw=match_json,
+            method="GET",
+        ),
+    ]
+    match_resp = fetch_match_via_browser("43001", render_fn=lambda _u: match_docs)
+    assert isinstance(match_resp.data, dict)
+    assert match_resp.data["general"]["matchId"] == "43001"
+
+    with pytest.raises(FotmobPayloadError):
+        fetch_match_via_browser(
+            "43001",
+            render_fn=lambda _u: [
+                Document(
+                    url="https://www.fotmob.com/match/43001",
+                    content_type="text/html",
+                    raw=b"<html></html>",
+                    method="RENDER",
+                )
+            ],
+        )
+
+    league_diff = reconcile_fotmob_pathways(
+        {"fixtures": {"allMatches": []}, "allAvailableSeasons": ["2025/2026"]},
+        league_resp.data,
+        entity_type="league",
+    )
+    assert "extra_match_ids" in league_diff["recovered"]
+    assert league_diff["recovered"]["extra_seasons"] == ["2026/2027"]
+
+    match_diff = reconcile_fotmob_pathways({"content": {}}, match_resp.data, entity_type="match")
+    assert match_diff["discrepancies"] == ["match_missing_stats"]
+
+
+def test_fotmob_discovery_source_and_fixture_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import fotmob_discovery
+    from football.providers.base import ProviderFetchError
+
+    fid = uuid4()
+    sync = MagicMock()
+    sync._record_response.return_value = uuid4()
+    page = FotmobResponse(
+        resource_url="https://www.fotmob.com/leagues/47",
+        fetched_at=datetime(2026, 10, 10, tzinfo=UTC),
+        sha256="a" * 64,
+        raw=b"{}",
+        data=league_page(47, [match(801)]),
+    )
+    client = MagicMock()
+    client.league.side_effect = [page, ProviderFetchError("down")]
+    src_counts = fotmob_discovery.discover_source_first(sync, client, ["47", "48"])
+    assert src_counts["leagues_checked"] == 2
+    assert src_counts["errors"] == 1
+    assert src_counts["observations"] == 1
+
+    monkeypatch.setattr(
+        fotmob_discovery,
+        "_candidates_for_fixture_first",
+        lambda _conn, _limit: [
+            (fid, datetime(2026, 10, 10, 14, 0, tzinfo=UTC), "47", "2026/2027"),
+            (uuid4(), datetime(2026, 10, 10, 14, 0, tzinfo=UTC), "48", "2026/2027"),
+            (uuid4(), datetime(2026, 10, 10, 14, 0, tzinfo=UTC), "49", "2026/2027"),
+        ],
+    )
+    monkeypatch.setattr(fotmob_discovery, "record_history_check", lambda *_a, **_k: None)
+    client2 = MagicMock()
+    client2.league.side_effect = [
+        page,
+        FotmobResponse(
+            resource_url="https://www.fotmob.com/leagues/48",
+            fetched_at=datetime(2026, 10, 10, tzinfo=UTC),
+            sha256="b" * 64,
+            raw=b"{}",
+            data=league_page(48, []),
+        ),
+        ProviderFetchError("404"),
+    ]
+    fix_counts = fotmob_discovery.discover_fixture_first(sync, client2, limit=3)
+    assert fix_counts["checked"] == 3
+    assert fix_counts["unavailable"] == 2
+    assert fix_counts["errors"] == 1
+
+
+def test_fotmob_details_recovery_backlog_and_coach_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import fotmob_details
+    from football.providers.base import ProviderFetchError
+
+    fid = uuid4()
+    sync = MagicMock()
+    monkeypatch.setattr(
+        fotmob_details,
+        "due_fotmob_details",
+        lambda _conn, limit=50: [
+            (fid, "43001", datetime(2026, 10, 10, tzinfo=UTC), "FINISHED", "1", "2"),
+            (uuid4(), "43002", datetime(2026, 10, 10, tzinfo=UTC), "FINISHED", "3", "4"),
+        ],
+    )
+    monkeypatch.setattr(
+        fotmob_details,
+        "enrich_fotmob_fixture",
+        MagicMock(side_effect=[{"stored_families": 2}, ProviderFetchError("429")]),
+    )
+    rec = fotmob_details.recover_fotmob_details(sync, MagicMock(), limit=2)
+    assert rec == {"checked": 2, "enriched": 1, "failed": 1, "resources_stored": 2}
+
+    row = tuple([f"n{i}" for i in range(19)] + ["REVIEW_REQUIRED", "no exact canonical candidate"])
+    sync.connection.execute.return_value.fetchall.return_value = [row, row, row]
+    sync.reconcile_retained_observation.side_effect = [fid, None, RuntimeError("boom")]
+    rem = fotmob_details.remediate_fotmob_backlog(sync, limit=3)
+    assert rem == {"checked": 3, "resolved": 1, "still_held": 1, "errors": 1}
+
+    sync.connection.execute.return_value.fetchone.side_effect = [(12, 3, 2), (1,), (4,)]
+    audit = fotmob_details.audit_fotmob_coach_integrity(sync.connection)
+    assert audit == {
+        "total_observations": 12,
+        "distinct_coaches": 3,
+        "teams_with_coach": 2,
+        "conflicting_team_kickoffs": 1,
+        "unbackfilled_fotmob_lineups": 4,
+    }
+
+
+def test_fotmob_details_enrich_and_coach_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import fotmob_details
+
+    fid = uuid4()
+    sync = MagicMock()
+    sync._record_response.return_value = uuid4()
+    sync.connection.execute.return_value.fetchall.return_value = []
+    client = MagicMock()
+    client.match_details.return_value = FotmobResponse(
+        resource_url="https://www.fotmob.com/api/matchDetails?matchId=43001",
+        fetched_at=datetime(2026, 10, 10, tzinfo=UTC),
+        sha256="c" * 64,
+        raw=b"{}",
+        data={
+            "general": {"leagueId": 47, "parentLeagueSeason": "2026/2027", "leagueRoundName": "15"},
+            "header": {"status": {"halfTimeScore": "1 - 0", "scoreStr": "2 - 0"}},
+            "content": {
+                "stats": {
+                    "Periods": {
+                        "All": {
+                            "stats": [
+                                {"stats": [{"key": "corners", "title": "Corners", "stats": [2, 3]}]}
+                            ]
+                        }
+                    }
+                },
+                "matchFacts": {"events": {"events": [{"type": "Goal", "time": 12}]}},
+                "playerStats": {"999": {"name": "Player A", "teamId": 10}},
+                "lineup": {
+                    "homeTeam": {"coach": {"id": 9101, "name": "Coach Home"}, "starters": []},
+                    "awayTeam": {"coach": {"id": 9102, "name": "Coach Away"}, "starters": []},
+                },
+            },
+        },
+    )
+    monkeypatch.setattr(fotmob_details, "normalize_events", lambda *_a, **_k: {"events": []})
+    monkeypatch.setattr(fotmob_details, "normalize_statistics", lambda *_a, **_k: {"stats": []})
+    monkeypatch.setattr(fotmob_details, "mapped_fotmob_players", lambda *_a, **_k: {"999": uuid4()})
+    monkeypatch.setattr(fotmob_details, "persist_fotmob_coach_observations", lambda *_a, **_k: 2)
+    res = fotmob_details.enrich_fotmob_fixture(
+        sync,
+        client,
+        fid,
+        "43001",
+        datetime(2026, 10, 10, tzinfo=UTC),
+        home_provider_team_id="1",
+        away_provider_team_id="2",
+    )
+    assert res["stored_families"] >= 1
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [
+        (
+            uuid4(),
+            uuid4(),
+            datetime(2026, 10, 10, tzinfo=UTC),
+            {"homeTeam": {"coach": {"id": 9101, "name": "Coach Home"}}},
+            datetime(2026, 10, 10, tzinfo=UTC),
+            None,
+            uuid4(),
+            "d" * 64,
+        )
+    ]
+    conn.execute.return_value.rowcount = 1
+    bf = fotmob_details.backfill_fotmob_coach_observations(conn, limit=10)
+    assert bf == {"checked": 1, "inserted": 1}
 
 
 def test_cli_dispatches_fotmob_remediation_commands(monkeypatch: pytest.MonkeyPatch) -> None:

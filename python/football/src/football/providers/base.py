@@ -94,9 +94,7 @@ class UrllibHttpTransport:
             return self._get_response_pooled(
                 url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
             )
-        return self._get_response_urllib(
-            url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
-        )
+        return self._get_response_urllib(url, timeout_seconds=timeout_seconds, max_bytes=max_bytes)
 
     def _get_response_urllib(
         self, url: str, *, timeout_seconds: float, max_bytes: int
@@ -201,10 +199,7 @@ class UrllibHttpTransport:
                 err = HTTPError(url, resp.status, resp.reason or "", resp.headers, None)
                 if self._http_error_observer is not None:
                     self._http_error_observer(err)
-                if (
-                    resp.status in _RETRYABLE_HTTP_STATUSES
-                    and attempt < _MAX_TRANSPORT_ATTEMPTS
-                ):
+                if resp.status in _RETRYABLE_HTTP_STATUSES and attempt < _MAX_TRANSPORT_ATTEMPTS:
                     sleep(retry_after_seconds(resp.headers.get("Retry-After")) or delay)
                     return None
                 raise ProviderFetchError(
@@ -216,9 +211,7 @@ class UrllibHttpTransport:
             for chunk in resp.stream(65536, decode_content=False):
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ProviderFetchError(
-                        f"provider resource exceeds {max_bytes} bytes: {url}"
-                    )
+                    raise ProviderFetchError(f"provider resource exceeds {max_bytes} bytes: {url}")
                 chunks.append(chunk)
             raw = b"".join(chunks)
             payload = _decoded_body(raw, resp.headers.get("Content-Encoding"), max_bytes, url)

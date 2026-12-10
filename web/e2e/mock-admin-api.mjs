@@ -346,6 +346,7 @@ createServer(async (request, response) => {
     if (q === "__crash") return fail(response, 500, "server_error", "The Resolution Center failed unexpectedly. Reference abc123def456.", { reference: "abc123def456" });
     if (q === "__shape") return send(response, 200, { items: "not a list" });
     if (view === "overview") return send(response, 200, overview);
+    if (view === "deletions") return send(response, 200, { items: [] });
     if (view === "detail") { const value = detail(url.searchParams.get("case_key") ?? ""); return value ? send(response, 200, value) : fail(response, 404, "case_not_found", "current mapping not found"); }
     if (view in views) return send(response, 200, page(view, url));
     return fail(response, 400, "invalid_request", "unsupported resolution view");

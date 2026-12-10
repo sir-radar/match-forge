@@ -125,7 +125,10 @@ def test_try_browser_competition_fallback_activates_and_recovers(
 
     monkeypatch.setattr(soccerway_recovery, "render_soccerway_fallback", lambda _url: [])  # type: ignore[attr-defined]
     ok, comp = soccerway_recovery._try_browser_competition_fallback(
-        run, "england/premier-league", "results", "competition-results:england/premier-league",
+        run,
+        "england/premier-league",
+        "results",
+        "competition-results:england/premier-league",
         incomplete=True,
     )
     assert (ok, comp) == (False, None)
@@ -147,13 +150,14 @@ def test_try_browser_competition_fallback_activates_and_recovers(
         soccerway_recovery,
         "response_competitions",
         lambda _r: [
-            SoccerwayCompetition(
-                "comp_pl", "Premier League", "England", "england/premier-league"
-            )
+            SoccerwayCompetition("comp_pl", "Premier League", "England", "england/premier-league")
         ],
     )
     ok2, comp2 = soccerway_recovery._try_browser_competition_fallback(
-        run, "england/premier-league", "results", "competition-results:england/premier-league",
+        run,
+        "england/premier-league",
+        "results",
+        "competition-results:england/premier-league",
         incomplete=False,
     )
     assert (ok2, comp2) == (True, "comp_pl")
@@ -198,7 +202,9 @@ def test_extract_rendered_competition_evidence() -> None:
         '<body><nav class="breadcrumb"><a>Football</a><a>England</a></nav>'
         "<h1>Premier League 2026/2027</h1></body></html>"
     )
-    ev = extract_rendered_competition_evidence(html, "https://www.soccerway.com/england/premier-league/")
+    ev = extract_rendered_competition_evidence(
+        html, "https://www.soccerway.com/england/premier-league/"
+    )
     assert ev.canonical_url == "https://www.soccerway.com/england/premier-league/"
     assert ev.heading == "Premier League 2026/2027"
     assert ev.breadcrumbs == ("Football", "England")

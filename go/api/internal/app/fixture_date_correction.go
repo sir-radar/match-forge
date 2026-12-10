@@ -65,6 +65,28 @@ func (runner *CommandSyncRunner) RecentScopedFixtureDateCorrection(ctx context.C
 	return run, true, nil
 }
 
+func (application *App) findExistingFixtureDateCorrection(ctx context.Context, input scoreRefreshInput) (fixtureDateCorrectionStatus, int, bool, error) {
+	if input.CompetitionID != "" {
+		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
+			active, found, err := finder.ActiveMatchdayIntegrityRun(ctx, "date_correction", input.Date, input.Timezone)
+			if err != nil || found {
+				return fixtureDateCorrectionView(active, true), http.StatusAccepted, found, err
+			}
+		}
+	}
+	if recent, ok := application.syncRunner.(recentScopedFixtureDateCorrectionRunner); ok {
+		run, found, err := recent.RecentScopedFixtureDateCorrection(ctx, input.Date, input.Timezone, input.CompetitionID, fixtureDateCorrectionReuseWindow)
+		return fixtureDateCorrectionView(run, true), http.StatusOK, found, err
+	}
+	if input.CompetitionID == "" {
+		if recent, ok := application.syncRunner.(recentFixtureDateCorrectionRunner); ok {
+			run, found, err := recent.RecentFixtureDateCorrection(ctx, input.Date, input.Timezone, fixtureDateCorrectionReuseWindow)
+			return fixtureDateCorrectionView(run, true), http.StatusOK, found, err
+		}
+	}
+	return fixtureDateCorrectionStatus{}, 0, false, nil
+}
+
 func (application *App) startFixtureDateCorrection(response http.ResponseWriter, request *http.Request) {
 	input, err := readMatchdayInput(request)
 	if err != nil {
@@ -77,41 +99,12 @@ func (application *App) startFixtureDateCorrection(response http.ResponseWriter,
 		return
 	}
 	input.CompetitionID = resolvedComp
-	if input.CompetitionID != "" {
-		if finder, ok := application.syncRunner.(activeMatchdayRunFinder); ok {
-			active, found, err := finder.ActiveMatchdayIntegrityRun(request.Context(), "date_correction", input.Date, input.Timezone)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusAccepted, fixtureDateCorrectionView(active, true))
-				return
-			}
-		}
-	}
-	if recent, ok := application.syncRunner.(recentScopedFixtureDateCorrectionRunner); ok {
-		run, found, err := recent.RecentScopedFixtureDateCorrection(request.Context(), input.Date, input.Timezone, input.CompetitionID, fixtureDateCorrectionReuseWindow)
-		if err != nil {
-			application.writeSyncError(response, err)
-			return
-		}
-		if found {
-			application.writeJSON(response, http.StatusOK, fixtureDateCorrectionView(run, true))
-			return
-		}
-	} else if input.CompetitionID == "" {
-		if recent, ok := application.syncRunner.(recentFixtureDateCorrectionRunner); ok {
-			run, found, err := recent.RecentFixtureDateCorrection(request.Context(), input.Date, input.Timezone, fixtureDateCorrectionReuseWindow)
-			if err != nil {
-				application.writeSyncError(response, err)
-				return
-			}
-			if found {
-				application.writeJSON(response, http.StatusOK, fixtureDateCorrectionView(run, true))
-				return
-			}
-		}
+	if view, status, found, err := application.findExistingFixtureDateCorrection(request.Context(), input); err != nil {
+		application.writeSyncError(response, err)
+		return
+	} else if found {
+		application.writeJSON(response, status, view)
+		return
 	}
 	run, err := application.syncRunner.Start(request.Context(), SyncRequest{
 		Type:                   SyncResultRecovery,

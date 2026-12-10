@@ -55,9 +55,7 @@ class ManagerProfile:
     preferred_formations: tuple[str, ...] = ()
 
 
-def extract_soccerway_manager_profile(
-    html: str, url: str, native_coach_id: str
-) -> ManagerProfile:
+def extract_soccerway_manager_profile(html: str, url: str, native_coach_id: str) -> ManagerProfile:
     """Extract available Soccerway manager profile metadata without fabricating missing fields."""
     coach_uuid = canonical_coach_id("soccerway", native_coach_id)
     if coach_uuid is None:

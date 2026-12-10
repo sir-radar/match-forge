@@ -12,7 +12,11 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from football.product.competition_geography import canonical_geographic_scope
+from football.product.competition_geography import (
+    canonical_geographic_scope,
+    db_geographic_scope,
+    normalize_geography,
+)
 from football.product.competition_identity import normalize_canonical_competition
 from football.product.domain import normalize_team_name, sha256_json, stable_id
 from football.product.fixture_deletion import deleted_fixture
@@ -110,6 +114,7 @@ class HistoricalBackfillStore:
         self.team_mappings_created = 0
         self._geography_checked: set[UUID] = set()
         self._geography_schema_available: bool | None = None
+        self._competition_root_available: bool | None = None
 
     def ensure_snapshot(
         self,
@@ -462,8 +467,10 @@ class HistoricalBackfillStore:
         # Populated migration rehearsals seed history using the pre-geography schema.
         if not self._geography_schema_available:
             return
-        scope = canonical_geographic_scope(
-            self.provider_code, match.provider_competition_id, match.country
+        scope = db_geographic_scope(
+            canonical_geographic_scope(
+                self.provider_code, match.provider_competition_id, match.country
+            )
         )
         if scope is None:
             raise ValueError("CANONICAL_FIXTURE_GEOGRAPHY_REQUIRED")
@@ -472,18 +479,102 @@ class HistoricalBackfillStore:
             "WHERE competition_id=%s",
             (competition_id,),
         ).fetchone()
-        if existing and existing[0] is not None and existing[0] != scope:
-            native_legacy = existing[1] == "World" and competition_id == origin_id(
-                "competition", self.provider_code, match.provider_competition_id, existing[1]
+        if existing and existing[0] is not None:
+            existing_norm, _ = normalize_geography(existing[0])
+            target_norm, _ = normalize_geography(scope)
+            scopes_differ = (
+                existing_norm != target_norm
+                if (existing_norm is not None or target_norm is not None)
+                else existing[0] != scope
             )
-            if not native_legacy:
-                raise ValueError("conflicting canonical competition geography")
+            if scopes_differ:
+                native_legacy = existing[1] == "World" and competition_id == origin_id(
+                    "competition", self.provider_code, match.provider_competition_id, existing[1]
+                )
+                if not native_legacy:
+                    raise ValueError("conflicting canonical competition geography")
         self.connection.execute(
             "UPDATE football.product_competitions SET geographic_scope=%s "
             "WHERE competition_id=%s AND geographic_scope IS DISTINCT FROM %s",
             (scope, competition_id, scope),
         )
         self._geography_checked.add(competition_id)
+
+    def _insert_product_competition(
+        self,
+        cursor: Any,
+        competition_id: UUID,
+        normalized_comp: Any,
+        match: HistoricalMatch,
+        observed_at: datetime,
+    ) -> None:
+        if self._geography_schema_available is None:
+            schema = cursor.execute(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema='football' AND table_name='product_competitions' "
+                "AND column_name='geographic_scope')"
+            ).fetchone()
+            self._geography_schema_available = bool(schema and schema[0])
+        roles_json = json.dumps(
+            {
+                "fixtures": [],
+                "results": [self.provider_code],
+                "standings": [],
+                "h2h": [self.provider_code],
+                "team_stats": ["matchforge_results"],
+            }
+        )
+        country_value = (
+            "World"
+            if (match.country or "World").strip().casefold() == "world"
+            and normalized_comp.country == "International"
+            else normalized_comp.country
+        )
+        if self._geography_schema_available:
+            cursor.execute(
+                """
+                INSERT INTO football.product_competitions (
+                    competition_id, name, country, continent, division, competition_type,
+                    season_label, results_available, availability_status,
+                    source_roles, updated_at, geographic_scope
+                ) VALUES (%s, %s, %s, %s, %s, 'LEAGUE', %s, true,
+                    'NO_FIXTURES', %s::jsonb, %s, %s)
+                ON CONFLICT (competition_id) DO NOTHING
+                """,
+                (
+                    competition_id,
+                    normalized_comp.name,
+                    country_value,
+                    normalized_comp.continent,
+                    match.division,
+                    match.season,
+                    roles_json,
+                    observed_at,
+                    db_geographic_scope(normalized_comp.geographic_scope),
+                ),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO football.product_competitions (
+                    competition_id, name, country, continent, division, competition_type,
+                    season_label, results_available, availability_status,
+                    source_roles, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, 'LEAGUE', %s, true,
+                    'NO_FIXTURES', %s::jsonb, %s)
+                ON CONFLICT (competition_id) DO NOTHING
+                """,
+                (
+                    competition_id,
+                    normalized_comp.name,
+                    country_value,
+                    normalized_comp.continent,
+                    match.division,
+                    match.season,
+                    roles_json,
+                    observed_at,
+                ),
+            )
 
     def _competition_id(
         self, match: HistoricalMatch, snapshot_id: UUID, observed_at: datetime
@@ -544,46 +635,25 @@ class HistoricalBackfillStore:
         normalized_comp = normalize_canonical_competition(
             self.provider_code, match.competition_name, match.country or "World"
         )
-        with self.connection.cursor() as cursor:
-            root_row = cursor.execute(
-                "SELECT football.product_competition_root(%s)", (competition_id,)
+        if self._competition_root_available is None:
+            root_fn = self.connection.execute(
+                "SELECT to_regprocedure('football.product_competition_root(uuid)') IS NOT NULL"
             ).fetchone()
-            if root_row is not None and root_row[0] is not None:
-                competition_id = cast(UUID, root_row[0])
+            self._competition_root_available = bool(root_fn and root_fn[0])
+        with self.connection.cursor() as cursor:
+            if self._competition_root_available:
+                root_row = cursor.execute(
+                    "SELECT football.product_competition_root(%s)", (competition_id,)
+                ).fetchone()
+                if root_row is not None and root_row[0] is not None:
+                    competition_id = cast(UUID, root_row[0])
             cursor.execute(
                 "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
                 (competition_id,),
             )
             if not candidates:
-                cursor.execute(
-                    """
-                    INSERT INTO football.product_competitions (
-                        competition_id, name, country, continent, division, competition_type,
-                        season_label, results_available, availability_status,
-                        source_roles, updated_at, geographic_scope
-                    ) VALUES (%s, %s, %s, %s, %s, 'LEAGUE', %s, true,
-                        'NO_FIXTURES', %s::jsonb, %s, %s)
-                    ON CONFLICT (competition_id) DO NOTHING
-                    """,
-                    (
-                        competition_id,
-                        normalized_comp.name,
-                        normalized_comp.country,
-                        normalized_comp.continent,
-                        match.division,
-                        match.season,
-                        json.dumps(
-                            {
-                                "fixtures": [],
-                                "results": [self.provider_code],
-                                "standings": [],
-                                "h2h": [self.provider_code],
-                                "team_stats": ["matchforge_results"],
-                            }
-                        ),
-                        observed_at,
-                        normalized_comp.geographic_scope,
-                    ),
+                self._insert_product_competition(
+                    cursor, competition_id, normalized_comp, match, observed_at
                 )
             cursor.execute(
                 """

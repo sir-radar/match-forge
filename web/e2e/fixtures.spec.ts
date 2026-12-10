@@ -119,9 +119,9 @@ test("fixture expands inline", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await page.goto("/");
-  // Toolbar icons include score refresh, duplicate resolution (refresh icons), and fixture date correction (calendar icon).
-  await expect(page.locator("svg[data-icon]")).toHaveCount(14);
-  await expect(page.locator('svg[data-icon="refresh"]')).toHaveCount(2);
+  // Toolbar icons include score refresh, duplicate resolution (refresh icons), fixture date correction (calendar icon), and competition-scoped integrity controls.
+  await expect(page.locator("svg[data-icon]")).toHaveCount(17);
+  await expect(page.locator('svg[data-icon="refresh"]')).toHaveCount(3);
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("width", "16px");
   await expect(page.locator('svg[data-icon="chevron-left"]')).toHaveCSS("height", "16px");
   const fixtureRow = page.getByRole("button", { name: /Arsenal.*Chelsea/ });

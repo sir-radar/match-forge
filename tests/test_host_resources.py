@@ -271,3 +271,21 @@ def test_each_slot_gets_an_equal_cpu_share_and_waits_are_logged(
     logged = json.loads((gate_env / hr.WAIT_LOG).read_text().splitlines()[-1])
     assert logged["label"] == "test-coverage" and logged["outcome"] == "slot"
     assert not list((gate_env / hr.QUEUE).glob("*.ticket"))
+
+
+def test_ordinary_tickets_precede_low_priority_until_starvation_cap(
+    gate_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = gate_env / hr.QUEUE
+    queue.mkdir(parents=True)
+    monkeypatch.setenv(hr.LOW_PRIORITY_MAX_WAIT_ENV, "600")
+    low = queue / f"1-00000000000000000001-{os.getppid()}.ticket"
+    low.touch()
+    normal = queue / f"0-00000000000000000002-{os.getpid()}.ticket"
+    normal.touch()
+    # Fresh low-priority ticket stays behind normal ticket.
+    assert hr.queue_position(gate_env, normal, now=low.stat().st_mtime + 10) == 0
+    assert hr.queue_position(gate_env, low, now=low.stat().st_mtime + 10) == 1
+    # Once aged past the cap, the low-priority ticket promotes so it never starves.
+    assert hr.queue_position(gate_env, low, now=low.stat().st_mtime + 601) == 0
+    assert hr.queue_position(gate_env, normal, now=low.stat().st_mtime + 601) == 1
