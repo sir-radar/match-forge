@@ -1198,7 +1198,7 @@ def _canonical(
     kickoffs = sorted({row.kickoff for row in observed})
     records = sync.connection.execute(
         """WITH k AS (SELECT unnest(%s::timestamptz[]) AS kickoff),
-           eff AS (
+           eff AS MATERIALIZED (
                SELECT DISTINCT f.fixture_id,f.competition_id,
                       football.product_team_merge_at(f.home_team_id,statement_timestamp())
                           AS home_team_id,
@@ -1218,18 +1218,32 @@ def _canonical(
                      WHERE r.member_fixture_id=f.fixture_id AND r.active
                        AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
                             OR r.representative_fixture_id<>f.fixture_id))
+           ),
+           eff_teams AS MATERIALIZED (
+               SELECT home_team_id AS team_id FROM eff
+               UNION
+               SELECT away_team_id FROM eff
+           ),
+           aliases AS MATERIALIZED (
+               SELECT x.eff_id,array_agg(DISTINCT x.normalized_name) AS names
+               FROM (
+                   SELECT football.product_team_merge_at(a.team_id,statement_timestamp())
+                              AS eff_id,
+                          a.normalized_name
+                   FROM football.product_team_aliases a
+               ) x
+               JOIN eff_teams et ON et.team_id=x.eff_id
+               GROUP BY 1
            )
            SELECT e.fixture_id,e.competition_id,e.home_team_id,e.away_team_id,
                   e.kickoff_at,h.name,a.name,
-                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-                        WHERE football.product_team_merge_at(x.team_id,statement_timestamp())
-                              =e.home_team_id) || ARRAY[e.raw_home_name],
-                  ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-                        WHERE football.product_team_merge_at(x.team_id,statement_timestamp())
-                              =e.away_team_id) || ARRAY[e.raw_away_name]
+                  coalesce(ha.names,ARRAY[]::text[]) || ARRAY[e.raw_home_name],
+                  coalesce(aa.names,ARRAY[]::text[]) || ARRAY[e.raw_away_name]
            FROM eff e
            JOIN football.product_teams h ON h.team_id=e.home_team_id
-           JOIN football.product_teams a ON a.team_id=e.away_team_id""",
+           JOIN football.product_teams a ON a.team_id=e.away_team_id
+           LEFT JOIN aliases ha ON ha.eff_id=e.home_team_id
+           LEFT JOIN aliases aa ON aa.eff_id=e.away_team_id""",
         (kickoffs, window, window),
     ).fetchall()
     sync.connection.commit()
