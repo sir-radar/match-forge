@@ -2306,6 +2306,32 @@ def test_mother_pr_malformed_declaration_blocks_with_safeguard_details(harness: 
     assert exemption["blockers"][0]["code"] == "MALFORMED_DECLARATION"
 
 
+def test_mother_pr_exemption_in_earlier_merge_does_not_crash_on_non_mother_target(
+    harness: Harness,
+) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    mother_sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+            f"{DECLARATIONS}/mother-child-1.json": NONE_DECLARATION,
+        }
+    )
+    harness.github.pull_overrides[mother_sha] = {
+        "head_ref": "integration/1059-mother",
+        "labels": ["mother-pr"],
+    }
+    followup_sha = harness.merge({f"{DECLARATIONS}/followup-none.json": NONE_DECLARATION})
+
+    state = harness.cycle()
+    record = harness.record(followup_sha)
+    assert state["running"]["sha"] == followup_sha
+    assert record["state"] == "SUCCEEDED"
+    assert record["mother_pr_exemption"]["applied"] is True
+    assert harness.record(mother_sha)["mother_pr_exemption"]["applied"] is True
+    assert any(event["event"] == "MOTHER_PR_EXEMPTION_APPLIED" for event in record["events"])
+
+
 def test_release_impact_classifies_docs_single_component_and_fallback() -> None:
     from scripts.release_impact import analyze_impact
 
