@@ -799,7 +799,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
             "player_ratings",
             "h2h",
         ]
-        if self.provider_code == "pitchapi":
+        if self.provider_code in {"pitchapi", "fotmob"}:
             capabilities.extend(("events", "momentum"))
         return {
             "unmatched_reasons": reasons,

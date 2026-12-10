@@ -51,6 +51,7 @@ TEAM_METRICS = {
     "matchstatsheaderstackles": "tackles",
     "interceptions": "interceptions",
     "clearances": "clearances",
+    "playerthrows": "throw_ins",
     "shotswoodwork": "woodwork",
     "expectedgoalsontarget": "expected_goals_on_target",
 }

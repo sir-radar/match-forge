@@ -668,16 +668,45 @@ class OperationalObservationMixin(OperationalIdentityMixin):
             result_score_basis=basis,
         )
 
+    def _retained_fotmob_season(self, row: PitchApiFixture) -> str | None:
+        if self.provider_code != "fotmob":
+            return None
+        from football.product.provider_history_scopes import cached_response
+        from football.providers.fotmob import FotmobResponse, infer_season_from_league_page
+
+        cached = cached_response(
+            cast(Any, self), f"league-page-{row.provider_competition_id}", freshness=None
+        )
+        if isinstance(cached, FotmobResponse) and isinstance(cached.data, Mapping):
+            season = infer_season_from_league_page(
+                cached.data, row.kickoff_at, row.provider_match_id
+            )
+            if season is not None:
+                return season
+        match_cached = cached_response(
+            cast(Any, self), f"match-page-{row.provider_match_id}", freshness=None
+        )
+        if isinstance(match_cached, FotmobResponse) and isinstance(match_cached.data, Mapping):
+            general = match_cached.data.get("general")
+            if isinstance(general, Mapping):
+                season_val = general.get("parentLeagueSeason") or general.get("seasonName")
+                if isinstance(season_val, str) and season_val.strip():
+                    return season_val.strip()
+        return None
+
     def reconcile_retained_observation(
         self, source: tuple[Any, ...], *, create_missing: bool = False
     ) -> UUID | None:
         """Replay one retained observation; caller owns proof, locks and commit."""
         row = self._retained_fixture(source)
         snapshot_id = cast(UUID, source[17])
+        season_label = self._retained_fotmob_season(row)
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         fixture_id = self._resolve_fixture(row, snapshot_id)
         if fixture_id is None and create_missing:
-            fixture_id = self._create_provider_scoped_fixture(row, snapshot_id)
+            fixture_id = self._create_provider_scoped_fixture(
+                row, snapshot_id, season_label=season_label
+            )
         if fixture_id is None:
             return None
         self._store_observation(row, snapshot_id, fixture_id)

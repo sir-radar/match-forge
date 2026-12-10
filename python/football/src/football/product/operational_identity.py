@@ -86,6 +86,9 @@ WHERE o.fixture_id=%(original)s
 """
 
 
+_SKIP_SCOPED_INSERT = object()
+
+
 class OperationalIdentityMixin(OperationalSeasonMixin):
     """Resolve provider fixtures to canonical fixtures and teams."""
 
@@ -115,6 +118,39 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             ).fetchone()
             is not None
         )
+
+    def _infer_scoped_competition_by_teams(self, row: FixtureObservation) -> UUID | None:
+        """Disambiguate a multi-scope competition (e.g. Highland/Lowland) via mapped teams."""
+        if not self._scoped_native_competition(row):
+            return None
+        rows = self.connection.execute(
+            """SELECT DISTINCT football.product_competition_root(mapping.competition_id)
+               FROM football.competition_provider_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               JOIN football.product_fixtures fixture
+                 ON fixture.competition_id = football.product_competition_root(
+                     mapping.competition_id
+                 )
+               WHERE provider.code = %s AND mapping.provider_competition_id = %s
+                 AND mapping.provider_competition_scope <> '' AND mapping.valid_to IS NULL
+                 AND mapping.mapping_confidence = 1
+                 AND (fixture.home_team_id = ANY(%s) OR fixture.away_team_id = ANY(%s))""",
+            (
+                self.provider_code,
+                row.provider_competition_id,
+                [
+                    self._mapped_or_scoped_team(row.provider_home_team_id),
+                    self._mapped_or_scoped_team(row.provider_away_team_id),
+                ],
+                [
+                    self._mapped_or_scoped_team(row.provider_home_team_id),
+                    self._mapped_or_scoped_team(row.provider_away_team_id),
+                ],
+            ),
+        ).fetchall()
+        if len(rows) == 1:
+            return cast(UUID, rows[0][0])
+        return None
 
     def _provider_scoped_competition(self, row: FixtureObservation) -> UUID:
         """Provisional competition for an unmapped native ID, kept apart per scope."""
@@ -1131,6 +1167,123 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             return None
         return cast(tuple[UUID, UUID, UUID, UUID, UUID, UUID, datetime], target)
 
+    def _resolve_scoped_insert_valid_from(
+        self,
+        cursor: Any,
+        scoped: bool,
+        write_scope: str,
+        provider_id: UUID,
+        provider_value: str,
+        canonical_value: UUID,
+        mapping_at: datetime,
+        observed_at: datetime,
+        valid_from: datetime | None,
+    ) -> Any:
+        if not scoped or write_scope == "":
+            return valid_from
+        handled, resolved = self._prepare_scoped_competition_insert(
+            cursor,
+            provider_id,
+            provider_value,
+            canonical_value,
+            mapping_at,
+            observed_at,
+            valid_from,
+        )
+        return _SKIP_SCOPED_INSERT if handled else resolved
+
+    def _prepare_scoped_competition_insert(
+        self,
+        cursor: Any,
+        provider_id: UUID,
+        provider_value: str,
+        canonical_value: UUID,
+        mapping_at: datetime,
+        observed_at: datetime,
+        valid_from: datetime | None,
+    ) -> tuple[bool, datetime | None]:
+        """Avoid duplicate scoped inserts and overlapping retired unscoped ranges."""
+        cursor.execute(
+            """SELECT id, last_seen_at
+                 FROM football.competition_provider_mappings
+                WHERE provider_id = %s AND provider_competition_id = %s
+                  AND competition_id = %s AND valid_to IS NULL
+                ORDER BY valid_from DESC NULLS LAST LIMIT 1""",
+            (provider_id, provider_value, canonical_value),
+        )
+        same_comp = cursor.fetchone()
+        if same_comp is not None:
+            if same_comp[1] < observed_at:
+                cursor.execute(
+                    "UPDATE football.competition_provider_mappings "
+                    "SET last_seen_at = %s WHERE id = %s",
+                    (observed_at, same_comp[0]),
+                )
+            return True, valid_from
+        if valid_from is None:
+            cursor.execute(
+                """SELECT max(valid_to)
+                     FROM football.competition_provider_mappings
+                    WHERE provider_id = %s AND provider_competition_id = %s
+                      AND provider_competition_scope = '' AND valid_to IS NOT NULL""",
+                (provider_id, provider_value),
+            )
+            retired = cursor.fetchone()
+            if retired is not None and retired[0] is not None:
+                valid_from = max(mapping_at, retired[0])
+        return False, valid_from
+
+    def _insert_provider_mapping_row(
+        self,
+        cursor: Any,
+        table: str,
+        canonical_column: str,
+        identity_column: str,
+        scoped: bool,
+        write_scope: str,
+        canonical_value: UUID,
+        provider_id: UUID,
+        provider_value: str,
+        mapping_at: datetime,
+        observed_at: datetime,
+        mapping_method: str,
+        snapshot_id: UUID,
+    ) -> None:
+        valid_from = mapping_at if mapping_method in {"manual", "explicit_crosswalk"} else None
+        valid_from = self._resolve_scoped_insert_valid_from(
+            cursor,
+            scoped,
+            write_scope,
+            provider_id,
+            provider_value,
+            canonical_value,
+            mapping_at,
+            observed_at,
+            valid_from,
+        )
+        if valid_from is _SKIP_SCOPED_INSERT:
+            return
+        cursor.execute(
+            f"""INSERT INTO football.{table} (
+                    {canonical_column}, provider_id, {identity_column},
+                    valid_from, first_seen_at, last_seen_at,
+                    mapping_method, mapping_confidence, source_snapshot_id
+                    {", provider_competition_scope" if scoped else ""}
+                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, 1, %s
+                    {", %s" if scoped else ""})""",
+            (
+                canonical_value,
+                provider_id,
+                provider_value,
+                valid_from,
+                mapping_at,
+                max(mapping_at, observed_at),
+                mapping_method,
+                snapshot_id,
+                *((write_scope,) if scoped else ()),
+            ),
+        )
+
     def _persist_deterministic_mapping(
         self,
         row: FixtureObservation,
@@ -1264,25 +1417,20 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 self._settle_native_collision(
                     row, snapshot_id, provider_id, fixture_id, table, mapping_method
                 )
-                cursor.execute(
-                    f"""INSERT INTO football.{table} (
-                            {canonical_column}, provider_id, {identity_column},
-                            valid_from, first_seen_at, last_seen_at,
-                            mapping_method, mapping_confidence, source_snapshot_id
-                            {", provider_competition_scope" if scoped else ""}
-                         ) VALUES (%s, %s, %s, %s, %s, %s, %s, 1, %s
-                            {", %s" if scoped else ""})""",
-                    (
-                        canonical_value,
-                        provider_id,
-                        provider_value,
-                        mapping_at if mapping_method in {"manual", "explicit_crosswalk"} else None,
-                        mapping_at,
-                        max(mapping_at, row.observed_at),
-                        mapping_method,
-                        snapshot_id,
-                        *((write_scope,) if scoped else ()),
-                    ),
+                self._insert_provider_mapping_row(
+                    cursor,
+                    table,
+                    canonical_column,
+                    identity_column,
+                    scoped,
+                    write_scope,
+                    canonical_value,
+                    provider_id,
+                    provider_value,
+                    mapping_at,
+                    row.observed_at,
+                    mapping_method,
+                    snapshot_id,
                 )
             team_aliases = (
                 (row.provider_home_team_id, row.home_team_name, home_team_id),
@@ -1371,7 +1519,10 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         competition_id = (
             cast(UUID, mapped_competition[0])
             if mapped_competition is not None
-            else self._provider_scoped_competition(row)
+            else (
+                self._infer_scoped_competition_by_teams(row)
+                or self._provider_scoped_competition(row)
+            )
         )
         with self.connection.cursor() as cursor:
             cursor.execute(

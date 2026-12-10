@@ -159,10 +159,14 @@ class PitchApiFixture:
     provider_competition_name: str | None = None
     result_score_basis: str = "UNKNOWN"
     live_score_pairs_agree: bool = False
+    season_label: str | None = None
+    round_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         del payload["live_score_pairs_agree"]
+        del payload["season_label"]
+        del payload["round_name"]
         for key in ("kickoff_at", "source_updated_at", "observed_at"):
             value = payload[key]
             payload[key] = value.isoformat() if isinstance(value, datetime) else None
