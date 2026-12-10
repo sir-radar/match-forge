@@ -505,6 +505,13 @@ export type SoccerwayIntegritySummary = {
   distinct_coaches?: number;
   coach_conflicts?: number;
   coach_backlog_lineups?: number;
+  total_active_fixtures?: number;
+  mapped_fixtures?: number;
+  unmapped_fixtures?: number;
+  distinct_observed_matches?: number;
+  unbound_observed_matches?: number;
+  stale_live_fixtures?: number;
+  cohort_coverage?: Record<string, { total: number; mapped: number }>;
   latest_timing_seconds?: Record<string, number>;
   latest_convergence?: Record<string, unknown>;
   latest_hybrid_acquisition?: Record<string, unknown>;
@@ -1233,6 +1240,20 @@ function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
     ...(item.distinct_coaches == null ? {} : { distinct_coaches: numeric(item.distinct_coaches, "distinct_coaches") }),
     ...(item.coach_conflicts == null ? {} : { coach_conflicts: numeric(item.coach_conflicts, "coach_conflicts") }),
     ...(item.coach_backlog_lineups == null ? {} : { coach_backlog_lineups: numeric(item.coach_backlog_lineups, "coach_backlog_lineups") }),
+    ...(item.total_active_fixtures == null ? {} : { total_active_fixtures: numeric(item.total_active_fixtures, "total_active_fixtures") }),
+    ...(item.mapped_fixtures == null ? {} : { mapped_fixtures: numeric(item.mapped_fixtures, "mapped_fixtures") }),
+    ...(item.unmapped_fixtures == null ? {} : { unmapped_fixtures: numeric(item.unmapped_fixtures, "unmapped_fixtures") }),
+    ...(item.distinct_observed_matches == null ? {} : { distinct_observed_matches: numeric(item.distinct_observed_matches, "distinct_observed_matches") }),
+    ...(item.unbound_observed_matches == null ? {} : { unbound_observed_matches: numeric(item.unbound_observed_matches, "unbound_observed_matches") }),
+    ...(item.stale_live_fixtures == null ? {} : { stale_live_fixtures: numeric(item.stale_live_fixtures, "stale_live_fixtures") }),
+    ...(item.cohort_coverage == null ? {} : {
+      cohort_coverage: Object.fromEntries(
+        Object.entries(object(item.cohort_coverage, "cohort_coverage")).map(([k, v]) => {
+          const rec = object(v, `cohort_coverage.${k}`);
+          return [k, { total: numeric(rec.total, "total"), mapped: numeric(rec.mapped, "mapped") }];
+        }),
+      ),
+    }),
     ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
     ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
     ...(item.latest_hybrid_acquisition == null ? {} : { latest_hybrid_acquisition: object(item.latest_hybrid_acquisition, "latest_hybrid_acquisition") }),
