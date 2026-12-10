@@ -45,6 +45,11 @@
       "sha": "5b6d463d0997c9c3ce36ea890afaa8444d9a2222",
       "pull_request": 1006,
       "reason": "Docs-only PR #1006 (9 Markdown files under docs/product/experience-redesign/). No code, migration, data change or post-deployment operation; PR #1006 omitted its NONE declaration."
+    },
+    {
+      "sha": "91dac7e1ebbd9112d3499a8c242a4d85b7973386",
+      "pull_request": 1055,
+      "reason": "PR #1055. No release operation file"
     }
   ]
 }

@@ -388,6 +388,55 @@ describe("PredictionsPage", () => {
     expect((screen.getByLabelText("Prediction day") as HTMLInputElement).value).toBe("2026-09-28");
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("renders dedicated provider mode with sub-nav, preserves day and lockedSource on reset, and separates settlement colors from agreement", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const disagreeWon = {
+        ...prediction,
+        id: "sv-1",
+        source: "SoccerVital",
+        agreement: "DISAGREES",
+        settlement_state: "WON",
+      };
+      const payload = url.includes("external-prediction-sources")
+        ? { sources: [{ ...source, code: "soccervital", name: "SoccerVital" }] }
+        : { ...predictionPage([disagreeWon], url), checkpoint: "v1;predictions=4" };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const { container } = render(<PredictionsPage initialDate="2026-09-28" lockedSource="soccervital" pageTitle="SoccerVital predictions" />);
+
+    expect(screen.getByRole("heading", { name: "SoccerVital predictions" })).toBeInTheDocument();
+    const subnav = screen.getByRole("navigation", { name: "External prediction sources" });
+    expect(within(subnav).getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/predictions");
+    expect(within(subnav).getByRole("link", { name: "SoccerVital" })).toHaveAttribute("aria-current", "page");
+    expect(within(subnav).getByRole("link", { name: "PredictZ" })).toHaveAttribute("href", "/predictions/predictz");
+
+    const sourceSelect = screen.getByLabelText("Source") as HTMLSelectElement;
+    expect(sourceSelect).toBeDisabled();
+    expect(sourceSelect.value).toBe("soccervital");
+
+    let badgeWrapper: Element | null = null;
+    await waitFor(() => {
+      badgeWrapper = container.querySelector("[data-settlement='WON']");
+      expect(badgeWrapper).not.toBeNull();
+    });
+    expect(badgeWrapper!.className).toContain("emerald");
+
+    // Expandable row details
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(document.querySelector("[data-detail-for='sv-1']")).not.toBeNull();
+
+    // Reset filters preserves both selected day and lockedSource
+    fireEvent.change(screen.getByLabelText("Market"), { target: { value: "CORRECT_SCORE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect((screen.getByLabelText("Prediction day") as HTMLInputElement).value).toBe("2026-09-28");
+    expect((screen.getByLabelText("Source") as HTMLSelectElement).value).toBe("soccervital");
+  });
 });
 
 // Serves the archive like the backend: the requested day, in chunks of `limit`

@@ -48,15 +48,16 @@ from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
 from football.providers.pitchapi import PitchApiResponse
+from football.providers.soccervital import SoccervitalResponse
 from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
     from football.product.sync import ProductSync
 
-Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse
+Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse
 
-RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
+RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football", "soccervital")
 LEASE = timedelta(minutes=15)
 ACCESS_DENIED_BACKOFF = timedelta(hours=6)
 # Finished results are rechecked for provider corrections at these offsets from
@@ -102,7 +103,7 @@ _REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
 # Providers that keep retained fixture observations. New final evidence for one of
 # them wakes a fixture whose recovery horizon has passed; Soccerway's archived
 # season pages deliver exactly such evidence long after kickoff.
-_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway'"
+_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital'"
 _RETAINED_EVIDENCE_WAKE = f"""EXISTS (
     SELECT 1 FROM football.product_provider_fixture_observations o
     JOIN football.source_snapshots snapshot
