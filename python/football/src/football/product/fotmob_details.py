@@ -428,36 +428,52 @@ def remediate_fotmob_backlog(
 ) -> dict[str, int]:
     """Replay prioritized FotMob REVIEW_REQUIRED/CONTRADICTORY observations."""
     rows = sync.connection.execute(
-        """WITH latest AS (
-               SELECT DISTINCT ON (o.provider_match_id)
-                      o.provider_match_id, o.provider_competition_id,
-                      o.provider_home_team_id, o.provider_away_team_id,
-                      o.provider_home_team_name, o.provider_away_team_name,
-                      o.kickoff_at, o.canonical_status, o.provider_status,
-                      o.home_score, o.away_score, o.match_minute, o.added_time,
-                      o.period, o.source_updated_at, o.observed_at,
-                      o.provider_competition_name, o.source_snapshot_id,
-                      o.result_score_basis,
-                      d.disposition, d.reason
+        """WITH candidates AS (
+               SELECT d.provider_match_id, d.disposition, d.reason, d.observed_at
                FROM football.native_latest_mapping_decisions d
-               JOIN football.product_provider_fixture_observations o
-                 ON o.provider_code = d.provider_code
-                AND o.provider_match_id = d.provider_match_id
                LEFT JOIN football.product_provider_history_discovery disp
                  ON disp.provider_code = 'fotmob'
                 AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
                WHERE d.provider_code = 'fotmob'
                  AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
                  AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
-               ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
+               ORDER BY
+                 (d.reason = 'provider season label unavailable') DESC,
+                 (d.reason = 'no exact canonical candidate') DESC,
+                 (d.disposition = 'CONTRADICTORY') DESC,
+                 d.observed_at DESC
+               LIMIT %s
            )
-           SELECT * FROM latest
+           SELECT o.provider_match_id, o.provider_competition_id,
+                  o.provider_home_team_id, o.provider_away_team_id,
+                  o.provider_home_team_name, o.provider_away_team_name,
+                  o.kickoff_at, o.canonical_status, o.provider_status,
+                  o.home_score, o.away_score, o.match_minute, o.added_time,
+                  o.period, o.source_updated_at, o.observed_at,
+                  o.provider_competition_name, o.source_snapshot_id,
+                  o.result_score_basis,
+                  c.disposition, c.reason
+           FROM candidates c
+           JOIN LATERAL (
+               SELECT o.provider_match_id, o.provider_competition_id,
+                      o.provider_home_team_id, o.provider_away_team_id,
+                      o.provider_home_team_name, o.provider_away_team_name,
+                      o.kickoff_at, o.canonical_status, o.provider_status,
+                      o.home_score, o.away_score, o.match_minute, o.added_time,
+                      o.period, o.source_updated_at, o.observed_at,
+                      o.provider_competition_name, o.source_snapshot_id,
+                      o.result_score_basis
+               FROM football.product_provider_fixture_observations o
+               WHERE o.provider_code = 'fotmob'
+                 AND o.provider_match_id = c.provider_match_id
+               ORDER BY o.observed_at DESC, o.observation_id DESC
+               LIMIT 1
+           ) o ON true
            ORDER BY
-             (reason = 'provider season label unavailable') DESC,
-             (reason = 'no exact canonical candidate') DESC,
-             (disposition = 'CONTRADICTORY') DESC,
-             kickoff_at DESC
-           LIMIT %s""",
+             (c.reason = 'provider season label unavailable') DESC,
+             (c.reason = 'no exact canonical candidate') DESC,
+             (c.disposition = 'CONTRADICTORY') DESC,
+             o.kickoff_at DESC""",
         (limit,),
     ).fetchall()
     counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}

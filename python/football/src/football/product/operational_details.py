@@ -35,6 +35,7 @@ from football.product.operational_support import (
 )
 from football.product.provider_admission import require_provider_permission
 from football.product.result_supersession import supersede_provider_finals
+from football.providers.base import ProviderFetchError
 from football.providers.fotmob import (
     FotmobClient,
     FotmobLiveScore,
@@ -396,6 +397,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
         counts = SyncCounts()
         resolved_batch: dict[str, tuple[FixtureObservation, UUID | None]] = {}
         days_completeness: dict[str, dict[str, object]] = {}
+        last_fetch_error: Exception | None = None
         day = through_date
         while day >= from_date:
             # Before each date window, so a decision taken during the run stops it here.
@@ -404,7 +406,22 @@ class OperationalDetailMixin(OperationalObservationMixin):
             self.progress(f"Fetching {self.provider_code} fixtures for {day.isoformat()}")
             self.pacer.wait()
             counts.attempted_requests += 1
-            response = fetch(day)
+            try:
+                response = fetch(day)
+            except ProviderFetchError as error:
+                last_fetch_error = error
+                counts.failed += 1
+                days_completeness[day.isoformat()] = {
+                    "status": "FAILED",
+                    "fetched": 0,
+                    "matched": 0,
+                    "unmatched": 0,
+                    "failed": 1,
+                    "error": str(error)[:200],
+                }
+                self.connection.commit()
+                day -= timedelta(days=1)
+                continue
             counts.successful_requests += 1
             snapshot_id = self._record_response(f"fixtures-{day.isoformat()}", response)
             self.connection.commit()
@@ -429,6 +446,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
             )
             self.connection.commit()
             day -= timedelta(days=1)
+        if counts.successful_requests == 0 and last_fetch_error is not None:
+            raise last_fetch_error
         # Reconciliation is global, so one pass after every day is ingested
         # covers the whole range without re-taking the identity lock per day.
         self.progress("Reconciling duplicate fixtures")
