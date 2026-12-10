@@ -222,3 +222,77 @@ def test_targeted_reconciliation_requires_one_final_and_the_requested_fixture() 
 
 def test_native_keys_are_scoped_because_organizers_reuse_ids() -> None:
     assert module._native_key({"scope_code": "league-2030"}, _result()) == "league-2030:9"
+
+
+def test_official_coverage_aggregates_inventory_unreadable_and_seasons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    import hashlib
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    from football.product import official_coverage as cov
+
+    comp_id = uuid4()
+    good_file = tmp_path / "good.json"
+    good_bytes = b"good"
+    good_file.write_bytes(good_bytes)
+    bad_hash_file = tmp_path / "bad_hash.json"
+    bad_hash_file.write_bytes(b"corrupt")
+    bad_parse_file = tmp_path / "bad_parse.json"
+    bad_parse_file.write_bytes(b"badparse")
+
+    snapshots = [
+        {
+            "snapshot_id": uuid4(),
+            "url": "https://example.com/missing",
+            "sha256": "0" * 64,
+            "raw_path": "missing.json",
+        },
+        {
+            "snapshot_id": uuid4(),
+            "url": "https://example.com/badhash",
+            "sha256": "f" * 64,
+            "raw_path": "bad_hash.json",
+        },
+        {
+            "snapshot_id": uuid4(),
+            "url": "https://example.com/badparse",
+            "sha256": hashlib.sha256(b"badparse").hexdigest(),
+            "raw_path": "bad_parse.json",
+        },
+        {
+            "snapshot_id": uuid4(),
+            "url": "https://example.com/good",
+            "sha256": hashlib.sha256(good_bytes).hexdigest(),
+            "raw_path": "good.json",
+        },
+    ]
+
+    conn = MagicMock()
+    dict_cursor = MagicMock()
+    dict_cursor.execute.return_value.fetchall.side_effect = [
+        [{"publisher_code": "pub", "scope_code": "sc1", "competition_id": comp_id}],
+        snapshots,
+    ]
+    conn.cursor.return_value.__enter__.return_value = dict_cursor
+    conn.execute.return_value.fetchall.side_effect = [
+        [("k1", "MATCHED"), ("k2", "AMBIGUOUS")],
+        [(date(2026, 8, 1), date(2027, 5, 31))],
+    ]
+    conn.execute.return_value.fetchone.side_effect = [(1,), (0,), (2,)]
+
+    def fake_parse(_scope: dict[str, Any], raw: bytes, _snap: dict[str, Any]) -> list[object]:
+        if raw == b"badparse":
+            raise ValueError("bad payload")
+        return [_result(key="k1"), _result(key="k2", day=date(2025, 1, 15))]
+
+    monkeypatch.setattr(cov, "official_results", lambda items: list(items))
+    report = cov.official_coverage(conn, tmp_path, parse=fake_parse)
+    assert report["denominator"] == cov.DENOMINATOR
+    assert report["competitions_measured"] == 1
+    assert report["competitions_with_unknown_denominator"] == 2
+    assert report["totals"]["expected"] == 2
+    assert report["totals"]["matched"] == 1
+    assert report["totals"]["ambiguous"] == 1
+    assert len(report["scopes"][0]["unreadable_snapshots"]) == 3
