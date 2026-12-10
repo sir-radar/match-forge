@@ -59,7 +59,7 @@ PY
 
 cd "$release"
 test "$(git rev-parse HEAD)" = "$commit"
-dirty=$(git status --porcelain)
+dirty=$(git status --porcelain --untracked-files=no)
 test -z "$dirty"
 if [ -f .build/reused-web-sha ]; then
     test "$(cat web/.next/BUILD_ID)" = "$(cat .build/reused-web-sha)"
@@ -75,8 +75,6 @@ state=$(cd .local && pwd -P)
 test "${state##*/}" = .local
 export MATCHFORGE_RUNTIME_WORKSPACE="${state%/.local}"
 export FOOTBALL_CODE_COMMIT_SHA="$commit"
-FOOTBALL_DEPENDENCY_LOCK_SHA256=$(shasum -a 256 uv.lock | cut -d " " -f 1)
-export FOOTBALL_DEPENDENCY_LOCK_SHA256
 export UV_PROJECT_ENVIRONMENT="$release/.venv" UV_NO_SYNC=true
 MATCHFORGE_DEPLOYED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 export MATCHFORGE_DEPLOYED_AT MATCHFORGE_RELEASE_ID="$release_id"
@@ -87,6 +85,8 @@ export PATH
 
 case "$service" in
     api)
+        FOOTBALL_DEPENDENCY_LOCK_SHA256=$(shasum -a 256 uv.lock | cut -d " " -f 1)
+        export FOOTBALL_DEPENDENCY_LOCK_SHA256
         case ${FOOTBALL_DATA_ROOT:-} in /*) ;; *)
             echo "FOOTBALL_DATA_ROOT must be absolute for a release." >&2
             exit 2 ;;

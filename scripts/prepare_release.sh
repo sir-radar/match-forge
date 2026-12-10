@@ -51,6 +51,7 @@ artifacts_root="$releases/.artifacts"
 cleanup_staging() {
     rm -rf "$artifacts_root"/web-deps/.staging.$$.* "$artifacts_root"/web-deps/.corrupt.$$.* \
         "$artifacts_root"/web-build/.staging.$$.* "$artifacts_root"/web-build/.corrupt.$$.* \
+        "$artifacts_root"/python-env/.staging.$$.* "$artifacts_root"/python-env/.corrupt.$$.* \
         2>/dev/null || true
 }
 
@@ -87,6 +88,17 @@ verify_artifact() {
     if [ "$v_kind" = "web-build" ]; then
         [ -f "$v_dir/BUILD_ID" ] || return 1
         [ "$(cat "$v_dir/BUILD_ID" 2>/dev/null || true)" = "$v_build_id" ] || return 1
+    elif [ "$v_kind" = "python-env" ]; then
+        [ -f "$v_dir/pyvenv.cfg" ] || return 1
+        [ -x "$v_dir/bin/python" ] || return 1
+        pth_found=0
+        for pth in "$v_dir"/lib/python*/site-packages/_matchforge_release.pth; do
+            if [ -f "$pth" ]; then
+                pth_found=1
+                break
+            fi
+        done
+        [ "$pth_found" -eq 1 ] || return 1
     fi
     return 0
 }
@@ -198,7 +210,7 @@ mkdir -p "$MATCHFORGE_CACHE_ROOT"
 export MATCHFORGE_CACHE_ROOT
 
 cd "$release"
-printf '%s\n' '/.tools' '/.local' '/.build' >> .git/info/exclude
+printf '%s\n' '/.tools' '/.local' '/.build' '/.venv' >> .git/info/exclude
 FOOTBALL_PROJECT_ROOT="$release"
 export FOOTBALL_PROJECT_ROOT
 . ./scripts/toolchain.sh
@@ -283,18 +295,82 @@ finish_background() {
     return "$result"
 }
 
-python_environment() {
-    # Python creates bytecode on import. Compiling every installed dependency
-    # ahead of time adds a full environment scan before a release can start.
-    # uv installs from the shared cache in parallel using APFS reflinks/hardlinks,
-    # which is much faster than single-threaded recursive cloning of an old .venv.
-    if ! component_affected python_deps && UV_COMPILE_BYTECODE=false uv sync --locked --offline; then
-        uv run --locked --no-sync python -c 'import scripts.manual_backup'
-        record_reused python_env REUSED
-        return 0
+install_python_release_pth() {
+    pth_venv=$1
+    pth_line='import os, pathlib, sys; _r = os.environ.get("FOOTBALL_PROJECT_ROOT") or os.environ.get("MATCHFORGE_REPO_ROOT") or str(pathlib.Path(sys.prefix).parent); _s = os.path.join(_r, "python", "football", "src"); (sys.path.insert(0, _s) if os.path.isdir(_s) and _s not in sys.path else None); (sys.path.insert(1, _r) if os.path.isdir(os.path.join(_r, "scripts")) and _r not in sys.path else None)'
+    pth_written=0
+    for site_dir in "$pth_venv"/lib/python*/site-packages; do
+        if [ -d "$site_dir" ]; then
+            printf '%s\n' "$pth_line" > "$site_dir/_matchforge_release.pth"
+            pth_written=1
+        fi
+    done
+    [ "$pth_written" -eq 1 ]
+}
+
+uv_version=$(uv --version)
+python_interp=$(uv python find 2>/dev/null || true)
+if [ -n "$python_interp" ] && [ -x "$python_interp" ]; then
+    python_ver=$("$python_interp" --version 2>/dev/null || printf '%s' "$python_interp")
+else
+    python_ver=${python_interp:-unknown}
+fi
+python_deps_key=$(
+    {
+        uname -sm
+        printf '%s\n' "$uv_version"
+        printf '%s\n' "$python_ver"
+        printf 'python-env-v1-no-dev\n'
+        for f in pyproject.toml uv.lock; do
+            [ -f "$f" ] && cat "$f"
+        done
+    } | shasum -a 256 | cut -d " " -f 1
+)
+
+python_smoke_check() {
+    if [ -d "$release/python/football/src/football" ] && [ -f "$release/scripts/manual_backup.py" ]; then
+        "$release/.venv/bin/python" -c 'import football, scripts.manual_backup'
+    elif [ -f "$release/scripts/manual_backup.py" ]; then
+        "$release/.venv/bin/python" -c 'import scripts.manual_backup'
     fi
-    UV_COMPILE_BYTECODE=false uv sync --locked
-    uv run --locked --no-sync python -c 'import scripts.manual_backup'
+}
+
+python_environment() {
+    # Content-addressed, production-only (--no-dev --no-install-project) Python
+    # environments shared across releases via .artifacts/python-env/<key>.
+    # _matchforge_release.pth resolves python/football/src and scripts/ from
+    # each release's own directory (via FOOTBALL_PROJECT_ROOT or sys.prefix),
+    # so releases sharing one .venv stay strictly isolated to their commit.
+    target="$artifacts_root/python-env/$python_deps_key"
+    if ! component_affected python_deps &&
+        verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$target"; then
+        ln -s "$target" "$release/.venv"
+        if python_smoke_check; then
+            record_reused python_env REUSED
+            return 0
+        fi
+        rm -f "$release/.venv"
+    fi
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        corrupt="$artifacts_root/python-env/.corrupt.$$.$python_deps_key"
+        rm -rf "$corrupt"
+        mv "$target" "$corrupt" 2>/dev/null || true
+        rm -rf "$corrupt"
+    fi
+    mkdir -p "$artifacts_root/python-env"
+    staging="$artifacts_root/python-env/.staging.$$.$python_deps_key"
+    rm -rf "$staging"
+    if component_affected python_deps ||
+        ! UV_PROJECT_ENVIRONMENT="$staging" UV_COMPILE_BYTECODE=false uv sync --locked --no-dev --no-install-project --offline; then
+        rm -rf "$staging"
+        UV_PROJECT_ENVIRONMENT="$staging" UV_COMPILE_BYTECODE=false uv sync --locked --no-dev --no-install-project
+    fi
+    install_python_release_pth "$staging"
+    write_artifact_meta "$staging" python-env "$python_deps_key" "$python_deps_key" ""
+    verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    publish_staged_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    ln -s "$target" "$release/.venv"
+    python_smoke_check
     record_reused python_env BUILT
 }
 in_background python_environment python_environment
@@ -315,7 +391,13 @@ go_environment() {
         record_reused go_bins REUSED
         return 0
     fi
+    lock_sha=""
+    if [ -f uv.lock ]; then
+        lock_sha=$(shasum -a 256 uv.lock | cut -d " " -f 1)
+    fi
     make build-go CODE_COMMIT_SHA="$commit" \
+        DEPENDENCY_LOCK_SHA256="$lock_sha" \
+        BUILD_WORKTREE_STATE=clean \
         API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
     record_reused go_bins BUILT
 }
@@ -327,18 +409,18 @@ if [ "$mode" = SERIAL ]; then
 fi
 
 web_job=
+node_version=$(node --version)
+pnpm_version=$(cd web && pnpm --version)
 web_deps_key=$(
     {
         uname -sm
-        node --version
-        pnpm --version
+        printf '%s\n%s\n' "$node_version" "$pnpm_version"
         cat web/package.json web/pnpm-lock.yaml
     } | shasum -a 256 | cut -d " " -f 1
 )
 web_build_compat_key=$(
     {
-        node --version
-        pnpm --version
+        printf '%s\n%s\n' "$node_version" "$pnpm_version"
         cat web/package.json web/pnpm-lock.yaml web/tsconfig.json web/next.config.*
         printf '%s\n' "${MATCHFORGE_BUILD_FINGERPRINT:-}"
     } | shasum -a 256 | cut -d " " -f 1
@@ -387,9 +469,29 @@ if [ "$web_reused" -eq 0 ]; then
 
     # The persistent build directory keeps the webpack, SWC and TypeScript caches
     # warm across releases (see scripts/release_web_build.sh).
+    next_cpus=${MATCHFORGE_NEXT_BUILD_CPUS:-}
+    if [ -z "$next_cpus" ]; then
+        if [ "${available:-0}" -lt 4096 ]; then
+            next_cpus=2
+        elif [ "${available:-0}" -lt 6144 ]; then
+            next_cpus=3
+        fi
+    fi
+    next_node_options=${NODE_OPTIONS:-}
+    case " $next_node_options " in
+        *" --max-old-space-size="*) ;;
+        *)
+            if [ "${available:-0}" -lt 6144 ]; then
+                next_node_options="${next_node_options:+$next_node_options }--max-old-space-size=3072"
+            fi
+            ;;
+    esac
+    started=$(date +%s)
     log_event "stage=next_build status=STARTED mode=BUILD"
     if MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
         NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
+        MATCHFORGE_NEXT_BUILD_CPUS="$next_cpus" \
+        NODE_OPTIONS="$next_node_options" \
         "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
         "$release/web"; then
         store_artifact web-build "${commit}-${web_build_compat_short}" "$web_build_compat_key" "$commit" "$release/web/.next"

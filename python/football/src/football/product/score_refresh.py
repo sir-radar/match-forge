@@ -265,6 +265,7 @@ def prepare_matchday_scores(
     for item in matchday_integrity.consolidate_awaiting_same_day_twins(
         connection,
         [fid for fid in awaiting_ids if fid not in remediated],
+        competition_root=competition_root,
         apply=True,
         actor=_SCORE_PREP_ACTOR,
     ):

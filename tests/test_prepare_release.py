@@ -27,10 +27,40 @@ build-go:
 web-install:
 \t@mkdir -p web/node_modules
 """
-FAKE_UV = "#!/bin/sh\nsleep 1\n"
+FAKE_UV = """#!/bin/sh
+set -eu
+case "${1:-}" in
+--version) echo "uv 0.9.0" ;;
+python)
+    if [ "${2:-}" = "find" ]; then
+        echo "/usr/bin/python3"
+    fi
+    ;;
+sync)
+    if [ -n "${FAKE_UV_LOG:-}" ]; then
+        echo "sync $*" >> "$FAKE_UV_LOG"
+    fi
+    venv="${UV_PROJECT_ENVIRONMENT:-.venv}"
+    mkdir -p "$venv/bin" "$venv/lib/python3.13/site-packages"
+    printf 'home = /usr/bin\\ninclude-system-site-packages = false\\nversion = 3.13.14\\n' \\
+        > "$venv/pyvenv.cfg"
+    printf '#!/bin/sh\\nexit 0\\n' > "$venv/bin/python"
+    chmod +x "$venv/bin/python"
+    ;;
+*)
+    sleep 1
+    ;;
+esac
+"""
 FAKE_PNPM = """#!/bin/sh
 case "$1" in
---version) echo 10.19.0 ;;
+--version)
+    if [ "$(basename "$PWD")" != "web" ]; then
+        echo "ERROR This project is configured to use yarn" >&2
+        exit 1
+    fi
+    echo 10.19.0
+    ;;
 build) mkdir -p .next/cache/webpack && echo "$NEXT_PUBLIC_MATCHFORGE_BUILD_SHA" > .next/BUILD_ID ;;
 esac
 """
@@ -402,3 +432,138 @@ def test_interrupted_staging_and_concurrent_prepare_do_not_corrupt_artifacts(
     rel_b = tmp_path / "releases" / commit_b
     assert (rel_a / "web/node_modules").resolve() == (rel_b / "web/node_modules").resolve()
     assert ((rel_a / "web/node_modules").resolve() / ".matchforge-artifact.meta").is_file()
+
+
+def test_python_env_artifact_reused_invalidated_and_recovered(tmp_path: Path, source: Path) -> None:
+    (source / "pyproject.toml").write_text('[project]\nname = "mf"\nversion = "0.1.0"\n')
+    (source / "uv.lock").write_text("version = 1\n")
+    git(source, "add", "pyproject.toml", "uv.lock")
+    git(source, "commit", "-q", "-m", "add python lock")
+    uv_log = tmp_path / "uv.log"
+
+    first_res = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0",
+        FAKE_UV_LOG=str(uv_log),
+    )
+    assert first_res.returncode == 0, first_res.stdout + first_res.stderr
+    first_commit = git(source, "rev-parse", "HEAD")
+    first_rel = tmp_path / "releases" / first_commit
+    assert (first_rel / ".venv").is_symlink()
+    env_target = (first_rel / ".venv").resolve()
+    assert env_target.is_relative_to(tmp_path / "releases/.artifacts/python-env")
+    assert (env_target / "lib/python3.13/site-packages/_matchforge_release.pth").is_file()
+    assert len(uv_log.read_text().splitlines()) == 1
+
+    # Second release with unchanged uv.lock reuses the shared python-env without uv sync.
+    (source / "worker.py").write_text("X = 1\n")
+    git(source, "add", "worker.py")
+    git(source, "commit", "-q", "-m", "py code")
+    second_commit = git(source, "rev-parse", "HEAD")
+    second_res = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0",
+        MATCHFORGE_REUSE_RELEASE=str(first_rel),
+        MATCHFORGE_AFFECTED_COMPONENTS="python_code",
+        FAKE_UV_LOG=str(uv_log),
+    )
+    assert second_res.returncode == 0, second_res.stdout + second_res.stderr
+    second_rel = tmp_path / "releases" / second_commit
+    assert (second_rel / ".venv").resolve() == env_target
+    assert len(uv_log.read_text().splitlines()) == 1
+    reused = dict(
+        line.split("\t", 1)
+        for line in (second_rel / ".build/reused-artifacts.tsv").read_text().splitlines()
+    )
+    assert reused["python_env"] == "REUSED"
+
+    # Corrupting python-env artifact forces clean rebuild.
+    (env_target / "bin/python").unlink()
+    (source / "worker.py").write_text("X = 2\n")
+    git(source, "add", "worker.py")
+    git(source, "commit", "-q", "-m", "recover corrupt venv")
+    recovered_commit = git(source, "rev-parse", "HEAD")
+    recovered_res = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0",
+        MATCHFORGE_REUSE_RELEASE=str(second_rel),
+        MATCHFORGE_AFFECTED_COMPONENTS="python_code",
+        FAKE_UV_LOG=str(uv_log),
+    )
+    assert recovered_res.returncode == 0, recovered_res.stdout + recovered_res.stderr
+    assert ((tmp_path / "releases" / recovered_commit / ".venv").resolve() / "bin/python").is_file()
+    assert len(uv_log.read_text().splitlines()) == 2
+
+    # Updating uv.lock invalidates the key and builds a new python-env artifact.
+    (source / "uv.lock").write_text("version = 2\n")
+    git(source, "add", "uv.lock")
+    git(source, "commit", "-q", "-m", "bump uv lock")
+    bumped_commit = git(source, "rev-parse", "HEAD")
+    bumped_res = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0",
+        MATCHFORGE_REUSE_RELEASE=str(tmp_path / "releases" / recovered_commit),
+        MATCHFORGE_AFFECTED_COMPONENTS="python_deps,python_code",
+        FAKE_UV_LOG=str(uv_log),
+    )
+    assert bumped_res.returncode == 0, bumped_res.stdout + bumped_res.stderr
+    assert (tmp_path / "releases" / bumped_commit / ".venv").resolve() != env_target
+    assert len(uv_log.read_text().splitlines()) == 3
+
+
+def test_shared_python_env_isolates_per_release_code(tmp_path: Path) -> None:
+    import sys
+
+    shared_venv = tmp_path / "artifacts/python-env/key1"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(shared_venv)], check=True)
+    site_dir = next(shared_venv.glob("lib/python*/site-packages"))
+    pth_line = (
+        "import os, pathlib, sys; "
+        '_r = os.environ.get("FOOTBALL_PROJECT_ROOT") or os.environ.get("MATCHFORGE_REPO_ROOT") '
+        "or str(pathlib.Path(sys.prefix).parent); "
+        '_s = os.path.join(_r, "python", "football", "src"); '
+        "(sys.path.insert(0, _s) if os.path.isdir(_s) and _s not in sys.path else None); "
+        '(sys.path.insert(1, _r) if os.path.isdir(os.path.join(_r, "scripts")) '
+        "and _r not in sys.path else None)"
+    )
+    (site_dir / "_matchforge_release.pth").write_text(pth_line + "\n")
+
+    for name, marker in (("rel_a", "ALPHA"), ("rel_b", "BETA")):
+        rel = tmp_path / "releases" / name
+        (rel / "python/football/src/football").mkdir(parents=True)
+        (rel / "scripts").mkdir(parents=True)
+        (rel / "python/football/src/football/__init__.py").write_text(f'MARKER = "{marker}"\n')
+        (rel / "scripts/__init__.py").write_text("")
+        (rel / "scripts/tag.py").write_text(f'TAG = "{marker}"\n')
+        (rel / ".venv").symlink_to(shared_venv)
+
+    for name, marker in (("rel_a", "ALPHA"), ("rel_b", "BETA")):
+        py = tmp_path / "releases" / name / ".venv/bin/python"
+        out = subprocess.check_output(
+            [
+                str(py),
+                "-c",
+                "import football, scripts.tag; print(football.MARKER, scripts.tag.TAG)",
+            ],
+            cwd=str(tmp_path / "releases" / name),
+            text=True,
+        ).strip()
+        assert out == f"{marker} {marker}"
+
+
+def test_serial_next_build_stage_timing_excludes_prior_stages(tmp_path: Path, source: Path) -> None:
+    # Make go_build sleep 2s while next_build is instant; in SERIAL mode next_build
+    # duration must stay < 2s (not include go_build's 2s).
+    (source / "Makefile").write_text(MAKEFILE.replace("@sleep 1", "@sleep 2"))
+    git(source, "add", "Makefile")
+    git(source, "commit", "-q", "-m", "slow go")
+    res = prepare(tmp_path, source, MATCHFORGE_PREPARE_PARALLEL_MIN_MB="99999999")
+    assert res.returncode == 0, res.stdout + res.stderr
+    commit = git(source, "rev-parse", "HEAD")
+    timing = stages(tmp_path / "releases" / commit)
+    assert timing["go_build"] >= 2
+    assert timing["next_build"] < 2

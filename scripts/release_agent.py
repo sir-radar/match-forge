@@ -14,6 +14,7 @@ resumes after a host restart.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
@@ -3217,15 +3218,23 @@ class Agent:
         build is using. A cleared cache is refilled by the next build.
         """
         cache = self.state.setdefault("build_cache", {})
+        changed = False
         request = self.read_cache_request()
-        cache["pending"] = request
         if request is not None and idle:
             cache["last_prune"] = self.prune_build_cache(request)
             self.build_cache_request.unlink(missing_ok=True)
             cache["pending"] = None
             cache.pop("observed_at", None)
-        elif request is not None:
-            cache["pending"] = request | {"waiting_for": "the release in progress"}
+            changed = True
+        else:
+            new_pending = (
+                request | {"waiting_for": "the release in progress"}
+                if request is not None
+                else None
+            )
+            if "pending" not in cache or cache.get("pending") != new_pending:
+                cache["pending"] = new_pending
+                changed = True
         observed = cache.get("observed_at")
         if (
             observed is None
@@ -3240,7 +3249,9 @@ class Agent:
                     for name, folder in BUILD_CACHES.items()
                 ],
             )
-        self.save()
+            changed = True
+        if changed:
+            self.save()
 
     def read_cache_request(self) -> dict[str, Any] | None:
         path = self.build_cache_request
@@ -3341,7 +3352,7 @@ class Agent:
         resolved_root = self.artifacts_root.resolve()
         referenced: set[Path] = set()
         for release_dir in self._protected_release_dirs():
-            for rel_path in ("web/node_modules", "web/.next"):
+            for rel_path in ("web/node_modules", "web/.next", ".venv"):
                 link = release_dir / rel_path
                 if not link.is_symlink():
                     continue
@@ -3396,7 +3407,7 @@ class Agent:
         staging_total = 0
         freed_total = 0
         if self.artifacts_root.is_dir():
-            for kind in ("web-deps", "web-build"):
+            for kind in ("web-deps", "web-build", "python-env"):
                 removed, staging_removed, freed = self._prune_artifact_kind(
                     self.artifacts_root / kind, referenced
                 )
@@ -3418,12 +3429,6 @@ class Agent:
     def maintain_backups(self, idle: bool) -> None:
         """Scheduled points, integrity checks and copies run only between releases."""
         previous = self.state.get("backups") or {}
-        if idle:
-            self.state["backups"] = previous | {
-                "activity": "MAINTAINING",
-                "since": iso(self.clock()),
-            }
-            self.save()
 
         def publish(status: dict[str, Any]) -> None:
             self.state["backups"] = previous | status | {"activity": "MAINTAINING"}
@@ -3434,8 +3439,10 @@ class Agent:
                 status = self.backups.maintain(idle, publish) if acquired else previous
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
-        self.state["backups"] = status | {"activity": "IDLE"}
-        self.save()
+        updated = status | {"activity": "IDLE"}
+        if updated != previous:
+            self.state["backups"] = updated
+            self.save()
 
     def verify_baseline(self) -> None:
         running = self.state["running"]
@@ -4741,10 +4748,15 @@ class Agent:
             self.pause_api(
                 record, "WRITERS_PAUSED", "Stopped the API so running work drains before migrating."
             )
-        for _ in range(max(1, self.config.drain_timeout_seconds)):
+        budget = float(max(1, self.config.drain_timeout_seconds))
+        waited = 0.0
+        intervals = iter((0.25, 0.5))
+        while waited < budget:
             if not self.database.busy():
                 return
-            self.sleep(1)
+            interval = min(next(intervals, 1.0), budget - waited)
+            self.sleep(interval)
+            waited += interval
         if self.database.busy():
             if not record["writers_fenced"]:
                 self.restore_previous_api(record)
@@ -4766,6 +4778,16 @@ class Agent:
         else:
             self.state["schema_sha"] = record["sha"]
             record["gates"]["recovery"] = "FORWARD_RECOVERY_REQUIRED"
+
+    def _restart_services(self, services_to_restart: list[str]) -> None:
+        if len(services_to_restart) <= 1:
+            for name in services_to_restart:
+                self.services.restart(name)
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(services_to_restart)) as pool:
+            futures = [pool.submit(self.services.restart, name) for name in services_to_restart]
+            for future in futures:
+                future.result()
 
     def step_deploy(self, record: dict[str, Any]) -> None:
         current = self.config.releases_root / "current"
@@ -4808,8 +4830,7 @@ class Agent:
         point_symlink(
             self.config.releases_root / "previous", self.release_dir(self.state["running"]["sha"])
         )
-        for name in services_to_restart:
-            self.services.restart(name)
+        self._restart_services(services_to_restart)
         if services_to_restart:
             self.event(
                 record,
@@ -4842,7 +4863,7 @@ class Agent:
         self, sha: str, release_id: str, *, expected_kept: set[str] | None = None
     ) -> dict[str, dict[str, Any]] | None:
         deadline = time.monotonic() + self.config.verify_timeout_seconds
-        delay = 0.5
+        delay = 0.25
         while True:
             versions = self.probe_all(sha, release_id, expected_kept=expected_kept)
             if versions is not None or time.monotonic() >= deadline:

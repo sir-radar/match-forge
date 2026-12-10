@@ -119,3 +119,38 @@ def test_prepare_release_requires_existing_workspace_state(tmp_path: Path) -> No
     assert result.returncode == 2
     assert "Runtime workspace must have a real .local directory." in result.stderr
     assert list(releases.iterdir()) == []
+
+
+def test_start_release_rejects_modified_tracked_file(tmp_path: Path) -> None:
+    release = tmp_path / "repo"
+    release.mkdir()
+    subprocess.run(["git", "init", "-q", str(release)], check=True)
+    subprocess.run(["git", "-C", str(release), "config", "user.email", "t@e.invalid"], check=True)
+    subprocess.run(["git", "-C", str(release), "config", "user.name", "t"], check=True)
+    (release / "tracked.txt").write_text("clean\n")
+    subprocess.run(["git", "-C", str(release), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(release), "commit", "-q", "-m", "init"], check=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(release), "rev-parse", "HEAD"], text=True
+    ).strip()
+    release_dir = tmp_path / commit
+    release.rename(release_dir)
+
+    (release_dir / ".build").mkdir()
+    runtime = tmp_path / "runtime.env"
+    runtime.write_text("")
+    runtime.chmod(0o600)
+    authorization = release_dir / ".build/authorization.json"
+    authorization.write_text(json.dumps(VALID | {"candidate_sha": commit}))
+    authorization.chmod(0o600)
+
+    # Mutate a tracked file after commit.
+    (release_dir / "tracked.txt").write_text("tampered\n")
+
+    result = subprocess.run(
+        [str(ROOT / "scripts/start_release.sh"), "api", release_dir, runtime],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0

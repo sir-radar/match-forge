@@ -223,6 +223,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    global_recon = commands.add_parser(
+        "global-reconciliation",
+        help="Checkpointed global fixture date correction and duplicate reconciliation",
+    )
+    global_recon.add_argument("--dry-run", action="store_true")
+    global_recon.add_argument("--verify", action="store_true")
+    global_recon.add_argument("--batch-days", type=int, default=10)
+    global_recon.add_argument("--lookback-days", type=int, default=30)
+    global_recon.add_argument("--lookahead-days", type=int, default=14)
+    global_recon.add_argument("--checkpoint", type=Path)
     integrity_sweep = commands.add_parser(
         "remediate-matchday-integrity",
         help="Bounded system-wide remediation of reassigned orphans and retained observations",
@@ -786,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-results",
         "resolve-duplicates",
         "correct-fixture-dates",
+        "global-reconciliation",
         "remediate-matchday-integrity",
         "duplicate-submit",
         "fixture-deletion",
@@ -1733,6 +1744,23 @@ def _correct_fixture_dates(
     )
 
 
+def _global_reconciliation(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Checkpointed global fixture date correction and duplicate reconciliation."""
+    from football.product.global_reconciliation import run_global_reconciliation
+
+    return run_global_reconciliation(
+        connection,
+        checkpoint_path=getattr(args, "checkpoint", None),
+        batch_days=getattr(args, "batch_days", 10),
+        apply=not getattr(args, "dry_run", False),
+        verify=bool(getattr(args, "verify", False)),
+        lookback_days=getattr(args, "lookback_days", 30),
+        lookahead_days=getattr(args, "lookahead_days", 14),
+    )
+
+
 def _remediate_matchday_integrity(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1798,6 +1826,7 @@ _DATA_OPERATIONS: dict[
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "global-reconciliation": lambda connection, args: _global_reconciliation(connection, args),
     "remediate-matchday-integrity": lambda connection, args: _remediate_matchday_integrity(
         connection, args
     ),

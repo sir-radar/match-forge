@@ -42,7 +42,8 @@ _AFFIXES = frozenset(
     | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
     | {"fbc", "vfb", "vfl", "ssv", "bsc"}
 )
-_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong"})
+_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong", "promesas"})
+_RESERVE_PHRASES = frozenset({"dep fabril", "deportivo fabril", "sevilla atletico"})
 _TOKEN_VARIANTS = {
     "utd": "united",
     "turkiye": "turkey",
@@ -116,6 +117,8 @@ def name_form(text: str) -> NameForm:
         else:
             core.append((_TOKEN_VARIANTS.get(word, word), abbreviated))
         index += 1
+    if " ".join(word for word, _ in core) in _RESERVE_PHRASES:
+        markers.add("RESERVE")
     return NameForm(_phrase_variant(tuple(core)), frozenset(markers), normalize_team_name(text))
 
 
