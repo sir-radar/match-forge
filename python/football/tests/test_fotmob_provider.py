@@ -696,8 +696,7 @@ def test_infer_season_from_league_page_matches_id_or_kickoff() -> None:
         == "2026/2027"
     )
     assert (
-        infer_season_from_league_page(page, datetime(2024, 1, 1, 12, 0, tzinfo=UTC), "999")
-        is None
+        infer_season_from_league_page(page, datetime(2024, 1, 1, 12, 0, tzinfo=UTC), "999") is None
     )
 
 
@@ -714,7 +713,7 @@ def test_browser_extraction_reactive_fallback_and_reconciliation() -> None:
     html = (
         b"<html><head><title>Premier League</title></head><body>"
         b"<h1>Premier League</h1>"
-        b'<select><option>2026/2027</option><option>2025/2026</option></select>'
+        b"<select><option>2026/2027</option><option>2025/2026</option></select>"
         b'<a href="/matches/a-vs-b/601">Match 601</a>'
         b'<a href="/matches/c-vs-d/603">Match 603</a>'
         b'<script id="__NEXT_DATA__" type="application/json">'
@@ -804,6 +803,11 @@ def test_freshness_class_and_age_from_headers() -> None:
     from football.providers.base import HttpResponseV1
 
     class CachedWeb:
+        def get(self, url: str, *, timeout_seconds: float, max_bytes: int) -> bytes:
+            return self.get_response(
+                url, timeout_seconds=timeout_seconds, max_bytes=max_bytes
+            ).payload
+
         def get_response(
             self, url: str, *, timeout_seconds: float, max_bytes: int
         ) -> HttpResponseV1:
