@@ -172,15 +172,111 @@ type ReleaseIncludedMerge struct {
 	CIWorkflow  ReleaseCIWorkflow  `json:"ci_workflow"`
 }
 
+type ReleaseExemptionSkippedOperation struct {
+	ID       string `json:"id"`
+	Handler  string `json:"handler"`
+	Reason   string `json:"reason"`
+	Detail   string `json:"detail"`
+	Manifest string `json:"manifest"`
+}
+
+type ReleaseExemptionDeferredOperation struct {
+	ID             string `json:"id"`
+	Handler        string `json:"handler"`
+	Classification string `json:"classification"`
+	Purpose        string `json:"purpose"`
+	Manifest       string `json:"manifest"`
+}
+
+type ReleaseExemptionBlocker struct {
+	Code     string `json:"code"`
+	Detail   string `json:"detail"`
+	Manifest string `json:"manifest"`
+}
+
+type ReleaseMotherPRExemption struct {
+	Applied              bool                                `json:"applied"`
+	PRNumber             *int                                `json:"pr_number,omitempty"`
+	HeadRef              string                              `json:"head_ref,omitempty"`
+	TaskIssue            *int                                `json:"task_issue,omitempty"`
+	DetectionSignals     []string                            `json:"detection_signals,omitempty"`
+	Reason               string                              `json:"reason,omitempty"`
+	ManifestsInspected   int                                 `json:"manifests_inspected"`
+	IgnoredNoneManifests int                                 `json:"ignored_none_manifests"`
+	SkippedOperations    []ReleaseExemptionSkippedOperation  `json:"skipped_operations,omitempty"`
+	DeferredOperations   []ReleaseExemptionDeferredOperation `json:"deferred_operations,omitempty"`
+	Blockers             []ReleaseExemptionBlocker           `json:"blockers,omitempty"`
+	EvaluatedAt          string                              `json:"evaluated_at,omitempty"`
+}
+
+type ReleaseDeploymentImpact struct {
+	DocsOnly             bool     `json:"docs_only"`
+	AffectedComponents   []string `json:"affected_components"`
+	UnaffectedComponents []string `json:"unaffected_components"`
+	ReusableArtifacts    []string `json:"reusable_artifacts"`
+	ServicesToRestart    []string `json:"services_to_restart"`
+	FallbackFullBuild    bool     `json:"fallback_full_build"`
+	FallbackReason       *string  `json:"fallback_reason,omitempty"`
+}
+
+type ReleaseBackupDecision struct {
+	RiskLevel         string   `json:"risk_level"`
+	BackupRequirement string   `json:"backup_requirement"`
+	Method            string   `json:"method"`
+	Reason            string   `json:"reason"`
+	TargetTables      []string `json:"target_tables,omitempty"`
+	ReusedSnapshotID  string   `json:"reused_snapshot_id,omitempty"`
+	ReusedCapturedAt  string   `json:"reused_captured_at,omitempty"`
+	Escalated         bool     `json:"escalated"`
+	EscalationReason  string   `json:"escalation_reason,omitempty"`
+}
+
+type ReleaseBudgetBreach struct {
+	Stage         string  `json:"stage"`
+	Seconds       float64 `json:"seconds"`
+	BudgetSeconds int     `json:"budget_seconds"`
+}
+
+type ReleasePerformanceSummary struct {
+	QueueWaitSeconds       float64               `json:"queue_wait_seconds"`
+	ActiveExecutionSeconds float64               `json:"active_execution_seconds"`
+	BackupWaitSeconds      float64               `json:"backup_wait_seconds"`
+	SlowestStage           *string               `json:"slowest_stage,omitempty"`
+	SlowestStageSeconds    *float64              `json:"slowest_stage_seconds,omitempty"`
+	BudgetBreaches         []ReleaseBudgetBreach `json:"budget_breaches,omitempty"`
+	Bottlenecks            []string              `json:"bottlenecks,omitempty"`
+	RecoveredStages        []string              `json:"recovered_stages,omitempty"`
+}
+
+type ReleaseLockContention struct {
+	LockName      string `json:"lock_name"`
+	HolderPID     int    `json:"holder_pid"`
+	HolderAlive   bool   `json:"holder_alive"`
+	AcquiredAt    string `json:"acquired_at,omitempty"`
+	WaitedSeconds *int   `json:"waited_seconds,omitempty"`
+}
+
+type ReleasePerformanceComparison struct {
+	BaselineAverageSeconds   *float64 `json:"baseline_average_seconds,omitempty"`
+	RecentAverageSeconds     *float64 `json:"recent_average_seconds,omitempty"`
+	DurationImprovementPct   *float64 `json:"duration_improvement_percent,omitempty"`
+	BaselineBackupWaitAvgSec *float64 `json:"baseline_backup_wait_avg_seconds,omitempty"`
+	RecentBackupWaitAvgSec   *float64 `json:"recent_backup_wait_avg_seconds,omitempty"`
+	BackupWaitReductionPct   *float64 `json:"backup_wait_reduction_percent,omitempty"`
+	BaselineSampleCount      int      `json:"baseline_sample_count"`
+	RecentSampleCount        int      `json:"recent_sample_count"`
+}
+
 type ReleaseRecord struct {
 	OperationsState           string   `json:"operations_state,omitempty"`
 	DeploymentDurationSeconds *float64 `json:"deployment_duration_seconds,omitempty"`
 
-	ServiceDeployedAt     string             `json:"service_deployed_at,omitempty"`
-	OperationsCompletedAt string             `json:"operations_completed_at,omitempty"`
-	RolloutState          string             `json:"rollout_state,omitempty"`
-	OperationIDs          []string           `json:"operation_ids,omitempty"`
-	Operations            []ReleaseOperation `json:"operations,omitempty"`
+	ServiceDeployedAt     string                    `json:"service_deployed_at,omitempty"`
+	OperationsCompletedAt string                    `json:"operations_completed_at,omitempty"`
+	RolloutState          string                    `json:"rollout_state,omitempty"`
+	OperationIDs          []string                  `json:"operation_ids,omitempty"`
+	Operations            []ReleaseOperation        `json:"operations,omitempty"`
+	MotherPRExemption     *ReleaseMotherPRExemption `json:"mother_pr_exemption,omitempty"`
 
 	ReleaseID         string                               `json:"release_id"`
 	SHA               string                               `json:"sha"`
@@ -203,23 +299,30 @@ type ReleaseRecord struct {
 	BackupPoint       *ReleaseBackupPoint                  `json:"backup_point,omitempty"`
 	BackupProgress    *ReleaseBackupProgress               `json:"backup_progress,omitempty"`
 	// BackupProgressInterrupted is the last attempt's gate when it did not finish.
-	BackupProgressInterrupted *ReleaseBackupProgress    `json:"backup_progress_interrupted,omitempty"`
-	RestoreComparison         *ReleaseRestoreComparison `json:"restore_comparison,omitempty"`
-	WritersFenced             bool                      `json:"writers_fenced,omitempty"`
-	Rollback                  string                    `json:"rollback,omitempty"`
-	Outcome                   string                    `json:"outcome,omitempty"`
-	BlockedReason             *string                   `json:"blocked_reason,omitempty"`
-	Environment               *ReleaseEnvironment       `json:"environment,omitempty"`
-	Timings                   map[string]float64        `json:"timings,omitempty"`
-	BuildPreparation          *ReleaseBuildPreparation  `json:"build_preparation,omitempty"`
-	DurationSeconds           *float64                  `json:"duration_seconds,omitempty"`
-	CIDetail                  string                    `json:"ci_detail,omitempty"`
-	PullRequest               *ReleasePullRequest       `json:"pull_request,omitempty"`
-	MigrationVersion          *int64                    `json:"migration_version,omitempty"`
-	CIWorkflow                *ReleaseCIWorkflow        `json:"ci_workflow,omitempty"`
-	RetryAction               *ReleaseRetryAction       `json:"retry_action,omitempty"`
-	Retry                     *ReleaseRetry             `json:"retry,omitempty"`
-	Events                    []ReleaseEvent            `json:"events,omitempty"`
+	BackupProgressInterrupted *ReleaseBackupProgress     `json:"backup_progress_interrupted,omitempty"`
+	RestoreComparison         *ReleaseRestoreComparison  `json:"restore_comparison,omitempty"`
+	WritersFenced             bool                       `json:"writers_fenced,omitempty"`
+	Rollback                  string                     `json:"rollback,omitempty"`
+	Outcome                   string                     `json:"outcome,omitempty"`
+	BlockedReason             *string                    `json:"blocked_reason,omitempty"`
+	Environment               *ReleaseEnvironment        `json:"environment,omitempty"`
+	Timings                   map[string]float64         `json:"timings,omitempty"`
+	BuildPreparation          *ReleaseBuildPreparation   `json:"build_preparation,omitempty"`
+	DeploymentImpact          *ReleaseDeploymentImpact   `json:"deployment_impact,omitempty"`
+	BackupDecision            *ReleaseBackupDecision     `json:"backup_decision,omitempty"`
+	PerformanceSummary        *ReleasePerformanceSummary `json:"performance_summary,omitempty"`
+	LockContention            *ReleaseLockContention     `json:"lock_contention,omitempty"`
+	RestartedServices         []string                   `json:"restarted_services,omitempty"`
+	KeptServices              []string                   `json:"kept_services,omitempty"`
+	FenceWaitedSeconds        *float64                   `json:"fence_waited_seconds,omitempty"`
+	DurationSeconds           *float64                   `json:"duration_seconds,omitempty"`
+	CIDetail                  string                     `json:"ci_detail,omitempty"`
+	PullRequest               *ReleasePullRequest        `json:"pull_request,omitempty"`
+	MigrationVersion          *int64                     `json:"migration_version,omitempty"`
+	CIWorkflow                *ReleaseCIWorkflow         `json:"ci_workflow,omitempty"`
+	RetryAction               *ReleaseRetryAction        `json:"retry_action,omitempty"`
+	Retry                     *ReleaseRetry              `json:"retry,omitempty"`
+	Events                    []ReleaseEvent             `json:"events,omitempty"`
 }
 
 type ReleaseBuildPreparation struct {
@@ -228,8 +331,9 @@ type ReleaseBuildPreparation struct {
 	// WebBuildCache is WARM, COLD or RESET (a warm build failed and was redone cold).
 	WebBuildCache *string `json:"web_build_cache,omitempty"`
 	// StageMode is PARALLEL, or SERIAL when the host was short of memory.
-	StageMode         string `json:"stage_mode,omitempty"`
-	AvailableMemoryMB *int   `json:"available_memory_mb,omitempty"`
+	StageMode         string            `json:"stage_mode,omitempty"`
+	AvailableMemoryMB *int              `json:"available_memory_mb,omitempty"`
+	ReusedArtifacts   map[string]string `json:"reused_artifacts,omitempty"`
 }
 
 // ReleaseBackupPhase is one finished phase of the backup gate.
@@ -353,21 +457,22 @@ type ReleaseView struct {
 	// activated holds operations whose release has deployed; they await the worker.
 	activated map[string]bool
 
-	Installed      bool               `json:"installed"`
-	Message        string             `json:"message,omitempty"`
-	UpdatedAt      string             `json:"updated_at,omitempty"`
-	ServingCommit  string             `json:"serving_commit"`
-	ServingMatches bool               `json:"serving_matches"`
-	Running        *ReleaseRunning    `json:"running"`
-	Previous       *ReleaseRunning    `json:"previous"`
-	Queue          *ReleaseQueue      `json:"queue,omitempty"`
-	LatestMerged   *ReleaseRecord     `json:"latest_merged"`
-	Releases       []ReleaseRecord    `json:"releases"`
-	Pagination     *Pagination        `json:"pagination,omitempty"`
-	Agent          ReleaseAgentStatus `json:"agent"`
-	Recovery       ReleaseRecovery    `json:"recovery"`
-	Backups        *ReleaseBackups    `json:"backups"`
-	BuildCache     *ReleaseBuildCache `json:"build_cache"`
+	Installed             bool                          `json:"installed"`
+	Message               string                        `json:"message,omitempty"`
+	UpdatedAt             string                        `json:"updated_at,omitempty"`
+	ServingCommit         string                        `json:"serving_commit"`
+	ServingMatches        bool                          `json:"serving_matches"`
+	Running               *ReleaseRunning               `json:"running"`
+	Previous              *ReleaseRunning               `json:"previous"`
+	Queue                 *ReleaseQueue                 `json:"queue,omitempty"`
+	LatestMerged          *ReleaseRecord                `json:"latest_merged"`
+	Releases              []ReleaseRecord               `json:"releases"`
+	Pagination            *Pagination                   `json:"pagination,omitempty"`
+	Agent                 ReleaseAgentStatus            `json:"agent"`
+	Recovery              ReleaseRecovery               `json:"recovery"`
+	Backups               *ReleaseBackups               `json:"backups"`
+	BuildCache            *ReleaseBuildCache            `json:"build_cache"`
+	PerformanceComparison *ReleasePerformanceComparison `json:"performance_comparison,omitempty"`
 }
 
 func readReleaseState(root string) ([]byte, os.FileInfo, bool) {
@@ -416,6 +521,7 @@ func projectReleases(body []byte, servingCommit string, now time.Time) ReleaseVi
 		view.activated[id] = true
 	}
 	compareReleaseRestores(state.Releases)
+	view.PerformanceComparison = compareReleasePerformance(state.Releases)
 	view.Queue = projectReleaseQueue(state.Releases, state.Running, state.Agent)
 	view.projectHistory(state.Releases)
 	return view
@@ -519,6 +625,63 @@ func compareReleaseRestores(records []ReleaseRecord) {
 		}
 		previousByScope[point.Scope] = current
 	}
+}
+
+func collectReleasePerformanceSamples(records []ReleaseRecord) (baselineDur, recentDur, baselineBackup, recentBackup []float64) {
+	for _, record := range records {
+		if record.Kind != "MERGE" || record.State != "SUCCEEDED" || record.DurationSeconds == nil {
+			continue
+		}
+		backupSec := record.Timings["BACKUP"]
+		if record.DeploymentImpact != nil || record.PerformanceSummary != nil {
+			recentDur = append(recentDur, *record.DurationSeconds)
+			recentBackup = append(recentBackup, backupSec)
+		} else {
+			baselineDur = append(baselineDur, *record.DurationSeconds)
+			baselineBackup = append(baselineBackup, backupSec)
+		}
+	}
+	return baselineDur, recentDur, baselineBackup, recentBackup
+}
+
+func percentImprovement(baseline, recent *float64) *float64 {
+	if baseline == nil || recent == nil || *baseline <= 0 {
+		return nil
+	}
+	pct := (1 - *recent / *baseline) * 100
+	return &pct
+}
+
+func compareReleasePerformance(records []ReleaseRecord) *ReleasePerformanceComparison {
+	baselineDurations, recentDurations, baselineBackups, recentBackups := collectReleasePerformanceSamples(records)
+	if len(baselineDurations) == 0 && len(recentDurations) == 0 {
+		return nil
+	}
+	comp := &ReleasePerformanceComparison{
+		BaselineSampleCount: len(baselineDurations),
+		RecentSampleCount:   len(recentDurations),
+	}
+	if len(baselineDurations) > 0 {
+		avg, bAvg := meanFloat64(baselineDurations), meanFloat64(baselineBackups)
+		comp.BaselineAverageSeconds = &avg
+		comp.BaselineBackupWaitAvgSec = &bAvg
+	}
+	if len(recentDurations) > 0 {
+		avg, bAvg := meanFloat64(recentDurations), meanFloat64(recentBackups)
+		comp.RecentAverageSeconds = &avg
+		comp.RecentBackupWaitAvgSec = &bAvg
+	}
+	comp.DurationImprovementPct = percentImprovement(comp.BaselineAverageSeconds, comp.RecentAverageSeconds)
+	comp.BackupWaitReductionPct = percentImprovement(comp.BaselineBackupWaitAvgSec, comp.RecentBackupWaitAvgSec)
+	return comp
+}
+
+func meanFloat64(values []float64) float64 {
+	var sum float64
+	for _, value := range values {
+		sum += value
+	}
+	return math.Round((sum/float64(len(values)))*10) / 10
 }
 
 func releaseRestoreSample(sha string, point *ReleaseBackupPoint) *ReleaseRestoreSample {

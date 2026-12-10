@@ -606,6 +606,7 @@ def worker_source_contract_violations(relative: str, source: str) -> list[str]:
 RAW_HISTORY_READS = {
     "go/api/internal/app/admin_sync.go": 1,
     "python/football/src/football/history/fixture_identity.py": 5,
+    "python/football/src/football/product/competition_redirects.py": 1,
     "python/football/src/football/product/competition_rehoming.py": 1,
     "python/football/src/football/product/crosswalk_resolution.py": 4,
     "python/football/src/football/product/fixture_date_audit.py": 2,

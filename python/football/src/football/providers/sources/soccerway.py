@@ -35,7 +35,12 @@ class SoccerwaySource(FlashscoreSource):
         return self._competition_page(route, "fixtures")
 
     def competition_catalog(self) -> ProviderPayload:
-        key = "sitemap/core.xml"
+        return self.sitemap("sitemap/core.xml")
+
+    def sitemap_index(self) -> ProviderPayload:
+        return self.sitemap("sitemap.xml")
+
+    def sitemap(self, key: str) -> ProviderPayload:
         if self._guard is not None:
             self._guard()
         response = self._transport.get_response(

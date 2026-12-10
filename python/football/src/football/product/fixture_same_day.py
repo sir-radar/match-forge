@@ -99,6 +99,8 @@ WITH groups AS MATERIALIZED (
     GROUP BY 1,2,3
     HAVING count(DISTINCT f.kickoff_at)>1
        AND (%(fixtures)s::uuid[] IS NULL OR bool_or(f.fixture_id=ANY(%(fixtures)s::uuid[])))
+       AND (%(competition_root)s::uuid IS NULL
+            OR bool_or(football.product_competition_root(f.competition_id)=%(competition_root)s))
 )
 SELECT array_agg(f.fixture_id ORDER BY f.fixture_id) AS members
 FROM groups g
@@ -274,10 +276,16 @@ def assess(
     fixture_ids: Sequence[UUID] | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    competition_root: UUID | None = None,
 ) -> list[Decision]:
     clusters = connection.execute(
         _CLUSTERS,
-        {"fixtures": list(fixture_ids) if fixture_ids else None, "start": start, "end": end},
+        {
+            "fixtures": list(fixture_ids) if fixture_ids else None,
+            "start": start,
+            "end": end,
+            "competition_root": competition_root,
+        },
     ).fetchall()
     return [d for (members,) in clusters if (d := assess_cluster(connection, members))]
 
@@ -325,6 +333,7 @@ def resolve_same_day(
     fixture_ids: Sequence[UUID] | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    competition_root: UUID | None = None,
     apply: bool = True,
 ) -> list[dict[str, Any]]:
     """Resolve eligible same-day clusters; returns one record per cluster.
@@ -335,7 +344,13 @@ def resolve_same_day(
     the others still resolve.
     """
     with connection.transaction():
-        decisions = assess(connection, fixture_ids=fixture_ids, start=start, end=end)
+        decisions = assess(
+            connection,
+            fixture_ids=fixture_ids,
+            start=start,
+            end=end,
+            competition_root=competition_root,
+        )
     records = []
     eligible = [d for d in decisions if d.representative is not None]
     for decision in decisions:

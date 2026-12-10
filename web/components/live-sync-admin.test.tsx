@@ -233,13 +233,18 @@ describe("LiveSyncAdmin", () => {
             acquisition_pct: null,
             mapping_pct: 45.02,
             admission_blockers: ["provider season label unavailable"],
-            enumeration_status: "VERIFIED_COMPLETE",
+            enumeration_status: "UNKNOWN_SOURCE_TOTAL",
             last_successful_at: "2026-12-09T12:41:08Z",
             last_duration_seconds: 2513.3,
             request_failures: 0,
             recovery_progress: "REPLAY_ELIGIBLE",
           },
         ],
+        soccerway_integrity: {
+          active_holds_by_reason: { "no exact canonical candidate": 42 },
+          discovery_by_reason: { NO_VERIFIED_CANDIDATE: 120 },
+          latest_timing_seconds: { source_fetch: 2.5, ingest_resolution: 1.1 },
+        },
       },
     };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -257,6 +262,11 @@ describe("LiveSyncAdmin", () => {
     expect(within(panel).getByText("32")).toBeInTheDocument();
     expect(within(panel).getByText("159")).toBeInTheDocument();
     expect(within(panel).getByText("provider season label unavailable")).toBeInTheDocument();
+    expect(within(panel).getByText("UNKNOWN_SOURCE_TOTAL · REPLAY_ELIGIBLE")).toBeInTheDocument();
+    const integrityPanel = (await screen.findByRole("heading", { name: "Soccerway integrity" })).closest("section")!;
+    expect(within(integrityPanel).getByText("no exact canonical candidate: 42")).toBeInTheDocument();
+    expect(within(integrityPanel).getByText("NO_VERIFIED_CANDIDATE: 120")).toBeInTheDocument();
+    expect(within(integrityPanel).getByText("source_fetch: 2.50s")).toBeInTheDocument();
   });
 });
 

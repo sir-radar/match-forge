@@ -442,3 +442,99 @@ it("offers no pause control for finished operations or release history", () => {
   expect(screen.queryByRole("button", { name: /Pause operation/ })).toBeNull();
   expect(screen.getByText("Decision")).toBeInTheDocument();
 });
+
+it("displays mother PR exemption decisions, skipped/deferred operations and genuine blockers", () => {
+  const motherRelease = {
+    ...blocked,
+    state: "BLOCKED",
+    mother_pr_exemption: {
+      applied: false,
+      pr_number: 1019,
+      task_issue: 1018,
+      detection_signals: ["programme_registration", "mother_pr_label"],
+      manifests_inspected: 10,
+      ignored_none_manifests: 9,
+      skipped_operations: [{ id: "old-op", handler: "verify-migration-ledger@1", reason: "ALREADY_COMPLETED", detail: "Preserved COMPLETED operation.", manifest: "infrastructure/release/operations/old.json" }],
+      deferred_operations: [{ id: "soccerway-remediation-drain-1018", handler: "result-recovery-drain@1", classification: "AUTOMATIC", purpose: "Drain recovery", manifest: "infrastructure/release/operations/drain.json" }],
+      blockers: [{ code: "MALFORMED_DECLARATION", detail: "bad.json: invalid JSON", manifest: "infrastructure/release/operations/bad.json" }],
+    },
+  };
+  const parsed = parseReleaseView({ ...view(), latest_merged: motherRelease, releases: [motherRelease] });
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parsed} createSource={() => source} />);
+  expect(screen.getAllByText(/Mother PR deployment blocked by safeguard/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/10 declaration\(s\) inspected · 9 NONE ignored · 1 skipped · 1 deferred/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/MALFORMED_DECLARATION/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/soccerway-remediation-drain-1018/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/old-op/).length).toBeGreaterThan(0);
+  expect(() => parseReleaseView({
+    ...view(),
+    releases: [{ ...blocked, mother_pr_exemption: { applied: true, manifests_inspected: -1, ignored_none_manifests: 0 } }],
+  })).toThrow("Invalid mother PR exemption");
+});
+
+it("displays change-aware scope, backup decision, performance breakdown and comparison", () => {
+  const accelerated = {
+    ...blocked,
+    state: "SUCCEEDED",
+    step: "VERIFY",
+    blocked_reason: null,
+    duration_seconds: 120,
+    restarted_services: ["api"],
+    kept_services: ["web"],
+    deployment_impact: {
+      docs_only: false,
+      affected_components: ["python_code"],
+      unaffected_components: ["go", "web"],
+      reusable_artifacts: ["go_bins", "web_build"],
+      services_to_restart: ["api"],
+      fallback_full_build: false,
+    },
+    backup_decision: {
+      risk_level: "LOW",
+      backup_requirement: "ROUTINE_PROTECTION",
+      method: "ROUTINE_PROTECTION_VERIFIED",
+      reason: "Routine 24h recovery protection is fresh.",
+      reused_snapshot_id: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      escalated: false,
+    },
+    performance_summary: {
+      queue_wait_seconds: 25,
+      active_execution_seconds: 95,
+      backup_wait_seconds: 0,
+      slowest_stage: "PREPARE",
+      slowest_stage_seconds: 70,
+      recovered_stages: ["DEPLOY"],
+      bottlenecks: [],
+    },
+    lock_contention: {
+      lock_name: "release-backups",
+      holder_pid: 9999,
+      holder_alive: true,
+      waited_seconds: 12,
+    },
+  };
+  const parsed = parseReleaseView({
+    ...view(),
+    latest_merged: accelerated,
+    releases: [accelerated],
+    performance_comparison: {
+      baseline_average_seconds: 1200,
+      recent_average_seconds: 120,
+      duration_improvement_percent: 90,
+      baseline_backup_wait_avg_seconds: 1800,
+      recent_backup_wait_avg_seconds: 0,
+      backup_wait_reduction_percent: 100,
+      baseline_sample_count: 5,
+      recent_sample_count: 2,
+    },
+  });
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parsed} createSource={() => source} />);
+  expect(screen.getByText(/Change-aware scope/)).toBeInTheDocument();
+  expect(screen.getByText(/Risk LOW/)).toBeInTheDocument();
+  expect(screen.getByText(/Reused verified routine 24h recovery point/)).toBeInTheDocument();
+  expect(screen.getByText(/Deployment performance breakdown/)).toBeInTheDocument();
+  expect(screen.getByText(/90% faster/)).toBeInTheDocument();
+  expect(screen.getByText(/100% reduction/)).toBeInTheDocument();
+});

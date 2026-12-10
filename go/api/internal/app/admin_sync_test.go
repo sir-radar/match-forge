@@ -902,23 +902,82 @@ func TestSyncRunStatusHelpers(t *testing.T) {
 	}
 }
 
-func TestProviderMatchdayDerived(t *testing.T) {
-	complete := ProviderMatchdayCoverage{AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
+func TestProviderMatchdayDerivedComplete(t *testing.T) {
+	source10 := 10
+	complete := ProviderMatchdayCoverage{SourceCount: &source10, AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
 	populateProviderMatchdayDerived(&complete)
-	if complete.CoveragePct != 100.0 || complete.AcquisitionPct != nil || complete.MappingPct == nil || *complete.MappingPct != 100.0 || complete.RecoverableGaps != 2 || complete.EnumerationStatus != "VERIFIED_COMPLETE" || complete.RecoveryProgress != "COMPLETE" {
+	if complete.CoveragePct != 100.0 || complete.AcquisitionPct == nil || *complete.AcquisitionPct != 100.0 || complete.MappingPct == nil || *complete.MappingPct != 100.0 || complete.RecoverableGaps != 2 || complete.EnumerationStatus != "VERIFIED_COMPLETE" || complete.RecoveryProgress != "COMPLETE" {
 		t.Fatalf("unexpected complete coverage: %+v", complete)
 	}
+}
 
+func TestProviderMatchdayDerivedUnknownSource(t *testing.T) {
+	unknown := ProviderMatchdayCoverage{AcquiredCount: 10, MappedCount: 10, MissingCount: 0, CanonicalMissingCount: 2, RequestFailures: 0}
+	populateProviderMatchdayDerived(&unknown)
+	if unknown.AcquisitionPct != nil || unknown.EnumerationStatus != "UNKNOWN_SOURCE_TOTAL" || unknown.RecoveryProgress != "COMPLETE" {
+		t.Fatalf("unexpected unknown-source coverage: %+v", unknown)
+	}
+}
+
+func TestProviderMatchdayDerivedReplay(t *testing.T) {
 	source := 12
 	replay := ProviderMatchdayCoverage{SourceCount: &source, AcquiredCount: 10, MappedCount: 8, MissingCount: 2, CanonicalMissingCount: 1, RequestFailures: 0}
 	populateProviderMatchdayDerived(&replay)
 	if replay.CoveragePct != 80.0 || replay.AcquisitionPct == nil || *replay.AcquisitionPct != float64(10)*100.0/12.0 || replay.RecoverableGaps != 3 || replay.EnumerationStatus != "VERIFIED_COMPLETE" || replay.RecoveryProgress != "REPLAY_ELIGIBLE" {
 		t.Fatalf("unexpected replay coverage: %+v", replay)
 	}
+}
 
+func TestProviderMatchdayDerivedIncomplete(t *testing.T) {
 	incomplete := ProviderMatchdayCoverage{AcquiredCount: 4, MappedCount: 2, MissingCount: 2, RequestFailures: 1}
 	populateProviderMatchdayDerived(&incomplete)
 	if incomplete.EnumerationStatus != "INCOMPLETE_SOURCE_ENUMERATION" || incomplete.RecoveryProgress != "RETRY_DUE" {
 		t.Fatalf("unexpected incomplete coverage: %+v", incomplete)
+	}
+}
+
+func TestSoccerwayIntegritySummaryJSON(t *testing.T) {
+	cov := Coverage{
+		SoccerwayIntegrity: &SoccerwayIntegritySummary{
+			ActiveHoldsByReason: map[string]int{"no exact canonical candidate": 12},
+			DiscoveryByReason:   map[string]int{"NO_VERIFIED_CANDIDATE": 5},
+			LatestTimingSeconds: map[string]float64{"source_fetch": 1.25},
+		},
+	}
+	raw, err := json.Marshal(cov)
+	if err != nil {
+		t.Fatalf("marshal coverage: %v", err)
+	}
+	var decoded Coverage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal coverage: %v", err)
+	}
+	if decoded.SoccerwayIntegrity == nil || decoded.SoccerwayIntegrity.ActiveHoldsByReason["no exact canonical candidate"] != 12 {
+		t.Fatalf("unexpected decoded integrity summary: %+v", decoded.SoccerwayIntegrity)
+	}
+}
+
+func TestSoccerwayFixturesIncrementalArgs(t *testing.T) {
+	hasArg := func(args []string, target string) bool {
+		for _, a := range args {
+			if a == target {
+				return true
+			}
+		}
+		return false
+	}
+	incArgs, err := syncCommandArgs(SyncRequest{Type: SyncSoccerwayFixtures, Incremental: true})
+	if err != nil {
+		t.Fatalf("incremental syncCommandArgs: %v", err)
+	}
+	if !hasArg(incArgs, "--incremental") {
+		t.Fatalf("expected --incremental in args, got %v", incArgs)
+	}
+	scopedArgs, err := syncCommandArgs(SyncRequest{Type: SyncSoccerwayFixtures, Incremental: true, Date: "2026-12-09"})
+	if err != nil {
+		t.Fatalf("scoped syncCommandArgs: %v", err)
+	}
+	if hasArg(scopedArgs, "--incremental") {
+		t.Fatalf("expected no --incremental when date is set, got %v", scopedArgs)
 	}
 }

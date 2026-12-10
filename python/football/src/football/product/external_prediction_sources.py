@@ -765,6 +765,8 @@ def _collect_source(
 def _collect_pages(
     adapter: SourceAdapter, day: date, today: date, source_page: str, fetcher: FetchPage
 ) -> SourceCollection:
+    if adapter.source_code == "predictz":
+        return _collect_predictz_pages(adapter, day, source_page, fetcher)
     pages: list[SourceCollection] = []
     urls = (source_page, *adapter.additional_page_urls)
     if adapter.archive_page and day < today:
@@ -792,8 +794,34 @@ def _collect_pages(
         in {
             "freepickz_com",
             "freesupertips_eu",
+            "soccervital",
+            "predictz",
         },
     )
+
+
+def _collect_predictz_pages(
+    adapter: SourceAdapter, day: date, source_page: str, fetcher: FetchPage
+) -> SourceCollection:
+    from football.product.external_prediction_providers import find_predictz_all_games_url
+
+    try:
+        listing_html = fetcher(source_page)
+    except (OSError, ProviderFetchError) as error:
+        return _source_fetch_failure(adapter.source_code, source_page, error)
+    all_games_url = find_predictz_all_games_url(listing_html, day, source_page)
+    if all_games_url:
+        full_page = _parse_source_page(adapter, day, all_games_url, fetcher)
+        if full_page.rows and not full_page.operational_error and full_page.status == "ENABLED":
+            return replace(_finish_source_page(full_page, []), date_verified=True)
+        fallback = _parse_source_page(adapter, day, source_page, lambda _url: listing_html)
+        if fallback.rows:
+            merged = _finish_source_page(fallback, [full_page])
+            return replace(merged, status="PARTIAL", date_verified=True)
+        return full_page
+    base_page = _parse_source_page(adapter, day, source_page, lambda _url: listing_html)
+    finished = _finish_source_page(base_page, [])
+    return replace(finished, date_verified=bool(finished.rows))
 
 
 def _parse_source_page(
@@ -918,6 +946,13 @@ def _relative_page(
 
 _R2BET_PICKS = "https://r2bet.com/index.php/best_football_prediction"
 
+from football.product.external_prediction_providers import (  # noqa: E402
+    parse_predictz,
+    parse_soccervital,
+    predictz_page_url,
+    soccervital_page_url,
+)
+
 _ADAPTERS = (
     SourceAdapter(
         "r2bet",
@@ -972,5 +1007,7 @@ _ADAPTERS = (
         ),
         parse_matchoutlook,
     ),
+    SourceAdapter("soccervital", soccervital_page_url, parse_soccervital),
+    SourceAdapter("predictz", predictz_page_url, parse_predictz),
 )
 _KNOWN_SOURCES = frozenset(adapter.source_code for adapter in _ADAPTERS) | {"forebet"}

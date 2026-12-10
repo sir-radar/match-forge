@@ -61,8 +61,22 @@ class OperationalDetailMixin(OperationalObservationMixin):
         snapshot = self._record_response(f"match-{row.provider_match_id}-details", response)
         fixture_id = self._resolve_fixture(row)
         resources = _fotmob_resources(response.data)
+        if isinstance(response.data, Mapping) and "MATCH_DETAILS" in resources:
+            from football.product.fotmob_details import extract_fotmob_enrichment
+
+            enrichment = extract_fotmob_enrichment(response.data, match_status=row.status)
+            if isinstance(resources["MATCH_DETAILS"], Mapping):
+                resources["MATCH_DETAILS"] = {
+                    **resources["MATCH_DETAILS"],
+                    "match_info": enrichment["match_info"],
+                    "contextual": enrichment["contextual"],
+                    "completeness_profile": enrichment["completeness"],
+                }
+        eligibility = "INELIGIBLE_POST_MATCH" if row.status == "FINISHED" else "ELIGIBLE"
         stored = sum(
-            self._store_family(row, fixture_id, resource_type, payload, response, snapshot)
+            self._store_family(
+                row, fixture_id, resource_type, payload, response, snapshot, eligibility=eligibility
+            )
             for resource_type, payload in resources.items()
         )
         self.connection.commit()
@@ -83,6 +97,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
         payload: Mapping[str, Any] | list[Any],
         response: FotmobResponse | PitchApiResponse,
         snapshot: UUID,
+        *,
+        eligibility: str = "ELIGIBLE",
     ) -> bool:
         """Store one resource family in its own savepoint (V3 R09).
 
@@ -98,9 +114,11 @@ class OperationalDetailMixin(OperationalObservationMixin):
                     payload,
                     response,
                     snapshot,
-                    eligibility="ELIGIBLE",
+                    eligibility=eligibility,
                 )
-                self._store_normalized_resource(row, resource_type, payload, response, snapshot)
+                self._store_normalized_resource(
+                    row, resource_type, payload, response, snapshot, eligibility=eligibility
+                )
         except (TypeError, ValueError, KeyError, AttributeError, psycopg.DataError) as error:
             LOGGER.warning(
                 "resource family %s for %s %s was not stored: %s",
@@ -160,6 +178,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
         payload: Mapping[str, Any] | list[Any],
         response: FotmobResponse | PitchApiResponse,
         snapshot_id: UUID,
+        *,
+        eligibility: str = "ELIGIBLE",
     ) -> None:
         if resource_type == "EVENTS":
             normalized = normalize_events(
@@ -182,7 +202,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
             normalized,
             response,
             snapshot_id,
-            eligibility="ELIGIBLE",
+            eligibility=eligibility,
         )
 
     def _fetch_prioritized_details(
@@ -469,9 +489,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
         gap_dates = sorted(
             day_key for day_key, info in days_completeness.items() if info["status"] != "COMPLETE"
         )
-        run_status = _sync_run_status(counts, geography["invalid_snapshots"], gap_dates)
         acquisition = {
-            "status": run_status,
+            "status": _sync_run_status(counts, geography["invalid_snapshots"], gap_dates),
             **counts.to_dict(),
         }
         counts.add(recovery_counts)
@@ -481,7 +500,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
                 "status": "COMPLETED_WITH_ERRORS" if recovery_counts.failed else "COMPLETED",
                 **recovery_counts.to_dict(),
             },
-            "status": run_status,
+            "status": _sync_run_status(counts, geography["invalid_snapshots"], gap_dates),
             "provider": self.provider_code,
             "from_date": from_date.isoformat(),
             "through_date": through_date.isoformat(),

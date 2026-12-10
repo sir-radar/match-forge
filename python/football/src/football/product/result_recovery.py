@@ -48,15 +48,16 @@ from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
 from football.providers.pitchapi import PitchApiResponse
+from football.providers.soccervital import SoccervitalResponse
 from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 if TYPE_CHECKING:
     from football.product.sync import ProductSync
 
-Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse
+Calendar = FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse
 
-RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football")
+RECOVERY_PROVIDERS = ("fotmob", "pitchapi", "soccerway", "api_football", "soccervital")
 LEASE = timedelta(minutes=15)
 ACCESS_DENIED_BACKOFF = timedelta(hours=6)
 # Finished results are rechecked for provider corrections at these offsets from
@@ -102,7 +103,7 @@ _REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
 # Providers that keep retained fixture observations. New final evidence for one of
 # them wakes a fixture whose recovery horizon has passed; Soccerway's archived
 # season pages deliver exactly such evidence long after kickoff.
-_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway'"
+_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital'"
 _RETAINED_EVIDENCE_WAKE = f"""EXISTS (
     SELECT 1 FROM football.product_provider_fixture_observations o
     JOIN football.source_snapshots snapshot
@@ -188,6 +189,7 @@ class RecoveryRequest:
     # selects only missing results whose kickoff has passed (no correction rechecks)
     # and keeps post-processing scoped to the fixtures it resolved.
     window: tuple[datetime, datetime] | None = None
+    competition_root: UUID | None = None
 
     @property
     def manual(self) -> bool:
@@ -298,6 +300,8 @@ def due_fixtures(
         LEFT JOIN football.product_result_recovery_state s
           ON s.fixture_id=f.fixture_id AND s.provider_code=p.code
         WHERE f.identity_status='VERIFIED'
+          AND (%(competition_root)s::uuid IS NULL
+               OR football.product_competition_root(f.competition_id)=%(competition_root)s)
           AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
                OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
                OR (s.outcome IN ('IDENTITY_UNRESOLVED','RESULT_UNAVAILABLE')
@@ -310,6 +314,7 @@ def due_fixtures(
             "fixture": request.fixture_id,
             "day": request.day,
             "manual": request.manual,
+            "competition_root": request.competition_root,
             **request.window_params,
             "horizon": CORRECTION_HORIZON,
             "first": CORRECTION_SCHEDULE[0],
@@ -403,6 +408,8 @@ def discover_unmapped_fixtures(
              AND f.home_team_id=hm.effective_team_id AND f.away_team_id=am.effective_team_id
              AND f.kickoff_at BETWEEN e.kickoff_at-%(tolerance)s AND e.kickoff_at+%(tolerance)s
              AND f.identity_status='VERIFIED'
+             AND (%(competition_root)s::uuid IS NULL
+                  OR football.product_competition_root(f.competition_id)=%(competition_root)s)
             JOIN eligible c ON c.fixture_id=f.fixture_id
             WHERE NOT EXISTS (SELECT 1 FROM football.match_provider_mappings m
                   WHERE m.match_id=f.fixture_id AND m.provider_id=p.id AND m.valid_to IS NULL)
@@ -423,6 +430,7 @@ def discover_unmapped_fixtures(
             "tolerance": tolerance,
             "fixture": request.fixture_id,
             "day": request.day,
+            "competition_root": request.competition_root,
             "manual": request.manual,
             **request.window_params,
         },
@@ -1182,11 +1190,12 @@ def recover_provider_results(
     day: date | None = None,
     fixture_id: UUID | None = None,
     window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
 ) -> dict[str, object]:
     """Recover FotMob or PitchAPI results for due exact mappings."""
     return run_recovery(
         operational_route(sync, fetch, normalize),
-        RecoveryRequest(limit, day, fixture_id, window),
+        RecoveryRequest(limit, day, fixture_id, window, competition_root),
     )
 
 
@@ -1446,10 +1455,11 @@ def recover_api_football_results(
     window_days: int | None = None,
     reserve: int | None = None,
     window: tuple[datetime, datetime] | None = None,
+    competition_root: UUID | None = None,
 ) -> dict[str, object]:
     return run_recovery(
         api_football_route(sync, refresh, window_days, reserve),
-        RecoveryRequest(limit, day, fixture_id, window),
+        RecoveryRequest(limit, day, fixture_id, window, competition_root),
     )
 
 

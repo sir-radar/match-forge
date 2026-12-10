@@ -61,7 +61,11 @@ cd "$release"
 test "$(git rev-parse HEAD)" = "$commit"
 dirty=$(git status --porcelain)
 test -z "$dirty"
-test "$(cat web/.next/BUILD_ID)" = "$commit"
+if [ -f .build/reused-web-sha ]; then
+    test "$(cat web/.next/BUILD_ID)" = "$(cat .build/reused-web-sha)"
+else
+    test "$(cat web/.next/BUILD_ID)" = "$commit"
+fi
 shasum -a 256 -c .build/sha256 >&2
 set -a
 . "$runtime_env"

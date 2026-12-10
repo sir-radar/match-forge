@@ -124,3 +124,44 @@ def test_a_failed_background_stage_fails_the_build(tmp_path: Path, source: Path)
     assert result.returncode != 0
     commit = git(source, "rev-parse", "HEAD")
     assert not (tmp_path / "releases" / commit / ".build/sha256").exists()
+
+
+def test_incremental_prepare_reuses_unaffected_go_and_web_artifacts(
+    tmp_path: Path, source: Path
+) -> None:
+    first_result = prepare(tmp_path, source, MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0")
+    assert first_result.returncode == 0, first_result.stdout + first_result.stderr
+    first_commit = git(source, "rev-parse", "HEAD")
+    first_release = tmp_path / "releases" / first_commit
+
+    (source / "README.md").write_text("docs change\n")
+    git(source, "add", "README.md")
+    git(source, "commit", "-q", "-m", "docs")
+    second_commit = git(source, "rev-parse", "HEAD")
+
+    second_result = prepare(
+        tmp_path,
+        source,
+        MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0",
+        MATCHFORGE_REUSE_RELEASE=str(first_release),
+        MATCHFORGE_AFFECTED_COMPONENTS="none",
+        FAIL_GO="1",
+    )
+    assert second_result.returncode == 0, second_result.stdout + second_result.stderr
+    second_release = tmp_path / "releases" / second_commit
+    assert (second_release / ".build/web-build-cache").read_text() == "REUSED\n"
+    assert (second_release / ".build/reused-web-sha").read_text().strip() == first_commit
+    assert (second_release / ".build/reused-go-sha").read_text().strip() == first_commit
+    reused = dict(
+        line.split("\t", 1)
+        for line in (second_release / ".build/reused-artifacts.tsv").read_text().splitlines()
+    )
+    assert reused["go_bins"] == "REUSED"
+    assert reused["web_build"] == "REUSED"
+    assert reused["web_deps"] == "REUSED"
+    assert (
+        subprocess.run(
+            ["shasum", "-a", "256", "-c", ".build/sha256"], cwd=second_release, capture_output=True
+        ).returncode
+        == 0
+    )

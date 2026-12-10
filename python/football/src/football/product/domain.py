@@ -145,8 +145,15 @@ def team_category(name: str) -> frozenset[str]:
     )
 
 
+_TRAILING_COUNTRY_TAG = re.compile(r"\s*\(([a-z]{3})\)\s*$")
+_PROTECTED_TEAM_TAGS = frozenset({"u19", "u20", "u21", "u23", "res", "fem"})
+
+
 def normalize_team_name(value: str) -> str:
     ascii_value = fold(value)
+    match = _TRAILING_COUNTRY_TAG.search(ascii_value)
+    if match is not None and match.group(1) not in _PROTECTED_TEAM_TAGS:
+        ascii_value = ascii_value[: match.start()]
     normalized = re.sub(r"\b(fc|cf|afc|sc|club)\b", " ", ascii_value)
     normalized = normalized.replace("utd", "united")
     normalized = " ".join(re.sub(r"[^a-z0-9]+", " ", normalized).split())
@@ -339,6 +346,8 @@ def map_external_market(value: str) -> tuple[str, str] | None:
         "home win or draw(1x)": ("DOUBLE_CHANCE", "HOME_OR_DRAW"),
         "x2": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
         "away win or draw(x2)": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
+        "12": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
+        "home or away(12)": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
         "gg": ("BTTS", "BTTS_YES"),
         "btts": ("BTTS", "BTTS_YES"),
         "over 1.5": ("TOTAL_GOALS", "TOTAL_OVER_1_5"),
@@ -372,12 +381,18 @@ def external_selection_correct(
     home_goals: int,
     away_goals: int,
 ) -> bool | None:
+    if market == "CORRECT_SCORE":
+        match = re.fullmatch(r"SCORE_(\d+)_(\d+)", selection.strip().upper())
+        if match is None:
+            return None
+        return home_goals == int(match[1]) and away_goals == int(match[2])
     outcomes = {
         ("RESULT_1X2", "HOME_WIN"): home_goals > away_goals,
         ("RESULT_1X2", "DRAW"): home_goals == away_goals,
         ("RESULT_1X2", "AWAY_WIN"): away_goals > home_goals,
         ("DOUBLE_CHANCE", "HOME_OR_DRAW"): home_goals >= away_goals,
         ("DOUBLE_CHANCE", "DRAW_OR_AWAY"): away_goals >= home_goals,
+        ("DOUBLE_CHANCE", "HOME_OR_AWAY"): home_goals != away_goals,
         ("BTTS", "BTTS_YES"): home_goals > 0 and away_goals > 0,
         ("TOTAL_GOALS", "TOTAL_OVER_1_5"): home_goals + away_goals > 1,
         ("TOTAL_GOALS", "TOTAL_OVER_2_5"): home_goals + away_goals > 2,
@@ -489,7 +504,11 @@ def _selection_probability(
     }
     # Double chance is the union of two disjoint results; a missing result
     # probability makes it unknown, never zero.
-    unions = {"HOME_OR_DRAW": ("home", "draw"), "DRAW_OR_AWAY": ("draw", "away")}
+    unions = {
+        "HOME_OR_DRAW": ("home", "draw"),
+        "DRAW_OR_AWAY": ("draw", "away"),
+        "HOME_OR_AWAY": ("home", "away"),
+    }
     if selection in unions:
         first, second = (values.get(key) for key in unions[selection])
         return None if first is None or second is None else first + second

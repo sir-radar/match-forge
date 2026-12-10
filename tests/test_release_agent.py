@@ -120,6 +120,7 @@ class FakeGitHub:
         self.attempts: dict[str, int] = {}
         self.pulls_unavailable: set[str] = set()
         self.unmerged: set[str] = set()  # GitHub does not yet report the merged PR.
+        self.pull_overrides: dict[str, dict[str, Any]] = {}
 
     def checks(self, sha: str) -> CIResult:
         if not self.available:
@@ -140,7 +141,7 @@ class FakeGitHub:
             "url": f"https://github.com/example/repo/pull/{sha[:4]}",
             "head_ref": f"ft/{sha[:8]}",
             "head_sha": git(self.origin.root, "rev-parse", f"{sha}^2"),
-        }
+        } | self.pull_overrides.get(sha, {})
 
 
 class FakeBuilder:
@@ -403,12 +404,11 @@ def test_merge_releases_automatically_and_reports_the_running_commit(
         "service": "PASS",
         "recovery": "PENDING",
     }
-    assert (
-        state["running"]["sha"]
-        == sha
-        == harness.services.serving["api"]
-        == harness.services.serving["web"]
-    )
+    assert state["running"]["sha"] == sha
+    for svc in record["restarted_services"]:
+        assert harness.services.serving[svc] == sha
+    for svc in record["kept_services"]:
+        assert harness.services.serving[svc] == harness.origin.baseline
     assert state["previous"]["sha"] == harness.origin.baseline
     authorization = json.loads(
         (harness.config.releases_root / sha / ".build/authorization.json").read_text()
@@ -845,7 +845,10 @@ def test_failed_migration_keeps_previous_release_serving(harness: Harness) -> No
 
 @pytest.mark.parametrize("service", ["api", "web"])
 def test_unhealthy_release_rolls_back_automatically(harness: Harness, service: str) -> None:
-    sha = harness.merge({"infrastructure/migrations/202611200100_example.sql": ADDITIVE})
+    files = {"infrastructure/migrations/202611200100_example.sql": ADDITIVE}
+    if service == "web":
+        files["web/app/example.tsx"] = "export const x = 1;\n"
+    sha = harness.merge(files)
     harness.services.broken.add((service, sha))
     state = harness.cycle()
     record = harness.record(sha)
@@ -858,7 +861,8 @@ def test_unhealthy_release_rolls_back_automatically(harness: Harness, service: s
 def test_matching_sha_with_wrong_release_id_rolls_back(
     harness: Harness, service: str, release_id: str | None
 ) -> None:
-    sha = harness.merge()
+    files = {"web/app/example.tsx": "export const x = 1;\n"} if service == "web" else None
+    sha = harness.merge(files)
     harness.services.release_ids[service, sha] = release_id
     state = harness.cycle()
     record = harness.record(sha)
@@ -1117,13 +1121,13 @@ def test_github_budget_refusal_waits_for_current_success(monkeypatch: pytest.Mon
 def test_followup_merge_deploys_without_waiting_for_launchd(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = harness.merge({"README.md": "First release\n"})
+    first = harness.merge({"go/api/first.go": "package first\n"})
     restart = harness.services.restart
     followup = []
 
     def merge_on_restart(name: str) -> None:
         if not followup:
-            followup.append(harness.merge({"README.md": "Next release\n"}))
+            followup.append(harness.merge({"go/api/second.go": "package second\n"}))
         restart(name)
 
     monkeypatch.setattr(harness.services, "restart", merge_on_restart)
@@ -1316,7 +1320,8 @@ def test_migration_pauses_api_work_instead_of_waiting_for_a_quiet_moment(harness
     assert record["state"] == "SUCCEEDED" and harness.database.versions == [202611200100]
     events = [e["event"] for e in record["events"]]
     assert events.index("WRITERS_PAUSED") < events.index("MIGRATED") < events.index("DEPLOYED")
-    assert harness.services.serving["api"] == sha == harness.services.serving["web"]
+    assert harness.services.serving["api"] == sha
+    assert harness.services.serving["web"] == harness.origin.baseline
 
 
 def test_drain_timeout_restarts_the_api_and_retries(harness: Harness) -> None:
@@ -1452,6 +1457,11 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
         # Mother PR #813 added 21 declarations; its REQUIRED operations are adopted.
         "3e30a65e6bed37cabd03bf9803116cb014bef17c": 813,
+        "5b6d463d0997c9c3ce36ea890afaa8444d9a2222": 1006,
+        "95b6d1dd3f7143a049e333e2b153729e2f75ebba": 1036,
+        "91dac7e1ebbd9112d3499a8c242a4d85b7973386": 1055,
+        "4b1f26eb1220148e7dbc6acd6151f831834de50c": 1059,
+        "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d": 1066,
     }
 
 
@@ -2222,3 +2232,200 @@ def test_a_mother_pr_merge_registers_every_child_declaration(harness: Harness) -
     record = harness.record(sha)
     assert record["state"] != "BLOCKED", record.get("blocked_reason")
     assert record["operation_ids"] == [operation["id"]]
+
+
+def test_mother_pr_exemption_deploys_ignores_none_and_defers_outstanding_operations(
+    harness: Harness,
+) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    drain_op = {
+        "id": "soccerway-remediation-drain-1018",
+        "handler": "result-recovery-drain@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Execute retrospective Soccerway result recovery drain.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": [],
+        "issues": [1018],
+    }
+    required = {"version": 1, "classification": "REQUIRED", "operations": [drain_op]}
+    files: dict[str, str] = {
+        "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+        "infrastructure/migrations/20261122160000_recovery.sql": ADDITIVE,
+        f"{DECLARATIONS}/soccerway-remediation-drain-1018.json": json.dumps(required),
+    }
+    for index in range(1, 10):
+        files[f"{DECLARATIONS}/soccerway-child-pr{index}-1018.json"] = NONE_DECLARATION
+
+    sha = harness.merge(files)
+    # Mark the merged PR with mother-pr metadata (like PR #1019).
+    harness.github.pull_overrides[sha] = {
+        "head_ref": "integration/1018-soccerway-integrity-perf-coverage",
+        "labels": ["mother-pr"],
+        "body": "Integration branch for task #1018. Child PRs merge here.",
+    }
+
+    state = harness.cycle()
+    record = harness.record(sha)
+    assert state["running"]["sha"] == sha
+    assert record["state"] == "SUCCEEDED"
+    assert record["operation_ids"] == ["soccerway-remediation-drain-1018"]
+    exemption = record["mother_pr_exemption"]
+    assert exemption["applied"] is True
+    assert exemption["manifests_inspected"] == 10
+    assert exemption["ignored_none_manifests"] == 9
+    assert [op["id"] for op in exemption["deferred_operations"]] == [
+        "soccerway-remediation-drain-1018"
+    ]
+    assert "soccerway-remediation-drain-1018" in state["operation_activation"]
+    assert (harness.config.state_dir / "operation-wake").exists()
+
+
+def test_mother_pr_malformed_declaration_blocks_with_safeguard_details(harness: Harness) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+            f"{DECLARATIONS}/bad-child.json": "{malformed",
+        }
+    )
+    harness.github.pull_overrides[sha] = {
+        "head_ref": "integration/999-bad",
+        "labels": ["mother-pr"],
+    }
+
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    exemption = record["mother_pr_exemption"]
+    assert exemption["applied"] is False
+    assert exemption["blockers"][0]["code"] == "MALFORMED_DECLARATION"
+
+
+def test_release_impact_classifies_docs_single_component_and_fallback() -> None:
+    from scripts.release_impact import analyze_impact
+
+    docs = analyze_impact(["docs/operations/rollback-policy.md", "README.md"])
+    assert docs["docs_only"] is True
+    assert docs["services_to_restart"] == []
+    assert set(docs["reusable_artifacts"]) == {"python_env", "go_bins", "web_build", "web_deps"}
+
+    py_only = analyze_impact(["python/football/src/football/product/cli.py"])
+    assert py_only["docs_only"] is False
+    assert py_only["affected_components"] == ["python_code"]
+    assert py_only["services_to_restart"] == ["api"]
+    assert (
+        "go_bins" in py_only["reusable_artifacts"] and "web_build" in py_only["reusable_artifacts"]
+    )
+
+    unknown = analyze_impact(["some/unexpected/file.bin"])
+    assert unknown["fallback_full_build"] is True
+    assert set(unknown["services_to_restart"]) == {"api", "web"}
+
+
+def test_docs_only_release_skips_service_restarts_and_records_performance_summary(
+    harness: Harness,
+) -> None:
+    harness.services.log.clear()
+    sha = harness.merge({"docs/guide.md": "# Guide\n"})
+    state = harness.cycle()
+    record = harness.record(sha)
+    assert state["running"]["sha"] == sha
+    assert record["deployment_impact"]["docs_only"] is True
+    assert record["restarted_services"] == []
+    assert set(record["kept_services"]) == {"api", "web"}
+    assert harness.services.log == []
+    assert record["performance_summary"]["backup_wait_seconds"] == 0.0
+
+
+def test_low_risk_migration_reuses_fresh_routine_point_and_escalates_when_stale(
+    harness: Harness,
+) -> None:
+    harness.backups.recent = {
+        "snapshot_id": "a" * 64,
+        "captured_at": "2026-11-17T08:00:00Z",
+        "verified_at": "2026-11-17T08:05:00Z",
+    }
+    harness.backups.recent_verified_point = lambda **_: harness.backups.recent  # type: ignore[attr-defined]
+    sha1 = harness.merge({"infrastructure/migrations/20261210010000_add_col.sql": ADDITIVE})
+    assert harness.cycle()["running"]["sha"] == sha1
+    rec1 = harness.record(sha1)
+    assert rec1["backup_decision"]["risk_level"] == "LOW"
+    assert rec1["backup_decision"]["method"] == "ROUTINE_PROTECTION_VERIFIED"
+    assert rec1["backup_decision"]["escalated"] is False
+    assert harness.backups.created == []
+
+    harness.backups.recent_verified_point = lambda **_: None  # type: ignore[attr-defined]
+    sha2 = harness.merge({"infrastructure/migrations/20261210010001_add_col2.sql": ADDITIVE})
+    assert harness.cycle()["running"]["sha"] == sha2
+    rec2 = harness.record(sha2)
+    assert rec2["backup_decision"]["escalated"] is True
+    assert rec2["backup_decision"]["method"] == "FULL_VERIFIED_CHECKSUM"
+    assert harness.backups.created == [(sha2, "VERIFIED_CHECKSUM")]
+
+
+def test_moderate_risk_uses_targeted_backup_or_recent_point_and_high_risk_requires_restore(
+    harness: Harness,
+) -> None:
+    targeted_calls: list[tuple[str, list[str]]] = []
+
+    def fake_targeted(
+        record: dict[str, Any], tables: list[str], progress: Any = None
+    ) -> dict[str, Any]:
+        targeted_calls.append((record["sha"], list(tables)))
+        return {
+            "destination": "internal-ssd",
+            "snapshot_id": "b" * 64,
+            "scope": "TARGETED_TABLES",
+            "target_tables": tables,
+        }
+
+    harness.backups.create_targeted = fake_targeted  # type: ignore[attr-defined]
+    harness.backups.recent_verified_point = lambda **_: None  # type: ignore[attr-defined]
+
+    mod_sql = declared_migration(
+        "DATA_MUTATION",
+        "UPDATE football.fixtures SET status = 'FT' WHERE id = 1;",
+    )
+    sha1 = harness.merge({"infrastructure/migrations/20261210020000_fix_status.sql": mod_sql})
+    assert harness.cycle()["running"]["sha"] == sha1
+    rec1 = harness.record(sha1)
+    assert rec1["backup_decision"]["risk_level"] == "MODERATE"
+    assert rec1["backup_decision"]["method"] == "TARGETED_TABLE_BACKUP"
+    assert targeted_calls == [(sha1, ["football.fixtures"])]
+    assert harness.backups.created == []
+
+    high_sql = declared_migration(
+        "DESTRUCTIVE",
+        "DROP TABLE football.obsolete_cache;",
+        irreversible=True,
+    )
+    sha2 = harness.merge({"infrastructure/migrations/20261210020001_drop_cache.sql": high_sql})
+    assert harness.cycle()["running"]["sha"] == sha2
+    rec2 = harness.record(sha2)
+    assert rec2["backup_decision"]["risk_level"] == "HIGH"
+    assert harness.backups.created == [(sha2, "VERIFIED_RESTORE")]
+
+
+def test_recovered_stage_is_recorded_after_retry_and_operation_backup_defers_to_release(
+    harness: Harness, tmp_path: Path
+) -> None:
+    from scripts.release_operation_worker import BACKUP_LOCK_BUSY, operation_backup
+
+    sha = harness.merge({"go/api/retry.go": "package retry\n"})
+    harness.builder.failures[sha] = 1
+    harness.cycle()
+    assert harness.record(sha)["attempts"] == 1
+    harness.now += timedelta(minutes=5)
+    assert harness.cycle()["running"]["sha"] == sha
+    assert "PREPARE" in harness.record(sha)["performance_summary"]["recovered_stages"]
+
+    # When a release is active in state.json, operation_backup yields immediately.
+    harness.merge({"go/api/active.go": "package active\n"})
+    state = harness.state()
+    state["agent"]["activity"] = "WORKING"
+    write_private(harness.config.state_dir / "state.json", state)
+    assert operation_backup(harness.config, "op-1", tmp_path / "receipt.json") == BACKUP_LOCK_BUSY

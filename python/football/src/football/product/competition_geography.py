@@ -62,8 +62,8 @@ _COUNTRIES = {
     "HUN": "Hungary",
     "IDN": "Indonesia",
     "IND": "India",
-    "INT": "World",
-    "INT-2": "World",
+    "INT": "International",
+    "INT-2": "International",
     "IRL": "Ireland",
     "IRN": "Iran",
     "IRQ": "Iraq",
@@ -125,8 +125,8 @@ def country_name(code: Any) -> str | None:
 
 
 _REGIONAL_SCOPE_CONTINENTS: dict[str, tuple[str, str]] = {
-    "world": ("World", "World"),
-    "international": ("World", "World"),
+    "world": ("International", "World"),
+    "international": ("International", "World"),
     "europe": ("Europe", "Europe"),
     "africa": ("Africa", "Africa"),
     "asia": ("Asia", "Asia"),
@@ -390,15 +390,19 @@ def normalize_geography(value: str | None) -> tuple[str | None, str | None]:
     upper = cleaned.upper()
     if upper in _COUNTRIES:
         scope = _COUNTRIES[upper]
-        if scope == "World":
-            return "World", "World"
+        if scope == "International":
+            return "International", "World"
         return scope, _continent_for(scope)
     key = fold(cleaned.replace("-", " "))
     key = " ".join(key.split())
     if key in _REGIONAL_SCOPE_CONTINENTS:
         return _REGIONAL_SCOPE_CONTINENTS[key]
+    key_and = " ".join(key.replace("&", " and ").split())
     if key in _CANONICAL_COUNTRIES:
         scope = _CANONICAL_COUNTRIES[key]
+        return scope, _continent_for(scope)
+    if key_and in _CANONICAL_COUNTRIES:
+        scope = _CANONICAL_COUNTRIES[key_and]
         return scope, _continent_for(scope)
     if key in _KNOWN_SINGLE_WORD_COUNTRIES:
         scope = key.title()
@@ -436,6 +440,18 @@ def infer_competition_geography(
     return scope
 
 
+def db_geographic_scope(scope: str | None) -> str | None:
+    """Map canonical scope to a value permitted by product_competitions_geographic_scope_check."""
+    if scope is None:
+        return None
+    cleaned = scope.strip()
+    if not cleaned or cleaned.casefold() == "unknown":
+        return None
+    if cleaned.casefold() == "world":
+        return "International"
+    return cleaned
+
+
 def canonical_geographic_scope(provider: str, identifier: str, country: str | None) -> str | None:
     """Classify competition geography without changing legacy identity inputs or venues."""
     if provider == "football_data_uk" and identifier in {"SC1", "SC2", "SC3"}:
@@ -455,6 +471,10 @@ def canonical_geographic_scope(provider: str, identifier: str, country: str | No
         if prefix in domestic:
             return domestic[prefix]
     scope, _ = normalize_geography(country)
+    if scope is None and isinstance(country, str):
+        cleaned = country.strip()
+        if cleaned and cleaned.casefold() != "unknown":
+            return cleaned
     return scope
 
 

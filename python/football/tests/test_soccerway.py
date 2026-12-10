@@ -119,3 +119,45 @@ def test_match_feed_uses_its_own_project_and_provider(project: int, valid: bool)
         with pytest.raises(ValueError):
             source.statistics(page)
         assert not calls
+
+
+def test_check_listing_day_allows_adjacent_utc_spillover() -> None:
+    from datetime import date
+
+    from football.providers.soccerway import _check_listing_day
+
+    requested = date(2026, 12, 9)
+    _check_listing_day(datetime(2026, 12, 9, 20, 0, tzinfo=UTC), requested)
+    _check_listing_day(datetime(2026, 12, 10, 1, 30, tzinfo=UTC), requested)
+    _check_listing_day(datetime(2026, 12, 8, 23, 30, tzinfo=UTC), requested)
+    with pytest.raises(ValueError, match="outside requested UTC date"):
+        _check_listing_day(datetime(2026, 12, 11, 0, 0, tzinfo=UTC), requested)
+
+
+def test_competition_catalog_filters_legal_and_extracts_subroutes() -> None:
+    from football.providers.soccerway import SoccerwayClient
+
+    xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<urlset xmlns="https://www.sitemaps.org/schemas/sitemap/0.9">'
+        b"<url><loc>https://www.soccerway.com/terms-of-use/archive/</loc></url>"
+        b"<url><loc>https://www.soccerway.com/england/premier-league/</loc></url>"
+        b"<url><loc>https://www.soccerway.com/spain/laliga/fixtures/</loc></url>"
+        b"<url><loc>https://www.soccerway.com/germany/bundesliga/results/</loc></url>"
+        b"</urlset>"
+    )
+
+    class StubSource:
+        BASE_URL = "https://www.soccerway.com/"
+
+        def competition_catalog(self) -> ProviderPayload:
+            return ProviderPayload(
+                provider="soccerway",
+                resource_key="sitemap/core.xml",
+                acquired_at=datetime(2026, 12, 10, tzinfo=UTC),
+                raw=xml,
+                media_type="text/xml",
+            )
+
+    _, routes = SoccerwayClient(StubSource()).competition_catalog()  # type: ignore[arg-type]
+    assert routes == {"england/premier-league", "spain/laliga", "germany/bundesliga"}

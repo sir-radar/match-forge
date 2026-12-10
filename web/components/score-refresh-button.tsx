@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
+import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { type ScoreRefresh, scoreRefreshFinished, scoreRefreshMessage } from "@/lib/score-refresh";
 
 const POLL_MS = 1500;
@@ -15,11 +16,20 @@ type WatchState =
   | { kind: "watching"; refresh: ScoreRefresh }
   | { kind: "finished"; refresh: ScoreRefresh }
   | { kind: "watch_timeout"; refresh: ScoreRefresh }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; seq: number };
 
 type Watch = { date: string; state: WatchState };
 
-export type ScoreRefreshControl = { date: string; future: boolean; running: boolean; message: string; start: () => void };
+export type ScoreRefreshControl = {
+  date: string;
+  future: boolean;
+  running: boolean;
+  message: string;
+  feedbackKey: string | null;
+  tone: FeedbackTone;
+  autoExpireMs?: number;
+  start: () => void;
+};
 
 // Recovers missing scores for the selected matchday. Scores appear as the fixture
 // day's live events arrive; this only starts or joins the refresh and reports how it
@@ -27,6 +37,7 @@ export type ScoreRefreshControl = { date: string; future: boolean; running: bool
 // report for another day is never shown.
 export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefreshControl {
   const [watch, setWatch] = useState<Watch | null>(null);
+  const errorSeq = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const finished = useRef(onFinished);
   useEffect(() => { finished.current = onFinished; }, [onFinished]);
@@ -63,7 +74,8 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
           update({ kind: "watch_timeout", refresh });
         }
       } catch (error) {
-        update({ kind: "error", message: error instanceof Error ? error.message : "Score refresh failed." });
+        errorSeq.current += 1;
+        update({ kind: "error", message: error instanceof Error ? error.message : "Score refresh failed.", seq: errorSeq.current });
       }
     })();
   }, [date]);
@@ -75,7 +87,16 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
     : shown.kind === "error" ? shown.message
     : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Click Scores to check progress."
     : scoreRefreshMessage(shown.refresh);
-  return { date, future: date > displayDay(), running, message, start };
+  const feedbackKey = shown === null ? null
+    : shown.kind === "starting" ? `score-refresh:${date}:starting`
+    : shown.kind === "error" ? `score-refresh:${date}:error:${shown.seq}`
+    : shown.kind === "watch_timeout" ? `score-refresh:${shown.refresh.run_id}:timeout`
+    : `score-refresh:${shown.refresh.run_id}:${shown.refresh.status}:${shown.refresh.recovered ?? 0}`;
+  const isError = shown?.kind === "error" || (shown?.kind === "finished" && shown.refresh.status !== "SUCCEEDED");
+  const hasUnresolved = shown?.kind === "finished" && Boolean(shown.refresh.states?.UNRESOLVED || shown.refresh.states?.CONFLICTING || shown.refresh.states?.TEMPORARILY_UNAVAILABLE);
+  const tone: FeedbackTone = isError ? "error" : shown?.kind === "finished" ? (hasUnresolved ? "warning" : "success") : "info";
+  const autoExpireMs = shown?.kind === "finished" && shown.refresh.status === "SUCCEEDED" && !hasUnresolved ? CLEAN_SUCCESS_EXPIRE_MS : undefined;
+  return { date, future: date > displayDay(), running, message, feedbackKey, tone, autoExpireMs, start };
 }
 
 export function ScoreRefreshButton({ control }: { control: ScoreRefreshControl }) {
@@ -86,7 +107,17 @@ export function ScoreRefreshButton({ control }: { control: ScoreRefreshControl }
 }
 
 export function ScoreRefreshStatus({ control }: { control: ScoreRefreshControl }) {
-  return <p className="score-refresh-status" role="status" aria-live="polite">{control.message}</p>;
+  if (!control.message) return null;
+  return (
+    <OperationFeedbackNotice
+      operationKey={control.feedbackKey}
+      tone={control.tone}
+      autoExpireMs={control.autoExpireMs}
+      className="score-refresh-status"
+    >
+      <p>{control.message}</p>
+    </OperationFeedbackNotice>
+  );
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {

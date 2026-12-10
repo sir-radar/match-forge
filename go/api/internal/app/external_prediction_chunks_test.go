@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,5 +41,42 @@ func TestExternalArchiveRejectsInvalidChunkBeforeQuerying(t *testing.T) {
 		httptest.NewRequest(http.MethodGet, "/v1/external-predictions/archive?limit=5000", nil))
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d %s", response.Code, response.Body)
+	}
+}
+
+func TestExternalMinProbabilityFilterValidation(t *testing.T) {
+	for query, wantValid := range map[string]bool{
+		"":                     true,
+		"min_probability=0":    true,
+		"min_probability=0.7":  true,
+		"min_probability=1":    true,
+		"min_probability=-0.1": false,
+		"min_probability=1.01": false,
+		"min_probability=NaN":  false,
+		"min_probability=Inf":  false,
+		"min_probability=abc":  false,
+	} {
+		filters, err := externalFilters(httptest.NewRequest(http.MethodGet, "/v1/external-predictions/archive?"+query, nil))
+		if (err == nil) != wantValid {
+			t.Errorf("%q: err=%v wantValid=%v", query, err, wantValid)
+			continue
+		}
+		if err == nil && query == "" && filters.MinProbability != nil {
+			t.Fatalf("empty query should leave MinProbability nil, got %v", *filters.MinProbability)
+		}
+	}
+}
+
+func TestExternalMinProbabilityFilterSQL(t *testing.T) {
+	filters, err := externalFilters(httptest.NewRequest(http.MethodGet, "/v1/external-predictions/archive?min_probability=0.7", nil))
+	if err != nil || filters.MinProbability == nil || *filters.MinProbability != 0.7 {
+		t.Fatalf("expected MinProbability=0.7, got %v (err=%v)", filters.MinProbability, err)
+	}
+	sql, args := filteredExternalPredictions(filters)
+	if !strings.Contains(sql, externalProbabilitySQL+">=$1") || len(args) != 1 || args[0] != 0.7 {
+		t.Fatalf("unexpected probability SQL/args: %s %v", sql, args)
+	}
+	if !strings.Contains(externalPredictionCountScope(sql, filters), "comparison.record_bytes") {
+		t.Fatalf("expected count scope to retain comparison join when min_probability is set")
 	}
 }

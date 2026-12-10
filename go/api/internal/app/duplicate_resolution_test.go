@@ -219,3 +219,47 @@ func TestScheduledLastRunRunsGovernedDeletion(t *testing.T) {
 		t.Fatalf("a matchday run deletes nothing: %v", args)
 	}
 }
+
+func assertCompetitionScopedIntegrityStart(t *testing.T, application *App, runner *duplicateResolutionRunnerStub, route, compA string, wantStarted int) SyncRun {
+	t.Helper()
+	code, _ := postAdminMatchdayRoute(application, route, `{"date":"2030-01-05","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`, nil)
+	if code != http.StatusAccepted || len(runner.started) != wantStarted {
+		t.Fatalf("%s: code=%d started=%+v", route, code, runner.started)
+	}
+	req := runner.started[wantStarted-1]
+	if req.IntegrityCompetitionID != compA {
+		t.Fatalf("%s competition_id=%q want %q", route, req.IntegrityCompetitionID, compA)
+	}
+	return SyncRun{ID: "run-comp", Type: SyncResultRecovery, Status: "SUCCEEDED", Parameters: syncParameters(req)}
+}
+
+func TestCompetitionScopedDuplicateResolutionAndDateCorrection(t *testing.T) {
+	application, runner := newDuplicateResolutionApp()
+	compA := "11111111-1111-4111-8111-111111111111"
+
+	code, _ := postAdminMatchdayRoute(application, "/v1/admin/duplicate-resolution", `{"date":"2030-01-05","timezone":"Africa/Lagos","competition_id":"bad"}`, nil)
+	if code != http.StatusBadRequest {
+		t.Fatalf("invalid competition_id: %d", code)
+	}
+
+	dupRun := assertCompetitionScopedIntegrityStart(t, application, runner, "/v1/admin/duplicate-resolution", compA, 1)
+	dupArgs, ok := duplicateResolutionArgs(runner.started[0])
+	if !ok || !strings.Contains(strings.Join(dupArgs, " "), "--competition-id "+compA) {
+		t.Fatalf("dupArgs = %v", dupArgs)
+	}
+	if dupView := duplicateResolutionView(dupRun, false); dupView.CompetitionID != compA {
+		t.Fatalf("dupView.CompetitionID = %q", dupView.CompetitionID)
+	}
+
+	dateRun := assertCompetitionScopedIntegrityStart(t, application, runner, "/v1/admin/fixture-date-correction", compA, 2)
+	dateArgs, ok := dateCorrectionArgs(runner.started[1])
+	if !ok || !strings.Contains(strings.Join(dateArgs, " "), "--competition-id "+compA) {
+		t.Fatalf("dateArgs = %v", dateArgs)
+	}
+	if dateView := fixtureDateCorrectionView(dateRun, false); dateView.CompetitionID != compA {
+		t.Fatalf("dateView.CompetitionID = %q", dateView.CompetitionID)
+	}
+	if rebuilt := syncRequestFromRun(dateRun); rebuilt.IntegrityCompetitionID != compA {
+		t.Fatalf("syncRequestFromRun IntegrityCompetitionID = %q", rebuilt.IntegrityCompetitionID)
+	}
+}

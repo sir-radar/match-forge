@@ -60,7 +60,7 @@ from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_same_day import SERVED
 from football.product.fixture_same_event import clusters
 from football.product.resolution_errors import ResolutionError
-from football.product.score_refresh import matchday_window
+from football.product.score_refresh import matchday_window, resolve_competition_root
 
 POLICY = "FixtureMatchdayResolutionV1"
 ACTOR = "system:matchday-duplicate-resolution"
@@ -96,6 +96,10 @@ JOIN football.matches m ON m.id=f.fixture_id
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
+  AND (%(competition_root)s::uuid IS NULL
+       OR football.product_competition_root(f.competition_id)=%(competition_root)s
+       OR {home}=ANY(%(anchor_teams)s::uuid[])
+       OR {away}=ANY(%(anchor_teams)s::uuid[]))
 """.format(
     home=canonical_pairing("f")[0], away=canonical_pairing("f")[1], served=SERVED.format(f="f")
 )
@@ -117,10 +121,15 @@ def _name_key(column: str) -> str:
 
 
 _IN_DAY = """
-SELECT f.fixture_id, f.kickoff_at, f.status, f.identity_status, f.home_score, f.away_score
+SELECT f.fixture_id, f.kickoff_at, f.status, f.identity_status, f.home_score, f.away_score,
+       {home} AS home, {away} AS away
 FROM football.product_fixtures f
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
-""".format(served=SERVED.format(f="f"))
+  AND (%(competition_root)s::uuid IS NULL
+       OR football.product_competition_root(f.competition_id)=%(competition_root)s)
+""".format(
+    home=canonical_pairing("f")[0], away=canonical_pairing("f")[1], served=SERVED.format(f="f")
+)
 
 
 def _names(name: str, aliases: Sequence[str]) -> set[str]:
@@ -417,6 +426,7 @@ def resolve_matchday(
     day: date,
     timezone: str = "UTC",
     *,
+    competition_id: UUID | None = None,
     apply: bool = True,
     progress: Callable[[str, dict[str, Any]], None] | None = None,
     prerequisites: bool = True,
@@ -432,13 +442,20 @@ def resolve_matchday(
     now = datetime.now(UTC)
     start, end = matchday_window(day, timezone)
     scan = (start - WINDOW, end + WINDOW)
+    competition_root = resolve_competition_root(connection, competition_id)
     report = progress or (lambda _stage, _detail: None)
     tally = _Tally()
 
     _idle(connection)  # 0. Load matchday anchors and classify Awaiting Results first.
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-        anchor_rows = cursor.execute(_IN_DAY, {"start": start, "end": end}).fetchall()
+        anchor_rows = cursor.execute(
+            _IN_DAY, {"start": start, "end": end, "competition_root": competition_root}
+        ).fetchall()
     anchors = {row["fixture_id"] for row in anchor_rows}
+    anchor_teams = sorted(
+        {t for row in anchor_rows for t in (row["home"], row["away"]) if t is not None},
+        key=str,
+    )
     awaiting_ids = {
         row["fixture_id"]
         for row in anchor_rows
@@ -463,7 +480,13 @@ def resolve_matchday(
 
     _idle(connection)  # 1. Same canonical pairing on one UTC day.
     unsettled: list[list[UUID]] = []
-    for record in same_day.resolve_same_day(connection, start=scan[0], end=scan[1], apply=apply):
+    for record in same_day.resolve_same_day(
+        connection,
+        start=scan[0],
+        end=scan[1],
+        competition_root=competition_root,
+        apply=apply,
+    ):
         _settled(tally, unsettled, record, same_day.RESOLUTION_VERSION)
         if _summary_of(record) in SETTLED:
             remediated_ids.update(UUID(str(i)) for i in record.get("fixture_ids", []))
@@ -471,7 +494,11 @@ def resolve_matchday(
 
     _idle(connection)  # 2. Same pairing, root and season across midnight.
     for record in reports.resolve_cross_kickoff(
-        connection, start=scan[0], end=scan[1], apply=apply
+        connection,
+        start=scan[0],
+        end=scan[1],
+        competition_root=competition_root,
+        apply=apply,
     ):
         _settled(tally, unsettled, record, reports.AUTOMATIC_POLICY)
         if _summary_of(record) in SETTLED:
@@ -480,7 +507,15 @@ def resolve_matchday(
 
     _idle(connection)  # 3. Alias, identifier & competition candidates (Awaiting Results first).
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(_FIXTURES, {"start": scan[0], "end": scan[1]}).fetchall()
+        rows = cursor.execute(
+            _FIXTURES,
+            {
+                "start": scan[0],
+                "end": scan[1],
+                "competition_root": competition_root,
+                "anchor_teams": anchor_teams,
+            },
+        ).fetchall()
     groups = sorted(
         (sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))),
         key=lambda g: _group_priority_key(g, priority_by_id),
@@ -548,6 +583,7 @@ def resolve_matchday(
         "duration_ms": round((clock.monotonic() - started) * 1000),
         # Kickoff corrections can move fixtures to other days; the page refreshes these.
         "affected_dates": sorted({day.isoformat()} | moved),
+        **({"competition_id": str(competition_root)} if competition_root is not None else {}),
     }
 
 
@@ -671,10 +707,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL"))
     parser.add_argument("--matchday", type=date.fromisoformat, required=True)
     parser.add_argument("--timezone", default="UTC")
+    parser.add_argument("--competition-id", type=UUID)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     with psycopg.connect(args.database_url, application_name="matchforge-matchday-duplicates") as c:
-        result = resolve_matchday(c, args.matchday, args.timezone, apply=not args.dry_run)
+        result = resolve_matchday(
+            c,
+            args.matchday,
+            args.timezone,
+            competition_id=args.competition_id,
+            apply=not args.dry_run,
+        )
     print(json.dumps(result, default=str, sort_keys=True))
     return 0
 

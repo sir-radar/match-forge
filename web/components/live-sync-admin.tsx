@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, ProviderMatchdayCoverage, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
+import type { LiveEventDelivery, LiveProvider, LiveSyncProviders, ProviderMatchdayCoverage, SoccerwayIntegritySummary, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
@@ -92,6 +92,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     <SyncAuditLog title="Provider operations" initial={initialHistory} defaults={{ type: LIVE_HISTORY_TYPES.join(",") }} typeOptions={LIVE_HISTORY_TYPES}
       revision={revision} onRetry={async (run) => { await sync.retry(run); }} retryBlocked={(run) => sync.loading || sync.retryBlocked(run)} />
     <ProviderMatchdayCoveragePanel rows={sync.coverage?.provider_matchdays} />
+    <SoccerwayIntegrityPanel integrity={sync.coverage?.soccerway_integrity} />
     <HistoryQueue sync={sync} />
     <ManualFetch sync={sync} configuration={view.configuration} />
   </div>;
@@ -290,6 +291,7 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
             <th className="py-1.5 pr-3">Source total</th>
             <th className="py-1.5 pr-3">Acquired</th>
             <th className="py-1.5 pr-3">Mapped</th>
+            <th className="py-1.5 pr-3">Enriched</th>
             <th className="py-1.5 pr-3">Canonical missing</th>
             <th className="py-1.5 pr-3">Recoverable gaps</th>
             <th className="py-1.5 pr-3">Blockers</th>
@@ -304,6 +306,7 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
             <td className="py-1.5 pr-3">{row.source_count === null ? "Unknown" : countLabel(row.source_count)}</td>
             <td className="py-1.5 pr-3">{countLabel(row.acquired_count)}{row.acquisition_pct !== null ? ` (${row.acquisition_pct.toFixed(0)}%)` : ""}</td>
             <td className="py-1.5 pr-3">{countLabel(row.mapped_count)}{row.mapping_pct !== null ? ` (${row.mapping_pct.toFixed(0)}%)` : ""}</td>
+            <td className="py-1.5 pr-3">{countLabel(row.enriched_count ?? 0)}{row.stats_coverage_pct != null ? ` (${row.stats_coverage_pct.toFixed(0)}%)` : ""}{(row.coach_observations ?? 0) > 0 ? ` · ${countLabel(row.coach_observations ?? 0)} coaches` : ""}</td>
             <td className="py-1.5 pr-3">{countLabel(row.canonical_missing_count)}</td>
             <td className="py-1.5 pr-3">{countLabel(row.recoverable_gaps)}</td>
             <td className="py-1.5 pr-3">{row.admission_blockers.length > 0 ? row.admission_blockers.join(", ") : "None"}</td>
@@ -312,6 +315,60 @@ function ProviderMatchdayCoveragePanel({ rows }: { rows?: ProviderMatchdayCovera
           </tr>)}
         </tbody>
       </table>
+    </div>
+  </section>;
+}
+
+function SoccerwayIntegrityPanel({ integrity }: { integrity?: SoccerwayIntegritySummary }) {
+  if (!integrity) return null;
+  const holds = Object.entries(integrity.active_holds_by_reason).sort((a, b) => b[1] - a[1]);
+  const discovery = Object.entries(integrity.discovery_by_reason).sort((a, b) => b[1] - a[1]);
+  const enrichment = Object.entries(integrity.enrichment_by_category ?? {}).sort((a, b) => b[1] - a[1]);
+  const timings = Object.entries(integrity.latest_timing_seconds ?? {});
+  return <section className="coverage-panel" aria-labelledby="soccerway-integrity-summary">
+    <header><h2 id="soccerway-integrity-summary">Soccerway integrity</h2></header>
+    <div className="grid gap-3 px-3 pb-3 text-xs md:grid-cols-4">
+      <div>
+        <h3 className="mb-1 font-medium">Active holds</h3>
+        {holds.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {holds.slice(0, 8).map(([reason, count]) => <li key={reason}>{reason}: {countLabel(count)}</li>)}
+        </ul>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Discovery status</h3>
+        {discovery.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {discovery.slice(0, 8).map(([reason, count]) => <li key={reason}>{reason}: {countLabel(count)}</li>)}
+        </ul>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Match enrichment</h3>
+        {enrichment.length === 0 ? <p>None</p> : <ul className="space-y-0.5">
+          {enrichment.map(([kind, count]) => <li key={kind}>{kind}: {countLabel(count)}</li>)}
+        </ul>}
+        {(integrity.coach_observations ?? 0) > 0 && <p className="mt-1 text-muted-foreground">
+          Coaches: {countLabel(integrity.distinct_coaches ?? 0)} ({countLabel(integrity.coach_observations ?? 0)} obs)
+        </p>}
+        {((integrity.coach_conflicts ?? 0) > 0 || (integrity.coach_backlog_lineups ?? 0) > 0) && <p className="text-muted-foreground">
+          Coach gaps: {countLabel(integrity.coach_backlog_lineups ?? 0)} backlog · {countLabel(integrity.coach_conflicts ?? 0)} conflicts
+        </p>}
+      </div>
+      <div>
+        <h3 className="mb-1 font-medium">Latest sync phases</h3>
+        {timings.length === 0 ? <p>No timings recorded</p> : <ul className="space-y-0.5">
+          {timings.map(([phase, sec]) => <li key={phase}>{phase}: {sec.toFixed(2)}s</li>)}
+        </ul>}
+        {integrity.latest_hybrid_acquisition && <p className="mt-1 text-muted-foreground">
+          Pathway: {String(integrity.latest_hybrid_acquisition.pathway_used ?? "DIRECT_FEED")} · Browser activations: {String(integrity.latest_hybrid_acquisition.browser_activations ?? 0)}
+        </p>}
+        {(integrity.total_active_fixtures ?? 0) > 0 && <p className="mt-1 text-muted-foreground">
+          Mapped: {countLabel(integrity.mapped_fixtures ?? 0)} / {countLabel(integrity.total_active_fixtures ?? 0)} · Unbound obs: {countLabel(integrity.unbound_observed_matches ?? 0)} · Stale live: {countLabel(integrity.stale_live_fixtures ?? 0)}
+        </p>}
+        {integrity.cohort_coverage && <ul className="mt-1 space-y-0.5 text-muted-foreground">
+          {Object.entries(integrity.cohort_coverage).map(([cohort, counts]) => (
+            <li key={cohort}>{cohort}: {countLabel(counts.mapped)}/{countLabel(counts.total)}</li>
+          ))}
+        </ul>}
+      </div>
     </div>
   </section>;
 }

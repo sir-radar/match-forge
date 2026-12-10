@@ -78,6 +78,19 @@ the accepted score basis. Access refusals, deferred fetches and missing evidence
 remain visible as recovery outcomes alongside the accepted result.
 
 The [pre-P03 provider audit](evidence/pre-p03-acquisition-audit-2026-11-13.md)
+
+## Hybrid Provider Acquisition and Maximum Match Enrichment Standard
+
+Every operational football provider (Soccerway, FotMob, official sources, and future integrations) follows one shared hybrid acquisition and enrichment standard:
+
+1. **Three-path acquisition hierarchy:**
+   - **Direct structured feeds/APIs** remain the primary routine pathway for speed and incremental syncs.
+   - **HTML and embedded page data** recover competition metadata, pagination, archived seasons, and canonical routes when direct feeds omit them.
+   - **Bounded headless browser extraction** (`official_source_browser` / `soccerway_hybrid`) activates only when primary enumeration is incomplete, direct/HTML acquisition fails, expected fixtures/results remain missing, or a scheduled cross-path audit runs. Multiple pathways of the same provider are never treated as independent corroboration.
+2. **Maximum match enrichment:**
+   - For every eligible finished or live fixture, providers must acquire all available relevant categories (`MATCH_DETAILS`, `NORMALIZED_EVENTS`, `NORMALIZED_STATISTICS` including corners and expected metrics, `LINEUPS`, `PLAYER_RATINGS`, and manager/coach assignments into `football.product_coach_observations`) with exact observation timestamps and provenance (`INELIGIBLE_POST_MATCH` for post-match feeds vs pre-match snapshots).
+   - Canonical manager identities are keyed by verified provider-native identifiers (with Soccerway as primary mapping authority), preserving point-in-time tenure boundaries, preventing duplicate appointments via idempotent `ON CONFLICT` upserts, and never merging distinct managers solely by name.
+   - Unavailable statistics and manager profile fields remain missing (`NULL`), never coerced to `0` or fabricated, and unknown source availability is never reported as 100% completeness.
 records the retained registrations and observed access. The
 [readiness handoff](architecture/unified-redesign-2026-11-10/PRE_P03_PROVIDER_AND_RESULT_RECOVERY_HANDOFF.md)
 records where unattended fallback is implemented and where evidence is pending.
@@ -212,6 +225,78 @@ from a different provider. The fixtures must agree on season, kickoff,
 oriented team names and score, and pass the existing same-event contradiction
 checks. The resolution retains the provider mappings and historical forecasts.
 
+
+## Hybrid provider acquisition standard
+
+Hybrid acquisition is the default permanent standard for all existing and future
+MatchForge provider integrations whenever a provider supports multiple viable,
+permitted acquisition pathways. Do not default to a single acquisition method
+when additional pathways can improve coverage, accuracy, reliability,
+verification, or automatic recovery.
+
+Single-path acquisition is acceptable only when alternative pathways are
+unavailable, unsuitable, or provide no meaningful additional value. Apply this
+standard to every future provider integration and progressively to existing
+providers during relevant remediation, expansion, or redesign. Do not initiate
+an unnecessary system-wide provider redesign solely to retrofit working
+providers.
+
+### Pathways to evaluate
+
+When integrating, upgrading, expanding, or investigating any provider, evaluate
+all available and permitted acquisition pathways:
+
+- direct APIs and structured data feeds;
+- HTML and embedded structured data extraction (for example JSON-LD,
+  `__NEXT_DATA__`, or embedded script payloads);
+- rendered website extraction using browser automation;
+- sitemaps, archives, and competition discovery routes;
+- other reliable provider-specific acquisition mechanisms.
+
+### Multi-pathway operating rules
+
+Where multiple viable pathways exist for a provider:
+
+- Use the fastest reliable pathway for routine synchronization.
+- Use supplementary pathways for coverage verification, missing-data recovery,
+  and discrepancy investigation.
+- Automatically compare and reconcile data across the provider's available
+  pathways.
+- Recover additional available data rather than relying on assumptions or
+  incomplete observations.
+- Treat manager and coach acquisition (canonical identities, native IDs,
+  profiles, tenures, and match assignments) as mandatory wherever a provider
+  supplies the information.
+- Keep original raw bytes, source URLs, acquisition pathway metadata,
+  observation times, and native identifiers.
+- Deduplicate observations across pathways under the provider's native identity.
+- Never treat multiple pathways from the same provider (or same provider family,
+  such as Soccerway and Flashscore) as independent sources of corroboration.
+- Respect provider permissions, quotas, rate limits, `robots.txt`, and technical
+  access controls (never bypass authentication, CAPTCHAs, paywalls, or anti-bot
+  protections).
+- Keep supplementary pathways from unnecessarily slowing routine
+  synchronization by using separate lanes, schedules, or bounded request
+  budgets.
+- Reuse shared acquisition, normalization, reconciliation, and recovery
+  infrastructure wherever practical.
+
+### Provider onboarding and remediation
+
+Before implementing any new provider integration, and whenever an existing
+provider undergoes significant remediation, expansion, or redesign:
+
+1. Investigate all viable, permitted acquisition pathways.
+2. Compare completeness, accuracy, reliability, performance, and operating cost
+   across pathways.
+3. Determine whether hybrid acquisition adds coverage, verification, or recovery
+   value.
+4. Document the selected acquisition strategy and rationale in the provider's
+   entry or section in this document.
+5. Explicitly justify any decision to use only a single acquisition pathway.
+6. Verify automatic fallback and cross-path reconciliation where multiple
+   pathways are supported.
+7. Establish measurable acquisition and mapping acceptance criteria.
 
 ## Official publisher discovery
 
@@ -646,7 +731,7 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | --- | --- | --- |
 | API-Football | `ProductSync` / `HistorySyncWorker`; fixtures, results, standings and enabled lineup/injury context; additional capability ports | League/season coverage and credentials are account-specific. Request the native season and honor observed plan denials and persistent daily/minute quotas. [Official rate limits](https://www.api-football.com/news/post/how-ratelimit-works) and [coverage guidance](https://www.api-football.com/news/post/how-to-get-started-with-api-football-the-complete-beginners-guide) do not authorize a larger plan. |
 | football-data.org | Existing explicit-crosswalk history fallback; competition fixtures, results and standings | v4 resources and historical access depend on subscription. The free plan advertises ten calls/minute; history is separately offered in paid plans. Keep the existing client pacing and entitlement failures. [API reference](https://www.football-data.org/documentation/quickstart), [plans](https://www.football-data.org/pricing). |
-| FotMob | `OperationalProviderSync`, `provider_history_scopes` and `FotmobSource`; calendar/season results and match, team and player resources | Seasons come from native catalogues; detail depth varies. [Published terms](https://www.fotmob.com/tos.txt) restrict automated/systematic use. The owner decision is recorded separately; ordinary access failures stop that source without bypasses. |
+| FotMob | `OperationalProviderSync`, `provider_history_scopes`, `fotmob_browser`, `fotmob_discovery`, and `FotmobSource`; hybrid Path A API (when permitted), Path B SSR `__NEXT_DATA__` + XML sitemaps (`/sitemap/en/leagues.xml`), Path C Playwright rendered DOM fallback/reconciliation; calendar/season results, match stats, events, shotmaps, lineups, coaches, and player stats | Seasons come from native catalogues and sitemaps; public SSR pages carry `Cache-Control: s-maxage=3600` (classified cached/delayed, never real-time live). Unsigned `/api/data` requests return HTTP 401 and `robots.txt` disallows `/api/*` for generic agents; MatchForge never forges signatures or bypasses controls, backing off refused API calls and routing through public HTML/sitemap/browser pathways. [Published terms](https://www.fotmob.com/tos.txt) restrict automated/systematic use; the owner decision is recorded separately. |
 | PitchAPI | Existing operational client, season checkpoints and `PitchApiSource`; results, events, shots, statistics, lineups and ratings | [Reference](https://pitchapi.dev/) advertises catalogue history from 2021 and no daily allowance, with a fair-use burst guard and `Retry-After`. Missing analytics remain missing. Current access does not establish historical knowledge or compatible xG-series identity. |
 | OpenFootball | Bulk JSON importer; **suspended** (see [Provider admission](#provider-admission)) | [football.json](https://github.com/openfootball/football.json) publishes public-domain fixtures/results, with season directories from 2010/11. File coverage and update completeness vary; it does not supply event, player, injury or xG data. |
 | Football-Data.co.uk | Existing bounded CSV/ZIP discovery, immutable manifests and bulk importer | Results/statistics columns differ by country and season; odds remain outside baseline features. [Column notes](https://www.football-data.co.uk/notes.txt) and the [fair-use policy](https://football-data.co.uk/contact.php) distinguish personal/academic use and light automated downloads (at most twice weekly) from heavy automated training projects. The catalogue returned HTTP 429 during this review; do not evade it or infer a complete current catalogue. |
@@ -657,11 +742,16 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
 
 Use the existing provider-specific command or capability port rather than adding
-a second acquisition engine. Before enabling a new provider, establish its native
-resource/schema contract, actual credentials and coverage, runtime policy,
-immutable retention/provenance and normalization support. Unknown support stays
-unknown. Resource capabilities and source registrations do not by themselves
-admit identities, complete a season or qualify forecasting markets.
+a second acquisition engine; a single provider engine should support multiple
+acquisition pathways when needed. Before enabling a new provider or materially
+redesigning an existing one, complete the evaluation, strategy documentation,
+fallback/reconciliation checks, and measurable acceptance criteria required by
+the [Hybrid provider acquisition standard](#hybrid-provider-acquisition-standard),
+and establish its native resource/schema contract, actual credentials and
+coverage, runtime policy, immutable retention/provenance, and normalization
+support. Unknown support stays unknown. Resource capabilities and source
+registrations do not by themselves admit identities, complete a season, or
+qualify forecasting markets.
 
 For measurements, count retrieved resources, parsed records, admitted identities,
 eligible history and newly available forecasts separately. Live background-worker

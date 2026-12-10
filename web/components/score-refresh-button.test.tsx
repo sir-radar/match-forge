@@ -53,11 +53,11 @@ describe("score refresh", () => {
   });
 
   it("is an accessible icon button, disabled for future days", () => {
-    render(<ScoreRefreshButton control={{ date: "2026-12-02", future: true, running: false, message: "", start: vi.fn() }} />);
+    render(<ScoreRefreshButton control={{ date: "2026-12-02", future: true, running: false, message: "", feedbackKey: null, tone: "info", start: vi.fn() }} />);
     const button = screen.getByRole("button", { name: "No scores to refresh for a future day" });
     expect(button).toBeDisabled();
     cleanup();
-    render(<ScoreRefreshButton control={{ date: "2026-11-29", future: false, running: false, message: "", start: vi.fn() }} />);
+    render(<ScoreRefreshButton control={{ date: "2026-11-29", future: false, running: false, message: "", feedbackKey: null, tone: "info", start: vi.fn() }} />);
     expect(screen.getByRole("button", { name: "Refresh scores" })).toHaveAttribute("title", "Refresh scores");
   });
 

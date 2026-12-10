@@ -486,3 +486,28 @@ def test_reschedule_refuses_what_the_copy_providers_say_and_needs_proof_outside_
     assert paired(stale | {"competition_type": "CUP"}, None) == "NO_POSITIVE_PROOF_OUTSIDE_LEAGUE"
     assert paired(stale | {"competition_type": "CUP"}, "EQUAL_ROUND") is None
     assert paired(stale, None, repeating={ROOT}) == "COMPETITION_REPEATS_MEETINGS"
+
+
+def test_competition_scoped_cli_parsers_and_recovery_request() -> None:
+    from football.product import cli
+    from football.product.result_recovery import RecoveryRequest
+
+    comp_id = "11111111-1111-4111-8111-111111111111"
+    parser = cli.build_parser()
+
+    rec = parser.parse_args(
+        ["recover-results", "--matchday", "2026-12-05", "--competition-id", comp_id]
+    )
+    dup = parser.parse_args(
+        ["resolve-duplicates", "--matchday", "2026-12-05", "--competition-id", comp_id]
+    )
+    dates = parser.parse_args(
+        ["correct-fixture-dates", "--matchday", "2026-12-05", "--competition-id", comp_id]
+    )
+    assert str(rec.competition_id) == comp_id
+    assert str(dup.competition_id) == comp_id
+    assert str(dates.competition_id) == comp_id
+
+    req = RecoveryRequest(limit=8, competition_root=UUID(comp_id))
+    assert req.competition_root == UUID(comp_id)
+    assert not req.manual

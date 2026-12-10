@@ -64,3 +64,26 @@ def test_contextual_match_settles_and_provisional_fixture_waits() -> None:
         "PENDING",
         "QUALIFIED_SCORE_UNAVAILABLE",
     )
+
+
+def test_double_chance_home_or_away_and_correct_score_settlement_and_agreement() -> None:
+    from football.product.public_analytics import selection_agreement
+
+    assert _evaluate(
+        settlement_row(market="DOUBLE_CHANCE", selection="HOME_OR_AWAY", home_score=2, away_score=1)
+    ) == ("WON", None)
+    assert _evaluate(
+        settlement_row(market="DOUBLE_CHANCE", selection="HOME_OR_AWAY", home_score=1, away_score=1)
+    ) == ("LOST", None)
+    assert _evaluate(
+        settlement_row(market="CORRECT_SCORE", selection="SCORE_2_1", home_score=2, away_score=1)
+    ) == ("WON", None)
+    assert _evaluate(
+        settlement_row(market="CORRECT_SCORE", selection="SCORE_2_0", home_score=2, away_score=1)
+    ) == ("LOST", None)
+
+    probs = {"home": 0.45, "draw": 0.25, "away": 0.30}
+    prob, agreement = selection_agreement("DOUBLE_CHANCE", "HOME_OR_AWAY", probs)
+    assert prob == pytest.approx(0.75)
+    assert agreement == "AGREES"
+    assert selection_agreement("CORRECT_SCORE", "SCORE_2_1", probs) == (None, "UNABLE_TO_EVALUATE")

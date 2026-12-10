@@ -783,6 +783,19 @@ CI is optional since #446, so the release agent is the first to notice a
 missing declaration: it blocks that merge and every release containing it.
 If the block comes after the API was paused for a migration, the agent restarts
 the previous API before blocking (#448). A merged PR cannot gain a declaration
+
+Mother PRs (identified automatically from `INTEGRATION` programme registrations,
+`mother-pr`/`integration-authorized` labels, integration PR body metadata, or
+`integration/` branches with child merges) receive a permanent deployment-engine
+exemption: `NONE` declarations are ignored, completed/settled/obsolete
+operations are skipped with completion evidence preserved, overlapping
+declarations are deduplicated, and outstanding non-critical operations are
+deferred and queued automatically after deployment. Deployment cutovers take
+priority over interruptible background operations, suspending live detached jobs
+into `WAITING_FOR_CUTOVER` and resuming them automatically after deployment.
+Malformed declarations, mutated manifests, cyclic/broken dependencies, and
+schema/migration safety checks remain blocking safeguards and are surfaced on
+Admin Releases.
 afterwards, so a reviewed entry in
 `infrastructure/release/undeclared-merges.json` is the only exemption. Each
 entry names the merge SHA, its PR number and the reviewed reason. The agent
@@ -1265,3 +1278,16 @@ After setup, `make dev` refuses to run in the operating workspace. Develop in a
 separate worktree whose `.env` uses its own database and ports
 (`MATCHFORGE_DEV_ISOLATED=true`). Git pulls in any checkout do not affect the
 services, which run from immutable per-SHA copies.
+
+## Change-aware builds and risk-based backup protection
+
+Each release compares the deployed commit against the candidate commit (`scripts/release_impact.py`) and reuses verified unchanged artifacts from the running release (`scripts/prepare_release.sh`):
+
+- **Incremental preparation:** unaffected Python `.venv`, Go binaries, `web/node_modules`, and Next.js `.next` builds are cloned from the verified running release and checksum-verified in `.build/sha256`. Any missing baseline or unclassified change falls back to a full build.
+- **Selective service restarts:** `step_deploy` restarts only services affected by the change (`api`, `web`, or neither for documentation-only releases).
+- **Risk-based backup classification (`scripts/release_agent.py`):**
+  - **NONE (no migrations):** no deployment backup required.
+  - **LOW (`ADDITIVE_MIGRATION` / compatible `BEHAVIOR_CHANGE` without immediate data mutation):** reuses a verified routine recovery point captured within `backup_schedule_hours` (24h); automatically escalates to a full checksum-verified backup if stale.
+  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected without dynamic SQL; otherwise runs a full verified backup.
+  - **HIGH (`DESTRUCTIVE` or `irreversible`):** requires `VERIFIED_RESTORE` (reusing an identical `VERIFIED_RESTORE` point within `high_risk_backup_reuse_minutes` if available).
+- **Background retention and priority:** Restic retention (`forget` / `prune` / `check`) runs in `maintain(idle=True)` between releases, and background operation backups yield the `release-backups` lock when a release is active.

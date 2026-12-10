@@ -492,6 +492,29 @@ export type HistoricalCoverage = {
   api_football_remaining: number;
   api_football_exhausted: boolean;
   provider_matchdays?: ProviderMatchdayCoverage[];
+  soccerway_integrity?: SoccerwayIntegritySummary;
+};
+export type SoccerwayIntegritySummary = {
+  active_holds_by_reason: Record<string, number>;
+  discovery_by_reason: Record<string, number>;
+  enrichment_by_category?: Record<string, number>;
+  rich_match_succeeded?: number;
+  rich_match_errored?: number;
+  coach_observations?: number;
+  teams_with_coach?: number;
+  distinct_coaches?: number;
+  coach_conflicts?: number;
+  coach_backlog_lineups?: number;
+  total_active_fixtures?: number;
+  mapped_fixtures?: number;
+  unmapped_fixtures?: number;
+  distinct_observed_matches?: number;
+  unbound_observed_matches?: number;
+  stale_live_fixtures?: number;
+  cohort_coverage?: Record<string, { total: number; mapped: number }>;
+  latest_timing_seconds?: Record<string, number>;
+  latest_convergence?: Record<string, unknown>;
+  latest_hybrid_acquisition?: Record<string, unknown>;
 };
 export type ProviderMatchdayCoverage = {
   provider: string;
@@ -512,6 +535,9 @@ export type ProviderMatchdayCoverage = {
   last_duration_seconds: number | null;
   request_failures: number;
   recovery_progress: string;
+  enriched_count?: number;
+  coach_observations?: number;
+  stats_coverage_pct?: number | null;
 };
 export type ProviderConfiguration = {
   history_sync_enabled?: boolean;
@@ -1189,6 +1215,48 @@ function parseHistoricalCoverage(value: unknown): HistoricalCoverage {
       api_football_remaining: numeric(coverage.api_football_remaining, "api_football_remaining"),
       api_football_exhausted: boolean(coverage.api_football_exhausted, "api_football_exhausted"),
       ...(coverage.provider_matchdays == null ? {} : { provider_matchdays: array(coverage.provider_matchdays, "provider_matchdays").map(parseProviderMatchdayCoverage) }),
+      ...(coverage.soccerway_integrity == null ? {} : { soccerway_integrity: parseSoccerwayIntegrity(coverage.soccerway_integrity) }),
+  };
+}
+
+function parseSoccerwayIntegrity(value: unknown): SoccerwayIntegritySummary {
+  const item = object(value, "soccerway_integrity");
+  const parseCounts = (raw: unknown, label: string): Record<string, number> => {
+    const rec = object(raw ?? {}, label);
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      out[k] = numeric(v, `${label}.${k}`);
+    }
+    return out;
+  };
+  return {
+    active_holds_by_reason: parseCounts(item.active_holds_by_reason, "active_holds_by_reason"),
+    discovery_by_reason: parseCounts(item.discovery_by_reason, "discovery_by_reason"),
+    ...(item.enrichment_by_category == null ? {} : { enrichment_by_category: parseCounts(item.enrichment_by_category, "enrichment_by_category") }),
+    ...(item.rich_match_succeeded == null ? {} : { rich_match_succeeded: numeric(item.rich_match_succeeded, "rich_match_succeeded") }),
+    ...(item.rich_match_errored == null ? {} : { rich_match_errored: numeric(item.rich_match_errored, "rich_match_errored") }),
+    ...(item.coach_observations == null ? {} : { coach_observations: numeric(item.coach_observations, "coach_observations") }),
+    ...(item.teams_with_coach == null ? {} : { teams_with_coach: numeric(item.teams_with_coach, "teams_with_coach") }),
+    ...(item.distinct_coaches == null ? {} : { distinct_coaches: numeric(item.distinct_coaches, "distinct_coaches") }),
+    ...(item.coach_conflicts == null ? {} : { coach_conflicts: numeric(item.coach_conflicts, "coach_conflicts") }),
+    ...(item.coach_backlog_lineups == null ? {} : { coach_backlog_lineups: numeric(item.coach_backlog_lineups, "coach_backlog_lineups") }),
+    ...(item.total_active_fixtures == null ? {} : { total_active_fixtures: numeric(item.total_active_fixtures, "total_active_fixtures") }),
+    ...(item.mapped_fixtures == null ? {} : { mapped_fixtures: numeric(item.mapped_fixtures, "mapped_fixtures") }),
+    ...(item.unmapped_fixtures == null ? {} : { unmapped_fixtures: numeric(item.unmapped_fixtures, "unmapped_fixtures") }),
+    ...(item.distinct_observed_matches == null ? {} : { distinct_observed_matches: numeric(item.distinct_observed_matches, "distinct_observed_matches") }),
+    ...(item.unbound_observed_matches == null ? {} : { unbound_observed_matches: numeric(item.unbound_observed_matches, "unbound_observed_matches") }),
+    ...(item.stale_live_fixtures == null ? {} : { stale_live_fixtures: numeric(item.stale_live_fixtures, "stale_live_fixtures") }),
+    ...(item.cohort_coverage == null ? {} : {
+      cohort_coverage: Object.fromEntries(
+        Object.entries(object(item.cohort_coverage, "cohort_coverage")).map(([k, v]) => {
+          const rec = object(v, `cohort_coverage.${k}`);
+          return [k, { total: numeric(rec.total, "total"), mapped: numeric(rec.mapped, "mapped") }];
+        }),
+      ),
+    }),
+    ...(item.latest_timing_seconds == null ? {} : { latest_timing_seconds: parseCounts(item.latest_timing_seconds, "latest_timing_seconds") }),
+    ...(item.latest_convergence == null ? {} : { latest_convergence: object(item.latest_convergence, "latest_convergence") }),
+    ...(item.latest_hybrid_acquisition == null ? {} : { latest_hybrid_acquisition: object(item.latest_hybrid_acquisition, "latest_hybrid_acquisition") }),
   };
 }
 
@@ -1213,6 +1281,9 @@ function parseProviderMatchdayCoverage(value: unknown): ProviderMatchdayCoverage
     last_duration_seconds: item.last_duration_seconds == null ? null : numeric(item.last_duration_seconds, "last_duration_seconds"),
     request_failures: integer(item.request_failures, "request_failures", 0),
     recovery_progress: text(item.recovery_progress, "recovery_progress"),
+    ...(item.enriched_count === undefined ? {} : { enriched_count: integer(item.enriched_count, "enriched_count", 0) }),
+    ...(item.coach_observations === undefined ? {} : { coach_observations: integer(item.coach_observations, "coach_observations", 0) }),
+    ...(item.stats_coverage_pct === undefined ? {} : { stats_coverage_pct: item.stats_coverage_pct == null ? null : numeric(item.stats_coverage_pct, "stats_coverage_pct") }),
   };
 }
 

@@ -290,22 +290,9 @@ class Worker:
         # Pauses apply every cycle, even while a cutover defers the work itself.
         self.apply_pause_requests(state)
         if self.defer_to_cutover(state):
-            # Say why activated work has not started instead of a silent PENDING.
-            # Started operations keep their own checkpoint status.
-            for key in definitions:
-                if (
-                    key in state.get("operation_activation", {})
-                    and not (self.directory / "operation-status" / f"{key}.json").exists()
-                ):
-                    self.save(
-                        key,
-                        {
-                            "status": "WAITING_FOR_CUTOVER",
-                            "reason": "A release that conflicts with post-deployment"
-                            " operations is cutting over; the worker resumes after it.",
-                        },
-                    )
+            self.suspend_for_cutover(state)
             return
+        self.resume_after_cutover(state)
         candidates = sorted(
             definitions, key=lambda key: previous.get(key, {}).get("updated_at", "")
         )
@@ -554,6 +541,79 @@ class Worker:
             and record["step"] in {"MIGRATE", "DEPLOY", "VERIFY"}
             for record in state["releases"]
         )
+
+    def suspend_for_cutover(self, state: dict[str, Any]) -> None:
+        """Give release cutover priority by suspending interruptible work and stopping live jobs."""
+        definitions = state.get("operations", {})
+        activated = state.get("operation_activation", {})
+        for key, operation in definitions.items():
+            if key not in activated:
+                continue
+            status_path = self.directory / "operation-status" / f"{key}.json"
+            if not status_path.exists():
+                self.save(
+                    key,
+                    {
+                        "status": "WAITING_FOR_CUTOVER",
+                        "reason": "A release that conflicts with post-deployment"
+                        " operations is cutting over; the worker resumes after it.",
+                    },
+                )
+                continue
+            progress = operations.read_status(self.directory, key)
+            if progress.get("invalid_checkpoint") or progress["status"] in {
+                operations.PAUSED,
+                "WAITING_FOR_CUTOVER",
+                *operations.SETTLED,
+            }:
+                continue
+            handler = operations.HANDLERS.get(operation["handler"])
+            if handler is None or not handler.command:
+                continue
+            try:
+                job = self.current_job(key)
+                alive = job is not None and self.job_alive(job)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                job, alive = None, False
+            if not alive or job is None:
+                continue
+            self.stop_job(job)
+            stopped = progress.pop("job") if progress.get("job") else dict(job)
+            progress["last_job"] = stopped | {"stopped_for_cutover": True}
+            progress.update(
+                suspended_for_cutover=True,
+                suspended_status=progress["status"],
+                suspended_at=iso(self.now()),
+                status="WAITING_FOR_CUTOVER",
+                reason="Suspended to give priority to release cutover; resumes automatically"
+                " after deployment.",
+            )
+            self.save(key, progress)
+
+    def resume_after_cutover(self, state: dict[str, Any]) -> None:
+        """Automatically resume operations suspended or waiting for a finished cutover."""
+        definitions = state.get("operations", {})
+        for key in definitions:
+            progress = operations.read_status(self.directory, key)
+            if progress.get("invalid_checkpoint") or progress["status"] != "WAITING_FOR_CUTOVER":
+                continue
+            if progress.pop("suspended_for_cutover", False):
+                prior = progress.pop("suspended_status", None)
+                progress.pop("suspended_at", None)
+                if not isinstance(prior, str) or prior in {
+                    operations.PAUSED,
+                    "WAITING_FOR_CUTOVER",
+                    *operations.SETTLED,
+                }:
+                    prior = "PENDING"
+                progress.update(
+                    status=prior,
+                    reason=None,
+                    resumed_after_cutover_at=iso(self.now()),
+                )
+            else:
+                progress.update(status="PENDING", reason=None)
+            self.save(key, progress)
 
     def run_operation(
         self,
@@ -2968,13 +3028,40 @@ def main() -> None:
     Worker(build_agent(config), environment, args.config).cycle()
 
 
+def _release_is_active(state_dir: Path) -> bool:
+    state_path = state_dir / "state.json"
+    if not state_path.exists():
+        return False
+    try:
+        state = json.loads(state_path.read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+    if (state.get("agent") or {}).get("activity") == "WORKING":
+        return True
+    idle_states = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "SUPERSEDED", "CI_FAILED"}
+    return any(
+        r.get("kind") == "MERGE" and r.get("state") not in idle_states
+        for r in state.get("releases", [])
+    )
+
+
 def operation_backup(config: Config, key: str, receipt: Path) -> int:
     """The detached job body: take one verified, restore-rehearsed operation point."""
     signal.signal(signal.SIGTERM, terminate)
+    if _release_is_active(config.state_dir):
+        return BACKUP_LOCK_BUSY
     environment = load_environment(config.runtime_env)
     os.environ.update(environment)
     agent = build_agent(config)
     assert isinstance(agent.backups, ResticBackups)
+    recent = agent.backups.recent_verified_point(
+        max_age_seconds=3600,
+        require_restore=True,
+        applied_migrations=agent.database.applied(),
+    )
+    if recent is not None:
+        write_private(receipt, recent)
+        return 0
     with resource_lock(config.state_dir, "release-backups") as acquired:
         if not acquired:
             return BACKUP_LOCK_BUSY

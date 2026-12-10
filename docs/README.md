@@ -22,6 +22,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 
 - [PLAN.md](../PLAN.md): the control-plane roadmap and gate sequence.
 - [Post-redesign product roadmap (F0–F11)](../MatchForge_Post_Redesign_Extensible_Football_Product_Implementation_Plan_v2_2026-11-09.md): follow-on product work. It sits under PLAN.md's gates and needs its own task authorization.
+- [Product experience redesign pack](product/experience-redesign/README.md): owner-directed product redesign specification and seven-batch Claude Design brief.
 - [Unified architecture investigation](architecture/unified-redesign-2026-11-10/README.md): planning recommendations from 10 November, with its [roadmap](architecture/unified-redesign-2026-11-10/roadmap.md), the proposed [P09-01 historical-completeness plan](architecture/unified-redesign-2026-11-10/p09-01-historical-completeness-plan.md), the proposed [P03 follow-up and rollout gate](architecture/unified-redesign-2026-11-10/p03-follow-up.md), the [P06 Admin tables and markets record](architecture/unified-redesign-2026-11-10/p06-admin-tables-and-markets.md) and [ADR 0005](adr/0005-unified-architecture-evolution.md).
 - [Provider capability and recovery investigation](architecture/unified-redesign-2026-11-10/provider-capability-and-recovery.md) records the post-PR #268 census, observed provider entitlements and proposed qualification and rollout gates.
 - The original 21 September plan, including its phase deliverables, is archived in [supplied-plan-2026-09-21.md](references/supplied-plan-2026-09-21.md). Comparison material only.
@@ -32,7 +33,7 @@ Every file marked *proposed* under `docs/` is a proposal, not an approval. A sta
 - [Artifact and publication boundaries](architecture/artifact-boundaries.md)
 - [Data Provider Control and Integrity Center](architecture/provider-integrity-center.md): design for the mandatory V3 deliverable (provider controls, enforcement, integrity assessment, incidents, remediation, Admin pages, acceptance rows and PR order)
 - [Explicit owner and dependency register](governance/ownership-and-dependencies.md)
-- [Source acquisition](source-acquisition.md), [competition rules](competition-rules.md)
+- [Source acquisition](source-acquisition.md) (including the [hybrid provider acquisition standard](source-acquisition.md#hybrid-provider-acquisition-standard)), [competition rules](competition-rules.md)
 - Ingestion and storage: [canonical ingestion](canonical-ingestion.md), [event datasets](event-datasets.md), [data validation](data-validation.md), [ingestion reports](ingestion-reports.md), [kickoff claims](kickoff-claims.md), [lifecycle claims](lifecycle-claims.md), [recovery](recovery.md), [CLI](cli.md)
 - [Entity crosswalk summary](entity-crosswalk-summary.md)
 

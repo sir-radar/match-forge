@@ -788,9 +788,19 @@ def test_kickoff_verification_keeps_blockers_and_waits_for_refresh(
     assert progress["status"] == "COMPLETED"
 
 
-class FakeWritableConnection(FakeConnection):
-    def execute(self, *_: object) -> None:
+class _FakeEmptyResult:
+    rowcount = 0
+
+    def fetchall(self) -> list[object]:
+        return []
+
+    def fetchone(self) -> None:
         return None
+
+
+class FakeWritableConnection(FakeConnection):
+    def execute(self, *_: object) -> _FakeEmptyResult:
+        return _FakeEmptyResult()
 
     def commit(self) -> None:
         return None
@@ -1739,3 +1749,113 @@ def test_external_fixture_replay_appends_a_post_activation_case(
     with pytest.raises(InterruptedError):
         worker.reconcile_external_fixtures(operation, activation, saved_progress, running)
     assert planned == [[arrival]]
+
+
+def test_detect_mother_pr_uses_authoritative_signals_and_rejects_ordinary_prs() -> None:
+    ordinary = operations.detect_mother_pr(
+        {"number": 100, "head_ref": "feat/ordinary", "labels": [], "body": "Regular PR"},
+        registrations=[{"mode": "PRIMARY", "mother_pr": "", "integration_branch": ""}],
+        child_merge_count=0,
+    )
+    assert ordinary["is_mother_pr"] is False
+    assert ordinary["signals"] == []
+
+    # Branch name alone without child merges or registration/label/body is not sufficient.
+    uncorroborated = operations.detect_mother_pr(
+        {"number": 101, "head_ref": "integration/999-test", "labels": [], "body": ""},
+        registrations=[],
+        child_merge_count=0,
+    )
+    assert uncorroborated["is_mother_pr"] is False
+
+    # Programme registration + label + integration body + child merges.
+    mother = operations.detect_mother_pr(
+        {
+            "number": 1019,
+            "head_ref": "integration/1018-soccerway-integrity-perf-coverage",
+            "labels": ["mother-pr"],
+            "body": "Integration branch for task #1018. Child PRs merge here.",
+        },
+        registrations=[
+            {
+                "issue_number": 1018,
+                "mode": "INTEGRATION",
+                "mother_pr": "1019",
+                "integration_branch": "integration/1018-soccerway-integrity-perf-coverage",
+            }
+        ],
+        child_merge_count=3,
+    )
+    assert mother["is_mother_pr"] is True
+    assert mother["task_issue"] == 1018
+    assert set(mother["signals"]) == {
+        "programme_registration",
+        "mother_pr_label",
+        "integration_body",
+        "integration_branch_child_merges",
+    }
+
+
+def test_resolve_mother_pr_operations_filters_deduplicates_and_preserves_safeguards() -> None:
+    drain_op = {
+        "id": "soccerway-remediation-drain-1018",
+        "handler": "result-recovery-drain@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Run drain",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261122160000"],
+        "depends_on": [],
+    }
+    overlap_op = drain_op | {"id": "soccerway-remediation-drain-duplicate", "issues": [1018]}
+    dependent_op = ledger_operation(
+        id="after-drain",
+        depends_on=["soccerway-remediation-drain-duplicate"],
+        migrations=["20261122160000"],
+    )
+    completed_op = ledger_operation(id="already-done", migrations=[VERSION])
+    existing_defs = {completed_op["id"]: completed_op}
+    existing_prog = {
+        completed_op["id"]: {"status": "COMPLETED", "completed_at": "2026-12-01T00:00:00Z"}
+    }
+
+    manifests = [
+        ("infrastructure/release/operations/child-none.json", manifest()),
+        ("infrastructure/release/operations/completed.json", manifest(completed_op)),
+        ("infrastructure/release/operations/drain.json", manifest(drain_op)),
+        ("infrastructure/release/operations/overlap.json", manifest(overlap_op)),
+        ("infrastructure/release/operations/dependent.json", manifest(dependent_op)),
+    ]
+    accepted, summary = operations.resolve_mother_pr_operations(
+        "a" * 40,
+        1019,
+        manifests,
+        {VERSION, "20261122160000"},
+        existing_defs,
+        existing_prog,
+    )
+    assert not summary["blockers"]
+    assert summary["ignored_none_manifests"] == 1
+    assert [op["id"] for op in accepted] == [
+        "soccerway-remediation-drain-1018",
+        "after-drain",
+    ]
+    # Dependent's depends_on was remapped to the canonical deduplicated ID.
+    assert accepted[1]["depends_on"] == ["soccerway-remediation-drain-1018"]
+    reasons = {item["id"]: item["reason"] for item in summary["skipped_operations"]}
+    assert reasons == {
+        "already-done": "ALREADY_COMPLETED",
+        "soccerway-remediation-drain-duplicate": "OVERLAPPING_OPERATION",
+    }
+
+    # Malformed declarations are surfaced as blockers, never silently discarded.
+    bad_accepted, bad_summary = operations.resolve_mother_pr_operations(
+        "a" * 40,
+        1019,
+        [("infrastructure/release/operations/bad.json", "{not-json")],
+        {VERSION},
+        {},
+        {},
+    )
+    assert bad_accepted == []
+    assert bad_summary["blockers"][0]["code"] == "MALFORMED_DECLARATION"
