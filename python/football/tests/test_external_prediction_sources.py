@@ -596,7 +596,7 @@ def test_soccervital_parser_extracts_tips_skips_odds_and_guards_dates() -> None:
     script_dated_html = html.replace(
         '<input id="date_picker" value="30-09-2026" />',
         '<input type="text" id="date_picker" readonly>'
-        '<script>$("#date_picker").datepicker(\'setDate\', \'30-09-2026\');</script>',
+        "<script>$(\"#date_picker\").datepicker('setDate', '30-09-2026');</script>",
     )
     script_rows = parse_soccervital(script_dated_html, TARGET_DATE, "https://www.soccervital.com/")
     assert len(script_rows) == 3
