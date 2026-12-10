@@ -18,8 +18,12 @@ tools=$(cd "${MATCHFORGE_RELEASE_TOOLS:-$source/.tools}" && pwd -P)
 reuse_release=${MATCHFORGE_REUSE_RELEASE:-}
 affected_components=${MATCHFORGE_AFFECTED_COMPONENTS-}
 
-if ! printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' ||
-    ! git --git-dir="$(git -C "$source" rev-parse --absolute-git-dir)" cat-file -e "$commit^{commit}"; then
+if ! printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$'; then
+    echo "Expected a full, locally available commit SHA." >&2
+    exit 2
+fi
+source_git_dir=$(git -C "$source" rev-parse --absolute-git-dir)
+if ! git --git-dir="$source_git_dir" cat-file -e "$commit^{commit}"; then
     echo "Expected a full, locally available commit SHA." >&2
     exit 2
 fi
@@ -34,15 +38,169 @@ component_affected() {
 }
 
 clone_tree() {
-    cp -cR "$1" "$2" 2>/dev/null || cp -a "$1" "$2"
+    rm -rf "$2"
+    if cp -cR "$1" "$2" 2>/dev/null; then
+        return 0
+    fi
+    rm -rf "$2"
+    cp -a "$1" "$2"
+}
+
+artifacts_root="$releases/.artifacts"
+
+cleanup_staging() {
+    rm -rf "$artifacts_root"/web-deps/.staging.$$.* "$artifacts_root"/web-deps/.corrupt.$$.* \
+        "$artifacts_root"/web-build/.staging.$$.* "$artifacts_root"/web-build/.corrupt.$$.* \
+        "$artifacts_root"/python-env/.staging.$$.* "$artifacts_root"/python-env/.corrupt.$$.* \
+        2>/dev/null || true
+}
+
+write_artifact_meta() {
+    meta_dir=$1
+    meta_kind=$2
+    meta_key=$3
+    meta_compat=$4
+    meta_build_id=$5
+    {
+        printf 'version=1\n'
+        printf 'kind=%s\n' "$meta_kind"
+        printf 'key=%s\n' "$meta_key"
+        printf 'compat=%s\n' "$meta_compat"
+        printf 'build_id=%s\n' "$meta_build_id"
+        printf 'complete=1\n'
+    } > "$meta_dir/.matchforge-artifact.meta"
+}
+
+verify_artifact() {
+    v_kind=$1
+    v_key=$2
+    v_compat=$3
+    v_build_id=$4
+    v_dir=$5
+    [ -d "$v_dir" ] || return 1
+    [ -f "$v_dir/.matchforge-artifact.meta" ] || return 1
+    expected_meta=$(
+        printf 'version=1\nkind=%s\nkey=%s\ncompat=%s\nbuild_id=%s\ncomplete=1\n' \
+            "$v_kind" "$v_key" "$v_compat" "$v_build_id"
+    )
+    actual_meta=$(cat "$v_dir/.matchforge-artifact.meta" 2>/dev/null || true)
+    [ "$actual_meta" = "$expected_meta" ] || return 1
+    if [ "$v_kind" = "web-build" ]; then
+        [ -f "$v_dir/BUILD_ID" ] || return 1
+        [ "$(cat "$v_dir/BUILD_ID" 2>/dev/null || true)" = "$v_build_id" ] || return 1
+    elif [ "$v_kind" = "python-env" ]; then
+        [ -f "$v_dir/pyvenv.cfg" ] || return 1
+        [ -x "$v_dir/bin/python" ] || return 1
+        pth_found=0
+        for pth in "$v_dir"/lib/python*/site-packages/_matchforge_release.pth; do
+            if [ -f "$pth" ]; then
+                pth_found=1
+                break
+            fi
+        done
+        [ "$pth_found" -eq 1 ] || return 1
+    fi
+    return 0
+}
+
+publish_staged_artifact() {
+    p_kind=$1
+    p_key=$2
+    p_compat=$3
+    p_build_id=$4
+    p_staging=$5
+    p_target="$artifacts_root/$p_kind/$p_key"
+    if mv "$p_staging" "$p_target" 2>/dev/null; then
+        return 0
+    fi
+    if verify_artifact "$p_kind" "$p_key" "$p_compat" "$p_build_id" "$p_target"; then
+        rm -rf "$p_staging"
+        return 0
+    fi
+    corrupt="$artifacts_root/$p_kind/.corrupt.$$.$p_key"
+    rm -rf "$corrupt"
+    mv "$p_target" "$corrupt" 2>/dev/null || true
+    rm -rf "$corrupt"
+    if mv "$p_staging" "$p_target" 2>/dev/null; then
+        return 0
+    fi
+    rm -rf "$p_staging"
+    verify_artifact "$p_kind" "$p_key" "$p_compat" "$p_build_id" "$p_target"
+}
+
+store_artifact() {
+    kind=$1
+    key=$2
+    compat=$3
+    build_id=$4
+    path=$5
+    target="$artifacts_root/$kind/$key"
+    if ! verify_artifact "$kind" "$key" "$compat" "$build_id" "$target"; then
+        mkdir -p "$artifacts_root/$kind"
+        staging="$artifacts_root/$kind/.staging.$$.$key"
+        rm -rf "$staging"
+        mv "$path" "$staging"
+        write_artifact_meta "$staging" "$kind" "$key" "$compat" "$build_id"
+        verify_artifact "$kind" "$key" "$compat" "$build_id" "$staging"
+        publish_staged_artifact "$kind" "$key" "$compat" "$build_id" "$staging"
+    else
+        rm -rf "$path"
+    fi
+    ln -s "$target" "$path"
+}
+
+link_or_seed_artifact() {
+    kind=$1
+    key=$2
+    compat=$3
+    build_id=$4
+    reuse_path=$5
+    dst_path=$6
+    target="$artifacts_root/$kind/$key"
+    if verify_artifact "$kind" "$key" "$compat" "$build_id" "$target"; then
+        ln -s "$target" "$dst_path"
+        return 0
+    fi
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        corrupt="$artifacts_root/$kind/.corrupt.$$.$key"
+        rm -rf "$corrupt"
+        mv "$target" "$corrupt" 2>/dev/null || true
+        rm -rf "$corrupt"
+    fi
+    if [ -n "$reuse_path" ] && [ -L "$reuse_path" ]; then
+        resolved=$(readlink "$reuse_path")
+        if verify_artifact "$kind" "$key" "$compat" "$build_id" "$resolved"; then
+            ln -s "$resolved" "$dst_path"
+            return 0
+        fi
+        return 1
+    fi
+    if [ -n "$reuse_path" ] && [ -d "$reuse_path" ]; then
+        if [ "$kind" = "web-build" ]; then
+            [ -f "$reuse_path/BUILD_ID" ] || return 1
+            [ "$(cat "$reuse_path/BUILD_ID" 2>/dev/null || true)" = "$build_id" ] || return 1
+        fi
+        mkdir -p "$artifacts_root/$kind"
+        staging="$artifacts_root/$kind/.staging.$$.$key"
+        clone_tree "$reuse_path" "$staging"
+        write_artifact_meta "$staging" "$kind" "$key" "$compat" "$build_id"
+        verify_artifact "$kind" "$key" "$compat" "$build_id" "$staging" || {
+            rm -rf "$staging"
+            return 1
+        }
+        publish_staged_artifact "$kind" "$key" "$compat" "$build_id" "$staging" || return 1
+        verify_artifact "$kind" "$key" "$compat" "$build_id" "$target" || return 1
+        ln -s "$target" "$dst_path"
+        return 0
+    fi
+    return 1
 }
 
 started=$(date +%s)
 release="$releases/$commit"
-mkdir "$release"
-git -C "$release" init -q
-git -C "$release" fetch -q --no-tags --depth=1 "$source" "$commit"
+git clone -q --shared --no-checkout "$source_git_dir" "$release"
 git -C "$release" -c advice.detachedHead=false checkout -q --detach "$commit"
+test "$(git -C "$release" rev-parse HEAD)" = "$commit"
 ln -s "$tools" "$release/.tools"
 
 # One dependency and build cache for all releases, beside them and outside any
@@ -52,7 +210,7 @@ mkdir -p "$MATCHFORGE_CACHE_ROOT"
 export MATCHFORGE_CACHE_ROOT
 
 cd "$release"
-printf '%s\n' '/.tools' '/.local' '/.build' >> .git/info/exclude
+printf '%s\n' '/.tools' '/.local' '/.build' '/.venv' >> .git/info/exclude
 FOOTBALL_PROJECT_ROOT="$release"
 export FOOTBALL_PROJECT_ROOT
 . ./scripts/toolchain.sh
@@ -60,9 +218,14 @@ mkdir .local
 profile="$release/.local/preparation.tsv"
 reused_file="$release/.local/reused-artifacts.tsv"
 : > "$reused_file"
+log_event() {
+    printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1"
+}
 record_stage() {
     finished=$(date +%s)
-    printf '%s\t%s\n' "$1" "$((finished - started))" >> "$profile"
+    stage_duration=$((finished - started))
+    printf '%s\t%s\n' "$1" "$stage_duration" >> "$profile"
+    log_event "stage=$1 status=FINISHED duration=${stage_duration}s"
     started=$finished
 }
 record_reused() {
@@ -89,19 +252,39 @@ available_mb() {
 }
 available=$(available_mb 2>/dev/null || echo 0)
 mode=PARALLEL
-if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_PARALLEL_MIN_MB:-6144}" ]; then
-    mode=SERIAL
+if [ -z "$reuse_release" ] || component_affected web; then
+    if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_PARALLEL_MIN_MB:-6144}" ]; then
+        mode=SERIAL
+    fi
+elif component_affected go || component_affected web_deps; then
+    if [ "${available:-0}" -lt "${MATCHFORGE_PREPARE_LIGHT_PARALLEL_MIN_MB:-1536}" ]; then
+        mode=SERIAL
+    fi
 fi
 printf '%s\t%s\n' "$mode" "${available:-0}" > "$release/.local/preparation-mode"
 echo "Preparation stages: $mode (${available:-0} MB of memory available)."
-trap 'status=$?; wait; exit "$status"' EXIT
+trap 'status=$?; wait; cleanup_staging; exit "$status"' EXIT
 in_background() {
     name=$1
     shift
+    log_event "stage=$name status=STARTED"
     (
         begun=$(date +%s)
-        "$@" > "$release/.local/$name.log" 2>&1
-        printf '%s\t%s\n' "$name" "$(($(date +%s) - begun))" >> "$profile"
+        set +e
+        (
+            set -e
+            "$@"
+        ) > "$release/.local/$name.log" 2>&1
+        rc=$?
+        set -e
+        elapsed=$(($(date +%s) - begun))
+        if [ "$rc" -eq 0 ]; then
+            printf '%s\t%s\n' "$name" "$elapsed" >> "$profile"
+            log_event "stage=$name status=FINISHED duration=${elapsed}s"
+        else
+            log_event "stage=$name status=FAILED exit=$rc duration=${elapsed}s"
+        fi
+        exit "$rc"
     ) &
 }
 finish_background() {
@@ -112,49 +295,82 @@ finish_background() {
     return "$result"
 }
 
-reuse_python_env() {
-    src=$1
-    dst=$2
-    clone_tree "$src/.venv" "$dst/.venv" || return 1
-    python3 - "$src" "$dst" <<'PY' || return 1
-import sys
-from pathlib import Path
+install_python_release_pth() {
+    pth_venv=$1
+    pth_line='import os, pathlib, sys; _r = os.environ.get("FOOTBALL_PROJECT_ROOT") or os.environ.get("MATCHFORGE_REPO_ROOT") or str(pathlib.Path(sys.prefix).parent); _s = os.path.join(_r, "python", "football", "src"); (sys.path.insert(0, _s) if os.path.isdir(_s) and _s not in sys.path else None); (sys.path.insert(1, _r) if os.path.isdir(os.path.join(_r, "scripts")) and _r not in sys.path else None)'
+    pth_written=0
+    for site_dir in "$pth_venv"/lib/python*/site-packages; do
+        if [ -d "$site_dir" ]; then
+            printf '%s\n' "$pth_line" > "$site_dir/_matchforge_release.pth"
+            pth_written=1
+        fi
+    done
+    [ "$pth_written" -eq 1 ]
+}
 
-src, dst = sys.argv[1], sys.argv[2]
-venv = Path(dst) / ".venv"
-for pth in venv.glob("lib/python*/site-packages/_editable_impl_*.pth"):
-    text = pth.read_text()
-    if src in text:
-        pth.write_text(text.replace(src, dst))
-for direct in venv.glob("lib/python*/site-packages/*/direct_url.json"):
-    text = direct.read_text()
-    if src in text:
-        direct.write_text(text.replace(src, dst))
-for script in (venv / "bin").iterdir():
-    if not script.is_file() or script.is_symlink():
-        continue
-    try:
-        raw = script.read_bytes()
-    except OSError:
-        continue
-    if raw.startswith(b"#!") and src.encode() in raw.splitlines()[0]:
-        script.write_bytes(raw.replace(src.encode(), dst.encode(), 1))
-PY
-    "$dst/.venv/bin/python" -c 'import football, scripts.manual_backup' >/dev/null 2>&1
+uv_version=$(uv --version)
+python_interp=$(uv python find 2>/dev/null || true)
+if [ -n "$python_interp" ] && [ -x "$python_interp" ]; then
+    python_ver=$("$python_interp" --version 2>/dev/null || printf '%s' "$python_interp")
+else
+    python_ver=${python_interp:-unknown}
+fi
+python_deps_key=$(
+    {
+        uname -sm
+        printf '%s\n' "$uv_version"
+        printf '%s\n' "$python_ver"
+        printf 'python-env-v1-no-dev\n'
+        for f in pyproject.toml uv.lock; do
+            [ -f "$f" ] && cat "$f"
+        done
+    } | shasum -a 256 | cut -d " " -f 1
+)
+
+python_smoke_check() {
+    if [ -d "$release/python/football/src/football" ] && [ -f "$release/scripts/manual_backup.py" ]; then
+        "$release/.venv/bin/python" -c 'import football, scripts.manual_backup'
+    elif [ -f "$release/scripts/manual_backup.py" ]; then
+        "$release/.venv/bin/python" -c 'import scripts.manual_backup'
+    fi
 }
 
 python_environment() {
-    if ! component_affected python_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/.venv" ]; then
-        if reuse_python_env "$reuse_release" "$release"; then
+    # Content-addressed, production-only (--no-dev --no-install-project) Python
+    # environments shared across releases via .artifacts/python-env/<key>.
+    # _matchforge_release.pth resolves python/football/src and scripts/ from
+    # each release's own directory (via FOOTBALL_PROJECT_ROOT or sys.prefix),
+    # so releases sharing one .venv stay strictly isolated to their commit.
+    target="$artifacts_root/python-env/$python_deps_key"
+    if ! component_affected python_deps &&
+        verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$target"; then
+        ln -s "$target" "$release/.venv"
+        if python_smoke_check; then
             record_reused python_env REUSED
             return 0
         fi
-        rm -rf "$release/.venv"
+        rm -f "$release/.venv"
     fi
-    # Python creates bytecode on import. Compiling every installed dependency
-    # ahead of time adds a full environment scan before a release can start.
-    UV_COMPILE_BYTECODE=false uv sync --locked
-    uv run --locked --no-sync python -c 'import scripts.manual_backup'
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        corrupt="$artifacts_root/python-env/.corrupt.$$.$python_deps_key"
+        rm -rf "$corrupt"
+        mv "$target" "$corrupt" 2>/dev/null || true
+        rm -rf "$corrupt"
+    fi
+    mkdir -p "$artifacts_root/python-env"
+    staging="$artifacts_root/python-env/.staging.$$.$python_deps_key"
+    rm -rf "$staging"
+    if component_affected python_deps ||
+        ! UV_PROJECT_ENVIRONMENT="$staging" UV_COMPILE_BYTECODE=false uv sync --locked --no-dev --no-install-project --offline; then
+        rm -rf "$staging"
+        UV_PROJECT_ENVIRONMENT="$staging" UV_COMPILE_BYTECODE=false uv sync --locked --no-dev --no-install-project
+    fi
+    install_python_release_pth "$staging"
+    write_artifact_meta "$staging" python-env "$python_deps_key" "$python_deps_key" ""
+    verify_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    publish_staged_artifact python-env "$python_deps_key" "$python_deps_key" "" "$staging"
+    ln -s "$target" "$release/.venv"
+    python_smoke_check
     record_reused python_env BUILT
 }
 in_background python_environment python_environment
@@ -175,7 +391,13 @@ go_environment() {
         record_reused go_bins REUSED
         return 0
     fi
+    lock_sha=""
+    if [ -f uv.lock ]; then
+        lock_sha=$(shasum -a 256 uv.lock | cut -d " " -f 1)
+    fi
     make build-go CODE_COMMIT_SHA="$commit" \
+        DEPENDENCY_LOCK_SHA256="$lock_sha" \
+        BUILD_WORKTREE_STATE=clean \
         API_BUILD_VERSION="matchforge-$commit" API_BUILD_TIME="$built_at"
     record_reused go_bins BUILT
 }
@@ -187,25 +409,55 @@ if [ "$mode" = SERIAL ]; then
 fi
 
 web_job=
+node_version=$(node --version)
+pnpm_version=$(cd web && pnpm --version)
+web_deps_key=$(
+    {
+        uname -sm
+        printf '%s\n%s\n' "$node_version" "$pnpm_version"
+        cat web/package.json web/pnpm-lock.yaml
+    } | shasum -a 256 | cut -d " " -f 1
+)
+web_build_compat_key=$(
+    {
+        printf '%s\n%s\n' "$node_version" "$pnpm_version"
+        cat web/package.json web/pnpm-lock.yaml web/tsconfig.json web/next.config.*
+        printf '%s\n' "${MATCHFORGE_BUILD_FINGERPRINT:-}"
+    } | shasum -a 256 | cut -d " " -f 1
+)
+web_build_compat_short=$(printf '%s' "$web_build_compat_key" | cut -c 1-16)
+web_reused=0
 if ! component_affected web && ! component_affected web_deps && [ -n "$reuse_release" ] &&
     [ -f "$reuse_release/web/.next/BUILD_ID" ] && [ -d "$reuse_release/web/node_modules" ]; then
     begun=$(date +%s)
-    clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
-    clone_tree "$reuse_release/web/.next" "$release/web/.next"
-    cat "$release/web/.next/BUILD_ID" > "$release/.local/reused-web-sha"
-    printf 'REUSED\n' > "$release/.local/web-build-cache"
-    record_reused web_deps REUSED
-    record_reused web_build REUSED
-    printf 'next_build\t%s\n' "$(($(date +%s) - begun))" >> "$profile"
-    started=$(date +%s)
-else
+    log_event "stage=next_build status=STARTED mode=REUSE"
+    reuse_web_id=$(cat "$reuse_release/web/.next/BUILD_ID")
+    reuse_web_key="${reuse_web_id}-${web_build_compat_short}"
+    if link_or_seed_artifact web-deps "$web_deps_key" "$web_deps_key" "" "$reuse_release/web/node_modules" "$release/web/node_modules" &&
+        link_or_seed_artifact web-build "$reuse_web_key" "$web_build_compat_key" "$reuse_web_id" "$reuse_release/web/.next" "$release/web/.next"; then
+        cat "$release/web/.next/BUILD_ID" > "$release/.local/reused-web-sha"
+        printf 'REUSED\n' > "$release/.local/web-build-cache"
+        record_reused web_deps REUSED
+        record_reused web_build REUSED
+        elapsed=$(($(date +%s) - begun))
+        printf 'next_build\t%s\n' "$elapsed" >> "$profile"
+        log_event "stage=next_build status=FINISHED duration=${elapsed}s mode=REUSE"
+        started=$(date +%s)
+        web_reused=1
+    else
+        rm -f "$release/web/node_modules" "$release/web/.next"
+        log_event "stage=next_build status=REUSE_REJECTED"
+    fi
+fi
+if [ "$web_reused" -eq 0 ]; then
     web_runtime_deps() {
-        if ! component_affected web_deps && [ -n "$reuse_release" ] && [ -d "$reuse_release/web/node_modules" ]; then
-            clone_tree "$reuse_release/web/node_modules" "$release/web/node_modules"
+        if ! component_affected web_deps &&
+            link_or_seed_artifact web-deps "$web_deps_key" "$web_deps_key" "" "${reuse_release:+$reuse_release/web/node_modules}" "$release/web/node_modules"; then
             record_reused web_deps REUSED
             return 0
         fi
         make web-install
+        store_artifact web-deps "$web_deps_key" "$web_deps_key" "" "$release/web/node_modules"
         record_reused web_deps BUILT
     }
     in_background web_runtime_dependencies web_runtime_deps
@@ -217,12 +469,39 @@ else
 
     # The persistent build directory keeps the webpack, SWC and TypeScript caches
     # warm across releases (see scripts/release_web_build.sh).
-    MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
+    next_cpus=${MATCHFORGE_NEXT_BUILD_CPUS:-}
+    if [ -z "$next_cpus" ]; then
+        if [ "${available:-0}" -lt 4096 ]; then
+            next_cpus=2
+        elif [ "${available:-0}" -lt 6144 ]; then
+            next_cpus=3
+        fi
+    fi
+    next_node_options=${NODE_OPTIONS:-}
+    case " $next_node_options " in
+        *" --max-old-space-size="*) ;;
+        *)
+            if [ "${available:-0}" -lt 6144 ]; then
+                next_node_options="${next_node_options:+$next_node_options }--max-old-space-size=3072"
+            fi
+            ;;
+    esac
+    started=$(date +%s)
+    log_event "stage=next_build status=STARTED mode=BUILD"
+    if MATCHFORGE_WEB_BUILD_STATUS="$release/.local/web-build-cache" \
         NEXT_PUBLIC_MATCHFORGE_BUILD_TIME="$built_at" \
+        MATCHFORGE_NEXT_BUILD_CPUS="$next_cpus" \
+        NODE_OPTIONS="$next_node_options" \
         "$helpers/release_web_build.sh" "$commit" "$release" "$MATCHFORGE_CACHE_ROOT/web-build" \
-        "$release/web"
-    record_reused web_build BUILT
-    record_stage next_build
+        "$release/web"; then
+        store_artifact web-build "${commit}-${web_build_compat_short}" "$web_build_compat_key" "$commit" "$release/web/.next"
+        record_reused web_build BUILT
+        record_stage next_build
+    else
+        rc=$?
+        log_event "stage=next_build status=FAILED exit=$rc duration=$(($(date +%s) - started))s"
+        exit "$rc"
+    fi
 fi
 
 finish_background web_runtime_dependencies "$web_job"

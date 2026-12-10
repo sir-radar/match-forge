@@ -2040,10 +2040,26 @@ function parsePredictionArchive(value: unknown): ExternalPredictionArchive {
   return { predictions, consensus, ...(checkpoint ? { checkpoint } : {}) };
 }
 
+export type ExternalSourceSummary = {
+  code: string;
+  name: string;
+  tracked_selections: number;
+};
+
+function parseExternalSourceSummary(value: unknown): ExternalSourceSummary {
+  const item = object(value, "external source summary");
+  return {
+    code: text(item.code, "code"),
+    name: text(item.name, "name"),
+    tracked_selections: integer(item.tracked_selections, "tracked_selections", 0),
+  };
+}
+
 // One bounded chunk of the selected archive scope. total counts the whole scope
 // at as_of; next_cursor continues it. Only the first chunk carries consensus.
 export type ExternalPredictionChunk = {
   predictions: ExternalPrediction[]; consensus: ExternalConsensus[] | null; checkpoint?: string;
+  sources?: ExternalSourceSummary[];
   total: number; next_cursor: string | null; as_of: string;
 };
 
@@ -2053,9 +2069,13 @@ export function parsePredictionChunk(value: unknown): ExternalPredictionChunk {
   const archive = parsePredictionArchive(first ? value : { ...envelope, consensus: [] });
   const total = integer(envelope.total, "total", 0);
   if (archive.predictions.length > total) throw new Error("chunk exceeds its total");
+  const sources = envelope.sources === undefined
+    ? undefined
+    : array(envelope.sources, "sources").map(parseExternalSourceSummary);
   return {
     predictions: archive.predictions, consensus: first ? archive.consensus : null,
     ...(archive.checkpoint ? { checkpoint: archive.checkpoint } : {}),
+    ...(sources ? { sources } : {}),
     total, next_cursor: nullableText(envelope.next_cursor, "next_cursor"), as_of: timestamp(envelope.as_of, "as_of"),
   };
 }

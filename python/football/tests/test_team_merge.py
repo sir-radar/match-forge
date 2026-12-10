@@ -312,7 +312,7 @@ def _preview_connection(
     return FakeConnection(
         [
             ("SELECT count(*),", [(3, 3, 1)]),
-            ("WHERE %(team)s IN (f.home_team_id,f.away_team_id)", copies),
+            ("WHERE f.home_team_id = %(team)s", copies),
             ("pf.fixture_id=f.id", flags),
             ("SELECT competition_id,kickoff_at FROM football.product_fixtures", season_fixtures),
             ("(home_team_id,away_team_id) IN", [(meetings,)]),

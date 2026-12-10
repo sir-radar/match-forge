@@ -23,7 +23,10 @@ from football.product.domain import (
     normalize_team_name,
     sha256_json,
 )
-from football.product.external_prediction_association import refresh_contextual_association
+from football.product.external_prediction_association import (
+    ContextualCatalogueCache,
+    refresh_contextual_association,
+)
 from football.product.external_prediction_matching import POLICY_VERSION
 from football.product.external_prediction_sources import ParserBrokenError, source_prediction_date
 from football.product.external_predictions import (
@@ -346,9 +349,12 @@ def settle_pending_predictions(
         ).fetchall()
     appended = 0
     counts: Counter[str] = Counter()
+    cache = ContextualCatalogueCache()
     for prediction_id, generation in selected:
         try:
-            category, added, _ = _process_prediction(connection, prediction_id, requested_at)
+            category, added, _ = _process_prediction(
+                connection, prediction_id, requested_at, catalogue_cache=cache
+            )
         except Error as error:
             if _unrecoverable_settlement_error(connection, error):
                 raise
@@ -426,13 +432,14 @@ def reconcile_external_predictions(
     details: list[dict[str, str]] = []
     changed: list[str] = []
     associations: Counter[str] = Counter()
+    cache = ContextualCatalogueCache()
     for index, (prediction_id, source_code) in enumerate(inventory, 1):
         try:
             if audit_only:
                 category, association = _inspect_prediction(connection, prediction_id)
             else:
                 category, appended, association = _process_with_lock_retry(
-                    connection, prediction_id, requested_at
+                    connection, prediction_id, requested_at, catalogue_cache=cache
                 )
             associations[association] += 1
         except Error as error:
@@ -520,12 +527,17 @@ def process_contextual_backfill_batch(
 ) -> tuple[Counter[str], Counter[str]]:
     counts: Counter[str] = Counter()
     associations: Counter[str] = Counter()
+    cache = ContextualCatalogueCache()
     for prediction_id in prediction_ids:
         if before_each is not None:
             before_each()
         try:
             category, _, association = _process_with_lock_retry(
-                connection, prediction_id, requested_at, historical_backfill=True
+                connection,
+                prediction_id,
+                requested_at,
+                historical_backfill=True,
+                catalogue_cache=cache,
             )
         except LockNotAvailable:
             if connection.closed:
@@ -587,6 +599,7 @@ def _process_with_lock_retry(
     requested_at: datetime,
     *,
     historical_backfill: bool = False,
+    catalogue_cache: ContextualCatalogueCache | None = None,
 ) -> tuple[str, int, str]:
     """Settle one prediction manually, retrying a transient lock timeout."""
     for delay in (*LOCK_RETRY_DELAYS, None):
@@ -597,6 +610,7 @@ def _process_with_lock_retry(
                 requested_at,
                 manual=True,
                 historical_backfill=historical_backfill,
+                catalogue_cache=catalogue_cache,
             )
         except LockNotAvailable:
             if delay is None or connection.closed:
@@ -628,6 +642,7 @@ def _process_prediction(
     *,
     manual: bool = False,
     historical_backfill: bool = False,
+    catalogue_cache: ContextualCatalogueCache | None = None,
 ) -> tuple[str, int, str]:
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute("SELECT football.authorize_worker_publication()")
@@ -644,7 +659,10 @@ def _process_prediction(
             return "SKIPPED", 0, "SKIPPED"
         refresh_prediction_binding(connection, prediction_id)
         refresh_contextual_association(
-            cursor, prediction_id, historical_backfill=historical_backfill
+            cursor,
+            prediction_id,
+            historical_backfill=historical_backfill,
+            catalogue_cache=catalogue_cache,
         )
         _review_date(connection, prediction_id)
         row = _settlement_input(cursor, prediction_id)

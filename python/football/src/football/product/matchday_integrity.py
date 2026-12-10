@@ -232,6 +232,7 @@ def consolidate_awaiting_same_day_twins(
     connection: Connection[Any],
     awaiting_ids: Sequence[UUID],
     *,
+    competition_root: UUID | None = None,
     apply: bool = True,
     actor: str = "system:matchday-integrity",
 ) -> list[dict[str, Any]]:
@@ -240,18 +241,26 @@ def consolidate_awaiting_same_day_twins(
         return []
     from football.product import fixture_duplicate_reports as reports
     from football.product import fixture_matchday_duplicates as matchday_dups
+    from football.product.fixture_lineage import canonical_pairing
     from football.product.fixture_same_event import clusters
     from football.product.resolution_errors import ResolutionError
 
     _idle(connection)
+    home_expr, away_expr = canonical_pairing("f")
     with connection.transaction():
         bounds = connection.execute(
             "SELECT min(kickoff_at), max(kickoff_at) FROM football.product_fixtures "
             "WHERE fixture_id = ANY(%s::uuid[])",
             (list(awaiting_ids),),
         ).fetchone()
+        team_rows = connection.execute(
+            f"SELECT {home_expr}, {away_expr} FROM football.product_fixtures f "
+            "WHERE f.fixture_id = ANY(%s::uuid[])",
+            (list(awaiting_ids),),
+        ).fetchall()
     if not bounds or bounds[0] is None or bounds[1] is None:
         return []
+    anchor_teams = sorted({t for row in team_rows for t in row if t is not None}, key=str)
     scan_start = bounds[0] - matchday_dups.WINDOW
     scan_end = bounds[1] + matchday_dups.WINDOW
     _idle(connection)
@@ -261,8 +270,8 @@ def consolidate_awaiting_same_day_twins(
             {
                 "start": scan_start,
                 "end": scan_end,
-                "competition_root": None,
-                "anchor_teams": None,
+                "competition_root": competition_root,
+                "anchor_teams": anchor_teams,
             },
         ).fetchall()
     anchors = set(awaiting_ids)
