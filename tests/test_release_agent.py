@@ -2430,3 +2430,63 @@ def test_recovered_stage_is_recorded_after_retry_and_operation_backup_defers_to_
     state["agent"]["activity"] = "WORKING"
     write_private(harness.config.state_dir / "state.json", state)
     assert operation_backup(harness.config, "op-1", tmp_path / "receipt.json") == BACKUP_LOCK_BUSY
+
+
+def test_exemptable_block_publishes_action_and_local_exemption_unblocks_release(
+    harness: Harness,
+) -> None:
+    undeclared = harness.merge({"scripts/release_operations.py": "# enables operations\n"})
+    harness.cycle()
+    blocked = harness.record(undeclared)
+    assert blocked["state"] == "BLOCKED"
+    action = blocked["exemption_action"]
+    assert action["code"] == "MISSING_OPERATION_DECLARATION"
+    assert action["merge_sha"] == undeclared
+    assert action["pull_request"] == blocked["pull_request"]["number"]
+    assert len(action["token"]) == 32
+
+    # Token remains stable across repeated blocked cycles for the same blocker.
+    harness.cycle()
+    assert harness.record(undeclared)["exemption_action"]["token"] == action["token"]
+
+    # Record an owner-approved exemption file, as the Go API does.
+    exemption_dir = harness.config.state_dir / "undeclared-exemptions"
+    exemption_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private(
+        exemption_dir / f"{undeclared}.json",
+        {
+            "sha": undeclared,
+            "pull_request": blocked["pull_request"]["number"],
+            "code": "MISSING_OPERATION_DECLARATION",
+            "reason": "Frontend-only cleanup; no post-deployment operation.",
+            "release_id": blocked["release_id"],
+            "token": action["token"],
+            "exempted_by": "admin-owner",
+            "exempted_at": "2026-12-10T10:00:00Z",
+        },
+    )
+
+    state = harness.cycle()
+    assert state["running"]["sha"] == undeclared
+    succeeded = harness.record(undeclared)
+    assert succeeded["state"] == "SUCCEEDED"
+    assert "exemption_action" not in succeeded
+    assert len(succeeded["undeclared_exemptions"]) == 1
+    assert succeeded["undeclared_exemptions"][0]["sha"] == undeclared
+    assert any(event["event"] == "UNDECLARED_MERGE_EXEMPTED" for event in succeeded["events"])
+
+
+def test_non_exemptable_block_does_not_publish_exemption_action(harness: Harness) -> None:
+    from scripts.release_agent import Block
+
+    def blocked_backup(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise Block("No backup destination.")
+
+    harness.backups.create = blocked_backup  # type: ignore[method-assign]
+    sha = harness.merge(
+        {"infrastructure/migrations/202611200100_example.sql": declared_migration("BEHAVIOR_CHANGE", "SELECT 1;")}
+    )
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    assert "exemption_action" not in record
