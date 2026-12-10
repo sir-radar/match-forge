@@ -1065,8 +1065,8 @@ def test_remediate_fotmob_backlog_limits_candidates_before_observation_join() ->
 
     out = remediate_fotmob_backlog(_FakeSync(), limit=25)  # type: ignore[arg-type]
     assert out == {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
-    assert len(seen_sql) == 1
-    assert "WITH candidates AS" in seen_sql[0]
+    assert len(seen_sql) == 4
+    assert "WITH eligible AS" in seen_sql[0]
     assert "JOIN LATERAL" in seen_sql[0]
 
 
@@ -1153,3 +1153,159 @@ def test_cli_dispatches_materialize_enrichment(monkeypatch: pytest.MonkeyPatch) 
     )
     assert rc == 0
     assert called == [("all", 25)]
+
+
+def test_sync_date_state_persists_failure_clears_on_success_and_discovers_due() -> None:
+    from datetime import date
+    from types import SimpleNamespace
+
+    from football.product.operational_details import _record_sync_date_state, due_failed_sync_dates
+
+    recorded: list[tuple[str, dict[str, Any]]] = []
+
+    class _Res:
+        def __init__(self, rows: list[tuple[object, ...]] | None = None) -> None:
+            self._rows = rows or []
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    def fake_exec(sql: str, params: Any = None) -> _Res:
+        if "SELECT substring" in sql:
+            return _Res([("2026-12-11",), ("invalid",)])
+        recorded.append((sql, params))
+        return _Res()
+
+    conn = SimpleNamespace(execute=fake_exec)
+    _record_sync_date_state(conn, "fotmob", date(2026, 12, 11), error="502 Bad Gateway")  # type: ignore[arg-type]
+    _record_sync_date_state(conn, "fotmob", date(2026, 12, 11), error=None)  # type: ignore[arg-type]
+    due = due_failed_sync_dates(conn, "fotmob", limit=5)  # type: ignore[arg-type]
+    assert recorded[0][1]["resource"] == "sync-date:2026-12-11"
+    assert recorded[0][1]["error"] == "502 Bad Gateway"
+    assert recorded[1][1]["error"] is None
+    assert due == [date(2026, 12, 11)]
+
+
+def test_converge_all_providers_records_durable_attempt_on_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from types import SimpleNamespace
+
+    from football.product import mapping_convergence
+
+    attempts: list[tuple[str, str | None, str]] = []
+    conn = SimpleNamespace(
+        execute=_fake_convergence_conn,
+        commit=lambda: None,
+        rollback=lambda: None,
+    )
+    allow = SimpleNamespace(level="FULL", allows=lambda _level: True)
+    monkeypatch.setattr(mapping_convergence, "provider_permission", lambda *_a, **_kw: allow)
+    monkeypatch.setattr(
+        mapping_convergence,
+        "_record_attempt",
+        lambda _s, native, err, prefix="convergence:": attempts.append((native, err, prefix)),
+    )
+
+    def fail_fotmob(sync: object, **_kw: object) -> dict[str, object]:
+        if getattr(sync, "provider_code", "") == "fotmob":
+            raise OSError("missing snapshot file")
+        return {"bound": 2}
+
+    monkeypatch.setattr(mapping_convergence, "converge_provider_mappings", fail_fotmob)
+    res = mapping_convergence.converge_all_providers(conn, tmp_path)  # type: ignore[arg-type]
+    assert "OSError" in res["providers"]["fotmob"]["error"]
+    assert res["providers"]["soccerway"]["bound"] == 2
+    assert attempts[0][0] == "fotmob" and attempts[0][2] == "convergence-run:"
+    assert attempts[1] == ("soccerway", None, "convergence-run:")
+
+
+def test_replay_held_observations_isolates_oserror_and_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from football.product import mapping_convergence
+
+    recorded: list[tuple[str, str | None, str]] = []
+
+    class _Res:
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    def fake_exec(_sql: str, params: Any = None, **_kw: object) -> _Res:
+        if isinstance(params, dict):
+            return _Res([("10", 1, 2), ("20", 1, 2)])
+        return _Res([("10",), ("20",)])
+
+    conn = SimpleNamespace(execute=fake_exec, commit=lambda: None, transaction=nullcontext)
+    sync = SimpleNamespace(
+        connection=conn,
+        provider_code="fotmob",
+        season_calendar_inference=False,
+        reconcile_retained_observation=lambda s: (
+            (_ for _ in ()).throw(OSError("missing snapshot")) if s[0] == "10" else "fix-20"
+        ),
+    )
+    monkeypatch.setattr(
+        mapping_convergence,
+        "_record_attempt",
+        lambda _s, native, err, prefix="": recorded.append((native, err, prefix)),
+    )
+    out = mapping_convergence.replay_held_observations(sync, limit=10)  # type: ignore[arg-type]
+    assert out["attempted"] == 2 and out["bound"] == 1 and out["held"] == 1
+    assert recorded[0][0] == "10" and "missing snapshot" in str(recorded[0][1])
+    assert recorded[1] == ("20", None, "held-replay:")
+
+
+def test_remediate_fotmob_backlog_uses_bucketed_kickoff_order_and_isolates_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from football.product import fotmob_details
+
+    seen_sql: list[str] = []
+    cooldowns: list[tuple[str, str]] = []
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+
+    class _Res:
+        def __init__(self, rows: list[tuple[object, ...]]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    def fake_exec(sql: str, *_a: object, **_kw: object) -> _Res:
+        seen_sql.append(sql)
+        if len(seen_sql) == 1:
+            row = (
+                "m1", "c1", "h1", "a1", "H", "A", now, "FINISHED", "FT", 1, 0,
+                None, None, None, now, now, "L1", "s1", "REG90",
+                "REVIEW_REQUIRED", "provider season label unavailable",
+            )
+            return _Res([row])
+        return _Res([])
+
+    conn = SimpleNamespace(execute=fake_exec, commit=lambda: None, transaction=nullcontext)
+    sync = SimpleNamespace(
+        connection=conn,
+        reconcile_retained_observation=lambda _s, **_kw: (_ for _ in ()).throw(
+            OSError("corrupt snapshot")
+        ),
+    )
+    monkeypatch.setattr(
+        fotmob_details,
+        "_record_backlog_cooldown",
+        lambda _c, nid, reason: cooldowns.append((nid, reason)),
+    )
+    out = fotmob_details.remediate_fotmob_backlog(sync, limit=10)  # type: ignore[arg-type]
+    assert out == {"checked": 1, "resolved": 0, "still_held": 0, "errors": 1}
+    assert cooldowns == [("m1", "corrupt snapshot")]
+    assert "ORDER BY o.kickoff_at DESC, o.provider_match_id ASC" in seen_sql[0]

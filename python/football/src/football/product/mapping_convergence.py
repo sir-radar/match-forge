@@ -210,10 +210,16 @@ def converge_all_providers(
                 result["providers"][code] = provider_result
                 _record_attempt(sync, code, None, prefix="convergence-run:")
             except (Error, OSError, ValueError, RuntimeError) as error:
-                # One provider's failure (including missing snapshot) never stops the others.
+                # One provider's failure (including missing snapshot) never stops the others,
+                # and is durably recorded with backoff for retry discovery.
                 connection.rollback()
+                err_msg = f"{type(error).__name__}: {error}"[:300]
+                try:
+                    _record_attempt(sync, code, err_msg, prefix="convergence-run:")
+                except (Error, OSError):
+                    connection.rollback()
                 result["providers"][code] = {
-                    "error": f"{type(error).__name__}: {error}"[:300],
+                    "error": err_msg,
                     "budget_allocated_seconds": round(slice_budget.total_seconds(), 3),
                 }
         return result
@@ -394,7 +400,7 @@ def replay_held_observations(
             try:
                 with sync.connection.transaction():
                     fixture = sync.reconcile_retained_observation(source)
-            except (Error, ValueError) as error:
+            except (Error, ValueError, OSError) as error:
                 fixture = None
                 reason: str | None = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
             else:
