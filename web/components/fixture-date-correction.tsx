@@ -1,8 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { waitForPoll } from "@/lib/poll-wait";
-import { forgetRun, rememberRun, storedRun } from "@/lib/persisted-run";
+import { useMatchdayRun, type MatchdayWatch } from "@/hooks/use-matchday-run";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -15,14 +13,13 @@ const POLL_MS = 1000;
 const WATCH_MS = 10 * 60_000;
 const STORAGE_KEY = "mf-fixture-date-correction";
 
-type WatchState =
-  | { kind: "starting" }
-  | { kind: "watching"; run: FixtureDateCorrection }
-  | { kind: "finished"; run: FixtureDateCorrection }
-  | { kind: "watch_timeout"; run: FixtureDateCorrection }
-  | { kind: "error"; message: string; seq: number };
+type Watch = MatchdayWatch<FixtureDateCorrection>;
 
-type Watch = { date: string; state: WatchState };
+const RUN_ACTIONS = {
+  storageKey: STORAGE_KEY, pollMs: POLL_MS, watchMs: WATCH_MS,
+  errorMessage: "Fixture date correction failed.",
+  start: startFixtureDateCorrection, poll: fixtureDateCorrection, isFinished: fixtureDateCorrectionFinished,
+};
 
 export type FixtureDateCorrectionControl = {
   date: string;
@@ -39,75 +36,8 @@ export type FixtureDateCorrectionControl = {
 // matchday using the authenticated Admin session. Source and destination matchdays
 // update via committed live events, and the current day reloads on completion.
 export function useFixtureDateCorrection(date: string, onFinished: (dates: string[]) => void): FixtureDateCorrectionControl {
-  const [watch, setWatch] = useState<Watch | null>(null);
-  const errorSeq = useRef(0);
-  const controller = useRef<AbortController | null>(null);
-  const finished = useRef(onFinished);
-  useEffect(() => { finished.current = onFinished; }, [onFinished]);
-
-  const follow = useCallback((begin: (signal: AbortSignal) => Promise<FixtureDateCorrection>, rejoin = false) => {
-    controller.current?.abort();
-    const current = new AbortController();
-    controller.current = current;
-    const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
-    if (!rejoin) update({ kind: "starting" });
-    void (async () => {
-      try {
-        let run = await begin(current.signal);
-        if (fixtureDateCorrectionFinished(run)) {
-          forgetRun(STORAGE_KEY, date);
-          if (rejoin) {
-            if (!current.signal.aborted) setWatch(null);
-            return;
-          }
-          update({ kind: "finished", run });
-          if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
-          return;
-        }
-        rememberRun(STORAGE_KEY, date, run.run_id);
-        update({ kind: "watching", run });
-        const deadline = Date.now() + WATCH_MS;
-        while (!fixtureDateCorrectionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
-          await waitForPoll(POLL_MS, current.signal);
-          if (current.signal.aborted) return;
-          run = await fixtureDateCorrection(run.run_id, current.signal);
-          if (fixtureDateCorrectionFinished(run)) {
-            forgetRun(STORAGE_KEY, date);
-            update({ kind: "finished", run });
-            if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
-            return;
-          }
-          update({ kind: "watching", run });
-        }
-        if (!current.signal.aborted && !fixtureDateCorrectionFinished(run)) {
-          update({ kind: "watch_timeout", run });
-        }
-      } catch (error) {
-        if (current.signal.aborted) return;
-        errorSeq.current += 1;
-        update({ kind: "error", message: error instanceof Error ? error.message : "Fixture date correction failed.", seq: errorSeq.current });
-      }
-    })();
-  }, [date]);
-
-  useEffect(() => {
-    const runId = storedRun(STORAGE_KEY, date);
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
-      if (runId) follow((signal) => fixtureDateCorrection(runId, signal), true);
-      else setWatch(null);
-    });
-    return () => {
-      cancelled = true;
-      controller.current?.abort();
-    };
-  }, [date, follow]);
-
-  const start = useCallback(() => follow((signal) => startFixtureDateCorrection(date, signal)), [date, follow]);
-  const shown = watch?.date === date ? watch : null;
+  const { watch: shown, running, start } = useMatchdayRun(date, onFinished, RUN_ACTIONS);
   const state = shown?.state ?? null;
-  const running = state !== null && (state.kind === "starting" || state.kind === "watching");
   const message = state === null ? ""
     : state.kind === "starting" ? "Correcting fixture dates…"
     : state.kind === "error" ? state.message
