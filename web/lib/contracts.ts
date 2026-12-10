@@ -396,7 +396,7 @@ export type ExternalSource = {
   matchforge_agreement_rate: number | null;
 };
 
-export type SyncType = "MVP_SYNC" | "OPENFOOTBALL" | "FOOTBALL_DATA_UK" | "HISTORY_BACKFILL" | "FORECAST_REFRESH" | "CONTEXT_REPORTS" | "PUBLIC_REPORTS" | "EXTERNAL_PREDICTIONS" | "EXTERNAL_PREDICTION_SETTLEMENT" | "FOTMOB_SYNC" | "PITCHAPI_SYNC" | "ALL_DATA" | "MANUAL_BACKUP" | "STORAGE_LIFECYCLE" | "RESULT_RECOVERY" | "RIVALRY_MAINTENANCE" | "OFFICIAL_SOURCES" | "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL" | "SOCCERWAY_FIXTURES" | "STATISTICS_RECOVERY" | "PROVIDER_INTEGRITY";
+export type SyncType = "MVP_SYNC" | "OPENFOOTBALL" | "FOOTBALL_DATA_UK" | "HISTORY_BACKFILL" | "FORECAST_REFRESH" | "CONTEXT_REPORTS" | "PUBLIC_REPORTS" | "EXTERNAL_PREDICTIONS" | "EXTERNAL_PREDICTION_SETTLEMENT" | "FOTMOB_SYNC" | "PITCHAPI_SYNC" | "ALL_DATA" | "MANUAL_BACKUP" | "STORAGE_LIFECYCLE" | "RESULT_RECOVERY" | "RIVALRY_MAINTENANCE" | "OFFICIAL_SOURCES" | "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL" | "SOCCERWAY_FIXTURES" | "STATISTICS_RECOVERY" | "PROVIDER_INTEGRITY" | "PROVIDER_COVERAGE_AUDIT" | "COVERAGE_GAP_REPAIR" | "RETRY_RECOVERABLE_MAPPINGS";
 export type SyncStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
 export type HistoryQueueProgress = {
   total: number;
@@ -1090,7 +1090,7 @@ export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
   const status = parseSyncStatus(item.status);
-  if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "STATISTICS_RECOVERY", "PROVIDER_INTEGRITY"].includes(syncType)) throw new Error("invalid sync_type");
+  if (!["MVP_SYNC", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "HISTORY_BACKFILL", "FORECAST_REFRESH", "CONTEXT_REPORTS", "PUBLIC_REPORTS", "EXTERNAL_PREDICTIONS", "EXTERNAL_PREDICTION_SETTLEMENT", "FOTMOB_SYNC", "PITCHAPI_SYNC", "ALL_DATA", "MANUAL_BACKUP", "STORAGE_LIFECYCLE", "RESULT_RECOVERY", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "STATISTICS_RECOVERY", "PROVIDER_INTEGRITY", "PROVIDER_COVERAGE_AUDIT", "COVERAGE_GAP_REPAIR", "RETRY_RECOVERABLE_MAPPINGS"].includes(syncType)) throw new Error("invalid sync_type");
   const historyQueue = item.history_queue === undefined ? undefined : object(item.history_queue, "history_queue");
   const summary = object(item.summary, "summary");
   const requestedDate = nullableText(item.requested_date, "requested_date");
@@ -1284,6 +1284,231 @@ function parseProviderMatchdayCoverage(value: unknown): ProviderMatchdayCoverage
     ...(item.enriched_count === undefined ? {} : { enriched_count: integer(item.enriched_count, "enriched_count", 0) }),
     ...(item.coach_observations === undefined ? {} : { coach_observations: integer(item.coach_observations, "coach_observations", 0) }),
     ...(item.stats_coverage_pct === undefined ? {} : { stats_coverage_pct: item.stats_coverage_pct == null ? null : numeric(item.stats_coverage_pct, "stats_coverage_pct") }),
+  };
+}
+
+export type ProviderCapabilitySummary = {
+  code: string;
+  name: string;
+  source_type: string;
+  fetch_permission: string;
+  canonical_permission: string;
+  permitted: boolean;
+  capabilities: Record<string, boolean>;
+};
+
+export type ProviderCoverageOverviewRow = {
+  provider: string;
+  name: string;
+  permitted: boolean;
+  fetch_permission: string;
+  canonical_permission: string;
+  source_count: number | null;
+  acquired_count: number;
+  mapped_count: number;
+  reference_canonical_count: number;
+  canonical_mapped_count: number;
+  canonical_missing_count: number;
+  recoverable_gaps: number;
+  blocked_count: number;
+  unknown_count: number;
+  unsupported_count: number;
+  competition_total: number;
+  competition_mapped: number;
+  incorrect_mapping_count: number;
+  recovered_count: number;
+  acquisition_pct: number | null;
+  mapping_pct: number | null;
+  reference_coverage_pct: number | null;
+  last_audit_at: string | null;
+  last_duration_seconds: number | null;
+};
+
+export type AllProvidersCoverageSummary = {
+  reference_canonical_count: number;
+  any_provider_mapped_count: number;
+  unmapped_canonical_count: number;
+  reference_coverage_pct: number | null;
+  providers_count: number;
+  open_gaps_count: number;
+  recovered_count: number;
+};
+
+export type ProviderCoverageGapItem = {
+  gap_id: string;
+  provider_code: string;
+  gap_key: string;
+  entity_kind: string;
+  gap_type: string;
+  matchday: string | null;
+  country: string | null;
+  competition_name: string | null;
+  fixture_status: string | null;
+  canonical_fixture_id: string | null;
+  provider_match_id: string | null;
+  provider_competition_id: string | null;
+  status: string;
+  failure_reason: string;
+  next_action: string;
+  evidence: Record<string, unknown>;
+  attempted_methods: string[];
+  attempt_count: number;
+  retry_eligible: boolean;
+  next_attempt_at: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+};
+
+export type ProviderCoverageKnowledgeItem = {
+  knowledge_id: string;
+  provider_code: string;
+  kind: string;
+  scope_key: string;
+  scope_kind: string;
+  payload: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+  status: string;
+  requalified_count: number;
+  recovered_count: number;
+  updated_at: string;
+};
+
+export type ProviderCoverageResponse = {
+  checkpoint?: string;
+  scope: { provider: string; from_date: string; to_date: string; timezone: string; snapshot_at: string };
+  providers: ProviderCapabilitySummary[];
+  overview: { all_providers: AllProvidersCoverageSummary; providers: ProviderCoverageOverviewRow[] };
+  gaps: { total: number; page: number; page_size: number; items: ProviderCoverageGapItem[] };
+  activity: { status_counts: Record<string, number>; recent_runs: SyncRun[] };
+  improvements: ProviderCoverageKnowledgeItem[];
+};
+
+export function parseProviderCoverage(value: unknown): ProviderCoverageResponse {
+  const root = object(value, "provider coverage");
+  const scopeObj = object(root.scope, "scope");
+  const overviewObj = object(root.overview, "overview");
+  const allObj = object(overviewObj.all_providers, "all_providers");
+  const gapsObj = object(root.gaps, "gaps");
+  const activityObj = object(root.activity, "activity");
+  const checkpoint = parseCheckpoint(root.checkpoint);
+  return {
+    ...(checkpoint ? { checkpoint } : {}),
+    scope: {
+      provider: text(scopeObj.provider, "provider"),
+      from_date: text(scopeObj.from_date, "from_date"),
+      to_date: text(scopeObj.to_date, "to_date"),
+      timezone: text(scopeObj.timezone, "timezone"),
+      snapshot_at: text(scopeObj.snapshot_at, "snapshot_at"),
+    },
+    providers: array(root.providers ?? [], "providers").map((raw) => {
+      const p = object(raw, "provider");
+      const caps = object(p.capabilities ?? {}, "capabilities");
+      const capabilities: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(caps)) capabilities[k] = Boolean(v);
+      return {
+        code: text(p.code, "code"),
+        name: text(p.name, "name"),
+        source_type: text(p.source_type, "source_type"),
+        fetch_permission: text(p.fetch_permission, "fetch_permission"),
+        canonical_permission: text(p.canonical_permission, "canonical_permission"),
+        permitted: boolean(p.permitted, "permitted"),
+        capabilities,
+      };
+    }),
+    overview: {
+      all_providers: {
+        reference_canonical_count: integer(allObj.reference_canonical_count, "reference_canonical_count", 0),
+        any_provider_mapped_count: integer(allObj.any_provider_mapped_count, "any_provider_mapped_count", 0),
+        unmapped_canonical_count: integer(allObj.unmapped_canonical_count, "unmapped_canonical_count", 0),
+        reference_coverage_pct: allObj.reference_coverage_pct == null ? null : numeric(allObj.reference_coverage_pct, "reference_coverage_pct"),
+        providers_count: integer(allObj.providers_count, "providers_count", 0),
+        open_gaps_count: integer(allObj.open_gaps_count, "open_gaps_count", 0),
+        recovered_count: integer(allObj.recovered_count, "recovered_count", 0),
+      },
+      providers: array(overviewObj.providers ?? [], "overview.providers").map((raw) => {
+        const r = object(raw, "overview.provider");
+        return {
+          provider: text(r.provider, "provider"),
+          name: text(r.name, "name"),
+          permitted: boolean(r.permitted, "permitted"),
+          fetch_permission: text(r.fetch_permission, "fetch_permission"),
+          canonical_permission: text(r.canonical_permission, "canonical_permission"),
+          source_count: r.source_count == null ? null : integer(r.source_count, "source_count", 0),
+          acquired_count: integer(r.acquired_count, "acquired_count", 0),
+          mapped_count: integer(r.mapped_count, "mapped_count", 0),
+          reference_canonical_count: integer(r.reference_canonical_count, "reference_canonical_count", 0),
+          canonical_mapped_count: integer(r.canonical_mapped_count, "canonical_mapped_count", 0),
+          canonical_missing_count: integer(r.canonical_missing_count, "canonical_missing_count", 0),
+          recoverable_gaps: integer(r.recoverable_gaps, "recoverable_gaps", 0),
+          blocked_count: integer(r.blocked_count, "blocked_count", 0),
+          unknown_count: integer(r.unknown_count, "unknown_count", 0),
+          unsupported_count: integer(r.unsupported_count, "unsupported_count", 0),
+          competition_total: integer(r.competition_total, "competition_total", 0),
+          competition_mapped: integer(r.competition_mapped, "competition_mapped", 0),
+          incorrect_mapping_count: integer(r.incorrect_mapping_count, "incorrect_mapping_count", 0),
+          recovered_count: integer(r.recovered_count, "recovered_count", 0),
+          acquisition_pct: r.acquisition_pct == null ? null : numeric(r.acquisition_pct, "acquisition_pct"),
+          mapping_pct: r.mapping_pct == null ? null : numeric(r.mapping_pct, "mapping_pct"),
+          reference_coverage_pct: r.reference_coverage_pct == null ? null : numeric(r.reference_coverage_pct, "reference_coverage_pct"),
+          last_audit_at: nullableText(r.last_audit_at, "last_audit_at"),
+          last_duration_seconds: r.last_duration_seconds == null ? null : numeric(r.last_duration_seconds, "last_duration_seconds"),
+        };
+      }),
+    },
+    gaps: {
+      total: integer(gapsObj.total, "gaps.total", 0),
+      page: integer(gapsObj.page, "gaps.page", 1),
+      page_size: integer(gapsObj.page_size, "gaps.page_size", 1),
+      items: array(gapsObj.items ?? [], "gaps.items").map((raw) => {
+        const g = object(raw, "gap");
+        return {
+          gap_id: text(g.gap_id, "gap_id"),
+          provider_code: text(g.provider_code, "provider_code"),
+          gap_key: text(g.gap_key, "gap_key"),
+          entity_kind: text(g.entity_kind, "entity_kind"),
+          gap_type: text(g.gap_type, "gap_type"),
+          matchday: nullableText(g.matchday, "matchday"),
+          country: nullableText(g.country, "country"),
+          competition_name: nullableText(g.competition_name, "competition_name"),
+          fixture_status: nullableText(g.fixture_status, "fixture_status"),
+          canonical_fixture_id: nullableText(g.canonical_fixture_id, "canonical_fixture_id"),
+          provider_match_id: nullableText(g.provider_match_id, "provider_match_id"),
+          provider_competition_id: nullableText(g.provider_competition_id, "provider_competition_id"),
+          status: text(g.status, "status"),
+          failure_reason: text(g.failure_reason, "failure_reason"),
+          next_action: text(g.next_action, "next_action"),
+          evidence: object(g.evidence ?? {}, "evidence"),
+          attempted_methods: array(g.attempted_methods ?? [], "attempted_methods").map((v, i) => text(v, `attempted_methods[${i}]`)),
+          attempt_count: integer(g.attempt_count, "attempt_count", 0),
+          retry_eligible: boolean(g.retry_eligible, "retry_eligible"),
+          next_attempt_at: nullableText(g.next_attempt_at, "next_attempt_at"),
+          first_seen_at: text(g.first_seen_at, "first_seen_at"),
+          last_seen_at: text(g.last_seen_at, "last_seen_at"),
+          resolved_at: nullableText(g.resolved_at, "resolved_at"),
+        };
+      }),
+    },
+    activity: {
+      status_counts: Object.fromEntries(Object.entries(object(activityObj.status_counts ?? {}, "status_counts")).map(([k, v]) => [k, integer(v, k, 0)])),
+      recent_runs: array(activityObj.recent_runs ?? [], "recent_runs").map(parseSyncRun),
+    },
+    improvements: array(root.improvements ?? [], "improvements").map((raw) => {
+      const k = object(raw, "improvement");
+      return {
+        knowledge_id: text(k.knowledge_id, "knowledge_id"),
+        provider_code: text(k.provider_code, "provider_code"),
+        kind: text(k.kind, "kind"),
+        scope_key: text(k.scope_key, "scope_key"),
+        scope_kind: text(k.scope_kind, "scope_kind"),
+        payload: object(k.payload ?? {}, "payload"),
+        evidence: object(k.evidence ?? {}, "evidence"),
+        status: text(k.status, "status"),
+        requalified_count: integer(k.requalified_count, "requalified_count", 0),
+        recovered_count: integer(k.recovered_count, "recovered_count", 0),
+        updated_at: text(k.updated_at, "updated_at"),
+      };
+    }),
   };
 }
 
