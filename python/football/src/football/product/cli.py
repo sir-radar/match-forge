@@ -675,6 +675,20 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
     preview.add_argument("--provider", choices=("pitchapi", "fotmob"), default="pitchapi")
+    coverage_audit = commands.add_parser("coverage-audit")
+    coverage_audit.add_argument("--provider", default="all")
+    coverage_audit.add_argument("--date", type=date.fromisoformat)
+    coverage_audit.add_argument("--from-date", type=date.fromisoformat)
+    coverage_audit.add_argument("--to-date", type=date.fromisoformat)
+    coverage_audit.add_argument("--timezone", default="UTC")
+    coverage_audit.add_argument("--country")
+    coverage_audit.add_argument("--competition")
+    coverage_audit.add_argument("--season")
+    coverage_audit.add_argument("--stage")
+    coverage_audit.add_argument(
+        "--status", choices=("live", "today", "upcoming", "finished", "historical")
+    )
+    coverage_audit.add_argument("--no-persist", action="store_true")
     add_provider_control_arguments(commands)
     return parser
 
@@ -709,10 +723,12 @@ def main(argv: list[str] | None = None) -> int:
         "historical-recovery",
         "result-review",
         "provider-integrity",
+        "coverage-audit",
         *PROVIDER_CONTROL_COMMANDS,
     }:
         return {
             "provider-integrity": _run_provider_integrity,
+            "coverage-audit": _run_coverage_audit,
             "official-sources": _run_official_sources,
             "historical-recovery": _run_historical_recovery,
             "refresh-competition-geography": _run_competition_geography,
@@ -1635,6 +1651,28 @@ def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
                 "backfill": backfill_fotmob_coach_observations(connection, limit=args.limit),
                 "audit": audit_fotmob_coach_integrity(connection),
             }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _run_coverage_audit(args: argparse.Namespace) -> int:
+    from football.product.provider_coverage_audit import CoverageAuditScope, run_coverage_audit
+
+    from_date = args.from_date or args.date
+    to_date = args.to_date or args.date
+    scope = CoverageAuditScope(
+        provider=args.provider,
+        from_date=from_date,
+        to_date=to_date,
+        timezone=args.timezone,
+        country=args.country,
+        competition=args.competition,
+        season=args.season,
+        stage=args.stage,
+        status=args.status,
+    )
+    with psycopg.connect(args.database_url) as connection:
+        summary = run_coverage_audit(connection, scope, persist=not args.no_persist)
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
