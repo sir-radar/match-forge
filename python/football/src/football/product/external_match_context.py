@@ -236,7 +236,21 @@ _INTERNATIONAL = frozenset(
     {"uefa", "afc", "caf", "concacaf", "conmebol", "fifa", "international", "world"}
     | {"europe", "euro", "africa", "asean", "friendlies", "saff"}
 )
-_INTERNATIONAL_COUNTRIES = frozenset({"world", "international"})
+_INTERNATIONAL_COUNTRIES = frozenset(
+    {
+        "world",
+        "international",
+        "europe",
+        "asia",
+        "africa",
+        "south america",
+        "north america",
+        "central america",
+        "north and central america",
+        "oceania",
+        "americas",
+    }
+)
 _CUP_WORDS = frozenset(
     {"cup", "cupen", "kupa", "kupasi", "pokal", "pokalen", "beker", "coppa", "copa", "taca"}
     | {"trophy", "shield"}

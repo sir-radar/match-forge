@@ -7,6 +7,7 @@ scores are never selected, so the association cannot depend on the outcome.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from typing import Any
 from uuid import UUID
@@ -225,13 +226,33 @@ def source_prediction(row: dict[str, Any]) -> SourcePrediction:
     )
 
 
+@dataclass(slots=True)
+class ContextualCatalogueCache:
+    """Per-batch cache of countries and candidate-fixture windows."""
+
+    countries: frozenset[str] | None = None
+    windows: dict[tuple[date, date], list[CandidateFixture]] = field(default_factory=dict)
+
+
 def contextual_decision(
-    cursor: Cursor[dict[str, Any]], prediction_id: UUID
+    cursor: Cursor[dict[str, Any]],
+    prediction_id: UUID,
+    *,
+    catalogue_cache: ContextualCatalogueCache | None = None,
 ) -> tuple[SourcePrediction, Decision]:
     """Evaluate one prediction against the catalogue visible to this transaction."""
     source = source_facts(cursor, prediction_id)
     start, end = search_window(source.prediction_date)
-    return source, decide(source, load_candidates(cursor, start, end), load_countries(cursor))
+    if catalogue_cache is None:
+        return source, decide(source, load_candidates(cursor, start, end), load_countries(cursor))
+    if catalogue_cache.countries is None:
+        catalogue_cache.countries = load_countries(cursor)
+    window = (start, end)
+    candidates = catalogue_cache.windows.get(window)
+    if candidates is None:
+        candidates = load_candidates(cursor, start, end)
+        catalogue_cache.windows[window] = candidates
+    return source, decide(source, candidates, catalogue_cache.countries)
 
 
 def _candidate(row: dict[str, Any]) -> CandidateFixture:
@@ -279,6 +300,7 @@ def refresh_contextual_association(
     *,
     retry: bool = False,
     historical_backfill: bool = False,
+    catalogue_cache: ContextualCatalogueCache | None = None,
 ) -> bool:
     """Append a policy decision when it differs from the current one.
 
@@ -306,7 +328,7 @@ def refresh_contextual_association(
         effective["finalized"] or (current and current["classification"] == "CONTEXTUAL_MATCH")
     ):
         return False
-    source, decision = contextual_decision(cursor, prediction_id)
+    source, decision = contextual_decision(cursor, prediction_id, catalogue_cache=catalogue_cache)
     if (
         effective["finalized"]
         and not retry

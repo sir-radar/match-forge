@@ -86,6 +86,7 @@ TARGETS: dict[str, tuple[str, ...]] = {
 TOOLING = frozenset(
     {
         "local-ci",
+        "local-ci-full",
         "migration-new",
         "migration-reorder",
         "migration-safety-check",

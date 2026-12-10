@@ -46,13 +46,29 @@ def c() -> Iterator[Connection[Any]]:
         yield connection
 
 
-def _native(c: Connection[Any], fixture: UUID, provider: UUID, native: str) -> None:
-    c.execute(
-        """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
-               first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
-           VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
-        (fixture, provider, native, SATURDAY, SATURDAY, SNAPSHOTS[provider]),
-    )
+def _native(
+    c: Connection[Any],
+    fixture: UUID,
+    provider: UUID,
+    native: str,
+    *,
+    valid_from: datetime | None = None,
+) -> None:
+    if valid_from is None:
+        c.execute(
+            """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+                   first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+            (fixture, provider, native, SATURDAY, SATURDAY, SNAPSHOTS[provider]),
+        )
+    else:
+        c.execute(
+            """INSERT INTO football.match_provider_mappings (match_id,provider_id,provider_match_id,
+                   first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id,
+                   valid_from)
+               VALUES (%s,%s,%s,%s,%s,'deterministic',1,%s,%s)""",
+            (fixture, provider, native, SATURDAY, SATURDAY, SNAPSHOTS[provider], valid_from),
+        )
 
 
 def _observe(
@@ -418,19 +434,21 @@ def test_reassigned_mapping_orphan_consolidated_and_inconclusive_never_confirmed
     )
     c.execute(
         """UPDATE football.match_provider_mappings
-           SET valid_to = %s
+           SET valid_from = %s, valid_to = %s
            WHERE match_id = %s AND provider_id = %s AND provider_match_id = '40'""",
-        (SATURDAY - timedelta(days=1), orphan, PROVIDER_A),
+        (SATURDAY - timedelta(days=2), SATURDAY - timedelta(days=1), orphan, PROVIDER_A),
     )
-    _native(c, real_twin, PROVIDER_A, "40")
+    _native(c, real_twin, PROVIDER_A, "40", valid_from=SATURDAY - timedelta(days=1))
 
     # 2. Fixture with no active mappings and no reassigned mapping -> INCONCLUSIVE, never confirmed.
     unmapped = _fixture(
         c, 42, SPURS_A, BODO, SATURDAY, score=(0, 0), verified=True, provider=PROVIDER_A
     )
     c.execute(
-        "UPDATE football.match_provider_mappings SET valid_to = %s WHERE match_id = %s",
-        (SATURDAY - timedelta(days=2), unmapped),
+        """UPDATE football.match_provider_mappings
+           SET valid_from = %s, valid_to = %s
+           WHERE match_id = %s""",
+        (SATURDAY - timedelta(days=3), SATURDAY - timedelta(days=2), unmapped),
     )
     c.commit()
 

@@ -64,6 +64,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
+const OVERVIEW_EXCLUDED_SOURCES = "soccervital,predictz";
 
 export function PredictionsPage({
   initialDate,
@@ -85,14 +86,19 @@ export function PredictionsPage({
   });
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
-  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters), [day, filters]);
-  const sourceQuery = useMemo(() => buildSourceQuery(day, filters), [day, filters]);
+  const excludeOverviewSources = !lockedSource;
+  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
+  const sourceQuery = useMemo(() => buildSourceQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
   const loadSources = useCallback(
     (signal: AbortSignal) => api.sources(new URLSearchParams(sourceQuery), signal),
     [sourceQuery],
   );
   const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
-  const initialQuery = lockedSource ? `date=${initialDate}&source=${lockedSource}` : `date=${initialDate}`;
+  const initialQuery = buildPredictionQuery(
+    initialDate,
+    { ...EMPTY_FILTERS, source: lockedSource ?? "" },
+    excludeOverviewSources,
+  );
   // The whole selected scope, read in bounded chunks without page controls.
   const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery);
   const { retry: retrySources } = sources;
@@ -128,7 +134,16 @@ export function PredictionsPage({
     <div className="min-h-screen bg-[#0f131c] text-[#dfe2ef] antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
-        <Intro day={day} lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
+        <Intro
+          day={day}
+          lockedSource={lockedSource}
+          title={pageTitle}
+          subtitle={pageSubtitle}
+          onImported={lockedSource === "predictz" ? (importedDate) => {
+            setDay(importedDate);
+            refresh();
+          } : undefined}
+        />
         <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
         <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
@@ -232,11 +247,13 @@ function Intro({
   lockedSource,
   title,
   subtitle,
+  onImported,
 }: {
   day: string;
   lockedSource?: "soccervital" | "predictz";
   title?: string;
   subtitle?: string;
+  onImported?: (importedDate: string) => void;
 }) {
   const tabs: Array<{ href: string; label: string; active: boolean }> = [
     { href: "/predictions", label: "Overview", active: !lockedSource },
@@ -258,22 +275,25 @@ function Intro({
             <span className={`hidden text-[10px] text-[#86948a] md:inline ${mono}`}>{day}</span>
           </div>
           <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities."}</p>
-          <nav aria-label="External prediction sources" className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {tabs.map((tab) => (
-              <Link
-                key={tab.href}
-                href={tab.href}
-                aria-current={tab.active ? "page" : undefined}
-                className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
-                  tab.active
-                    ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
-                    : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
-                }`}
-              >
-                {tab.label}
-              </Link>
-            ))}
-          </nav>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
+              {tabs.map((tab) => (
+                <Link
+                  key={tab.href}
+                  href={tab.href}
+                  aria-current={tab.active ? "page" : undefined}
+                  className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
+                    tab.active
+                      ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
+                      : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
+                  }`}
+                >
+                  {tab.label}
+                </Link>
+              ))}
+            </nav>
+            {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
@@ -289,6 +309,81 @@ function Intro({
         </div>
       </div>
     </section>
+  );
+}
+
+type PredictZImportResult = {
+  prediction_date?: string;
+  parsed?: number;
+  inserted?: number;
+  existing?: number;
+  competitions?: string[];
+  error?: string;
+};
+
+function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string) => void }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const html = await file.text();
+      const response = await fetch("/admin/api/external-sources/predictz/import-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ html }),
+      });
+      const data = (await response.json()) as PredictZImportResult;
+      if (!response.ok) {
+        setStatus({ kind: "error", text: data.error ?? "Import failed" });
+        return;
+      }
+      const dateLabel = data.prediction_date ?? "selected date";
+      const count = data.parsed ?? 0;
+      const comps = data.competitions?.length ?? 0;
+      setStatus({
+        kind: "ok",
+        text: `Imported ${count} predictions (${comps} leagues) for ${dateLabel}`,
+      });
+      if (data.prediction_date) onImported(data.prediction_date);
+    } catch {
+      setStatus({ kind: "error", text: "Could not upload PredictZ HTML file" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".html,.htm,text/html"
+        aria-label="PredictZ HTML file"
+        className="sr-only"
+        onChange={handleFileChange}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        aria-label="Import PredictZ HTML"
+        onClick={() => inputRef.current?.click()}
+        className={`rounded-sm border border-[#4edea3]/60 bg-[#4edea3]/15 px-3 py-1 text-[11px] font-semibold text-[#4edea3] transition-colors hover:bg-[#4edea3]/25 disabled:opacity-50 ${mono}`}
+      >
+        {busy ? "Importing…" : "Import HTML"}
+      </button>
+      {status && (
+        <span className={`text-[11px] ${mono} ${status.kind === "error" ? "text-[#ffb4ab]" : "text-[#4edea3]"}`}>
+          {status.text}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -533,14 +628,16 @@ function EmptyState({ day, reset }: { day: string; reset: () => void }) {
   return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button></div></div>;
 }
 
-function buildPredictionQuery(day: string, filters: FacetFilters) {
+function buildPredictionQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
   const query = new URLSearchParams({ date: day });
+  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
   appendFilters(query, filters);
   return query.toString();
 }
 
-function buildSourceQuery(day: string, filters: FacetFilters) {
+function buildSourceQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
   const query = new URLSearchParams({ date_from: day, date_to: day });
+  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
   appendFilters(query, filters);
   return query.toString();
 }

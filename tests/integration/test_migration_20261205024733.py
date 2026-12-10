@@ -182,8 +182,9 @@ def _current(c: Connection[Any], code: str, kind: str = "TRUST") -> tuple[Any, .
 # --- A new provider ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("code", [_code(), f"official_{uuid4().hex[:12]}"])
-def test_new_provider_starts_at_staging_only(connection: Connection[Any], code: str) -> None:
+@pytest.mark.parametrize("prefix", ["pc", "official"])
+def test_new_provider_starts_at_staging_only(connection: Connection[Any], prefix: str) -> None:
+    code = _code() if prefix == "pc" else f"official_{uuid4().hex[:12]}"
     connection.execute(
         "INSERT INTO football.providers(code,name,source_type) VALUES (%s,%s,'http_api')",
         (code, code),

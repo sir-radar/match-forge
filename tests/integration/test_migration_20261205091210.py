@@ -305,6 +305,7 @@ def test_one_open_item_per_provider_restarts_and_runs_in_batches(
     worlds = [_world(connection) for _ in range(3)]
     for world in worlds:
         _eligible_history(connection, code, world)
+    _requalify(connection)
     first = _decide(connection, code, model_input_level="CONFIRMED_ONLY")["control_seq"]
     assert _work(connection, code) == [(first, None, False)]
     requalify_provider_history(connection, batches=1, batch_size=2)

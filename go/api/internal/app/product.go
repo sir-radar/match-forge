@@ -111,6 +111,7 @@ type ExternalPredictionFilters struct {
 	DateFrom       time.Time
 	DateTo         time.Time
 	Source         string
+	ExcludeSources []string
 	Continent      string
 	Country        string
 	Competition    string
@@ -1160,46 +1161,82 @@ func (application *App) externalPredictionSources(response http.ResponseWriter, 
 	application.respondProduct(response, map[string]any{"sources": items}, err)
 }
 
-func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
-	filters := ExternalPredictionFilters{
-		Source: request.URL.Query().Get("source"), Competition: request.URL.Query().Get("competition"),
-		Continent: request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
-		Market: request.URL.Query().Get("market"), Agreement: request.URL.Query().Get("agreement"),
-		FixtureID: request.URL.Query().Get("fixture_id"), Rivalry: request.URL.Query().Get("rivalry"),
-	}
+func parseExternalDateParams(request *http.Request, filters *ExternalPredictionFilters) error {
 	for name, target := range map[string]*time.Time{
-		"date_from": &filters.DateFrom, "date_to": &filters.DateTo,
+		"date_from": &filters.DateFrom, "date_to": &filters.DateTo, "date": &filters.Date,
 	} {
 		if value := request.URL.Query().Get(name); value != "" {
 			parsed, err := time.Parse("2006-01-02", value)
 			if err != nil {
-				return ExternalPredictionFilters{}, fmt.Errorf("%s must use YYYY-MM-DD", name)
+				return fmt.Errorf("%s must use YYYY-MM-DD", name)
 			}
 			*target = parsed
 		}
 	}
-	if value := request.URL.Query().Get("date"); value != "" {
-		parsed, err := time.Parse("2006-01-02", value)
-		if err != nil {
-			return ExternalPredictionFilters{}, fmt.Errorf("date must use YYYY-MM-DD")
+	if !filters.DateFrom.IsZero() && !filters.DateTo.IsZero() && filters.DateFrom.After(filters.DateTo) {
+		return errors.New("date_from must not follow date_to")
+	}
+	return nil
+}
+
+func parseExternalMinProbability(request *http.Request) (*float64, error) {
+	value := request.URL.Query().Get("min_probability")
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1 {
+		return nil, errors.New("min_probability must be between 0 and 1")
+	}
+	return &parsed, nil
+}
+
+func parseExcludeSources(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		code := strings.TrimSpace(part)
+		if code == "" {
+			continue
 		}
-		filters.Date = parsed
+		if _, exists := seen[code]; exists {
+			continue
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
+func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
+	filters := ExternalPredictionFilters{
+		Source:         request.URL.Query().Get("source"),
+		ExcludeSources: parseExcludeSources(request.URL.Query().Get("exclude_sources")),
+		Competition:    request.URL.Query().Get("competition"),
+		Continent: request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
+		Market: request.URL.Query().Get("market"), Agreement: request.URL.Query().Get("agreement"),
+		FixtureID: request.URL.Query().Get("fixture_id"), Rivalry: request.URL.Query().Get("rivalry"),
+	}
+	if err := parseExternalDateParams(request, &filters); err != nil {
+		return ExternalPredictionFilters{}, err
 	}
 	page, size, err := performancePagination(request)
 	if err != nil {
 		return ExternalPredictionFilters{}, err
 	}
 	filters.Page, filters.PageSize = page, size
-	if value := request.URL.Query().Get("min_probability"); value != "" {
-		parsed, err := strconv.ParseFloat(value, 64)
-		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1 {
-			return ExternalPredictionFilters{}, errors.New("min_probability must be between 0 and 1")
-		}
-		filters.MinProbability = &parsed
+	minProb, err := parseExternalMinProbability(request)
+	if err != nil {
+		return ExternalPredictionFilters{}, err
 	}
-	if !filters.DateFrom.IsZero() && !filters.DateTo.IsZero() && filters.DateFrom.After(filters.DateTo) {
-		return ExternalPredictionFilters{}, errors.New("date_from must not follow date_to")
-	}
+	filters.MinProbability = minProb
 	_, err = rivalryFilterSQL(filters.Rivalry)
 	return filters, err
 }

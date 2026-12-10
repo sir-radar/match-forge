@@ -76,6 +76,10 @@ def test_live_date_sync_does_not_replay_bulk_history(
         "football.product.operational_details.settle_external_predictions",
         lambda _connection, _now: 0,
     )
+    monkeypatch.setattr(
+        "football.product.operational_details.discover_unmatched_external_fixtures",
+        lambda *_args, **_kwargs: {},
+    )
     response = PitchApiResponse(
         "/v1/date/2026-10-12",
         datetime(2026, 10, 12, tzinfo=UTC),

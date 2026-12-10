@@ -266,7 +266,7 @@ describe("PredictionsPage", () => {
     fireEvent.change(screen.getByLabelText("Search predictions"), { target: { value: "Arsenal" } });
     fireEvent.change(screen.getByLabelText("Settlement"), { target: { value: "WON" } });
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/archive\?date=2026-09-28&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
+      expect.stringMatching(/archive\?date=2026-09-28&exclude_sources=soccervital%2Cpredictz&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
     await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
@@ -436,6 +436,73 @@ describe("PredictionsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     expect((screen.getByLabelText("Prediction day") as HTMLInputElement).value).toBe("2026-09-28");
     expect((screen.getByLabelText("Source") as HTMLSelectElement).value).toBe("soccervital");
+    expect(screen.queryByRole("button", { name: "Import PredictZ HTML" })).toBeNull();
+  });
+
+  it("shows Import HTML button on PredictZ and uploads saved HTML", async () => {
+    const fetchMock = vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/admin/api/external-sources/predictz/import-html") {
+        return new Response(
+          JSON.stringify({
+            status: "IMPORTED",
+            source: "predictz",
+            prediction_date: "2026-12-10",
+            parsed: 82,
+            inserted: 82,
+            existing: 0,
+            competitions: ["Europa League", "Europa Conference League"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("external-prediction-sources")) {
+        return new Response(JSON.stringify({ sources: [{ ...source, source_code: "predictz", name: "PredictZ" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(predictionPage([], url)), { status: 200 });
+    });
+
+    render(<PredictionsPage initialDate="2026-12-10" lockedSource="predictz" />);
+    expect(await screen.findByRole("button", { name: "Import PredictZ HTML" })).toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText("PredictZ HTML file") as HTMLInputElement;
+    const htmlFile = new File(["<html><body>PredictZ</body></html>"], "predictz.html", { type: "text/html" });
+    Object.defineProperty(htmlFile, "text", { value: async () => "<html><body>PredictZ</body></html>" });
+    fireEvent.change(fileInput, { target: { files: [htmlFile] } });
+
+    expect(await screen.findByText("Imported 82 predictions (2 leagues) for 2026-12-10")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/admin/api/external-sources/predictz/import-html",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ html: "<html><body>PredictZ</body></html>" }),
+      }),
+    );
+  });
+
+  it("excludes soccervital and predictz on the overview page and includes them on dedicated pages", async () => {
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("external-predictions/archive?date=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
+      expect.any(Object),
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("external-prediction-sources?date_from=2026-09-28&date_to=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
+      expect.any(Object),
+    );
+
+    vi.mocked(fetch).mockClear();
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="soccervital" />);
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining("external-predictions/archive?date=2026-09-28&source=soccervital"),
+        expect.any(Object),
+      );
+    });
+    const dedicatedUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(dedicatedUrls.every((url) => !url.includes("exclude_sources"))).toBe(true);
   });
 });
 

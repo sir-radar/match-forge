@@ -44,12 +44,17 @@ SUPERSEDABLE_STATUSES = frozenset({"IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED", "AMBI
 # ``verified_competition_team_ids_unique_kickoff_or_date_score`` (V3 R08_ID); the
 # preview still checks side and score per pair and the thresholds are unchanged.
 _HISTORY_PAIRS = """
-WITH eligible AS MATERIALIZED (
-    SELECT fixture_id,football.product_competition_root(competition_id) AS competition_id,
-           kickoff_at,kickoff_at::date AS day,home_team_id,away_team_id,home_goals,away_goals,
-           source_provider_code
-    FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp()))
-    WHERE source_kickoff_precision IN ('EXACT','DATE_ONLY')
+WITH comp_roots AS MATERIALIZED (
+    SELECT competition_id, root_competition_id
+    FROM football.competition_identity_redirects
+    WHERE reversed_at IS NULL
+), eligible AS MATERIALIZED (
+    SELECT h.fixture_id, coalesce(cr.root_competition_id, h.competition_id) AS competition_id,
+           h.kickoff_at, h.kickoff_at::date AS day, h.home_team_id, h.away_team_id,
+           h.home_goals, h.away_goals, h.source_provider_code
+    FROM football.product_eligible_history_at(COALESCE(%s, statement_timestamp())) h
+    LEFT JOIN comp_roots cr ON cr.competition_id = h.competition_id
+    WHERE h.source_kickoff_precision IN ('EXACT','DATE_ONLY')
 ), matched AS (
     -- Equi-joins only, so each branch is a hash join (a single OR-ed join compared
     -- every pair of one competition's matches). UNION keeps each pair once.
@@ -172,19 +177,39 @@ def _providers(connection: Connection[Any], team: UUID) -> dict[str, list[str]]:
 # (RESOLVE_REMAINING_TEAM_IDENTITY_HOLDS_V1, COMP-01): one match stored under a
 # superseded competition copy and under its verified root is one match.
 _TEAM_COPIES = """
-SELECT f.fixture_id,football.product_competition_root(f.competition_id) AS competition_id,
-       f.kickoff_at,f.status,f.home_score,f.away_score,
-       f.home_team_id,f.away_team_id
-FROM football.product_fixtures f
-WHERE %(team)s IN (f.home_team_id,f.away_team_id)
-UNION ALL
-SELECT h.fixture_id,football.product_competition_root(h.competition_id),h.kickoff_at,
-       'FINISHED',h.home_goals,h.away_goals,h.home_team_id,h.away_team_id
-FROM football.product_eligible_fixture_history_at(statement_timestamp(), ARRAY(
-    SELECT DISTINCT d.fixture_id FROM football.product_match_history_decisions d
-    WHERE %(team)s IN (d.home_team_id,d.away_team_id))) h
-WHERE %(team)s IN (h.home_team_id,h.away_team_id)
-  AND NOT EXISTS (SELECT 1 FROM football.product_fixtures f WHERE f.fixture_id=h.fixture_id)
+WITH team_fixtures AS (
+    SELECT f.fixture_id, f.competition_id, f.kickoff_at, f.status,
+           f.home_score, f.away_score, f.home_team_id, f.away_team_id
+    FROM football.product_fixtures f
+    WHERE f.home_team_id = %(team)s
+    UNION ALL
+    SELECT f.fixture_id, f.competition_id, f.kickoff_at, f.status,
+           f.home_score, f.away_score, f.home_team_id, f.away_team_id
+    FROM football.product_fixtures f
+    WHERE f.away_team_id = %(team)s AND f.home_team_id <> %(team)s
+), team_history AS (
+    SELECT h.fixture_id, h.competition_id, h.kickoff_at,
+           'FINISHED'::text AS status, h.home_goals, h.away_goals,
+           h.home_team_id, h.away_team_id
+    FROM football.product_eligible_fixture_history_at(statement_timestamp(), ARRAY(
+        SELECT d.fixture_id FROM football.product_match_history_decisions d
+        WHERE d.home_team_id = %(team)s
+        UNION
+        SELECT d.fixture_id FROM football.product_match_history_decisions d
+        WHERE d.away_team_id = %(team)s
+    )) h
+    WHERE NOT EXISTS (SELECT 1 FROM football.product_fixtures f WHERE f.fixture_id = h.fixture_id)
+)
+SELECT t.fixture_id, coalesce(cr.root_competition_id, t.competition_id) AS competition_id,
+       t.kickoff_at, t.status, t.home_score, t.away_score,
+       t.home_team_id, t.away_team_id
+FROM (
+    SELECT * FROM team_fixtures
+    UNION ALL
+    SELECT * FROM team_history
+) t
+LEFT JOIN football.competition_identity_redirects cr
+  ON cr.competition_id = t.competition_id AND cr.reversed_at IS NULL
 """
 
 
@@ -813,15 +838,20 @@ def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict
             counts[role] = cache[team]
             continue
         fixtures, history, forecasts = connection.execute(
-            """SELECT count(*),
+            """WITH team_fixtures AS (
+                   SELECT f.fixture_id FROM football.product_fixtures f
+                   WHERE f.home_team_id = %(team)s
+                   UNION ALL
+                   SELECT f.fixture_id FROM football.product_fixtures f
+                   WHERE f.away_team_id = %(team)s AND f.home_team_id <> %(team)s
+               )
+               SELECT count(*),
                       count(*) FILTER (WHERE EXISTS (
                           SELECT 1 FROM football.product_team_match_history h
-                          WHERE h.fixture_id=f.fixture_id)),
+                          WHERE h.fixture_id = tf.fixture_id)),
                       (SELECT count(*) FROM football.product_prematch_forecasts pf
-                       JOIN football.product_fixtures x ON x.fixture_id=pf.fixture_id
-                       WHERE %(team)s IN (x.home_team_id,x.away_team_id))
-               FROM football.product_fixtures f
-               WHERE %(team)s IN (f.home_team_id,f.away_team_id)""",
+                       JOIN team_fixtures tf2 ON tf2.fixture_id = pf.fixture_id)
+               FROM team_fixtures tf""",
             {"team": team},
         ).fetchone() or (0, 0, 0)
         counts[role] = {"fixtures": fixtures, "history_rows": history, "forecasts": forecasts}

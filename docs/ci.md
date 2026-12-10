@@ -131,7 +131,10 @@ against `HEAD`. `BASE` and `HEAD` still verify explicit commits.
   or failed as a pre-existing baseline failure. A `running`, `error`, unplanned
   or targeted (`JOBS=`) record blocks, as does a missing job.
 
-The comprehensive regression runs overnight instead of on every pull request.
+The comprehensive regression runs overnight instead of on every pull request, and
+can also be run explicitly with `make local-ci-full` (no change-based exclusions,
+no cross-run reuse, checkpointed continuation of an interrupted run of the same
+tree, and low heavy-job priority so routine PR verification is never blocked).
 While local CI is the CI (`ZERO_SPEND_CI_WINDOW`), the delivery service starts
 `pr_local_ci nightly` for the current `main` once per main commit, between 01:00
 and 05:59 host time and only while no pull request verification is running. It
@@ -298,17 +301,22 @@ The runner writes HMAC-signed evidence keyed by `main` SHA and merge tree: the
 plan, each job's result and duration, the runner digest and the log path. A
 merge, or GitHub's branch update, that produces the same tree against the same
 `main` reuses it whole. Otherwise the runner adopts single successful jobs from
-any authenticated, finished record of this host, runner digest and runner
-configuration (`config.json` digest) when the trusted classifier, applied to the
-change between that record's merge tree and this one, selects no such job, and
-the earlier run had at least this run's plan flags and, for Python, at least its
-tests. Every record is screened; up to 40 are compared, the same head first, then
-the same `main`, then the newest, so a PR rebased onto a moved `main` reruns only
-what the move affected. The evidence marks them `reused` with their source.
-Baseline, release safety and dependencies always run, as do the Go build and
-frontend build when a running job needs their outputs. Failed, interrupted,
-tampered, targeted-baseline or unclassifiable records are never reused. One
-runner runs at a time and a request is never run twice concurrently.
+any authenticated, finished or interrupted record of this host, runner digest and
+runner configuration (`config.json` digest) when the trusted classifier, applied
+to the change between that record's merge tree and this one, selects no such job,
+the earlier run had each reused job's own required plan flags (`JOB_FLAGS`) and,
+for Python and integration shards, at least its tests. Every record is screened;
+up to 40 are compared, the same head first, then the same `main`, then the
+newest, so a PR rebased onto a moved `main` reruns only what the move affected.
+The evidence marks them `reused` with their source.
+Baseline, release safety and dependencies (only for environments needed by
+non-reused jobs) run as required, as do the Go build and frontend build when a
+running job needs their outputs. Failed, tampered, targeted-baseline or
+unclassifiable records are never reused. Concurrent runs across independent
+worktrees proceed in parallel in isolated `work/<tree>-<pid>` checkouts and
+temp directories, bounded by host heavy-job slots (`scripts/host_resources.py`)
+with brief locks only for shared Git mirror and cache seeding operations; a
+duplicate request for the same `(base, head)` still avoids running twice.
 
 A failed PR job is accepted only as pre-existing (`make agent-ready`,
 `make agent-merge`). When `main`'s signed baseline has no verdict for that job,

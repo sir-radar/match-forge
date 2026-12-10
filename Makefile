@@ -195,7 +195,7 @@ issue-closure-reconcile:
 # self-review, App checks and owner approvals stay on in every mode.
 CI_WINDOW_STATE ?= $(SHARED_LOCAL)/ci-window
 CI_MODE := $(TOOL_ENV); uv run --locked python -m scripts.pr_ci_settings --state "$(CI_WINDOW_STATE)"
-.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci ci-nonblocking-on ci-nonblocking-off
+.PHONY: github-ci-status github-ci-off github-ci-on github-ci-verify ci-window local-ci local-ci-full ci-nonblocking-on ci-nonblocking-off
 # Read-only: mode, drift, time remaining, local CI health and launchd services.
 github-ci-status:
 	@$(CI_MODE) status
@@ -238,6 +238,21 @@ local-ci:
 	$(TOOL_ENV); set -- uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" $(if $(RERUN),--rerun) $(if $(FULL),--full) $(if $(JOBS),--only "$(JOBS)") "$$base" "$$head"; \
 	if [ -n "$(DETACH)" ]; then \
 		mkdir -p .local/logs; log=".local/logs/local-ci-$$(printf %.12s "$$head").log"; \
+		uv run --locked python -m scripts.detach "$$log" "$$@"; \
+	else "$$@"; fi
+
+# Canonical complete regression: every required verification stage and test suite,
+# no change-based exclusions, no cross-run reuse (resumes interrupted runs of the
+# exact same tree). Isolated from routine development (low heavy-job priority).
+local-ci-full:
+	@set -e; base="$(BASE)"; head="$(HEAD)"; \
+	if [ -z "$$base$$head" ]; then \
+		base=$$(git rev-parse HEAD); head="$$base"; \
+	fi; \
+	test -n "$$base" -a -n "$$head" || { echo 'Set both BASE and HEAD, or neither'; exit 2; }; \
+	$(TOOL_ENV); set -- uv run --locked python -m scripts.pr_local_ci --state "$(CI_WINDOW_STATE)" verify --source "$(GIT_COMMON_DIR)" --full --rerun "$$base" "$$head"; \
+	if [ -n "$(DETACH)" ]; then \
+		mkdir -p .local/logs; log=".local/logs/local-ci-full-$$(printf %.12s "$$head").log"; \
 		uv run --locked python -m scripts.detach "$$log" "$$@"; \
 	else "$$@"; fi
 

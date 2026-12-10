@@ -760,13 +760,14 @@ def test_cli_soccerway_fixtures_passes_incremental(tmp_path: Any, monkeypatch: A
     from football.product import cli
 
     captured: list[bool] = []
+
+    def _fake_acquire(*_a: Any, **kw: Any) -> dict[str, Any]:
+        captured.append(bool(kw.get("incremental")))
+        return {}
+
     monkeypatch.setattr(cli, "_soccerway_sync", lambda *_a, **_kw: (MagicMock(), MagicMock()))
     monkeypatch.setattr(cli, "_with_progress", lambda *_a, **_kw: None)
-    monkeypatch.setattr(
-        cli,
-        "acquire_soccerway_fixtures",
-        lambda *_a, **kw: captured.append(bool(kw.get("incremental"))) or {},
-    )
+    monkeypatch.setattr(cli, "acquire_soccerway_fixtures", _fake_acquire)
     args = argparse.Namespace(
         database_url="postgresql://test",
         data_root=tmp_path,

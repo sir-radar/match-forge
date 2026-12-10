@@ -32,10 +32,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import tuple_row
 
 MARKER_PREFIX = "matchforge-disposable-test-database:v1:"
@@ -188,9 +189,10 @@ class IsolationPolicy:
         any test ran, so that later self-registration does not make it the operating
         database. A copied marker on any other database is still refused.
         """
+        prepared_keys = {key for key in self.prepared.split(",") if key}
         return (
-            bool(self.prepared)
-            and identity.key == self.prepared
+            bool(prepared_keys)
+            and identity.key in prepared_keys
             and identity.comment == marker_for(self.token)
         )
 
@@ -435,6 +437,68 @@ def _register_or_warn(operating_url: str, policy: IsolationPolicy, url: str) -> 
         )
 
 
+def worker_database_url(url: str, worker: str) -> str:
+    """Return ``url`` targeting ``<dbname>_<worker>`` while preserving URI format."""
+    if url.startswith(("postgresql://", "postgres://")):
+        parsed = urlsplit(url)
+        dbname = parsed.path.lstrip("/")
+        if dbname:
+            return urlunsplit(
+                (parsed.scheme, parsed.netloc, f"/{dbname}_{worker}", parsed.query, parsed.fragment)
+            )
+        return url
+    dbname = conninfo_to_dict(url).get("dbname")
+    if isinstance(dbname, str) and dbname:
+        return make_conninfo(url, dbname=f"{dbname}_{worker}")
+    return url
+
+
+def clone_workers(policy: IsolationPolicy, url: str, count: int) -> IsolationPolicy:
+    """Create ``count`` per-worker disposable clones of the prepared template database."""
+    if count < 1:
+        raise DatabaseIsolationError("worker count must be positive")
+    guard_urls(policy, {"TEST_DATABASE_URL": url})
+    base_name = conninfo_to_dict(url)["dbname"]
+    if not isinstance(base_name, str) or not base_name:
+        raise DatabaseIsolationError("TEST_DATABASE_URL must name a database")
+    maintenance = make_conninfo(url, dbname="postgres")
+    marker = marker_for(policy.token)
+    prepared = [key for key in policy.prepared.split(",") if key]
+    with psycopg.connect(url, autocommit=True) as template:
+        identity = read_identity(template)
+    if identity.system_identifier != policy.cluster or identity.self_authoritative:
+        raise DatabaseIsolationError("template database is not a fresh disposable database")
+    with psycopg.connect(maintenance, autocommit=True) as connection:
+        for index in range(count):
+            worker_db = f"{base_name}_gw{index}"
+            connection.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(worker_db), sql.Identifier(base_name)
+                )
+            )
+            connection.execute(
+                sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+                    sql.Identifier(worker_db), sql.Literal(marker)
+                )
+            )
+            row = connection.execute(
+                "SELECT oid::bigint FROM pg_database WHERE datname = %s",
+                (worker_db,),
+            ).fetchone()
+            if row is None or int(row[0]) in policy.preexisting_oids:
+                raise DatabaseIsolationError(
+                    f"worker database {worker_db!r} was not freshly created"
+                )
+            prepared.append(f"{policy.cluster}:{int(row[0])}")
+    return IsolationPolicy(
+        policy.token,
+        policy.cluster,
+        policy.preexisting_oids,
+        policy.protected,
+        ",".join(prepared),
+    )
+
+
 def main(argv: list[str]) -> int:
     """``prepare URL [OPERATING_URL]`` prints shell exports; ``verify`` checks the env."""
     if len(argv) >= 2 and argv[0] == "prepare":
@@ -445,6 +509,10 @@ def main(argv: list[str]) -> int:
         for key, value in policy.environment().items():
             print(f"{key}={json.dumps(value)}")
         return 0
+    if len(argv) == 3 and argv[0] == "clone-workers":
+        policy = clone_workers(IsolationPolicy.from_environment(), argv[1], int(argv[2]))
+        print(f"{PREPARED_ENV}={json.dumps(policy.prepared)}")
+        return 0
     if len(argv) == 2 and argv[0] == "sweep":
         for name in sweep(IsolationPolicy.from_environment(), argv[1]):
             print(f"dropped test database {name}")
@@ -453,7 +521,8 @@ def main(argv: list[str]) -> int:
         guard_urls(IsolationPolicy.from_environment())
         return 0
     print(
-        "usage: database_isolation prepare URL [OPERATING_URL] | verify | sweep URL",
+        "usage: database_isolation prepare URL [OPERATING_URL] "
+        "| clone-workers URL COUNT | verify | sweep URL",
         file=sys.stderr,
     )
     return 2

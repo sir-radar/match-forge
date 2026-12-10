@@ -220,6 +220,19 @@ func TestScheduledLastRunRunsGovernedDeletion(t *testing.T) {
 	}
 }
 
+func assertCompetitionScopedIntegrityStart(t *testing.T, application *App, runner *duplicateResolutionRunnerStub, route, compA string, wantStarted int) SyncRun {
+	t.Helper()
+	code, _ := postAdminMatchdayRoute(application, route, `{"date":"2030-01-05","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`, nil)
+	if code != http.StatusAccepted || len(runner.started) != wantStarted {
+		t.Fatalf("%s: code=%d started=%+v", route, code, runner.started)
+	}
+	req := runner.started[wantStarted-1]
+	if req.IntegrityCompetitionID != compA {
+		t.Fatalf("%s competition_id=%q want %q", route, req.IntegrityCompetitionID, compA)
+	}
+	return SyncRun{ID: "run-comp", Type: SyncResultRecovery, Status: "SUCCEEDED", Parameters: syncParameters(req)}
+}
+
 func TestCompetitionScopedDuplicateResolutionAndDateCorrection(t *testing.T) {
 	application, runner := newDuplicateResolutionApp()
 	compA := "11111111-1111-4111-8111-111111111111"
@@ -229,39 +242,24 @@ func TestCompetitionScopedDuplicateResolutionAndDateCorrection(t *testing.T) {
 		t.Fatalf("invalid competition_id: %d", code)
 	}
 
-	code, _ = postAdminMatchdayRoute(application, "/v1/admin/duplicate-resolution", `{"date":"2030-01-05","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`, nil)
-	if code != http.StatusAccepted || len(runner.started) != 1 || runner.started[0].IntegrityCompetitionID != compA {
-		t.Fatalf("duplicate resolution: %d started=%+v", code, runner.started)
-	}
+	dupRun := assertCompetitionScopedIntegrityStart(t, application, runner, "/v1/admin/duplicate-resolution", compA, 1)
 	dupArgs, ok := duplicateResolutionArgs(runner.started[0])
 	if !ok || !strings.Contains(strings.Join(dupArgs, " "), "--competition-id "+compA) {
 		t.Fatalf("dupArgs = %v", dupArgs)
 	}
-	dupView := duplicateResolutionView(SyncRun{
-		ID: "run-dup", Type: SyncResultRecovery, Status: "SUCCEEDED",
-		Parameters: syncParameters(runner.started[0]),
-	}, false)
-	if dupView.CompetitionID != compA {
+	if dupView := duplicateResolutionView(dupRun, false); dupView.CompetitionID != compA {
 		t.Fatalf("dupView.CompetitionID = %q", dupView.CompetitionID)
 	}
 
-	code, _ = postAdminMatchdayRoute(application, "/v1/admin/fixture-date-correction", `{"date":"2030-01-05","timezone":"Africa/Lagos","competition_id":"`+compA+`"}`, nil)
-	if code != http.StatusAccepted || len(runner.started) != 2 || runner.started[1].IntegrityCompetitionID != compA {
-		t.Fatalf("date correction: %d started=%+v", code, runner.started)
-	}
+	dateRun := assertCompetitionScopedIntegrityStart(t, application, runner, "/v1/admin/fixture-date-correction", compA, 2)
 	dateArgs, ok := dateCorrectionArgs(runner.started[1])
 	if !ok || !strings.Contains(strings.Join(dateArgs, " "), "--competition-id "+compA) {
 		t.Fatalf("dateArgs = %v", dateArgs)
 	}
-	dateView := fixtureDateCorrectionView(SyncRun{
-		ID: "run-date", Type: SyncResultRecovery, Status: "SUCCEEDED",
-		Parameters: syncParameters(runner.started[1]),
-	}, false)
-	if dateView.CompetitionID != compA {
+	if dateView := fixtureDateCorrectionView(dateRun, false); dateView.CompetitionID != compA {
 		t.Fatalf("dateView.CompetitionID = %q", dateView.CompetitionID)
 	}
-	rebuilt := syncRequestFromRun(SyncRun{ID: "run-comp", Type: SyncResultRecovery, Parameters: syncParameters(runner.started[1])})
-	if rebuilt.IntegrityCompetitionID != compA {
+	if rebuilt := syncRequestFromRun(dateRun); rebuilt.IntegrityCompetitionID != compA {
 		t.Fatalf("syncRequestFromRun IntegrityCompetitionID = %q", rebuilt.IntegrityCompetitionID)
 	}
 }

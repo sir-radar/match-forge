@@ -16,20 +16,20 @@ import (
 
 // App owns the operational HTTP surface and lifecycle.
 type App struct {
-	config          Config
-	logger          *slog.Logger
-	readiness       ReadinessChecker
-	product         ProductStore
-	syncRunner      SyncRunner
-	handler         http.Handler
-	storage         *storage.Manager
-	storagePool     *pgxpool.Pool
-	events          *eventHub
-	eventPool       *pgxpool.Pool
-	cache           *readCache
-	shutdown        chan struct{}
-	shutdownOnce    sync.Once
-	externalStreams chan struct{}
+	config             Config
+	logger             *slog.Logger
+	readiness          ReadinessChecker
+	product            ProductStore
+	syncRunner         SyncRunner
+	handler            http.Handler
+	storage            *storage.Manager
+	storagePool        *pgxpool.Pool
+	events             *eventHub
+	eventPool          *pgxpool.Pool
+	cache              *readCache
+	shutdown           chan struct{}
+	shutdownOnce       sync.Once
+	externalStreams    chan struct{}
 	scoreRefreshMu     sync.Mutex
 	scoreRefreshStarts map[string]time.Time
 	scoreRefreshDay    string
@@ -176,6 +176,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/external-sources/runs/{run_id}/events", application.externalSourceRunEvents)
 	mux.HandleFunc("POST /v1/admin/external-sources/runs/{run_id}/{action}", application.controlExternalSourceRun)
 	mux.HandleFunc("POST /v1/admin/external-sources/actions", application.externalSourceAction)
+	mux.HandleFunc("POST /v1/admin/external-sources/predictz/import-html", application.importPredictZHTML)
 	mux.HandleFunc("POST /v1/admin/external-sources/retry-failed", application.retryFailedExternalSources)
 	mux.HandleFunc("POST /v1/admin/owner-session", application.startOwnerSession)
 	mux.HandleFunc("GET /v1/admin/owner-session", application.checkOwnerSession)

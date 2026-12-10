@@ -9,6 +9,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from football.product.api_football import inferred_division
+from football.product.competition_geography import db_geographic_scope
 from football.product.competition_identity import normalize_canonical_competition
 from football.product.domain import (
     normalize_team_name,
@@ -407,6 +408,6 @@ class ProductIdentityMixin(ProductSyncBase):
                     bool(league.get("standings")),
                     json.dumps({"fixtures": [PROVIDER_CODE], "results": [PROVIDER_CODE]}),
                     observed_at,
-                    normalized_comp.geographic_scope,
+                    db_geographic_scope(normalized_comp.geographic_scope),
                 ),
             )

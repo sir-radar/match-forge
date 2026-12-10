@@ -86,7 +86,7 @@ def test_rich_team_statistics_keep_counts_percentages_and_missing_separate(provi
             ("matchstats.headers.tackles", 7, 1),
             ("shots_woodwork", 0, None),
             ("expected_goals_on_target", 1.4, 0),
-            ("player_throws", 4, 2),
+            ("unmapped_custom_metric", 4, 2),
         ],
     )
     result = normalize(provider, "statistics", payload)
@@ -97,7 +97,7 @@ def test_rich_team_statistics_keep_counts_percentages_and_missing_separate(provi
     assert home["offsides"] == 0 and away["offsides"] is None
     assert home["expected_goals_on_target"] == 1.4
     assert home["throw_ins"] is None
-    assert any(f.evidence.get("source_key") == "player_throws" for f in result.findings)
+    assert any(f.evidence.get("source_key") == "unmapped_custom_metric" for f in result.findings)
 
 
 @pytest.mark.parametrize("value", ["3 (101%)", "3 (NaN%)", "3 broken", True, -1])

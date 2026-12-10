@@ -593,9 +593,32 @@ def test_soccervital_parser_extracts_tips_skips_odds_and_guards_dates() -> None:
             "https://www.soccervital.com/",
         )
 
+    script_dated_html = html.replace(
+        '<input id="date_picker" value="30-09-2026" />',
+        '<input type="text" id="date_picker" readonly>'
+        "<script>$(\"#date_picker\").datepicker('setDate', '30-09-2026');</script>",
+    )
+    script_rows = parse_soccervital(script_dated_html, TARGET_DATE, "https://www.soccervital.com/")
+    assert len(script_rows) == 3
+    assert script_rows[0].original_date_text == "30-09-2026"
+    with pytest.raises(SourceDateMismatchError):
+        parse_soccervital(script_dated_html, date(2026, 9, 29), "https://www.soccervital.com/")
+
+    heading_dated_html = html.replace(
+        '<input id="date_picker" value="30-09-2026" />',
+        "<h2>Soccer Predictions for Wednesday, 30th of September 2026</h2>",
+    )
+    heading_rows = parse_soccervital(
+        heading_dated_html, TARGET_DATE, "https://www.soccervital.com/soccer-games/?date=30-09-2026"
+    )
+    assert len(heading_rows) == 3
+
 
 def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
-    from football.product.external_prediction_providers import extract_predictz_match_kickoff
+    from football.product.external_prediction_providers import (
+        detect_predictz_page_date,
+        extract_predictz_match_kickoff,
+    )
 
     truncated_html = """
     <h1>Football Predictions For Wednesday, September 30th, 2026</h1>
@@ -627,6 +650,10 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
           <a class="btnstsm" data-home="Arsenal" data-away="Chelsea" data-odds="1.75">1.75</a>
         </div>
       </div>
+      <div class="pttrnh">
+        <div class="pttd ptlg"><h2>
+          <a href="/predictions/england/championship/">Championship Tips</a></h2></div>
+      </div>
       <div class="pttr ptcnt">
         <div class="pttd ptprd"><div class="ptpredboxsml nyellow">Draw 1-1</div></div>
         <div class="pttd ptgame">
@@ -643,12 +670,13 @@ def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
         TARGET_DATE, requested_source="predictz", fetcher=fetch_ok, today=TARGET_DATE
     )
     assert (full.status, full.date_verified, len(full.rows)) == ("ENABLED", True, 4)
-    assert [(r.market, r.selection) for r in full.rows] == [
-        ("RESULT_1X2", "HOME_WIN"),
-        ("CORRECT_SCORE", "SCORE_2_0"),
-        ("RESULT_1X2", "DRAW"),
-        ("CORRECT_SCORE", "SCORE_1_1"),
+    assert [(r.competition, r.market, r.selection) for r in full.rows] == [
+        ("Premier League", "RESULT_1X2", "HOME_WIN"),
+        ("Premier League", "CORRECT_SCORE", "SCORE_2_0"),
+        ("Championship", "RESULT_1X2", "DRAW"),
+        ("Championship", "CORRECT_SCORE", "SCORE_1_1"),
     ]
+    assert detect_predictz_page_date(all_games_html) == TARGET_DATE
 
     def fetch_stale(url: str) -> str:
         return stale_all_games_html if url.endswith("/all-games/") else truncated_html

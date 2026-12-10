@@ -1457,6 +1457,12 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
         # Mother PR #813 added 21 declarations; its REQUIRED operations are adopted.
         "3e30a65e6bed37cabd03bf9803116cb014bef17c": 813,
+        "5b6d463d0997c9c3ce36ea890afaa8444d9a2222": 1006,
+        "95b6d1dd3f7143a049e333e2b153729e2f75ebba": 1036,
+        "91dac7e1ebbd9112d3499a8c242a4d85b7973386": 1055,
+        "4b1f26eb1220148e7dbc6acd6151f831834de50c": 1059,
+        "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d": 1066,
+        "add066ab08f420c3611af66f6f4c74b7c06f3f21": 1072,
     }
 
 
@@ -2300,6 +2306,32 @@ def test_mother_pr_malformed_declaration_blocks_with_safeguard_details(harness: 
     assert exemption["blockers"][0]["code"] == "MALFORMED_DECLARATION"
 
 
+def test_mother_pr_exemption_in_earlier_merge_does_not_crash_on_non_mother_target(
+    harness: Harness,
+) -> None:
+    from scripts.release_operations import DECLARATIONS
+
+    mother_sha = harness.merge(
+        {
+            "scripts/release_operations.py": '# enables operations "result-recovery-drain@1"\n',
+            f"{DECLARATIONS}/mother-child-1.json": NONE_DECLARATION,
+        }
+    )
+    harness.github.pull_overrides[mother_sha] = {
+        "head_ref": "integration/1059-mother",
+        "labels": ["mother-pr"],
+    }
+    followup_sha = harness.merge({f"{DECLARATIONS}/followup-none.json": NONE_DECLARATION})
+
+    state = harness.cycle()
+    record = harness.record(followup_sha)
+    assert state["running"]["sha"] == followup_sha
+    assert record["state"] == "SUCCEEDED"
+    assert record["mother_pr_exemption"]["applied"] is True
+    assert harness.record(mother_sha)["mother_pr_exemption"]["applied"] is True
+    assert any(event["event"] == "MOTHER_PR_EXEMPTION_APPLIED" for event in record["events"])
+
+
 def test_release_impact_classifies_docs_single_component_and_fallback() -> None:
     from scripts.release_impact import analyze_impact
 
@@ -2313,8 +2345,7 @@ def test_release_impact_classifies_docs_single_component_and_fallback() -> None:
     assert py_only["affected_components"] == ["python_code"]
     assert py_only["services_to_restart"] == ["api"]
     assert (
-        "go_bins" in py_only["reusable_artifacts"]
-        and "web_build" in py_only["reusable_artifacts"]
+        "go_bins" in py_only["reusable_artifacts"] and "web_build" in py_only["reusable_artifacts"]
     )
 
     unknown = analyze_impact(["some/unexpected/file.bin"])
@@ -2479,9 +2510,64 @@ def test_non_exemptable_block_does_not_publish_exemption_action(harness: Harness
 
     harness.backups.create = blocked_backup  # type: ignore[method-assign]
     sha = harness.merge(
-        {"infrastructure/migrations/202611200100_example.sql": declared_migration("BEHAVIOR_CHANGE", "SELECT 1;")}
+        {
+            "infrastructure/migrations/202611200100_example.sql": declared_migration(
+                "BEHAVIOR_CHANGE", "SELECT 1;"
+            )
+        }
     )
     harness.cycle()
     record = harness.record(sha)
     assert record["state"] == "BLOCKED"
     assert "exemption_action" not in record
+
+
+def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: Harness) -> None:
+    from scripts.release_agent import point_symlink
+
+    agent = harness.agent()
+    agent.state = agent.load()
+    releases_root = harness.config.releases_root
+    artifacts_root = releases_root / ".artifacts"
+    deps_root = artifacts_root / "web-deps"
+    build_root = artifacts_root / "web-build"
+    deps_root.mkdir(parents=True, exist_ok=True)
+    build_root.mkdir(parents=True, exist_ok=True)
+
+    active_deps = deps_root / "deps-active"
+    rollback_build = build_root / "build-previous"
+    orphan_build = build_root / "build-orphan"
+    abandoned_staging = deps_root / ".staging.12345.abandoned"
+    for directory in (active_deps, rollback_build, orphan_build, abandoned_staging):
+        directory.mkdir(parents=True)
+        (directory / "marker.txt").write_text(directory.name)
+
+    current_sha = "a" * 40
+    previous_sha = "b" * 40
+    for sha, deps_target, build_target in (
+        (current_sha, active_deps, None),
+        (previous_sha, active_deps, rollback_build),
+    ):
+        web_dir = releases_root / sha / "web"
+        web_dir.mkdir(parents=True)
+        (web_dir / "node_modules").symlink_to(deps_target)
+        if build_target is not None:
+            (web_dir / ".next").symlink_to(build_target)
+    point_symlink(releases_root / "current", releases_root / current_sha)
+    point_symlink(releases_root / "previous", releases_root / previous_sha)
+
+    # Non-idle maintenance must never delete any artifacts.
+    assert agent.maintain_artifacts(idle=False) == {}
+    assert orphan_build.exists()
+    assert abandoned_staging.exists()
+
+    # Idle maintenance removes only unreferenced artifacts and abandoned staging trees.
+    summary = agent.maintain_artifacts(idle=True)
+    assert summary["referenced_count"] == 2
+    assert summary["removed_count"] == 1
+    assert summary["staging_removed_count"] == 1
+    assert summary["freed_bytes"] > 0
+    assert active_deps.exists()
+    assert rollback_build.exists()
+    assert not orphan_build.exists()
+    assert not abandoned_staging.exists()

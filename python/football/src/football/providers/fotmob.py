@@ -334,9 +334,7 @@ class FotmobClient:
                 if parsed is None:
                     continue
                 lid, slug, season = parsed
-                entry = leagues.setdefault(
-                    lid, {"league_id": lid, "slug": slug, "seasons": []}
-                )
+                entry = leagues.setdefault(lid, {"league_id": lid, "slug": slug, "seasons": []})
                 if season and season not in entry["seasons"]:
                     entry["seasons"].append(season)
         result = sorted(leagues.values(), key=lambda item: int(item["league_id"]))
@@ -566,9 +564,7 @@ class FotmobClient:
                 # Stage IDs have no league page; FotMob answers 404 for them.
                 raise FotmobNoLeaguePage(f"FotMob has no league page for {league_id}") from error
             if (
-                fallback := self._web_league_fallback(
-                    key, league_id, season, "league_fetch_error"
-                )
+                fallback := self._web_league_fallback(key, league_id, season, "league_fetch_error")
             ) is not None:
                 return fallback
             raise
@@ -617,7 +613,8 @@ class FotmobClient:
         except (ProviderFetchError, FotmobPayloadError) as error:
             if "http_status=404" not in str(error) and self._browser_match_fetcher is not None:
                 fallback = self._try_browser_fallback(
-                    "match_web_error", lambda: self._browser_match_fetcher(match_id)  # type: ignore[misc]
+                    "match_web_error",
+                    lambda: self._browser_match_fetcher(match_id),  # type: ignore[misc]
                 )
                 if fallback is not None:
                     return fallback

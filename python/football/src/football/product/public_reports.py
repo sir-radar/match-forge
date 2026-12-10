@@ -49,6 +49,7 @@ _SOURCE_FUNCTIONS = {
     "INTERPRETATION": "public_interpretation_source",
 }
 CONTEXT_REPORT_BATCH_LIMIT = 32
+COMPARISON_REPORT_BATCH_LIMIT = 256
 
 
 def _snapshot(connection: Connection[Any], kind: str, scope: UUID, horizon: str) -> dict[str, Any]:
@@ -543,7 +544,30 @@ def run_pending_public_reports(
                 (limit,),
             ).fetchall()
         )
-        for kind in ("PERFORMANCE", "COMPARISON", "MARKET_RELIABILITY"):
+        comparison_limit = (
+            max(limit, COMPARISON_REPORT_BATCH_LIMIT)
+            if limit >= CONTEXT_REPORT_BATCH_LIMIT
+            else limit
+        )
+        selected.extend(
+            cursor.execute(
+                """SELECT work.report_kind,work.scope_id,work.horizon,work.generation
+                FROM football.product_report_refresh_work work
+                LEFT JOIN football.external_prediction_effective ep
+                  ON ep.prediction_id=work.scope_id
+                WHERE work.report_kind='COMPARISON'
+                  AND work.generation>work.completed_generation
+                  AND work.retry_at<=clock_timestamp()
+                ORDER BY work.last_attempt_at NULLS FIRST,
+                    (ep.prediction_date >= (clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date)
+                        DESC NULLS LAST,
+                    ep.prediction_date DESC NULLS LAST,
+                    work.requested_at,work.scope_id,work.horizon
+                LIMIT %s""",
+                (comparison_limit,),
+            ).fetchall()
+        )
+        for kind in ("PERFORMANCE", "MARKET_RELIABILITY"):
             selected.extend(
                 cursor.execute(
                     """SELECT report_kind,scope_id,horizon,generation

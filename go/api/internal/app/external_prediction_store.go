@@ -141,6 +141,10 @@ func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []a
 	} {
 		query = addFilter(query, &args, filter.column, filter.value)
 	}
+	if len(filters.ExcludeSources) > 0 {
+		args = append(args, filters.ExcludeSources)
+		query += fmt.Sprintf(" AND NOT (ep.source_code=ANY($%d::text[]))", len(args))
+	}
 	// externalFilters has already validated the value.
 	if filters.MinProbability != nil {
 		args = append(args, *filters.MinProbability)
@@ -517,6 +521,10 @@ func readExternalSourceRows(ctx context.Context, reader externalSourceReader, fi
     WHERE true`
 	if filters.Source != "" {
 		statement = addFilter(statement, &args, "source.source_code", filters.Source)
+	}
+	if len(filters.ExcludeSources) > 0 {
+		args = append(args, filters.ExcludeSources)
+		statement += fmt.Sprintf(" AND NOT (source.source_code=ANY($%d::text[]))", len(args))
 	}
 	if codes != nil {
 		statement = addExternalSourceScope(statement, &args, "source", codes)
