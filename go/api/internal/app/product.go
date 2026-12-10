@@ -103,6 +103,8 @@ type fixtureSnapshotStore interface {
 type ExternalPredictionFilters struct {
 	PublicRegistry bool
 	Archive        bool
+	IncludeSources bool
+	SkipConsensus  bool
 	Search         string
 	Settlement     string
 	Page           int
@@ -757,10 +759,17 @@ type PerformancePage struct {
 	Checkpoint  string        `json:"checkpoint,omitempty"`
 }
 
+type ExternalSourceSummary struct {
+	Code              string `json:"code"`
+	Name              string `json:"name"`
+	TrackedSelections int    `json:"tracked_selections"`
+}
+
 type ExternalPredictionPage struct {
 	Predictions []ExternalPrediction     `json:"predictions"`
 	Pagination  Pagination               `json:"pagination"`
 	Consensus   []ExternalConsensus      `json:"consensus"`
+	Sources     []ExternalSourceSummary  `json:"sources,omitempty"`
 	Chunk       *ExternalPredictionChunk `json:"-"`
 }
 
@@ -1121,14 +1130,79 @@ func (application *App) externalPredictionArchive(response http.ResponseWriter, 
 		return
 	}
 	filters.Archive = true
+	application.serveExternalArchive(response, request, filters)
+}
+
+func (application *App) externalPredictionOverview(response http.ResponseWriter, request *http.Request) {
+	filters, err := parseDedicatedExternalFilters(request, true)
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	if slices.Contains(overviewExcludedSources, filters.Source) {
+		application.publicError(response, http.StatusBadRequest, "source is not part of the overview")
+		return
+	}
+	filters.ExcludeSources = mergeExcludedSources(filters.ExcludeSources, overviewExcludedSources)
+	filters.PublicRegistry = true
+	filters.IncludeSources = true
+	application.serveExternalArchive(response, request, filters)
+}
+
+func (application *App) externalPredictionProvider(providerCode string) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		filters, err := parseDedicatedExternalFilters(request, true)
+		if err != nil {
+			application.publicError(response, http.StatusBadRequest, err.Error())
+			return
+		}
+		if filters.Source != "" && filters.Source != providerCode {
+			application.publicError(response, http.StatusBadRequest, "source does not match endpoint")
+			return
+		}
+		if slices.Contains(filters.ExcludeSources, providerCode) {
+			application.publicError(response, http.StatusBadRequest, "cannot exclude endpoint source")
+			return
+		}
+		filters.Source = providerCode
+		filters.ExcludeSources = nil
+		filters.IncludeSources = true
+		filters.SkipConsensus = true
+		application.serveExternalArchive(response, request, filters)
+	}
+}
+
+func parseDedicatedExternalFilters(request *http.Request, defaultBounded bool) (ExternalPredictionFilters, error) {
+	filters, err := externalFilters(request)
+	if err != nil {
+		return ExternalPredictionFilters{}, err
+	}
+	if err := applyExternalArchiveFilters(request, &filters); err != nil {
+		return ExternalPredictionFilters{}, err
+	}
+	if filters.Chunk, err = parseExternalChunk(request); err != nil {
+		return ExternalPredictionFilters{}, err
+	}
+	if defaultBounded && filters.Chunk == nil {
+		filters.Chunk = &ExternalPredictionChunk{Size: defaultDedicatedChunkSize}
+	}
+	filters.Archive = true
+	return filters, nil
+}
+
+func (application *App) serveExternalArchive(response http.ResponseWriter, request *http.Request, filters ExternalPredictionFilters) {
 	checkpoint := application.eventCheckpoint(request.Context(), "predictions")
 	page, err := application.product.ExternalPredictions(request.Context(), filters)
 	response.Header().Set("Cache-Control", "no-store")
 	body := map[string]any{"predictions": page.Predictions, "consensus": page.Consensus, "checkpoint": checkpoint}
+	if page.Sources != nil {
+		body["sources"] = page.Sources
+	}
 	if page.Chunk != nil {
 		body["total"], body["next_cursor"], body["as_of"] = page.Chunk.Total, page.Chunk.Next, page.Chunk.AsOf
 		if page.Chunk.After != nil {
 			delete(body, "consensus")
+			delete(body, "sources")
 		}
 	}
 	application.respondProduct(response, body, err)
