@@ -73,7 +73,7 @@ function writeMap(next: DismissedMap): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-export function subscribeDismissals(onChange: () => void): () => void {
+function subscribeDismissals(onChange: () => void): () => void {
   if (typeof window === "undefined") return () => undefined;
   const handleStorage = (event: StorageEvent) => {
     if (event.key === null || event.key === STORAGE_KEY) onChange();
@@ -86,7 +86,7 @@ export function subscribeDismissals(onChange: () => void): () => void {
   };
 }
 
-export function isFeedbackDismissed(operationKey: string | null | undefined): boolean {
+function isFeedbackDismissed(operationKey: string | null | undefined): boolean {
   if (!operationKey) return false;
   return Boolean(readMap()[operationKey]);
 }

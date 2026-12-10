@@ -14,7 +14,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from football.product import competition_redirects
+from football.product import competition_redirects, competition_standardization
 from football.product import team_identity_reconciliation as reconciliation
 from football.product.team_merge import preview
 from psycopg.errors import RaiseException
@@ -422,3 +422,32 @@ def test_a_copy_of_seasons_its_root_never_held_aligns_with_the_root_archive() ->
         }
         assert redirect.evidence["alignment"]["aligned_fixtures"] >= 5
         assert redirect.evidence["team_pairs"] == {}
+
+
+def test_prepare_standardization_persists_international_scope() -> None:
+    """R08 prepare must not write the forbidden World geographic scope."""
+    with isolated_database() as url, psycopg.connect(url) as connection:
+        connection.execute("INSERT INTO football.competitions (id) VALUES (%s)", (COPY,))
+        connection.execute(
+            """INSERT INTO football.product_competitions (
+                   competition_id, name, country, continent, competition_type,
+                   season_label, availability_status, source_roles, updated_at,
+                   metadata_status, geographic_scope
+               ) VALUES (%s, 'Emirates Cup', 'World', 'World', 'CUP', '2026',
+                         'NOT_ENOUGH_HISTORY', '{}'::jsonb, %s, 'VERIFIED', NULL)""",
+            (COPY, KICKOFF),
+        )
+        connection.commit()
+
+        result = competition_standardization.standardize_metadata(connection, dry_run=False)
+        assert result["updated"] == 1
+        assert connection.execute(
+            """SELECT name, country, continent, geographic_scope
+               FROM football.product_competitions WHERE competition_id = %s""",
+            (COPY,),
+        ).fetchone() == ("Emirates Cup", "International", "World", "International")
+        assert competition_standardization.standardize_metadata(connection, dry_run=False) == {
+            "scanned": 1,
+            "pending_updates": 0,
+            "updated": 0,
+        }

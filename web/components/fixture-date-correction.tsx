@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { waitForPoll } from "@/lib/poll-wait";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -85,7 +86,7 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
         update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!fixtureDateCorrectionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
-          await wait(POLL_MS, current.signal);
+          await waitForPoll(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           run = await fixtureDateCorrection(run.run_id, current.signal);
           if (fixtureDateCorrectionFinished(run)) {
@@ -190,11 +191,4 @@ export function CorrectFixtureDatesStatus({ control }: { control: FixtureDateCor
       {providerErrors.length > 0 && <p className="text-xs mf-muted">Partial provider refresh issues: {providerErrors.map(([provider, detail]) => `${provider} (${detail})`).join("; ")}</p>}
     </OperationFeedbackNotice>
   );
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
-  });
 }

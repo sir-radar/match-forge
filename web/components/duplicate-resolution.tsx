@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { waitForPoll } from "@/lib/poll-wait";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useDuplicateSelection } from "@/components/fixture-duplicates";
@@ -88,7 +89,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
         update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!duplicateResolutionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
-          await wait(POLL_MS, current.signal);
+          await waitForPoll(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           run = await duplicateResolution(run.run_id, current.signal);
           if (duplicateResolutionFinished(run)) {
@@ -187,11 +188,4 @@ export function DuplicateResolutionStatus({ control }: { control: DuplicateResol
       </details>}
     </OperationFeedbackNotice>
   );
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
-  });
 }

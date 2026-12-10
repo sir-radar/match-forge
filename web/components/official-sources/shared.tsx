@@ -8,7 +8,7 @@ export type OfficialQuery = { status: string; q: string; page: string; open: str
 export const WORKSPACE_TABS = [["overview", "Overview"], ["configuration", "Configuration"], ["extraction", "Extraction"],
   ["acquisition", "Acquisition"], ["history", "Evidence & history"]] as const;
 
-export const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 export function when(value: string | null) {
   return value ? <time dateTime={value}>{time.format(new Date(value))} UTC</time> : <>—</>;
