@@ -67,6 +67,11 @@ FENCE_WAIT_SECONDS = 50
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = 3
 DEPLOYMENT_PAUSE = "deployment-paused.json"
+EXEMPTION_DIR = "undeclared-exemptions"
+EXEMPTABLE_DECLARATION_CODES = {
+    "MISSING_OPERATION_DECLARATION",
+    "INVALID_OPERATION_DECLARATION",
+}
 BACKUP_CAPTURE_TIMEOUT_SECONDS = 3600
 HISTORY_LIMIT = 100
 WAL_SAMPLE_SECONDS = 900
@@ -150,6 +155,16 @@ class ParallelRestoreFailed(Retry):
 
 class Block(Exception):
     """A missing prerequisite; the step is re-evaluated every cycle, never skipped."""
+
+
+class ExemptableBlock(Block):
+    """A missing or invalid operation declaration that an owner can exempt in Admin."""
+
+    def __init__(self, message: str, *, code: str, merge_sha: str, pull_request: int) -> None:
+        super().__init__(message)
+        self.code = code
+        self.merge_sha = merge_sha
+        self.pull_request = pull_request
 
 
 class Fail(Exception):
@@ -2566,20 +2581,70 @@ class Agent:
             self.maintain_backups(idle)
             return "OK"
 
+    def local_undeclared_exemptions(self) -> dict[str, dict[str, Any]]:
+        """Owner-approved operation-declaration exemptions recorded via Admin (#1083)."""
+        directory = self.config.state_dir / EXEMPTION_DIR
+        if not directory.is_dir():
+            return {}
+        exemptions: dict[str, dict[str, Any]] = {}
+        for path in sorted(directory.glob("*.json")):
+            try:
+                data = json.loads(owner_only(path).read_text())
+                if not isinstance(data, dict):
+                    continue
+                sha = data.get("sha")
+                pull = data.get("pull_request")
+                code = data.get("code")
+                reason = data.get("reason")
+                exempted_by = data.get("exempted_by")
+                exempted_at = data.get("exempted_at")
+                if (
+                    not isinstance(sha, str)
+                    or not SHA.fullmatch(sha)
+                    or sha != path.stem
+                    or isinstance(pull, bool)
+                    or not isinstance(pull, int)
+                    or pull <= 0
+                    or code not in EXEMPTABLE_DECLARATION_CODES
+                    or not isinstance(reason, str)
+                    or not reason.strip()
+                    or len(reason) > 1000
+                    or exempted_by != "admin-owner"
+                    or not isinstance(exempted_at, str)
+                ):
+                    continue
+                parse_time(exempted_at)
+                exemptions[sha] = {
+                    "sha": sha,
+                    "pull_request": pull,
+                    "code": code,
+                    "reason": reason.strip(),
+                    "exempted_by": exempted_by,
+                    "exempted_at": exempted_at,
+                }
+            except (OSError, ValueError, TypeError):
+                continue
+        return exemptions
+
     def undeclared_merges(self, target: str) -> dict[str, int]:
-        """Reviewed exemptions from the candidate being deployed (#441).
+        """Reviewed exemptions from the candidate being deployed (#441) and Admin (#1083).
 
         The candidate is the owner-merged commit this release installs, so its
         reviewed list is authoritative; the agent's own copy applies only to a
-        candidate that predates the data file.
+        candidate that predates the data file. Owner-approved Admin exemptions
+        are merged for commits not yet exempted in git.
         """
         raw = self.git.show(target, operations.UNDECLARED_PATH)
         if raw is None:
-            return dict(operations.UNDECLARED_MERGES)
-        try:
-            return operations.parse_undeclared(raw)
-        except ValueError as error:
-            raise Block(f"Invalid undeclared-merge exemptions in {target[:12]}: {error}") from error
+            result = dict(operations.UNDECLARED_MERGES)
+        else:
+            try:
+                result = operations.parse_undeclared(raw)
+            except ValueError as error:
+                raise Block(f"Invalid undeclared-merge exemptions in {target[:12]}: {error}") from error
+        for sha, entry in self.local_undeclared_exemptions().items():
+            result.setdefault(sha, entry["pull_request"])
+        return result
 
     def _agent_task_registrations(self) -> list[dict[str, Any]]:
         reader = getattr(self.github, "agent_task_registrations", None)
@@ -2694,7 +2759,20 @@ class Agent:
                 origin = (operation["id"], sha, merge["pull_request"]["number"])
                 if origin not in operations.REVIEWED_LEGACY_OPERATIONS:
                     operations.validate_new_declaration(operation)
-        except (ValueError, subprocess.CalledProcessError) as error:
+        except ValueError as error:
+            message = f"Invalid operation declaration for {sha[:12]}: {error}"
+            pr_number = (merge.get("pull_request") or {}).get("number")
+            if isinstance(pr_number, int) and not isinstance(pr_number, bool) and pr_number > 0:
+                code = (
+                    "MISSING_OPERATION_DECLARATION"
+                    if str(error) == "Each PR must add one uniquely named operation declaration JSON file."
+                    else "INVALID_OPERATION_DECLARATION"
+                )
+                raise ExemptableBlock(
+                    message, code=code, merge_sha=sha, pull_request=pr_number
+                ) from error
+            raise Block(message) from error
+        except subprocess.CalledProcessError as error:
             raise Block(f"Invalid operation declaration for {sha[:12]}: {error}") from error
         return [
             operations.bind_origin(operation, sha, merge["pull_request"]["number"])
@@ -2714,15 +2792,19 @@ class Agent:
 
     def register_operations(self, target: dict[str, Any], included: list[dict[str, Any]]) -> None:
         definitions = self.state.setdefault("operations", {})
+        local_exemptions = self.local_undeclared_exemptions()
         undeclared = self.undeclared_merges(target["sha"])
         working_definitions = dict(definitions)
         by_sha: dict[str, list[dict[str, Any]]] = {}
         exemptions: dict[str, dict[str, Any]] = {}
+        applied_manual: list[dict[str, Any]] = []
         for merge in included:
             entries, exemption = self.resolve_merge_operations(
                 merge, undeclared, existing_definitions=working_definitions
             )
             by_sha[merge["sha"]] = entries
+            if merge["sha"] in local_exemptions and undeclared.get(merge["sha"]) == (merge.get("pull_request") or {}).get("number"):
+                applied_manual.append(local_exemptions[merge["sha"]])
             if exemption is not None:
                 exemptions[merge["sha"]] = exemption
                 if exemption["blockers"]:
@@ -2763,6 +2845,18 @@ class Agent:
                 f" {len(latest_exemption['skipped_operations'])} skipped,"
                 f" {latest_exemption['ignored_none_manifests']} NONE ignored.",
             )
+        if applied_manual:
+            existing_shas = {
+                item.get("sha") for item in target.get("undeclared_exemptions") or []
+            }
+            target["undeclared_exemptions"] = applied_manual
+            for item in applied_manual:
+                if item["sha"] not in existing_shas:
+                    self.event(
+                        target,
+                        "UNDECLARED_MERGE_EXEMPTED",
+                        f"Applied owner exemption for PR #{item['pull_request']} ({item['sha'][:12]}): {item['reason']}",
+                    )
         target["operation_ids"] = [entry["id"] for entry in entries]
 
     def open_handlers(self) -> set[str]:
@@ -3667,7 +3761,27 @@ class Agent:
                 self.event(record, "REBUILD_REQUIRED", str(reason))
                 self.save()
                 continue
+            except ExemptableBlock as reason:
+                existing = record.get("exemption_action") or {}
+                same = (
+                    existing.get("merge_sha") == reason.merge_sha
+                    and existing.get("code") == reason.code
+                    and existing.get("pull_request") == reason.pull_request
+                    and RETRY_TOKEN.fullmatch(str(existing.get("token", "")))
+                )
+                token = existing["token"] if same else secrets.token_hex(16)
+                record["exemption_action"] = {
+                    "token": token,
+                    "code": reason.code,
+                    "merge_sha": reason.merge_sha,
+                    "pull_request": reason.pull_request,
+                    "detail": str(reason),
+                }
+                record.update(state="BLOCKED", blocked_reason=str(reason))
+                self.event(record, "BLOCKED", str(reason))
+                return
             except Block as reason:
+                record.pop("exemption_action", None)
                 record.update(state="BLOCKED", blocked_reason=str(reason))
                 self.event(record, "BLOCKED", str(reason))
                 return
@@ -3696,6 +3810,7 @@ class Agent:
                 if step not in recovered:
                     recovered.append(step)
             record.pop("retry_token", None)
+            record.pop("exemption_action", None)
             record.update(attempts=0, next_attempt_at=None, blocked_reason=None)
             if step == "VERIFY":
                 return

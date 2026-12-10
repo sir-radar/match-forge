@@ -197,12 +197,31 @@ export type ReleasePerformanceComparison = {
   recent_sample_count: number;
 };
 
+export type ReleaseExemptionAction = {
+  token: string;
+  code: "MISSING_OPERATION_DECLARATION" | "INVALID_OPERATION_DECLARATION";
+  merge_sha: string;
+  pull_request: number;
+  detail: string;
+};
+
+export type ReleaseManualExemption = {
+  sha: string;
+  pull_request: number;
+  code: string;
+  reason: string;
+  exempted_by: string;
+  exempted_at: string;
+};
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
   service_deployed_at?: string; operations_completed_at?: string; deployment_duration_seconds?: number;
   operations_state?: "PENDING" | "OPERATIONS_COMPLETED" | "NOT_REQUIRED";
   rollout_state?: "SERVICE_DEPLOYED" | "ROLLOUT_COMPLETE"; operations?: ReleaseOperation[];
   mother_pr_exemption?: ReleaseMotherPRExemption;
+  exemption_action?: ReleaseExemptionAction;
+  undeclared_exemptions?: ReleaseManualExemption[];
   discovered_at: string; finished_at?: string; step_started_at?: string;
   superseded_by?: string; included_merges?: IncludedMerge[]; next_attempt_at?: string | null; gates: ReleaseGates;
   risk?: string; added_migrations?: number[]; backup_requirement?: string; rollback?: string; writers_fenced?: boolean;
@@ -498,12 +517,38 @@ function record(value: unknown): ReleaseRecord {
   if (value.mother_pr_exemption !== undefined && !isMotherPRExemption(value.mother_pr_exemption)) {
     throw new ContractError("Invalid mother PR exemption");
   }
+  if (value.exemption_action !== undefined && !isExemptionAction(value.exemption_action)) {
+    throw new ContractError("Invalid release exemption action");
+  }
+  if (value.undeclared_exemptions !== undefined &&
+      (!Array.isArray(value.undeclared_exemptions) || !value.undeclared_exemptions.every(isManualExemption))) {
+    throw new ContractError("Invalid release undeclared exemptions");
+  }
   if (value.deployment_duration_seconds !== undefined &&
       (typeof value.deployment_duration_seconds !== "number" ||
         !Number.isFinite(value.deployment_duration_seconds) || value.deployment_duration_seconds < 0)) {
     throw new ContractError("Invalid deployment duration");
   }
   return value as unknown as ReleaseRecord;
+}
+
+function isExemptionAction(value: unknown): value is ReleaseExemptionAction {
+  return isObject(value) &&
+    typeof value.token === "string" && /^[0-9a-f]{32}$/.test(value.token) &&
+    (value.code === "MISSING_OPERATION_DECLARATION" || value.code === "INVALID_OPERATION_DECLARATION") &&
+    typeof value.merge_sha === "string" && /^[a-f0-9]{40}$/.test(value.merge_sha) &&
+    positiveNumber(value.pull_request) &&
+    typeof value.detail === "string";
+}
+
+function isManualExemption(value: unknown): value is ReleaseManualExemption {
+  return isObject(value) &&
+    typeof value.sha === "string" && /^[a-f0-9]{40}$/.test(value.sha) &&
+    positiveNumber(value.pull_request) &&
+    typeof value.code === "string" &&
+    typeof value.reason === "string" &&
+    typeof value.exempted_by === "string" &&
+    typeof value.exempted_at === "string";
 }
 
 function nullableRecord(value: unknown): ReleaseRecord | null {
@@ -676,6 +721,29 @@ export async function setOperationPause(operation: string, paused: boolean, sign
   } catch {
     // The choice can have reached the API even when the response was lost; it is idempotent.
     return { error: "The change could not be confirmed. You can submit the same choice again." };
+  }
+}
+
+export async function requestReleaseExemption(payload: {
+  release_id: string; sha: string; merge_sha: string; pull_request: number;
+  code: ReleaseExemptionAction["code"]; token: string; reason: string;
+}, signal?: AbortSignal): Promise<{ ok: true } | { ok: false; error: string; code?: string }> {
+  try {
+    const deadline = AbortSignal.timeout(10_000);
+    const response = await fetch("/admin/api/releases/exemptions", {
+      method: "POST", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (response.status === 202) return { ok: true };
+    const body: unknown = await response.json().catch(() => null);
+    return {
+      ok: false,
+      error: isObject(body) && typeof body.error === "string" ? body.error : `Exemption was refused (HTTP ${response.status}).`,
+      code: response.status === 403 ? "owner_locked" : isObject(body) && typeof body.code === "string" ? body.code : undefined,
+    };
+  } catch {
+    return { ok: false, error: "Exemption could not be confirmed. Refresh Releases and try again." };
   }
 }
 
