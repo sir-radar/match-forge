@@ -1,8 +1,9 @@
 "use client";
 
 import { ExternalSettlementControl } from "@/components/settlement-panel";
+import { SettlementBadge } from "@/components/settlement-badge";
 import Link from "next/link";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { RivalryBadge } from "@/components/rivalry-badge";
 import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
@@ -60,9 +61,24 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
 
-export function PredictionsPage({ initialDate, initialArchive }: { initialDate: string; initialArchive?: ExternalPredictionChunk }) {
+export function PredictionsPage({
+  initialDate,
+  initialArchive,
+  lockedSource,
+  pageTitle,
+  pageSubtitle,
+}: {
+  initialDate: string;
+  initialArchive?: ExternalPredictionChunk;
+  lockedSource?: "soccervital" | "predictz";
+  pageTitle?: string;
+  pageSubtitle?: string;
+}) {
   const [day, setDay] = useState(initialDate);
-  const [baseFilters, setFilters] = useState<FacetFilters>(EMPTY_FILTERS);
+  const [baseFilters, setFilters] = useState<FacetFilters>({
+    ...EMPTY_FILTERS,
+    source: lockedSource ?? "",
+  });
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
   const predictionQuery = useMemo(() => buildPredictionQuery(day, filters), [day, filters]);
@@ -72,8 +88,9 @@ export function PredictionsPage({ initialDate, initialArchive }: { initialDate: 
     [sourceQuery],
   );
   const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
+  const initialQuery = lockedSource ? `date=${initialDate}&source=${lockedSource}` : `date=${initialDate}`;
   // The whole selected scope, read in bounded chunks without page controls.
-  const predictions = usePredictionChunks(predictionQuery, initialArchive, `date=${initialDate}`);
+  const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery);
   const { retry: retrySources } = sources;
   const { refresh: refreshPredictions } = predictions;
   const refresh = useCallback(() => {
@@ -94,11 +111,12 @@ export function PredictionsPage({ initialDate, initialArchive }: { initialDate: 
   const tracked = sourceItems.reduce((sum, item) => sum + item.tracked_selections, 0);
 
   const updateFilter = (key: keyof FacetFilters, value: string) => {
+    if (key === "source" && lockedSource) return;
     if (key === "rivalry") setRivalry(parseRivalryFilter(value));
     else setFilters((current) => ({ ...current, [key]: value }));
   };
   const resetFilters = () => {
-    setFilters(EMPTY_FILTERS);
+    setFilters({ ...EMPTY_FILTERS, source: lockedSource ?? "" });
     setRivalry("");
   };
 
@@ -106,13 +124,14 @@ export function PredictionsPage({ initialDate, initialArchive }: { initialDate: 
     <div className="min-h-screen bg-[#0f131c] text-[#dfe2ef] antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
-        <Intro day={day} />
+        <Intro day={day} lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
         <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
         <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
           day={day}
           today={initialDate}
           filters={filters}
+          lockedSource={lockedSource}
           sources={sourceItems}
           count={totalSelections}
           refreshing={sources.refreshing || predictions.refreshing}
@@ -204,7 +223,22 @@ function HeaderLink({ href, current = false, children }: { href: string; current
   );
 }
 
-function Intro({ day }: { day: string }) {
+function Intro({
+  day,
+  lockedSource,
+  title,
+  subtitle,
+}: {
+  day: string;
+  lockedSource?: "soccervital" | "predictz";
+  title?: string;
+  subtitle?: string;
+}) {
+  const tabs: Array<{ href: string; label: string; active: boolean }> = [
+    { href: "/predictions", label: "Overview", active: !lockedSource },
+    { href: "/predictions/soccervital", label: "SoccerVital", active: lockedSource === "soccervital" },
+    { href: "/predictions/predictz", label: "PredictZ", active: lockedSource === "predictz" },
+  ];
   return (
     <section className="w-full border-b border-[#262a34] bg-[#0a0e17] px-4 py-3">
       <div className="mx-auto grid max-w-[1720px] gap-3 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-center">
@@ -216,10 +250,26 @@ function Intro({ day }: { day: string }) {
             <span className="text-[#bbcabf]">VERIFIED_EXTERNAL_EVID_V2</span>
           </div>
           <div className="flex items-baseline gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight">External predictions</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
             <span className={`hidden text-[10px] text-[#86948a] md:inline ${mono}`}>{day}</span>
           </div>
-          <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities.</p>
+          <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities."}</p>
+          <nav aria-label="External prediction sources" className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {tabs.map((tab) => (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                aria-current={tab.active ? "page" : undefined}
+                className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
+                  tab.active
+                    ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
+                    : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            ))}
+          </nav>
         </div>
 
         <div className="flex items-center gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
@@ -268,10 +318,11 @@ function Metric({ icon, label, value, detail, footerLabel, footerValue, accent =
   );
 }
 
-function FiltersBar({ day, today, filters, sources, count, refreshing, status, onDayChange, onFilterChange, onReset, onRefresh }: {
+function FiltersBar({ day, today, filters, lockedSource, sources, count, refreshing, status, onDayChange, onFilterChange, onReset, onRefresh }: {
   day: string;
   today: string;
   filters: FacetFilters;
+  lockedSource?: "soccervital" | "predictz";
   sources: ExternalSource[];
   count: number;
   refreshing: boolean;
@@ -281,7 +332,10 @@ function FiltersBar({ day, today, filters, sources, count, refreshing, status, o
   onReset: () => void;
   onRefresh: () => void;
 }) {
-  const active = Object.entries(filters).filter((entry): entry is [keyof FacetFilters, string] => entry[1] !== "");
+  const active = Object.entries(filters).filter(
+    (entry): entry is [keyof FacetFilters, string] =>
+      entry[1] !== "" && !(lockedSource && entry[0] === "source"),
+  );
 
   return (
     <section className="sticky top-14 z-30 w-full border-b border-[#262a34] bg-[#0a0e17]/95 px-4 py-2 backdrop-blur" aria-label="Prediction filters">
@@ -297,11 +351,13 @@ function FiltersBar({ day, today, filters, sources, count, refreshing, status, o
             <button type="button" onClick={() => onDayChange(addDays(day, 1))} aria-label="Next day" disabled={day >= today} className="grid h-full w-8 shrink-0 place-items-center border-l border-[#262a34] text-[#bbcabf] hover:bg-[#262a34] hover:text-[#dfe2ef] disabled:cursor-not-allowed disabled:opacity-35"><Icon name="chevron-right" className="h-4 w-4" /></button>
           </div>
 
-          <select aria-label="Source" className={control} value={filters.source} onChange={(event) => onFilterChange("source", event.target.value)}><option value="">All Sources ({sources.length})</option>{sources.map((source) => <option key={source.code} value={source.code}>{source.name}</option>)}</select>
+          <select aria-label="Source" className={control} disabled={Boolean(lockedSource)} value={filters.source} onChange={(event) => onFilterChange("source", event.target.value)}>
+            {lockedSource ? <option value={lockedSource}>{lockedSource === "soccervital" ? "SoccerVital" : "PredictZ"}</option> : <><option value="">All Sources ({sources.length})</option>{sources.map((source) => <option key={source.code} value={source.code}>{source.name}</option>)}</>}
+          </select>
           <input aria-label="Continent" className={control} placeholder="All continents" value={filters.continent} onChange={(event) => onFilterChange("continent", event.target.value)} />
           <input aria-label="Country" className={control} placeholder="All countries" value={filters.country} onChange={(event) => onFilterChange("country", event.target.value)} />
           <input aria-label="Competition" className={control} placeholder="All competitions" value={filters.competition} onChange={(event) => onFilterChange("competition", event.target.value)} />
-          <select aria-label="Market" className={control} value={filters.market} onChange={(event) => onFilterChange("market", event.target.value)}><option value="">All Markets</option><option value="RESULT_1X2">1X2 Match Result</option><option value="TOTAL_GOALS">Total Goals O/U</option><option value="BTTS">Both Teams To Score</option><option value="DOUBLE_CHANCE">Double Chance</option><option value="UNMAPPED">Unmapped Provider Market</option></select>
+          <select aria-label="Market" className={control} value={filters.market} onChange={(event) => onFilterChange("market", event.target.value)}><option value="">All Markets</option><option value="RESULT_1X2">1X2 Match Result</option><option value="TOTAL_GOALS">Total Goals O/U</option><option value="BTTS">Both Teams To Score</option><option value="DOUBLE_CHANCE">Double Chance</option><option value="CORRECT_SCORE">Correct Score</option><option value="UNMAPPED">Unmapped Provider Market</option></select>
           <select aria-label="Agreement" className={control} value={filters.agreement} onChange={(event) => onFilterChange("agreement", event.target.value)}><option value="">All Statuses</option><option value="AGREES">Agrees</option><option value="WEAK_SUPPORT">Weak support</option><option value="DISAGREES">Disagrees</option><option value="UNABLE_TO_EVALUATE">Unable to evaluate</option></select>
           <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
             <button type="button" aria-label="Reset filters" onClick={onReset} className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-sm bg-[#262a34] px-2 text-[10px] text-[#bbcabf] hover:bg-[#353943] ${mono}`}><span aria-hidden="true">↻</span> Reset</button>
@@ -377,6 +433,7 @@ function Results({ predictions }: { predictions: Predictions }) {
   const { items, total, refreshing, loadingMore, hasMore, error, complete } = predictions;
   const body = useRef<HTMLTableSectionElement>(null);
   const [showAll, setShowAll] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const { loadMore } = predictions;
   const nearEnd = useCallback(() => { if (hasMore && !error) void loadMore(); }, [hasMore, error, loadMore]);
   const rows = useWindowedRows(items.length, body, showAll, nearEnd);
@@ -385,13 +442,15 @@ function Results({ predictions }: { predictions: Predictions }) {
     <div className="overflow-hidden rounded-sm border border-[#262a34] bg-[#0a0e17]" aria-busy={refreshing || loadingMore}>
       <div className="overflow-x-auto" tabIndex={0} aria-label="External selection records table">
         <table aria-rowcount={count + 1} className={`w-full min-w-[1180px] border-collapse text-left text-[10px] ${mono}`}>
-          <thead><tr className="h-10 border-b border-[#262a34] bg-[#181b25] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH></tr></thead>
+          <thead><tr className="h-10 border-b border-[#262a34] bg-[#181b25] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH><TH className="text-center">Info</TH></tr></thead>
           <tbody ref={body}>
-            {rows.before > 0 && <tr aria-hidden="true" style={{ height: rows.before }}><td colSpan={11} /></tr>}
+            {rows.before > 0 && <tr aria-hidden="true" style={{ height: rows.before }}><td colSpan={12} /></tr>}
             {items.slice(rows.start, rows.end).map((item, offset) => ({ item, index: rows.start + offset })).map(({ item, index }) => {
               const sourceHref = safeHttpUrl(item.source_page);
+              const isExpanded = expandedId === item.id;
               return (
-              <tr key={item.id} data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
+              <Fragment key={item.id}>
+              <tr data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
                 <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
                 <TD>{sourceHref
                   ? <a href={sourceHref} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a>
@@ -404,14 +463,29 @@ function Results({ predictions }: { predictions: Predictions }) {
                 <TD className="text-[#bbcabf]">{market(item.market)}</TD>
                 <TD><span className={`rounded-sm border border-[#353943] bg-[#1c1f29] px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span></TD>
                 <TD className="text-center"><span title={item.result_score_basis ? `Score basis: ${item.result_score_basis}` : undefined}>{item.actual_home_score === null ? "—" : `${item.actual_home_score}–${item.actual_away_score}`}</span></TD>
-                <TD className="text-center"><span title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined}>{item.settlement_state}</span>
-                  {item.settlement_verification_reason && <small className="block text-[#bbcabf]" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
+                <TD className="text-center"><SettlementBadge state={item.settlement_state} title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined} />
+                  {item.settlement_verification_reason && <small className="mt-0.5 block text-[#bbcabf]" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
                 <TD className={`text-right font-bold ${tone(item.agreement)}`}>{probability(item.matchforge_probability)}</TD>
                 <TD className="text-center"><span title={item.comparison_reason?.replaceAll("_", " ").toLowerCase()}><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></span></TD>
+                <TD className="text-center"><button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : item.id)} className="rounded-sm border border-[#353943] bg-[#1c1f29] px-1.5 py-0.5 text-[9px] text-[#bbcabf] hover:border-[#7bd0ff] hover:text-[#dfe2ef]">{isExpanded ? "Hide" : "Details"}</button></TD>
               </tr>
+              {isExpanded && (
+                <tr data-detail-for={item.id} className="border-b border-[#262a34]/50 bg-[#121622] text-[10px] text-[#bbcabf]">
+                  <td colSpan={12} className="px-4 py-2">
+                    <div className="flex flex-wrap gap-x-6 gap-y-1">
+                      <span><strong className="text-[#86948a]">Date text:</strong> {item.original_date_text || "—"}</span>
+                      <span><strong className="text-[#86948a]">Match status:</strong> {item.match_status}</span>
+                      <span><strong className="text-[#86948a]">Result provider:</strong> {item.result_provider ?? "—"}</span>
+                      <span><strong className="text-[#86948a]">Score basis:</strong> {item.result_score_basis ?? "—"}</span>
+                      {item.comparison_reason && <span><strong className="text-[#86948a]">Comparison note:</strong> {item.comparison_reason.replaceAll("_", " ")}</span>}
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
               );
             })}
-            {rows.after > 0 && <tr aria-hidden="true" style={{ height: rows.after }}><td colSpan={11} /></tr>}
+            {rows.after > 0 && <tr aria-hidden="true" style={{ height: rows.after }}><td colSpan={12} /></tr>}
           </tbody>
         </table>
       </div>
@@ -519,7 +593,7 @@ function agreement(value: ExternalPrediction["agreement"] | NonNullable<External
 }
 
 function market(value: string) {
-  return ({ RESULT_1X2: "1X2 Match Result", DOUBLE_CHANCE: "Double Chance", TOTAL_GOALS: "Total Goals O/U", BTTS: "Both Teams to Score", UNMAPPED: "Unmapped Provider Market" } as Record<string, string>)[value] ?? status(value);
+  return ({ RESULT_1X2: "1X2 Match Result", DOUBLE_CHANCE: "Double Chance", TOTAL_GOALS: "Total Goals O/U", BTTS: "Both Teams to Score", CORRECT_SCORE: "Correct Score", UNMAPPED: "Unmapped Provider Market" } as Record<string, string>)[value] ?? status(value);
 }
 
 function filterDisplay(key: keyof FacetFilters, value: string) {

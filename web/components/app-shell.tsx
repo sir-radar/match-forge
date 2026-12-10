@@ -10,9 +10,15 @@ import { BackToTop } from "@/components/back-to-top";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const current = (href: string) => pathname === href ? "page" as const : href === "/admin/data-sync" && pathname.startsWith("/admin/") ? "true" as const : undefined;
+  const current = (href: string) =>
+    pathname === href
+      ? ("page" as const)
+      : (href === "/admin/data-sync" && pathname.startsWith("/admin/")) ||
+          (href === "/predictions" && pathname.startsWith("/predictions/"))
+        ? ("true" as const)
+        : undefined;
 
-  if (pathname === "/predictions") {
+  if (pathname === "/predictions" || pathname.startsWith("/predictions/")) {
     return (
       <div className="min-h-screen bg-[#0f131c]">
         <a className="skip-link" href="#main">Skip to content</a>
@@ -51,7 +57,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 }
 
 function MobileNavigation({ pathname }: { pathname: string }) {
-  const current = (href: string) => pathname === href ? "page" as const : href === "/admin/data-sync" && pathname.startsWith("/admin/") ? "true" as const : undefined;
+  const current = (href: string) =>
+    pathname === href
+      ? ("page" as const)
+      : (href === "/admin/data-sync" && pathname.startsWith("/admin/")) ||
+          (href === "/predictions" && pathname.startsWith("/predictions/"))
+        ? ("true" as const)
+        : undefined;
   return (
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link href="/" aria-current={current("/")}><Icon name="analytics" />Fixtures</Link>
