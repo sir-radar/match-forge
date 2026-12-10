@@ -16,6 +16,7 @@ from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
+    extract_confederation,
 )
 from football.product.domain import fold, normalize_team_name
 
@@ -31,6 +32,7 @@ _CONCACAF_TEAM_NAMES = {
     "saint vincent grenadines": "saint vincent and the grenadines",
 }
 _SEASON_SUFFIX = re.compile(r"\b((?:19|20)\d{2})(?:\s*[/–-]\s*((?:19|20)\d{2}|\d{2}))?\s*$")
+_ELIDED_APOSTROPHE = re.compile(r"(?i)(?<![a-z0-9])([a-z])['\u2019]([a-z]{2,})")
 
 
 # Club-form words that do not distinguish one club from another.
@@ -90,10 +92,11 @@ class NameForm:
 
 @lru_cache(maxsize=65536)
 def name_form(text: str) -> NameForm:
+    cleaned = _ELIDED_APOSTROPHE.sub(r"\1\2", text)
     tokens = [
         # A dotted number such as "1." is an ordinal, not an abbreviation.
         (_single_vowels(match[1]), bool(match[2]) and not match[1].isdigit())
-        for match in re.finditer(r"([a-z0-9]+)(\.*)", fold(text).replace("&", " and "))
+        for match in re.finditer(r"([a-z0-9]+)(\.*)", fold(cleaned).replace("&", " and "))
     ]
     if any(not word.isdigit() for word, _ in tokens):
         tokens = [token for token in tokens if not _CLUB_NUMBER.fullmatch(token[0])]
@@ -167,13 +170,22 @@ def competition_season(text: str) -> tuple[str, tuple[int, int] | None]:
     return text[: match.start()].rstrip(" -–"), (start, end)
 
 
+def _markers_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
+    if left == right:
+        return True
+    # Reserve sides (e.g. "Jong PSV", "PSV II") sometimes carry a redundant U21/U23 label.
+    if "RESERVE" in left and "RESERVE" in right:
+        return (left - {"U21", "U23"}) == (right - {"U21", "U23"})
+    return False
+
+
 def match_name(source: NameForm, team: NameForm) -> NameRule | None:
     """EXACT for equal names; VARIANT for abbreviations or omitted trailing words.
 
-    Women's, youth and reserve markers must agree exactly, so a first team never
+    Women's, youth and reserve markers must agree, so a first team never
     matches its youth or women's side.
     """
-    if source.markers != team.markers or not source.core or not team.core:
+    if not _markers_compatible(source.markers, team.markers) or not source.core or not team.core:
         return None
     if source.words == team.words or source.canonical == team.canonical:
         return "EXACT"
@@ -230,24 +242,37 @@ _COUNTRY_VARIANTS = {
     "korea republic": "south korea",
 }
 _INTERNATIONAL = frozenset(
-    {"uefa", "afc", "caf", "concacaf", "conmebol", "fifa", "international", "world"}
+    {"uefa", "afc", "caf", "concacaf", "conmebol", "ofc", "fifa", "international", "world"}
     | {"europe", "euro", "africa", "asean", "friendlies", "saff"}
 )
-_INTERNATIONAL_COUNTRIES = frozenset(
-    {
-        "world",
-        "international",
-        "europe",
-        "asia",
-        "africa",
-        "south america",
-        "north america",
-        "central america",
-        "north and central america",
-        "oceania",
-        "americas",
-    }
-)
+_GLOBAL_INTERNATIONAL = frozenset({"world", "international"})
+_CONTINENT_REGIONS = {
+    "europe": "europe",
+    "asia": "asia",
+    "africa": "africa",
+    "south america": "south america",
+    "north america": "north and central america",
+    "central america": "north and central america",
+    "north and central america": "north and central america",
+    "north central america": "north and central america",
+    "oceania": "oceania",
+    "americas": "americas",
+}
+_INTERNATIONAL_WORD_REGIONS = {
+    "uefa": "europe",
+    "europe": "europe",
+    "euro": "europe",
+    "afc": "asia",
+    "asean": "asia",
+    "saff": "asia",
+    "caf": "africa",
+    "africa": "africa",
+    "conmebol": "south america",
+    "concacaf": "north and central america",
+    "ofc": "oceania",
+}
+_AMERICAS_REGIONS = frozenset({"americas", "south america", "north and central america"})
+_INTERNATIONAL_COUNTRIES = _GLOBAL_INTERNATIONAL | frozenset(_CONTINENT_REGIONS)
 _CUP_WORDS = frozenset(
     {"cup", "cupen", "kupa", "kupasi", "pokal", "pokalen", "beker", "coppa", "copa", "taca"}
     | {"trophy", "shield"}
@@ -271,6 +296,8 @@ class CompetitionContext:
     # Women's and age-group markers the competition text prints for both teams.
     markers: frozenset[str] = frozenset()
     season: tuple[int, int] | None = None
+    region: str | None = None
+    confederation: str | None = None
 
 
 def competition_context(text: str, countries: frozenset[str]) -> CompetitionContext:
@@ -282,8 +309,16 @@ def competition_context(text: str, countries: frozenset[str]) -> CompetitionCont
     country, rest = _leading_country(text, words, countries)
     if words[0] in {"international", "intl", "world"}:
         country, rest = "world", words[1:]
-    international = country in _INTERNATIONAL_COUNTRIES or (
-        country is None and words[0] in _INTERNATIONAL
+    confederation = extract_confederation(text)
+    region = _CONTINENT_REGIONS.get(country or "")
+    if region is None:
+        region = _INTERNATIONAL_WORD_REGIONS.get(words[0]) or (
+            _INTERNATIONAL_WORD_REGIONS.get(confederation) if confederation else None
+        )
+    international = (
+        country in _GLOBAL_INTERNATIONAL
+        or country in _CONTINENT_REGIONS
+        or (country is None and (words[0] in _INTERNATIONAL or confederation is not None))
     )
     division = re.fullmatch(r"d([1-9])", " ".join(rest))
     return CompetitionContext(
@@ -295,6 +330,8 @@ def competition_context(text: str, countries: frozenset[str]) -> CompetitionCont
         name=tuple(rest),
         markers=competition_markers(text),
         season=season,
+        region=region,
+        confederation=confederation,
     )
 
 
@@ -319,12 +356,22 @@ def competition_relation(
     competition_type: str,
     division: int | None,
 ) -> CompetitionRelation:
-    """Only structured facts (country, international, cup, tier) can conflict."""
+    """Only structured facts (country, region, confederation, cup, tier) can conflict."""
     if not source.known:
         return "UNKNOWN"
     target = country_key(country)
-    international = target in _INTERNATIONAL_COUNTRIES
-    if _structured_conflict(source, target, international, competition_type, division):
+    target_region = _CONTINENT_REGIONS.get(target)
+    international = target in _GLOBAL_INTERNATIONAL or target_region is not None
+    target_confederation = extract_confederation(name)
+    if _structured_conflict(
+        source,
+        target,
+        international,
+        competition_type,
+        division,
+        target_region=target_region,
+        target_confederation=target_confederation,
+    ):
         return "CONFLICT"
     base_name, _ = competition_season(name)
     if source.name and competition_name_key(" ".join(source.name)) == competition_name_key(
@@ -336,18 +383,37 @@ def competition_relation(
     return "UNKNOWN"
 
 
+def _regions_conflict(source_region: str | None, target_region: str | None) -> bool:
+    if source_region is None or target_region is None or source_region == target_region:
+        return False
+    if source_region in _AMERICAS_REGIONS and target_region in _AMERICAS_REGIONS:
+        return "americas" not in {source_region, target_region}
+    return True
+
+
 def _structured_conflict(
     source: CompetitionContext,
     target: str,
     international: bool,
     competition_type: str,
     division: int | None,
+    *,
+    target_region: str | None = None,
+    target_confederation: str | None = None,
 ) -> bool:
     if target == "unknown":
         return False
     if source.country is not None and (international or source.country != target):
         return True
     if source.international and not international:
+        return True
+    if _regions_conflict(source.region, target_region):
+        return True
+    if (
+        source.confederation is not None
+        and target_confederation is not None
+        and source.confederation != target_confederation
+    ):
         return True
     if source.cup and not international and competition_type == "LEAGUE":
         return True

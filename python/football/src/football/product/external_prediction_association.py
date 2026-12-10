@@ -40,9 +40,46 @@ WITH selected AS (
         SELECT football.external_fixture_representative(selected.fixture_id) AS fixture_id
     ) representative
     WHERE representative.fixture_id IS NOT NULL
+    UNION
+    SELECT r.representative_fixture_id AS fixture_id
+    FROM selected
+    JOIN football.fixture_identity_resolutions r
+      ON r.member_fixture_id=selected.fixture_id AND r.active
+    WHERE r.resolution_status='DUPLICATE_RESOLVED'
+      AND r.representative_fixture_id<>selected.fixture_id
+      AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
+           OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+           OR r.resolution_version IN ('ProductFixtureSameEventV1',
+                                       'ProductFixtureSameEventV2',
+                                       'ProductFixtureSameEventV3'))
+      AND NOT EXISTS (
+          SELECT 1 FROM football.fixture_identity_resolutions other
+          WHERE other.member_fixture_id=r.representative_fixture_id AND other.active
+            AND (other.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                 OR other.representative_fixture_id<>other.member_fixture_id)
+      )
 ), fixtures AS MATERIALIZED (
     SELECT f.*,football.product_competition_root(f.competition_id) AS competition_root,
-           football.external_fixture_representative(f.fixture_id) AS representative_id
+           coalesce(
+               football.external_fixture_representative(f.fixture_id),
+               (SELECT r.representative_fixture_id
+                FROM football.fixture_identity_resolutions r
+                WHERE r.member_fixture_id=f.fixture_id AND r.active
+                  AND r.resolution_status='DUPLICATE_RESOLVED'
+                  AND r.representative_fixture_id<>f.fixture_id
+                  AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
+                       OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+                       OR r.resolution_version IN ('ProductFixtureSameEventV1',
+                                                   'ProductFixtureSameEventV2',
+                                                   'ProductFixtureSameEventV3'))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM football.fixture_identity_resolutions other
+                      WHERE other.member_fixture_id=r.representative_fixture_id AND other.active
+                        AND (other.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                             OR other.representative_fixture_id<>other.member_fixture_id)
+                  )
+                LIMIT 1)
+           ) AS representative_id
     FROM candidates JOIN football.product_effective_fixtures f USING (fixture_id)
 ), superseded AS (
     -- A closed binding can leave its provisional schedule row behind. Require

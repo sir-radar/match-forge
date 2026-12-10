@@ -10,14 +10,17 @@ import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
 import { Icon } from "@/components/icon";
 import { Logo } from "@/components/logo";
-import { useResource } from "@/hooks/use-resource";
-import { usePredictionChunks } from "@/hooks/use-prediction-chunks";
+import { usePredictionChunks, type PredictionEndpoint } from "@/hooks/use-prediction-chunks";
 import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { api } from "@/lib/api";
 import { safeHttpUrl } from "@/lib/url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { ExternalPrediction, ExternalSource, ExternalConsensus, ExternalPredictionChunk } from "@/lib/contracts";
+import type {
+  ExternalPrediction,
+  ExternalSourceSummary,
+  ExternalConsensus,
+  ExternalPredictionChunk,
+} from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
 
 
@@ -64,7 +67,6 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
-const OVERVIEW_EXCLUDED_SOURCES = "soccervital,predictz";
 
 export function PredictionsPage({
   initialDate,
@@ -86,35 +88,30 @@ export function PredictionsPage({
   });
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
-  const excludeOverviewSources = !lockedSource;
-  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
-  const sourceQuery = useMemo(() => buildSourceQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
-  const loadSources = useCallback(
-    (signal: AbortSignal) => api.sources(new URLSearchParams(sourceQuery), signal),
-    [sourceQuery],
+  const endpoint: PredictionEndpoint = lockedSource ?? "overview";
+  const predictionQuery = useMemo(
+    () => buildPredictionQuery(day, filters, Boolean(lockedSource)),
+    [day, filters, lockedSource],
   );
-  const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
   const initialQuery = buildPredictionQuery(
     initialDate,
     { ...EMPTY_FILTERS, source: lockedSource ?? "" },
-    excludeOverviewSources,
+    Boolean(lockedSource),
   );
-  // The whole selected scope, read in bounded chunks without page controls.
-  const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery);
-  const { retry: retrySources } = sources;
+  // The whole selected scope, read in bounded chunks from its dedicated endpoint.
+  const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery, endpoint);
   const { refresh: refreshPredictions } = predictions;
   const refresh = useCallback(() => {
-    retrySources();
     refreshPredictions();
-  }, [retrySources, refreshPredictions]);
+  }, [refreshPredictions]);
 
   // Captures, settlement revisions and comparison reports arrive as committed
-  // changes; a burst reloads the archive and sources once. Settlement does not
-  // depend on any MatchForge forecast.
+  // changes; a burst reloads the archive once. Settlement does not depend on
+  // any MatchForge forecast.
   const reload = useCoalesced(refresh, 1000);
   useLiveScope("predictions", predictions.checkpoint, { onChange: reload, onReset: reload });
 
-  const sourceItems = sources.data ?? [];
+  const sourceItems = predictions.sources;
   const consensus = predictions.consensus;
   const totalSelections = predictions.total ?? predictions.items.length;
   const reviewed = sourceItems.length;
@@ -153,7 +150,7 @@ export function PredictionsPage({
           lockedSource={lockedSource}
           sources={sourceItems}
           count={totalSelections}
-          refreshing={sources.refreshing || predictions.refreshing}
+          refreshing={predictions.refreshing}
           status={requestState(predictions)}
           onDayChange={setDay}
           onFilterChange={updateFilter}
@@ -161,7 +158,6 @@ export function PredictionsPage({
           onRefresh={refresh}
         />
 
-        <SourceFailure error={sources.error} retry={sources.retry} />
         <ConsensusResource loading={predictions.loading} rows={consensus} />
 
         <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
@@ -170,11 +166,6 @@ export function PredictionsPage({
       <PredictionsFooter />
     </div>
   );
-}
-
-function SourceFailure({ error, retry }: { error: string | null; retry: () => void }) {
-  if (!error) return null;
-  return <div className="px-4 pt-3"><ErrorState label="Source registry unavailable" message={error} retry={retry} /></div>;
 }
 
 function ConsensusResource({ loading, rows }: {
@@ -422,7 +413,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   today: string;
   filters: FacetFilters;
   lockedSource?: "soccervital" | "predictz";
-  sources: ExternalSource[];
+  sources: ExternalSourceSummary[];
   count: number;
   refreshing: boolean;
   status: string;
@@ -628,22 +619,15 @@ function EmptyState({ day, reset }: { day: string; reset: () => void }) {
   return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button></div></div>;
 }
 
-function buildPredictionQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
+function buildPredictionQuery(day: string, filters: FacetFilters, omitSource: boolean) {
   const query = new URLSearchParams({ date: day });
-  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
-  appendFilters(query, filters);
+  appendFilters(query, filters, omitSource);
   return query.toString();
 }
 
-function buildSourceQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
-  const query = new URLSearchParams({ date_from: day, date_to: day });
-  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
-  appendFilters(query, filters);
-  return query.toString();
-}
-
-function appendFilters(query: URLSearchParams, filters: FacetFilters) {
+function appendFilters(query: URLSearchParams, filters: FacetFilters, omitSource: boolean) {
   Object.entries(filters).forEach(([key, value]) => {
+    if (omitSource && key === "source") return;
     if (value) query.set(key, value);
   });
 }

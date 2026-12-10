@@ -7,8 +7,8 @@ export const dynamic = "force-dynamic";
 
 export default async function SoccerVitalPredictionsPage() {
   const initialDate = displayDay();
-  const query = new URLSearchParams({ date: initialDate, source: "soccervital", limit: "200" });
-  const archive = await adminGet(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, 3_000);
+  const query = new URLSearchParams({ date: initialDate, limit: "100" });
+  const archive = await adminGet(`/v1/external-predictions/soccervital?${query}`, parsePredictionChunk, 5_000);
   return (
     <PredictionsPage
       initialDate={initialDate}

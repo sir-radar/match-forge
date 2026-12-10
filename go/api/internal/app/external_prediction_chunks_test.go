@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,5 +98,103 @@ func TestExternalExcludeSourcesFilter(t *testing.T) {
 	}
 	if len(args) != 1 {
 		t.Fatalf("args = %v, want 1 arg", args)
+	}
+}
+
+type externalPredictionsCaptureStore struct {
+	unavailableProductStore
+	captured []ExternalPredictionFilters
+	page     ExternalPredictionPage
+}
+
+func (store *externalPredictionsCaptureStore) ExternalPredictions(_ context.Context, filters ExternalPredictionFilters) (ExternalPredictionPage, error) {
+	store.captured = append(store.captured, filters)
+	return store.page, nil
+}
+
+func TestDedicatedExternalPredictionEndpointsScopeAndPagination(t *testing.T) {
+	store := &externalPredictionsCaptureStore{
+		page: ExternalPredictionPage{
+			Predictions: []ExternalPrediction{},
+			Consensus:   []ExternalConsensus{},
+			Sources:     []ExternalSourceSummary{{Code: "r2bet", Name: "R2Bet", TrackedSelections: 5}},
+			Chunk:       &ExternalPredictionChunk{Size: 100, Total: 0, AsOf: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)},
+		},
+	}
+	application := New(Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 5 * time.Second}, nil, readinessStub{}, store)
+
+	// Overview enforces exclusion of soccervital & predictz, bounded chunking, and includes sources.
+	overviewResp := httptest.NewRecorder()
+	application.Handler().ServeHTTP(overviewResp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/overview?date=2026-12-10", nil))
+	if overviewResp.Code != http.StatusOK {
+		t.Fatalf("overview status = %d %s", overviewResp.Code, overviewResp.Body.String())
+	}
+	if len(store.captured) != 1 {
+		t.Fatalf("captured = %d, want 1", len(store.captured))
+	}
+	gotOverview := store.captured[0]
+	if !gotOverview.Archive || !gotOverview.PublicRegistry || !gotOverview.IncludeSources || gotOverview.SkipConsensus {
+		t.Fatalf("unexpected overview flags: %+v", gotOverview)
+	}
+	if gotOverview.Chunk == nil || gotOverview.Chunk.Size != defaultDedicatedChunkSize {
+		t.Fatalf("overview chunk = %+v, want size %d", gotOverview.Chunk, defaultDedicatedChunkSize)
+	}
+	if !slices.Contains(gotOverview.ExcludeSources, "soccervital") || !slices.Contains(gotOverview.ExcludeSources, "predictz") {
+		t.Fatalf("overview ExcludeSources = %v, want soccervital & predictz", gotOverview.ExcludeSources)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(overviewResp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode overview response: %v", err)
+	}
+	if _, ok := payload["sources"]; !ok {
+		t.Fatalf("expected sources in first chunk overview response")
+	}
+
+	// Overview rejects soccervital or predictz as explicit source.
+	for _, blocked := range []string{"soccervital", "predictz"} {
+		badResp := httptest.NewRecorder()
+		application.Handler().ServeHTTP(badResp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/overview?source="+blocked, nil))
+		if badResp.Code != http.StatusBadRequest {
+			t.Fatalf("overview?source=%s status = %d, want 400", blocked, badResp.Code)
+		}
+	}
+
+	// Provider endpoints force their own source, skip consensus, and reject other sources.
+	for _, code := range []string{"soccervital", "predictz"} {
+		resp := httptest.NewRecorder()
+		application.Handler().ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/"+code+"?date=2026-12-10&limit=50", nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s status = %d %s", code, resp.Code, resp.Body.String())
+		}
+		got := store.captured[len(store.captured)-1]
+		if got.Source != code || !got.SkipConsensus || !got.IncludeSources || got.Chunk == nil || got.Chunk.Size != 50 {
+			t.Fatalf("%s filters = %+v", code, got)
+		}
+		other := "predictz"
+		if code == "predictz" {
+			other = "soccervital"
+		}
+		mismatch := httptest.NewRecorder()
+		application.Handler().ServeHTTP(mismatch, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/"+code+"?source="+other, nil))
+		if mismatch.Code != http.StatusBadRequest {
+			t.Fatalf("%s?source=%s status = %d, want 400", code, other, mismatch.Code)
+		}
+	}
+}
+
+func TestLightweightExternalPredictionSQLOmitsHeavyJoinsWhenUnused(t *testing.T) {
+	light, _ := filteredExternalPredictionsLight(ExternalPredictionFilters{Archive: true, Source: "soccervital"})
+	if strings.Contains(light, "football.external_prediction_current ") || strings.Contains(light, "current_selection") {
+		t.Fatalf("archive light query must not reference external_prediction_current: %s", light)
+	}
+	if strings.Contains(light, "candidate_projection") {
+		t.Fatalf("light query must not include candidate_projection: %s", light)
+	}
+	if strings.Contains(light, "fixture_rivalry") {
+		t.Fatalf("light query without rivalry filter must not include fixture_rivalry: %s", light)
+	}
+	withRivalry, _ := filteredExternalPredictionsLight(ExternalPredictionFilters{Archive: true, Rivalry: "only"})
+	if !strings.Contains(withRivalry, "fixture_rivalry") {
+		t.Fatalf("light query with rivalry filter must include fixture_rivalry: %s", withRivalry)
 	}
 }

@@ -1,17 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
-import type { ExternalConsensus, ExternalPrediction, ExternalPredictionChunk } from "@/lib/contracts";
+import { ApiError, api } from "@/lib/api";
+import type {
+  ExternalConsensus,
+  ExternalPrediction,
+  ExternalPredictionChunk,
+  ExternalSourceSummary,
+} from "@/lib/contracts";
 
-// Reads the whole selected External Predictions scope in bounded chunks. Each
-// read keeps the first chunk's snapshot (as_of) and follows the backend cursor,
-// so rows never repeat or go missing while predictions are collected. More
-// chunks load when the reader nears the end; a failed chunk keeps the loaded
-// rows and can be retried. A refresh re-reads at least the rows already loaded
-// under a new snapshot and swaps them in at once, so the scroll position holds.
+// Reads the whole selected External Predictions scope in bounded chunks from its
+// dedicated endpoint. Each read keeps the first chunk's snapshot (as_of) and
+// follows the backend cursor, so rows never repeat or go missing while
+// predictions are collected. More chunks load when the reader nears the end;
+// a failed chunk keeps the loaded rows and can be retried.
 
-const PREDICTION_CHUNK_SIZE = 200;
+export type PredictionEndpoint = "overview" | "soccervital" | "predictz";
+
+const PREDICTION_CHUNK_SIZE = 100;
+const TRANSIENT_RETRY_DELAY_MS = 400;
+const TRANSIENT_STATUSES = new Set([408, 502, 503, 504]);
 
 type Read = { as_of: string; next_cursor: string | null };
 type PredictionChunkFailedOp = "initial" | "more" | "refresh";
@@ -25,6 +33,7 @@ type PredictionChunkActivity =
 type InternalState = {
   items: ExternalPrediction[];
   consensus: ExternalConsensus[];
+  sources: ExternalSourceSummary[];
   total: number | null;
   checkpoint: string | null;
   hasMore: boolean;
@@ -34,6 +43,7 @@ type InternalState = {
 const EMPTY: InternalState = {
   items: [],
   consensus: [],
+  sources: [],
   total: null,
   checkpoint: null,
   hasMore: false,
@@ -51,10 +61,56 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : "Request failed";
 }
 
-export function usePredictionChunks(scope: string, initial?: ExternalPredictionChunk, initialScope?: string) {
+function isTransientError(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return false;
+  if (error instanceof ApiError) return TRANSIENT_STATUSES.has(error.status);
+  return error instanceof TypeError;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchEndpointChunk(
+  endpoint: PredictionEndpoint,
+  query: URLSearchParams,
+  signal: AbortSignal,
+): Promise<ExternalPredictionChunk> {
+  const fetcher = endpoint === "soccervital"
+    ? api.soccervitalPredictions
+    : endpoint === "predictz"
+      ? api.predictzPredictions
+      : api.overviewPredictions;
+  try {
+    return await fetcher(query, signal);
+  } catch (error) {
+    if (!isTransientError(error, signal)) throw error;
+    await sleepAbortable(TRANSIENT_RETRY_DELAY_MS, signal);
+    return fetcher(query, signal);
+  }
+}
+
+export function usePredictionChunks(
+  scope: string,
+  initial?: ExternalPredictionChunk,
+  initialScope?: string,
+  endpoint: PredictionEndpoint = "overview",
+) {
   const [state, setState] = useState<InternalState>(() => initial ? {
     items: initial.predictions,
     consensus: initial.consensus ?? [],
+    sources: initial.sources ?? [],
     total: initial.total,
     checkpoint: initial.checkpoint ?? null,
     hasMore: initial.next_cursor !== null,
@@ -76,15 +132,19 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
 
   // Reads chunks from the start until at least `rows` rows or the end.
   const readFrom = useCallback(async (rows: number, signal: AbortSignal) => {
-    let chunk: ExternalPredictionChunk = await api.predictionChunk(chunkQuery(scope), signal);
+    let chunk: ExternalPredictionChunk = await fetchEndpointChunk(endpoint, chunkQuery(scope), signal);
     const first = chunk;
     const items = [...chunk.predictions];
     while (items.length < rows && chunk.next_cursor) {
-      chunk = await api.predictionChunk(chunkQuery(scope, { as_of: first.as_of, next_cursor: chunk.next_cursor }), signal);
+      chunk = await fetchEndpointChunk(
+        endpoint,
+        chunkQuery(scope, { as_of: first.as_of, next_cursor: chunk.next_cursor }),
+        signal,
+      );
       items.push(...chunk.predictions);
     }
     return { first, items, last: chunk };
-  }, [scope]);
+  }, [endpoint, scope]);
 
   const load = useCallback(async (keep: number) => {
     const { id, signal } = begin();
@@ -99,6 +159,7 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
       setState({
         items,
         consensus: first.consensus ?? [],
+        sources: first.sources ?? [],
         total: first.total,
         checkpoint: first.checkpoint ?? null,
         hasMore: last.next_cursor !== null,
@@ -131,7 +192,7 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
     const { id, signal } = begin();
     setState((previous) => ({ ...previous, activity: { kind: "loading-more" } }));
     try {
-      const chunk = await api.predictionChunk(chunkQuery(scope, position), signal);
+      const chunk = await fetchEndpointChunk(endpoint, chunkQuery(scope, position), signal);
       if (!current(id, signal)) return;
       read.current = { as_of: position.as_of, next_cursor: chunk.next_cursor };
       setState((previous) => ({
@@ -144,7 +205,7 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
       if (!current(id, signal)) return;
       setState((previous) => ({ ...previous, activity: { kind: "error", failedOp: "more", message: message(error) } }));
     }
-  }, [begin, busy, scope]);
+  }, [begin, busy, endpoint, scope]);
 
   const refresh = useCallback(() => void load(state.items.length), [load, state.items.length]);
   const failedOperation = state.activity.kind === "error" ? state.activity.failedOp : null;
@@ -164,6 +225,7 @@ export function usePredictionChunks(scope: string, initial?: ExternalPredictionC
   return {
     items: state.items,
     consensus: state.consensus,
+    sources: state.sources,
     total: state.total,
     checkpoint: state.checkpoint,
     hasMore: state.hasMore,
