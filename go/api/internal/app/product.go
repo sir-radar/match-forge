@@ -111,6 +111,7 @@ type ExternalPredictionFilters struct {
 	DateFrom       time.Time
 	DateTo         time.Time
 	Source         string
+	ExcludeSources []string
 	Continent      string
 	Country        string
 	Competition    string
@@ -1190,9 +1191,35 @@ func parseExternalMinProbability(request *http.Request) (*float64, error) {
 	return &parsed, nil
 }
 
+func parseExcludeSources(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		code := strings.TrimSpace(part)
+		if code == "" {
+			continue
+		}
+		if _, exists := seen[code]; exists {
+			continue
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
 func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
 	filters := ExternalPredictionFilters{
-		Source: request.URL.Query().Get("source"), Competition: request.URL.Query().Get("competition"),
+		Source:         request.URL.Query().Get("source"),
+		ExcludeSources: parseExcludeSources(request.URL.Query().Get("exclude_sources")),
+		Competition:    request.URL.Query().Get("competition"),
 		Continent: request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
 		Market: request.URL.Query().Get("market"), Agreement: request.URL.Query().Get("agreement"),
 		FixtureID: request.URL.Query().Get("fixture_id"), Rivalry: request.URL.Query().Get("rivalry"),

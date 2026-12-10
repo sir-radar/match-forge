@@ -445,7 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
-    for name in ("fotmob-enrich-backfill", "fotmob-backlog-remediate", "fotmob-coach-backfill"):
+    for name in (
+        "fotmob-enrich-backfill",
+        "fotmob-backlog-remediate",
+        "fotmob-coach-backfill",
+    ):
         fm_cmd = commands.add_parser(name)
         fm_cmd.add_argument("--limit", type=int, default=50)
         fm_cmd.add_argument(
@@ -453,6 +457,14 @@ def build_parser() -> argparse.ArgumentParser:
             type=Path,
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
         )
+    mat_cmd = commands.add_parser("materialize-enrichment")
+    mat_cmd.add_argument("--provider", choices=("fotmob", "soccerway", "all"), default="all")
+    mat_cmd.add_argument("--limit", type=int, default=500)
+    mat_cmd.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     for name in ("fotmob-sync", "pitchapi-sync"):
         provider_sync = commands.add_parser(name)
         provider_sync.add_argument("--date", type=date.fromisoformat, default=_lagos_today())
@@ -500,6 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
             else None
         ),
     )
+    external.add_argument("--import-html-file", type=Path)
     recovery = commands.add_parser("recover-external-bindings")
     recovery.add_argument("--archive", type=Path, required=True)
     recovery.add_argument("--apply", action="store_true")
@@ -740,6 +753,7 @@ def main(argv: list[str] | None = None) -> int:
         "fotmob-enrich-backfill",
         "fotmob-backlog-remediate",
         "fotmob-coach-backfill",
+        "materialize-enrichment",
     }:
         return {
             "team-duplicate-census": run_census,
@@ -759,6 +773,7 @@ def main(argv: list[str] | None = None) -> int:
             "fotmob-enrich-backfill": _run_fotmob_remediation_command,
             "fotmob-backlog-remediate": _run_fotmob_remediation_command,
             "fotmob-coach-backfill": _run_fotmob_remediation_command,
+            "materialize-enrichment": _run_materialize_enrichment,
         }[args.command](args)
     if args.command == "development-provider-preview":
         return _run_development_provider_preview(args)
@@ -1635,6 +1650,32 @@ def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
                 "backfill": backfill_fotmob_coach_observations(connection, limit=args.limit),
                 "audit": audit_fotmob_coach_integrity(connection),
             }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _run_materialize_enrichment(args: argparse.Namespace) -> int:
+    from football.product.enrichment_materialization import (
+        audit_lineup_materialization,
+        materialize_retained_lineups,
+    )
+    from football.product.provider_admission import provider_permission
+
+    providers = ("fotmob", "soccerway") if args.provider == "all" else (args.provider,)
+    summary: dict[str, Any] = {}
+    with psycopg.connect(args.database_url) as connection:
+        for provider in providers:
+            permission = provider_permission(connection, provider, "CANONICAL")
+            connection.commit()
+            if not permission.allows("FULL"):
+                summary[provider] = {"skipped_reason": f"DISABLED_{permission.level}"}
+                continue
+            summary[provider] = materialize_retained_lineups(
+                connection, provider_code=provider, limit=args.limit
+            )
+        summary["audit"] = audit_lineup_materialization(
+            connection, provider_code=None if args.provider == "all" else args.provider
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
@@ -2721,11 +2762,15 @@ def _run_external_contextual_backfill(args: argparse.Namespace) -> int:
 
 
 def _run_external_predictions(args: argparse.Namespace) -> int:
-    if args.from_date is not None and (args.source_operation or args.import_file is not None):
+    if args.from_date is not None and (
+        args.source_operation or args.import_file is not None or args.import_html_file is not None
+    ):
         print("error: --from-date is only supported for automated collection", file=sys.stderr)
         return 2
     if args.source_operation:
         return _run_external_source_review(args)
+    if args.import_html_file is not None:
+        return _run_external_html_import(args)
     if args.import_file is not None:
         return _run_external_import(args)
     summary, exit_code = _external_collection_summary(args)
@@ -2937,6 +2982,99 @@ def _run_external_import(args: argparse.Namespace) -> int:
         )
     )
     return 0
+
+
+def _run_external_html_import(args: argparse.Namespace) -> int:
+    if args.source != "predictz":
+        print("error: --import-html-file only supports --source predictz", file=sys.stderr)
+        return 2
+    from collections import Counter
+
+    import football.product.external_prediction_sources as external_sources
+    from football.product.external_prediction_providers import (
+        detect_predictz_page_date,
+        parse_predictz,
+    )
+    from football.product.external_predictions import retain_predictions
+
+    try:
+        html = args.import_html_file.read_text(encoding="utf-8", errors="replace")
+        prediction_date = detect_predictz_page_date(html)
+        rejected: Counter[str] = Counter()
+        rows = parse_predictz(
+            html, prediction_date, "https://www.predictz.com/predictions/", rejected
+        )
+        with psycopg.connect(args.database_url) as connection:
+            pub = retain_predictions(
+                connection,
+                rows,
+                source_code="predictz",
+                collected_at=datetime.now(UTC),
+                commit=True,
+                date_validated=True,
+            )
+            _refresh_imported_predictz(connection, prediction_date)
+    except (external_sources.ParserBrokenError, OSError, psycopg.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    competitions = sorted({row.competition for row in rows if row.competition})
+    print(
+        json.dumps(
+            {
+                "status": "IMPORTED",
+                "source": "predictz",
+                "prediction_date": prediction_date.isoformat(),
+                "parsed": len(rows),
+                "inserted": pub.inserted,
+                "existing": pub.existing,
+                "rejected": dict(rejected),
+                "competitions": competitions,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _refresh_imported_predictz(connection: psycopg.Connection[Any], prediction_date: date) -> None:
+    from football.product.external_prediction_recovery import (
+        SettlementScope,
+        reconcile_external_predictions,
+    )
+    from football.product.public_reports import report_provenance, run_public_reports
+
+    try:
+        reconcile_external_predictions(
+            connection,
+            datetime.now(UTC),
+            scope=SettlementScope(
+                from_date=prediction_date, to_date=prediction_date, source="predictz"
+            ),
+        )
+        with connection.transaction():
+            scope_ids = tuple(
+                row[0]
+                for row in connection.execute(
+                    """SELECT prediction_id FROM football.external_prediction_effective
+                    WHERE source_code='predictz' AND prediction_date=%s
+                    ORDER BY prediction_id""",
+                    (prediction_date,),
+                ).fetchall()
+            )
+        if scope_ids:
+            code_sha, lock_sha = report_provenance(os.environ)
+            run_public_reports(
+                connection,
+                report_kind="COMPARISON",
+                scope_ids=scope_ids,
+                horizon="LATEST",
+                limit=len(scope_ids),
+                lease_duration=timedelta(seconds=60),
+                code_commit_sha=code_sha,
+                dependency_lock_sha256=lock_sha,
+            )
+    except (psycopg.Error, RuntimeError, ValueError):
+        connection.rollback()
 
 
 if __name__ == "__main__":
