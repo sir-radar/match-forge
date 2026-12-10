@@ -128,8 +128,8 @@ export function PredictionsPage({
     <div className="min-h-screen bg-[#0f131c] text-[#dfe2ef] antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
-        <Intro day={day} lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
-        <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
+        <Intro lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
+        <MetricStrip reviewed={reviewed} tracked={tracked} />
         <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
           day={day}
@@ -228,12 +228,10 @@ function HeaderLink({ href, current = false, children }: { href: string; current
 }
 
 function Intro({
-  day,
   lockedSource,
   title,
   subtitle,
 }: {
-  day: string;
   lockedSource?: "soccervital" | "predictz";
   title?: string;
   subtitle?: string;
@@ -247,17 +245,8 @@ function Intro({
     <section className="w-full border-b border-[#262a34] bg-[#0a0e17] px-4 py-3">
       <div className="mx-auto grid max-w-[1720px] gap-3 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-center">
         <div>
-          <div className={`mb-1 flex flex-wrap items-center gap-1 text-[10px] font-semibold tracking-wider ${mono}`}>
-            <span className="h-1.5 w-1.5 rounded-full bg-[#7bd0ff]" />
-            <span className="uppercase text-[#7bd0ff]">Independent comparison archive</span>
-            <span className="text-[#86948a]">/</span>
-            <span className="text-[#bbcabf]">VERIFIED_EXTERNAL_EVID_V2</span>
-          </div>
-          <div className="flex items-baseline gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
-            <span className={`hidden text-[10px] text-[#86948a] md:inline ${mono}`}>{day}</span>
-          </div>
-          <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities."}</p>
+          <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
+          <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public predictions are stored for comparison with MatchForge forecasts."}</p>
           <nav aria-label="External prediction sources" className="mt-2.5 flex flex-wrap items-center gap-1.5">
             {tabs.map((tab) => (
               <Link
@@ -276,49 +265,32 @@ function Intro({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
-          <Icon name="verified" className="h-5 w-5 text-[#4edea3]" />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className={`text-[10px] uppercase tracking-wide text-[#4edea3] ${mono}`}>Model influence: 0.00%</strong>
-              <span className={`rounded-sm border border-[#4edea3]/30 bg-[#4edea3]/10 px-1.5 py-0.5 text-[9px] uppercase text-[#4edea3] ${mono}`}>Air-gapped</span>
-            </div>
-            <p className={`mt-0.5 text-[9px] text-[#86948a] ${mono}`}>Strict isolation: external evidence does not alter model probabilities.</p>
+        <div className="flex items-start gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
+          <Icon name="verified" className="h-5 w-5 shrink-0 text-[#4edea3]" />
+          <div className="min-w-0">
+            <strong className={`text-[10px] uppercase tracking-wide text-[#4edea3] ${mono}`}>Model influence: 0.00%</strong>
+            <p className="mt-0.5 text-[11px] leading-4 text-[#bbcabf]">External selections never change MatchForge forecast probabilities.</p>
           </div>
-          <button type="button" disabled title="Proof log is not exposed by the current API" className={`ml-auto flex shrink-0 items-center gap-1 rounded-sm bg-[#262a34] px-2 py-1 text-[9px] text-[#bbcabf] ${mono}`}><Icon name="verified" className="h-3.5 w-3.5 text-[#7bd0ff]" />Proof Log</button>
         </div>
       </div>
     </section>
   );
 }
 
-function MetricStrip({ reviewed, tracked, count }: { reviewed: number; tracked: number; count: number }) {
+function MetricStrip({ reviewed, tracked }: { reviewed: number; tracked: number }) {
   return (
     <section className="w-full border-b border-[#262a34] bg-[#0f131c] px-4 py-3" aria-label="External prediction summary">
-      <div className="mx-auto grid max-w-[1720px] grid-cols-1 gap-3 sm:grid-cols-3">
-        <Metric icon="monitoring" label="Prediction sources" value={fmt(reviewed)} detail="Available filters" footerLabel="Source directory" footerValue={`${fmt(reviewed)} sources`} />
-        <Metric icon="table" label="Stored selections" value={fmt(tracked)} detail="Recorded records" footerLabel="Current filters" footerValue={`${fmt(count)} selections`} />
-        <Metric icon="verified" label="Model influence" value="0.0%" detail="Immutable isolation" footerLabel="Feedback prevention" footerValue="Zero weight" accent />
-      </div>
+      <dl className="mx-auto grid max-w-[1720px] grid-cols-2 gap-4">
+        <div className="border-l-2 border-[var(--secondary)] pl-3">
+          <dt className={`text-[10px] uppercase text-[var(--muted)] ${mono}`}>Prediction sources</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-[var(--ink)] ${mono}`}>{fmt(reviewed)}</dd>
+        </div>
+        <div className="border-l-2 border-[var(--primary)] pl-3">
+          <dt className={`text-[10px] uppercase text-[var(--muted)] ${mono}`}>Stored selections</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-[var(--ink)] ${mono}`}>{fmt(tracked)}</dd>
+        </div>
+      </dl>
     </section>
-  );
-}
-
-function Metric({ icon, label, value, detail, footerLabel, footerValue, accent = false }: {
-  icon: "monitoring" | "verified" | "table";
-  label: string;
-  value: string;
-  detail: string;
-  footerLabel: string;
-  footerValue: string;
-  accent?: boolean;
-}) {
-  return (
-    <article className={`flex min-h-28 flex-col justify-between rounded-sm border bg-[#181b25] p-3 ${accent ? "border-[#4edea3]/25" : "border-[#262a34]"}`}>
-      <div className={`flex items-center justify-between text-[9px] uppercase tracking-wider ${accent ? "text-[#4edea3]" : "text-[#bbcabf]"} ${mono}`}><span>{label}</span><Icon name={icon} className={`h-[18px] w-[18px] ${accent ? "text-[#4edea3]" : "text-[#7bd0ff]"}`} /></div>
-      <div className="mt-2 flex flex-wrap items-baseline gap-1.5"><strong className={`text-2xl font-bold ${accent ? "text-[#4edea3]" : "text-[#dfe2ef]"} ${mono}`}>{value}</strong><span className={`text-[9px] font-semibold ${accent ? "text-[#4edea3]" : "text-[#bbcabf]"} ${mono}`}>{detail}</span></div>
-      <div className={`mt-2 flex items-center justify-between border-t border-[#262a34] pt-2 text-[9px] text-[#86948a] ${mono}`}><span>{footerLabel}</span><span className={accent ? "text-[#4edea3]" : "text-[#bbcabf]"}>{footerValue}</span></div>
-    </article>
   );
 }
 
@@ -380,11 +352,10 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
             <span className="mr-1 uppercase tracking-wider text-[#86948a]">Active filters:</span>
             <FilterPill label="Date" value={day} onRemove={null} />
             {active.map(([key, value]) => <FilterPill key={key} label={FILTER_LABELS[key]} value={filterDisplay(key, value)} onRemove={() => onFilterChange(key, "")} />)}
-            <span className="inline-flex items-center gap-1 rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-0.5"><span>Isolation:</span><strong className="text-[#4edea3]">Zero Weight</strong><span aria-hidden="true">▣</span></span>
             {active.length > 0 && <button type="button" onClick={onReset} className="ml-1 text-[#86948a] underline hover:text-[#dfe2ef]">Clear all</button>}
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <span className="rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-0.5">Showing <strong className="text-[#4edea3]">{fmt(count)}</strong> selections for {day}</span>
+            <span className="rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-0.5"><strong className="text-[#4edea3]">{fmt(count)}</strong> matching selections</span>
             <span className="flex items-center gap-1 text-[#86948a]" aria-live="polite"><span className={`h-2 w-2 rounded-full ${refreshing ? "bg-[#7bd0ff]" : "bg-[#4edea3]"}`} />Records: {status}</span>
           </div>
         </div>

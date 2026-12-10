@@ -35,6 +35,10 @@ test("performance uses the approved analytics system", async ({ page }) => {
   await expect(page.getByRole("rowheader", { name: /League 1$/ })).toBeVisible();
   await expect(page.locator("table tbody tr")).toHaveCount(20);
   await expect(page.getByText("Showing 1–20 of 45 · Page 1 of 3")).toBeVisible();
+  const ratingDetails = page.locator(".performance-note");
+  await expect(ratingDetails.getByText(/Policy pre-match-revisions-v2/)).toBeHidden();
+  await ratingDetails.locator("summary").click();
+  await expect(ratingDetails.getByText(/Policy pre-match-revisions-v2/)).toBeVisible();
   await page.getByRole("button", { name: "Next" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("rowheader", { name: /League 21$/ })).toBeVisible();
@@ -75,6 +79,11 @@ test("predictions matches the approved external terminal design", async ({ page 
   const predictionRequestPromise = page.waitForRequest((request) => request.url().includes("/v1/external-predictions/archive?") && request.url().includes("date="));
   await page.goto("/predictions");
   await expect(page.getByRole("heading", { name: "External predictions" })).toBeVisible();
+  const summary = page.getByRole("region", { name: "External prediction summary" });
+  await expect(summary.getByText("Prediction sources")).toBeVisible();
+  await expect(summary.getByText("Stored selections")).toBeVisible();
+  await expect(page.getByText("Model influence: 0.00%")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Proof Log" })).toHaveCount(0);
   const consensus = page.locator("section").filter({ has: page.getByRole("heading", { name: "Multi-Source External Consensus" }) });
   await expect(consensus).toBeVisible();
   await expect(consensus.getByText("Home 9 vs Away 9")).toHaveCount(1);
