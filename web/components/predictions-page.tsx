@@ -64,6 +64,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 
 const mono = "font-mono tabular-nums";
 const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
+const OVERVIEW_EXCLUDED_SOURCES = "soccervital,predictz";
 
 export function PredictionsPage({
   initialDate,
@@ -85,14 +86,19 @@ export function PredictionsPage({
   });
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
-  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters), [day, filters]);
-  const sourceQuery = useMemo(() => buildSourceQuery(day, filters), [day, filters]);
+  const excludeOverviewSources = !lockedSource;
+  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
+  const sourceQuery = useMemo(() => buildSourceQuery(day, filters, excludeOverviewSources), [day, filters, excludeOverviewSources]);
   const loadSources = useCallback(
     (signal: AbortSignal) => api.sources(new URLSearchParams(sourceQuery), signal),
     [sourceQuery],
   );
   const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
-  const initialQuery = lockedSource ? `date=${initialDate}&source=${lockedSource}` : `date=${initialDate}`;
+  const initialQuery = buildPredictionQuery(
+    initialDate,
+    { ...EMPTY_FILTERS, source: lockedSource ?? "" },
+    excludeOverviewSources,
+  );
   // The whole selected scope, read in bounded chunks without page controls.
   const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery);
   const { retry: retrySources } = sources;
@@ -622,14 +628,16 @@ function EmptyState({ day, reset }: { day: string; reset: () => void }) {
   return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button></div></div>;
 }
 
-function buildPredictionQuery(day: string, filters: FacetFilters) {
+function buildPredictionQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
   const query = new URLSearchParams({ date: day });
+  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
   appendFilters(query, filters);
   return query.toString();
 }
 
-function buildSourceQuery(day: string, filters: FacetFilters) {
+function buildSourceQuery(day: string, filters: FacetFilters, excludeOverviewSources: boolean) {
   const query = new URLSearchParams({ date_from: day, date_to: day });
+  if (excludeOverviewSources) query.set("exclude_sources", OVERVIEW_EXCLUDED_SOURCES);
   appendFilters(query, filters);
   return query.toString();
 }

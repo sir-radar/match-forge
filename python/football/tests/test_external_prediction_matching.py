@@ -324,6 +324,17 @@ def test_missing_source_team_text() -> None:
         ("England", "UEFA Champions League", "World", "CUP", None, "CONFLICT"),
         ("UEFA Nations League", "UEFA Nations League", "World", "CUP", None, "MATCH"),
         ("UEFA Nations League", "Premier League", "England", "LEAGUE", 1, "CONFLICT"),
+        ("UEFA Europa League", "UEFA Europa League", "Europe", "CUP", None, "MATCH"),
+        (
+            "UEFA Europa Conference League",
+            "UEFA Europa Conference League",
+            "Europe",
+            "CUP",
+            None,
+            "MATCH",
+        ),
+        ("ASEAN Club Championship", "ASEAN Club Championship", "Asia", "CUP", None, "MATCH"),
+        ("England Premier League", "UEFA Europa League", "Europe", "CUP", None, "CONFLICT"),
         ("Premier League", "Premiership", "Wales", "LEAGUE", 1, "UNKNOWN"),
         ("N/A", "Premier League", "England", "LEAGUE", 1, "UNKNOWN"),
         ("Czech-Republic", "1. Liga", "Czech Republic", "LEAGUE", 1, "COMPATIBLE"),
@@ -624,3 +635,62 @@ def test_discover_unmatched_external_fixtures_reports_missing_dates_without_fabr
         "matched": 0,
         "missing_dates": ["2026-12-09"],
     }
+
+
+@pytest.mark.parametrize(
+    ("competition", "country"),
+    [
+        ("UEFA Europa League", "Europe"),
+        ("UEFA Europa Conference League", "Europe"),
+        ("ASEAN Club Championship", "Asia"),
+    ],
+)
+def test_continental_competitions_match_contextual_fixtures(competition: str, country: str) -> None:
+    target = fixture("Home FC", "Away FC", competition=competition, country=country, kind="CUP")
+    prediction = source("Home FC", "Away FC", competition=competition, source_code="soccervital")
+    decision = decide(prediction, [target], COUNTRIES | {country_key(country)})
+    assert decision.classification == "CONTEXTUAL_MATCH"
+    assert decision.fixture_id == target.effective_fixture_id
+
+
+def test_domestic_source_against_continental_fixture_is_competition_mismatch() -> None:
+    target = fixture(
+        "Home FC", "Away FC", competition="UEFA Europa League", country="Europe", kind="CUP"
+    )
+    prediction = source("Home FC", "Away FC", competition="England Premier League")
+    decision = decide(prediction, [target], COUNTRIES | {"europe"})
+    assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "COMPETITION_MISMATCH")
+
+
+def test_contextual_catalogue_cache_reuses_countries_and_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from football.product import external_prediction_association as assoc
+
+    countries_calls = 0
+    window_calls = 0
+    target = fixture("Home FC", "Away FC", competition="Premier League", country="England")
+
+    def fake_countries(_cursor: object) -> frozenset[str]:
+        nonlocal countries_calls
+        countries_calls += 1
+        return COUNTRIES
+
+    def fake_candidates(_cursor: object, _start: date, _end: date) -> list[CandidateFixture]:
+        nonlocal window_calls
+        window_calls += 1
+        return [target]
+
+    monkeypatch.setattr(assoc, "load_countries", fake_countries)
+    monkeypatch.setattr(assoc, "load_candidates", fake_candidates)
+    monkeypatch.setattr(assoc, "source_facts", lambda _cursor, _pid: source("Home FC", "Away FC"))
+
+    cache = assoc.ContextualCatalogueCache()
+    cursor = MagicMock()
+    assoc.contextual_decision(cursor, uuid4(), catalogue_cache=cache)
+    assoc.contextual_decision(cursor, uuid4(), catalogue_cache=cache)
+    assert countries_calls == 1
+    assert window_calls == 1

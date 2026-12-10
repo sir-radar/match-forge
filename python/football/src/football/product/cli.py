@@ -3013,6 +3013,7 @@ def _run_external_html_import(args: argparse.Namespace) -> int:
                 commit=True,
                 date_validated=True,
             )
+            _refresh_imported_predictz(connection, prediction_date)
     except (external_sources.ParserBrokenError, OSError, psycopg.Error, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -3033,6 +3034,47 @@ def _run_external_html_import(args: argparse.Namespace) -> int:
         )
     )
     return 0
+
+
+def _refresh_imported_predictz(connection: psycopg.Connection[Any], prediction_date: date) -> None:
+    from football.product.external_prediction_recovery import (
+        SettlementScope,
+        reconcile_external_predictions,
+    )
+    from football.product.public_reports import report_provenance, run_public_reports
+
+    try:
+        reconcile_external_predictions(
+            connection,
+            datetime.now(UTC),
+            scope=SettlementScope(
+                from_date=prediction_date, to_date=prediction_date, source="predictz"
+            ),
+        )
+        with connection.transaction():
+            scope_ids = tuple(
+                row[0]
+                for row in connection.execute(
+                    """SELECT prediction_id FROM football.external_prediction_effective
+                    WHERE source_code='predictz' AND prediction_date=%s
+                    ORDER BY prediction_id""",
+                    (prediction_date,),
+                ).fetchall()
+            )
+        if scope_ids:
+            code_sha, lock_sha = report_provenance(os.environ)
+            run_public_reports(
+                connection,
+                report_kind="COMPARISON",
+                scope_ids=scope_ids,
+                horizon="LATEST",
+                limit=len(scope_ids),
+                lease_duration=timedelta(seconds=60),
+                code_commit_sha=code_sha,
+                dependency_lock_sha256=lock_sha,
+            )
+    except (psycopg.Error, RuntimeError, ValueError):
+        connection.rollback()
 
 
 if __name__ == "__main__":

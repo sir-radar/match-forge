@@ -80,3 +80,20 @@ func TestExternalMinProbabilityFilterSQL(t *testing.T) {
 		t.Fatalf("expected count scope to retain comparison join when min_probability is set")
 	}
 }
+
+func TestExternalExcludeSourcesFilter(t *testing.T) {
+	filters, err := externalFilters(httptest.NewRequest(http.MethodGet, "/v1/external-predictions/archive?exclude_sources=soccervital,predictz,soccervital,%20", nil))
+	if err != nil {
+		t.Fatalf("externalFilters() error = %v", err)
+	}
+	if len(filters.ExcludeSources) != 2 || filters.ExcludeSources[0] != "predictz" || filters.ExcludeSources[1] != "soccervital" {
+		t.Fatalf("ExcludeSources = %v, want [predictz soccervital]", filters.ExcludeSources)
+	}
+	sql, args := filteredExternalPredictions(filters)
+	if !strings.Contains(sql, "AND NOT (ep.source_code=ANY($1::text[]))") {
+		t.Fatalf("expected NOT (ep.source_code=ANY($1::text[])) in SQL, got: %s", sql)
+	}
+	if len(args) != 1 {
+		t.Fatalf("args = %v, want 1 arg", args)
+	}
+}
