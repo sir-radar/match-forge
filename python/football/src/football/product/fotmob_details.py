@@ -11,11 +11,20 @@ import psycopg
 from psycopg import Connection
 
 from football.product.domain import fold, stable_id
+from football.product.enrichment_materialization import (
+    _provider_id,
+    materialize_lineup_payload,
+)
 from football.product.live_resources import normalize_events, normalize_statistics
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.operational_support import _fotmob_resources
 from football.providers.base import ProviderFetchError
-from football.providers.fotmob import FotmobClient, FotmobPayloadError, FotmobResponse
+from football.providers.fotmob import (
+    FotmobAccessError,
+    FotmobClient,
+    FotmobPayloadError,
+    FotmobResponse,
+)
 
 _ENRICHMENT_CATEGORIES = (
     "match_info",
@@ -261,6 +270,39 @@ def _record_refresh_state(
     )
 
 
+def _materialize_lineups_if_present(
+    sync: OperationalProviderSync,
+    fixture_id: UUID,
+    kickoff_at: datetime,
+    payload: Any,
+    response: FotmobResponse,
+    snapshot: UUID,
+) -> None:
+    if not isinstance(payload, Mapping):
+        return
+    provider_id = _provider_id(sync.connection, "fotmob")
+    fixture_row = sync.connection.execute(
+        "SELECT home_team_id, away_team_id FROM football.product_effective_fixtures"
+        " WHERE fixture_id = %s",
+        (fixture_id,),
+    ).fetchone()
+    if provider_id is not None and fixture_row is not None:
+        materialize_lineup_payload(
+            sync.connection,
+            provider_code="fotmob",
+            provider_id=provider_id,
+            fixture_id=fixture_id,
+            home_team_id=fixture_row[0],
+            away_team_id=fixture_row[1],
+            kickoff_at=kickoff_at,
+            payload=payload,
+            observed_at=response.fetched_at,
+            known_at=response.fetched_at,
+            snapshot_id=snapshot,
+            checksum=response.sha256,
+        )
+
+
 def enrich_fotmob_fixture(
     sync: OperationalProviderSync,
     client: FotmobClient,
@@ -336,6 +378,10 @@ def enrich_fotmob_fixture(
                         snapshot,
                         eligibility=eligibility,
                     )
+                elif rtype == "LINEUPS":
+                    _materialize_lineups_if_present(
+                        sync, fixture_id, kickoff_at, payload, response, snapshot
+                    )
             stored += 1
         except (TypeError, ValueError, KeyError, AttributeError, psycopg.DataError):
             continue
@@ -394,6 +440,8 @@ def recover_fotmob_details(
     sync: OperationalProviderSync, client: FotmobClient, *, limit: int = 50
 ) -> dict[str, int]:
     """Run bounded priority-ordered FotMob match enrichment recovery."""
+    if not getattr(client, "_access_approved", True):
+        return {"checked": 0, "enriched": 0, "failed": 0, "resources_stored": 0, "skipped": 1}
     targets = due_fotmob_details(sync.connection, limit=limit)
     counts = {"checked": 0, "enriched": 0, "failed": 0, "resources_stored": 0}
     for fixture_id, native_id, kickoff_at, status, home_pid, away_pid in targets:
@@ -412,7 +460,7 @@ def recover_fotmob_details(
             )
             counts["enriched"] += 1
             counts["resources_stored"] += int(res["stored_families"])
-        except (ProviderFetchError, FotmobPayloadError, ValueError) as error:
+        except (ProviderFetchError, FotmobAccessError, FotmobPayloadError, ValueError) as error:
             counts["failed"] += 1
             _record_refresh_state(
                 sync.connection, str(native_id), success=False, error=str(error)[:200]

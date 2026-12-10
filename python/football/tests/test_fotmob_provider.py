@@ -1068,3 +1068,88 @@ def test_remediate_fotmob_backlog_limits_candidates_before_observation_join() ->
     assert len(seen_sql) == 1
     assert "WITH candidates AS" in seen_sql[0]
     assert "JOIN LATERAL" in seen_sql[0]
+
+
+def test_materialize_lineup_payload_creates_players_and_lineups() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from football.product.enrichment_materialization import materialize_lineup_payload
+
+    writes: list[str] = []
+
+    class _FakeRes:
+        def __init__(self, rows: list[tuple[object, ...]] | None = None, rc: int = 1) -> None:
+            self._rows = rows or []
+            self.rowcount = rc
+
+        def fetchall(self) -> list[tuple[object, ...]]:
+            return self._rows
+
+    def fake_exec(sql: str, *_args: object, **_kwargs: object) -> _FakeRes:
+        writes.append(sql.strip().split()[0])
+        if "FROM football.player_provider_mappings" in sql:
+            return _FakeRes([])
+        return _FakeRes(rc=1)
+
+    conn = SimpleNamespace(execute=fake_exec)
+    payload = {
+        "homeTeam": {
+            "formation": "4-3-3",
+            "coach": {"id": 9101, "name": "Coach A"},
+            "starters": [{"id": 101, "positionStringShort": "GK"}],
+            "subs": [{"id": 102, "usualPlayingPositionId": 3}],
+        },
+        "awayTeam": {
+            "formation": "4-4-2",
+            "starters": [{"id": 201, "position": "D"}],
+        },
+    }
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    res = materialize_lineup_payload(
+        conn,  # type: ignore[arg-type]
+        provider_code="fotmob",
+        provider_id=uuid4(),
+        fixture_id=uuid4(),
+        home_team_id=uuid4(),
+        away_team_id=uuid4(),
+        kickoff_at=now,
+        payload=payload,
+        observed_at=now,
+        known_at=now,
+        snapshot_id=uuid4(),
+        checksum="abc123",
+    )
+    assert res == {"lineups": 2, "players": 3}
+    assert writes.count("INSERT") >= 8
+
+
+def test_recover_fotmob_details_skips_when_access_disabled() -> None:
+    from types import SimpleNamespace
+
+    from football.product.fotmob_details import recover_fotmob_details
+
+    out = recover_fotmob_details(
+        SimpleNamespace(connection=None),  # type: ignore[arg-type]
+        SimpleNamespace(_access_approved=False),  # type: ignore[arg-type]
+        limit=5,
+    )
+    assert out["skipped"] == 1
+    assert out["enriched"] == 0
+
+
+def test_cli_dispatches_materialize_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product import cli
+
+    called: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        cli,
+        "_run_materialize_enrichment",
+        lambda args: called.append((str(args.provider), int(args.limit))) or 0,
+    )
+    rc = cli.main(
+        ["--database-url", "postgresql://example/db", "materialize-enrichment", "--limit", "25"]
+    )
+    assert rc == 0
+    assert called == [("all", 25)]
