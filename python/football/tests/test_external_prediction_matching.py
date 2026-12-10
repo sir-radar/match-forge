@@ -841,3 +841,49 @@ def test_two_verified_reversed_fixtures_stay_in_review() -> None:
     )
     decision = decide(prediction, [first, second], countries)
     assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "MULTIPLE_CANDIDATES")
+
+
+@pytest.mark.parametrize(
+    ("printed", "catalogue"),
+    [
+        ("SCU Torreense", "Torreense"),
+        ("Union Saint Gilloise", "Union St. Gilloise"),
+        ("Dynamo Zagreb", "Dinamo Zagreb"),
+        ("Paphos", "Pafos"),
+        ("RB Salzburg", "Red Bull Salzburg"),
+    ],
+)
+def test_orthographic_team_variants_match_exact(printed: str, catalogue: str) -> None:
+    assert match_name(name_form(printed), name_form(catalogue)) == "EXACT"
+
+
+def test_quarantined_reversed_rival_is_excluded_when_straight_verified_exists() -> None:
+    countries = COUNTRIES | {"australia"}
+    straight = fixture(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        key="aus-straight",
+    )
+    quarantined_reversed = fixture(
+        "South Melbourne",
+        "Preston Lions",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        resolution="IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED",
+        key="aus-reversed",
+    )
+    prediction = source(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australia Australian Championship",
+        source_code="soccervital",
+    )
+    decision = decide(prediction, [straight, quarantined_reversed], countries)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == straight.effective_fixture_id
