@@ -469,40 +469,43 @@ def recover_fotmob_details(
     return counts
 
 
+_BACKLOG_BUCKETS = (
+    "d.reason = 'provider season label unavailable'",
+    "d.reason = 'no exact canonical candidate'",
+    (
+        "d.disposition = 'CONTRADICTORY' AND d.reason NOT IN "
+        "('provider season label unavailable', 'no exact canonical candidate')"
+    ),
+    (
+        "d.disposition = 'REVIEW_REQUIRED' AND d.reason NOT IN "
+        "('provider season label unavailable', 'no exact canonical candidate')"
+    ),
+)
+
+
 def remediate_fotmob_backlog(
     sync: OperationalProviderSync,
     *,
     limit: int = 100,
 ) -> dict[str, int]:
     """Replay prioritized FotMob REVIEW_REQUIRED/CONTRADICTORY observations."""
-    rows = sync.connection.execute(
-        """WITH candidates AS (
-               SELECT d.provider_match_id, d.disposition, d.reason, d.observed_at
-               FROM football.native_latest_mapping_decisions d
-               LEFT JOIN football.product_provider_history_discovery disp
-                 ON disp.provider_code = 'fotmob'
-                AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
-               WHERE d.provider_code = 'fotmob'
-                 AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
-                 AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
-               ORDER BY
-                 (d.reason = 'provider season label unavailable') DESC,
-                 (d.reason = 'no exact canonical candidate') DESC,
-                 (d.disposition = 'CONTRADICTORY') DESC,
-                 d.observed_at DESC
-               LIMIT %s
-           )
-           SELECT o.provider_match_id, o.provider_competition_id,
-                  o.provider_home_team_id, o.provider_away_team_id,
-                  o.provider_home_team_name, o.provider_away_team_name,
-                  o.kickoff_at, o.canonical_status, o.provider_status,
-                  o.home_score, o.away_score, o.match_minute, o.added_time,
-                  o.period, o.source_updated_at, o.observed_at,
-                  o.provider_competition_name, o.source_snapshot_id,
-                  o.result_score_basis,
-                  c.disposition, c.reason
-           FROM candidates c
-           JOIN LATERAL (
+    rows: list[tuple[Any, ...]] = []
+    for bucket_pred in _BACKLOG_BUCKETS:
+        remaining = limit - len(rows)
+        if remaining <= 0:
+            break
+        batch = sync.connection.execute(
+            f"""WITH eligible AS (
+                   SELECT d.provider_match_id, d.disposition, d.reason
+                   FROM football.native_latest_mapping_decisions d
+                   LEFT JOIN football.product_provider_history_discovery disp
+                     ON disp.provider_code = 'fotmob'
+                    AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
+                   WHERE d.provider_code = 'fotmob'
+                     AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+                     AND ({bucket_pred})
+                     AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
+               )
                SELECT o.provider_match_id, o.provider_competition_id,
                       o.provider_home_team_id, o.provider_away_team_id,
                       o.provider_home_team_name, o.provider_away_team_name,
@@ -510,20 +513,29 @@ def remediate_fotmob_backlog(
                       o.home_score, o.away_score, o.match_minute, o.added_time,
                       o.period, o.source_updated_at, o.observed_at,
                       o.provider_competition_name, o.source_snapshot_id,
-                      o.result_score_basis
-               FROM football.product_provider_fixture_observations o
-               WHERE o.provider_code = 'fotmob'
-                 AND o.provider_match_id = c.provider_match_id
-               ORDER BY o.observed_at DESC, o.observation_id DESC
-               LIMIT 1
-           ) o ON true
-           ORDER BY
-             (c.reason = 'provider season label unavailable') DESC,
-             (c.reason = 'no exact canonical candidate') DESC,
-             (c.disposition = 'CONTRADICTORY') DESC,
-             o.kickoff_at DESC""",
-        (limit,),
-    ).fetchall()
+                      o.result_score_basis,
+                      e.disposition, e.reason
+               FROM eligible e
+               JOIN LATERAL (
+                   SELECT o.provider_match_id, o.provider_competition_id,
+                          o.provider_home_team_id, o.provider_away_team_id,
+                          o.provider_home_team_name, o.provider_away_team_name,
+                          o.kickoff_at, o.canonical_status, o.provider_status,
+                          o.home_score, o.away_score, o.match_minute, o.added_time,
+                          o.period, o.source_updated_at, o.observed_at,
+                          o.provider_competition_name, o.source_snapshot_id,
+                          o.result_score_basis
+                   FROM football.product_provider_fixture_observations o
+                   WHERE o.provider_code = 'fotmob'
+                     AND o.provider_match_id = e.provider_match_id
+                   ORDER BY o.observed_at DESC, o.observation_id DESC
+                   LIMIT 1
+               ) o ON true
+               ORDER BY o.kickoff_at DESC, o.provider_match_id ASC
+               LIMIT %s""",
+            (remaining,),
+        ).fetchall()
+        rows.extend(batch)
     counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
     for row in rows:
         counts["checked"] += 1
@@ -537,7 +549,7 @@ def remediate_fotmob_backlog(
             else:
                 counts["still_held"] += 1
                 _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
-        except Exception as error:
+        except (psycopg.Error, OSError, ValueError, RuntimeError) as error:
             counts["errors"] += 1
             _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
         sync.connection.commit()
