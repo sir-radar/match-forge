@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { waitForPoll } from "@/lib/poll-wait";
+import { forgetRun, rememberRun, storedRun } from "@/lib/persisted-run";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -34,25 +35,6 @@ export type FixtureDateCorrectionControl = {
   start: () => void;
 };
 
-function stored(date: string): string | null {
-  try { return (JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>)[date] ?? null; } catch { return null; }
-}
-
-function remember(date: string, runId: string) {
-  try {
-    const runs = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>;
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...runs, [date]: runId }));
-  } catch { /* Storage is optional. */ }
-}
-
-function forget(date: string) {
-  try {
-    const runs = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>;
-    delete runs[date];
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs));
-  } catch { /* Storage is optional. */ }
-}
-
 // Verifies and relocates conclusively wrong-dated fixtures for the entire selected
 // matchday using the authenticated Admin session. Source and destination matchdays
 // update via committed live events, and the current day reloads on completion.
@@ -73,7 +55,7 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
       try {
         let run = await begin(current.signal);
         if (fixtureDateCorrectionFinished(run)) {
-          forget(date);
+          forgetRun(STORAGE_KEY, date);
           if (rejoin) {
             if (!current.signal.aborted) setWatch(null);
             return;
@@ -82,7 +64,7 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
           if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
           return;
         }
-        remember(date, run.run_id);
+        rememberRun(STORAGE_KEY, date, run.run_id);
         update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!fixtureDateCorrectionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
@@ -90,7 +72,7 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
           if (current.signal.aborted) return;
           run = await fixtureDateCorrection(run.run_id, current.signal);
           if (fixtureDateCorrectionFinished(run)) {
-            forget(date);
+            forgetRun(STORAGE_KEY, date);
             update({ kind: "finished", run });
             if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
             return;
@@ -109,7 +91,7 @@ export function useFixtureDateCorrection(date: string, onFinished: (dates: strin
   }, [date]);
 
   useEffect(() => {
-    const runId = stored(date);
+    const runId = storedRun(STORAGE_KEY, date);
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;

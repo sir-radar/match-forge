@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { waitForPoll } from "@/lib/poll-wait";
+import { forgetRun, rememberRun, storedRun } from "@/lib/persisted-run";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useDuplicateSelection } from "@/components/fixture-duplicates";
@@ -37,25 +38,6 @@ export type DuplicateResolutionControl = {
   start: () => void;
 };
 
-function stored(date: string): string | null {
-  try { return (JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>)[date] ?? null; } catch { return null; }
-}
-
-function remember(date: string, runId: string) {
-  try {
-    const runs = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>;
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...runs, [date]: runId }));
-  } catch { /* Storage is optional. */ }
-}
-
-function forget(date: string) {
-  try {
-    const runs = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, string>;
-    delete runs[date];
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs));
-  } catch { /* Storage is optional. */ }
-}
-
 // Resolves every safely identifiable duplicate of the selected matchday in one click
 // using the authenticated Admin session. Corrected fixtures arrive through the
 // fixture-day events; when the run ends the page reloads the day.
@@ -76,7 +58,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
       try {
         let run = await begin(current.signal);
         if (duplicateResolutionFinished(run)) {
-          forget(date);
+          forgetRun(STORAGE_KEY, date);
           if (rejoin) {
             if (!current.signal.aborted) setWatch(null);
             return;
@@ -85,7 +67,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
           if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
           return;
         }
-        remember(date, run.run_id);
+        rememberRun(STORAGE_KEY, date, run.run_id);
         update({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
         while (!duplicateResolutionFinished(run) && Date.now() < deadline && !current.signal.aborted) {
@@ -93,7 +75,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
           if (current.signal.aborted) return;
           run = await duplicateResolution(run.run_id, current.signal);
           if (duplicateResolutionFinished(run)) {
-            forget(date);
+            forgetRun(STORAGE_KEY, date);
             update({ kind: "finished", run });
             if (!current.signal.aborted) finished.current(run.result?.affected_dates ?? [date]);
             return;
@@ -113,7 +95,7 @@ export function useDuplicateResolution(date: string, onFinished: (dates: string[
 
   useEffect(() => {
     // Rejoin this day's active run after navigation, reload or reconnection.
-    const runId = stored(date);
+    const runId = storedRun(STORAGE_KEY, date);
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
