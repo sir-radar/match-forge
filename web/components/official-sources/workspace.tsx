@@ -24,7 +24,7 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-export function detectedTables(inspection: Record<string, unknown> | null): DetectedTable[] {
+function detectedTables(inspection: Record<string, unknown> | null): DetectedTable[] {
   const tables = Array.isArray(inspection?.tables) ? inspection.tables : [];
   return tables.flatMap((item) => {
     const table = record(item);

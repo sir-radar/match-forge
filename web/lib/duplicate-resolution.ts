@@ -42,7 +42,7 @@ export type DuplicateResolution = {
   result?: DuplicateResolutionResult;
 };
 
-export class DuplicateResolutionError extends Error {
+class DuplicateResolutionError extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
 }
 

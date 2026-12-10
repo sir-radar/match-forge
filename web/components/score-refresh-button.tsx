@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { waitForPoll } from "@/lib/poll-wait";
 import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
@@ -60,7 +61,7 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
         }
         update({ kind: "watching", refresh });
         while (!scoreRefreshFinished(refresh) && Date.now() < deadline && !current.signal.aborted) {
-          await wait(POLL_MS, current.signal);
+          await waitForPoll(POLL_MS, current.signal);
           if (current.signal.aborted) return;
           refresh = await api.scoreRefresh(refresh.run_id, current.signal);
           if (scoreRefreshFinished(refresh)) {
@@ -118,11 +119,4 @@ export function ScoreRefreshStatus({ control }: { control: ScoreRefreshControl }
       <p>{control.message}</p>
     </OperationFeedbackNotice>
   );
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
-  });
 }

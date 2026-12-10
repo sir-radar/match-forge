@@ -14,26 +14,13 @@ import type { ExternalConsensus, ExternalPrediction, ExternalPredictionChunk } f
 const PREDICTION_CHUNK_SIZE = 200;
 
 type Read = { as_of: string; next_cursor: string | null };
-export type PredictionChunkFailedOp = "initial" | "more" | "refresh";
-export type PredictionChunkActivity =
+type PredictionChunkFailedOp = "initial" | "more" | "refresh";
+type PredictionChunkActivity =
   | { kind: "idle" }
   | { kind: "initial-loading" }
   | { kind: "loading-more" }
   | { kind: "refreshing" }
   | { kind: "error"; failedOp: PredictionChunkFailedOp; message: string };
-
-export type PredictionChunksState = {
-  items: ExternalPrediction[];
-  consensus: ExternalConsensus[];
-  total: number | null;
-  checkpoint: string | null;
-  loading: boolean;
-  loadingMore: boolean;
-  refreshing: boolean;
-  hasMore: boolean;
-  error: string | null;
-  failedOperation: PredictionChunkFailedOp | null;
-};
 
 type InternalState = {
   items: ExternalPrediction[];
