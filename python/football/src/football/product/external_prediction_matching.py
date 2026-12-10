@@ -344,6 +344,7 @@ def _plausible_candidates(paired: tuple[Assessment, ...]) -> tuple[Assessment, .
             item.season_relation == "CONFLICT"
             or (qualified.competition == "MATCH" and item.competition == "CONFLICT")
             or (qualified.date == "EXACT_KICKOFF" and item.date == "KICKOFF_MISMATCH")
+            or (not qualified.reversed and item.reversed and item.unresolved)
         )
     )
 

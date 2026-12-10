@@ -40,12 +40,15 @@ _AFFIXES = frozenset(
     {"fc", "cf", "afc", "sc", "club", "fk", "sk", "ac", "as", "cd", "ud", "sv", "if", "bk"}
     | {"nk", "ks", "sd", "ca", "cfc", "kv", "kfc", "calcio"}
     | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
-    | {"fbc", "vfb", "vfl", "ssv", "bsc"}
+    | {"fbc", "vfb", "vfl", "ssv", "bsc", "scu"}
 )
 _RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong", "promesas"})
 _RESERVE_PHRASES = frozenset({"dep fabril", "deportivo fabril", "sevilla atletico"})
 _TOKEN_VARIANTS = {
     "utd": "united",
+    "st": "saint",
+    "dynamo": "dinamo",
+    "paphos": "pafos",
     "turkiye": "turkey",
     "czechia": "czech",
     # English exonyms of club cities, mapped to the local spelling after folding.
@@ -146,6 +149,8 @@ def _affix(word: str, index: int) -> bool:
 def _phrase_variant(core: tuple[tuple[str, bool], ...]) -> tuple[tuple[str, bool], ...]:
     if any(abbreviated for _, abbreviated in core):
         return core
+    if len(core) >= 3 and core[0] == ("red", False) and core[1] == ("bull", False):
+        core = (("rb", False), *core[2:])
     replacement = _PHRASE_VARIANTS.get(" ".join(word for word, _ in core))
     return tuple((word, False) for word in replacement.split()) if replacement else core
 
