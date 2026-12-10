@@ -370,6 +370,25 @@ describe("PredictionsPage", () => {
     expect(String(retryArchiveCall?.[0])).not.toContain("cursor=");
   }, 20_000);
 
+  it("applies the Model Agreement probability filter across API queries and resets while keeping the selected date", async () => {
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
+
+    fireEvent.click(screen.getByRole("button", { name: "70%+" }));
+    await waitFor(() => {
+      const archiveCalls = vi.mocked(fetch).mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.includes("/archive?"));
+      expect(archiveCalls.some((url) => url.includes("min_probability=0.7"))).toBe(true);
+    });
+
+    expect(screen.getByRole("button", { name: "Remove Model Agreement filter" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect((screen.getByLabelText("Prediction day") as HTMLInputElement).value).toBe("2026-09-28");
+    expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("renders dedicated provider mode with sub-nav, preserves day and lockedSource on reset, and separates settlement colors from agreement", async () => {
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);

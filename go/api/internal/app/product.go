@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -115,6 +116,7 @@ type ExternalPredictionFilters struct {
 	Competition    string
 	Market         string
 	Agreement      string
+	MinProbability *float64
 	FixtureID      string
 	Rivalry        string
 	// Chunk reads the archive in bounded keyset chunks; nil reads it whole.
@@ -1188,6 +1190,13 @@ func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
 		return ExternalPredictionFilters{}, err
 	}
 	filters.Page, filters.PageSize = page, size
+	if value := request.URL.Query().Get("min_probability"); value != "" {
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1 {
+			return ExternalPredictionFilters{}, errors.New("min_probability must be between 0 and 1")
+		}
+		filters.MinProbability = &parsed
+	}
 	if !filters.DateFrom.IsZero() && !filters.DateTo.IsZero() && filters.DateFrom.After(filters.DateTo) {
 		return ExternalPredictionFilters{}, errors.New("date_from must not follow date_to")
 	}

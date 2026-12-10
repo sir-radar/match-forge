@@ -1,6 +1,7 @@
 "use client";
 
 import { ExternalSettlementControl } from "@/components/settlement-panel";
+import { formatMinProbability, ModelAgreementFilter } from "@/components/model-agreement-filter";
 import { SettlementBadge } from "@/components/settlement-badge";
 import Link from "next/link";
 import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
@@ -28,6 +29,7 @@ type FacetFilters = {
   competition: string;
   market: string;
   agreement: string;
+  min_probability: string;
   settlement: string;
   search: string;
   rivalry: RivalryFilter;
@@ -41,6 +43,7 @@ const EMPTY_FILTERS: FacetFilters = {
   competition: "",
   market: "",
   agreement: "",
+  min_probability: "",
   settlement: "",
   search: "",
   rivalry: "",
@@ -53,6 +56,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
   competition: "Comp",
   market: "Market",
   agreement: "Agreement",
+  min_probability: "Model Agreement",
   settlement: "Settlement",
   search: "Search",
   rivalry: "Rivalries",
@@ -370,6 +374,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           <select aria-label="Settlement" className={control} value={filters.settlement} onChange={(event) => onFilterChange("settlement", event.target.value)}><option value="">All settlements</option><option value="PENDING">Pending</option><option value="WON">Won</option><option value="LOST">Lost</option><option value="VOID">Void</option></select>
           <select aria-label="Derbies and rivalries" className={control} value={filters.rivalry} onChange={(event) => onFilterChange("rivalry", event.target.value)}>{RIVALRY_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
         </div>
+        <ModelAgreementFilter value={filters.min_probability} onChange={(value) => onFilterChange("min_probability", value)} />
         <div className={`flex flex-wrap items-center justify-between gap-1.5 border-t border-[#262a34]/50 pt-1.5 text-[9px] ${mono}`}>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 uppercase tracking-wider text-[#86948a]">Active filters:</span>
@@ -599,6 +604,7 @@ function market(value: string) {
 function filterDisplay(key: keyof FacetFilters, value: string) {
   if (key === "market") return market(value);
   if (key === "agreement") return agreement(value as ExternalPrediction["agreement"]);
+  if (key === "min_probability") return formatMinProbability(value);
   if (key === "rivalry") return RIVALRY_FILTER_OPTIONS.find((option) => option.value === value)?.label ?? value;
   return value;
 }
