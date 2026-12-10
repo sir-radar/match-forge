@@ -214,6 +214,26 @@ def _trusted_fixture_pairs(
     )
 
 
+def _resolve_trusted_split_teams(
+    split: set[str],
+    votes: Mapping[str, Counter[UUID]],
+    trusted: Mapping[str, UUID],
+    provider_names: Mapping[str, str],
+    names: Mapping[UUID, str],
+) -> dict[str, UUID]:
+    """Keep already-trusted mappings for split teams so duplicates do not block alignment."""
+    resolved: dict[str, UUID] = {}
+    for provider in sorted(split):
+        trusted_team = trusted.get(provider)
+        if (
+            trusted_team is not None
+            and votes[provider].get(trusted_team, 0) >= MIN_TEAM_FIXTURES
+            and category(provider_names[provider]) == category(names.get(trusted_team, ""))
+        ):
+            resolved[provider] = trusted_team
+    return resolved
+
+
 def _align_competition(
     competition: UUID,
     pairs: Sequence[tuple[Observed, Canonical]],
@@ -262,9 +282,6 @@ def _align_competition(
     # A match or fixture paired more than once (a duplicate on either side) is
     # never aligned; it stays for the existing identity review.
     aligned = _unique_fixture_pairs(matched)
-    # A provider team whose fixtures align with several canonical teams that no
-    # other provider team claims exposes canonical duplicates (an unmerged team),
-    # not a contradiction: it is never mapped and is not held against the others.
     split = {
         provider
         for provider, counter in votes.items()
@@ -272,6 +289,7 @@ def _align_competition(
         and all(claims[team] == {provider} for team in counter)
         and len({category(names.get(team, "")) for team in counter}) == 1
     }
+    teams.update(_resolve_trusted_split_teams(split, votes, trusted, provider_names, names))
     # Evidence against the alignment: a team voting for several canonical teams,
     # a canonical team claimed by several provider teams, a contradicted kickoff,
     # a disagreeing earlier admission or a women's/youth/reserve mismatch. A team
@@ -1179,25 +1197,39 @@ def _canonical(
 ) -> list[Canonical]:
     kickoffs = sorted({row.kickoff for row in observed})
     records = sync.connection.execute(
-        """WITH k AS (SELECT unnest(%s::timestamptz[]) AS kickoff)
-           SELECT DISTINCT f.fixture_id,f.competition_id,f.home_team_id,f.away_team_id,
-                  f.kickoff_at,h.name,a.name,
+        """WITH k AS (SELECT unnest(%s::timestamptz[]) AS kickoff),
+           eff AS (
+               SELECT DISTINCT f.fixture_id,f.competition_id,
+                      football.product_team_merge_at(f.home_team_id,statement_timestamp())
+                          AS home_team_id,
+                      football.product_team_merge_at(f.away_team_id,statement_timestamp())
+                          AS away_team_id,
+                      f.kickoff_at,
+                      fh.name AS raw_home_name,fa.name AS raw_away_name
+               FROM k
+               JOIN football.product_fixtures f
+                 ON f.kickoff_at BETWEEN k.kickoff-%s AND k.kickoff+%s
+               JOIN football.product_competitions c ON c.competition_id=f.competition_id
+               JOIN football.product_teams fh ON fh.team_id=f.home_team_id
+               JOIN football.product_teams fa ON fa.team_id=f.away_team_id
+               WHERE f.identity_status='VERIFIED' AND c.metadata_status='VERIFIED'
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.fixture_identity_resolutions r
+                     WHERE r.member_fixture_id=f.fixture_id AND r.active
+                       AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
+                            OR r.representative_fixture_id<>f.fixture_id))
+           )
+           SELECT e.fixture_id,e.competition_id,e.home_team_id,e.away_team_id,
+                  e.kickoff_at,h.name,a.name,
                   ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-                        WHERE x.team_id=f.home_team_id),
+                        WHERE football.product_team_merge_at(x.team_id,statement_timestamp())
+                              =e.home_team_id) || ARRAY[e.raw_home_name],
                   ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-                        WHERE x.team_id=f.away_team_id)
-           FROM k
-           JOIN football.product_fixtures f
-             ON f.kickoff_at BETWEEN k.kickoff-%s AND k.kickoff+%s
-           JOIN football.product_competitions c ON c.competition_id=f.competition_id
-           JOIN football.product_teams h ON h.team_id=f.home_team_id
-           JOIN football.product_teams a ON a.team_id=f.away_team_id
-           WHERE f.identity_status='VERIFIED' AND c.metadata_status='VERIFIED'
-             AND NOT EXISTS (
-                 SELECT 1 FROM football.fixture_identity_resolutions r
-                 WHERE r.member_fixture_id=f.fixture_id AND r.active
-                   AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
-                        OR r.representative_fixture_id<>f.fixture_id))""",
+                        WHERE football.product_team_merge_at(x.team_id,statement_timestamp())
+                              =e.away_team_id) || ARRAY[e.raw_away_name]
+           FROM eff e
+           JOIN football.product_teams h ON h.team_id=e.home_team_id
+           JOIN football.product_teams a ON a.team_id=e.away_team_id""",
         (kickoffs, window, window),
     ).fetchall()
     sync.connection.commit()
@@ -1206,9 +1238,9 @@ def _canonical(
             record[0],
             record[1],
             record[2],
-            frozenset({normalize_team_name(record[5]), *record[7]}),
+            frozenset({normalize_team_name(n) for n in (record[5], *record[7]) if n}),
             record[3],
-            frozenset({normalize_team_name(record[6]), *record[8]}),
+            frozenset({normalize_team_name(n) for n in (record[6], *record[8]) if n}),
             record[4],
         )
         for record in records
