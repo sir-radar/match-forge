@@ -1364,10 +1364,12 @@ def test_materialize_lineup_payload_creates_players_and_lineups() -> None:
         def fetchall(self) -> list[tuple[object, ...]]:
             return self._rows
 
-    def fake_exec(sql: str, *_args: object, **_kwargs: object) -> _FakeRes:
+    def fake_exec(sql: str, params: Any = (), **_kwargs: object) -> _FakeRes:
         writes.append(sql.strip().split()[0])
         if "FROM football.player_provider_mappings" in sql:
             return _FakeRes([])
+        if "INSERT INTO football.product_lineup_players" in sql and len(params) > 1:
+            return _FakeRes(rc=len(params[1]))
         return _FakeRes(rc=1)
 
     conn = SimpleNamespace(execute=fake_exec)
@@ -1399,7 +1401,7 @@ def test_materialize_lineup_payload_creates_players_and_lineups() -> None:
         checksum="abc123",
     )
     assert res == {"lineups": 2, "players": 3, "unresolved": 0, "contradictory": 0}
-    assert writes.count("INSERT") >= 8
+    assert writes.count("INSERT") >= 6
 
 
 def test_recover_fotmob_details_skips_when_access_disabled() -> None:
@@ -1460,6 +1462,8 @@ def test_sync_date_state_persists_failure_clears_on_success_and_discovers_due() 
     assert recorded[0][1]["resource"] == "sync-date:2026-12-11"
     assert recorded[0][1]["error"] == "502 Bad Gateway"
     assert recorded[1][1]["error"] is None
+    assert "THEN NULL" not in recorded[1][0]
+    assert "THEN clock_timestamp()" in recorded[1][0]
     assert due == [date(2026, 12, 11)]
 
 

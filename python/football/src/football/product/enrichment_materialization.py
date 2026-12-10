@@ -174,30 +174,38 @@ def _ensure_player_mappings(
             resolved[pid] = next(iter(found))
             continue
         canonical_id = stable_id("player", provider_code, pid)
+        resolved[pid] = canonical_id
+    missing_pids = [pid for pid in native_ids if pid not in candidates]
+    if missing_pids:
+        player_ids = [resolved[pid] for pid in missing_pids if resolved[pid] is not None]
+        mapping_ids = [stable_id("player-mapping", provider_code, pid) for pid in missing_pids]
         connection.execute(
-            "INSERT INTO football.players (id) VALUES (%s) ON CONFLICT (id) DO NOTHING",
-            (canonical_id,),
+            "INSERT INTO football.players (id) SELECT unnest(%s::uuid[])"
+            " ON CONFLICT (id) DO NOTHING",
+            (player_ids,),
         )
-        mapping_id = stable_id("player-mapping", provider_code, pid)
         connection.execute(
             """INSERT INTO football.player_provider_mappings (
                    id, player_id, provider_id, provider_player_id,
                    valid_from, first_seen_at, last_seen_at,
                    mapping_method, mapping_confidence, source_snapshot_id
-               ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'deterministic', 1, %s)
+               )
+               SELECT u.mapping_id, u.player_id, %s, u.native_id,
+                      %s, %s, %s, 'deterministic', 1, %s
+               FROM unnest(%s::uuid[], %s::uuid[], %s::text[])
+                    AS u(mapping_id, player_id, native_id)
                ON CONFLICT DO NOTHING""",
             (
-                mapping_id,
-                canonical_id,
                 provider_id,
-                pid,
                 observed_at,
                 observed_at,
                 observed_at,
                 snapshot_id,
+                mapping_ids,
+                player_ids,
+                missing_pids,
             ),
         )
-        resolved[pid] = canonical_id
     return resolved, unresolved
 
 
@@ -295,31 +303,42 @@ def materialize_lineup_payload(
         if cur.rowcount == 0:
             continue
         stats["lineups"] += 1
+        c_pids: list[UUID | None] = []
+        n_pids: list[str] = []
+        roles: list[str] = []
+        positions: list[str] = []
+        norm_positions: list[str] = []
+        slots: list[int] = []
+        statuses: list[str] = []
         for pid, role, pos, norm_pos, slot in players:
             if pid in conflicting_pids:
                 canonical_pid = None
                 stats["contradictory"] += 1
             else:
                 canonical_pid = player_map.get(pid)
-            pcur = connection.execute(
-                """INSERT INTO football.product_lineup_players (
-                       lineup_observation_id, canonical_player_id, provider_player_id,
-                       role, position, normalized_position, slot_order,
-                       availability_state, slot_status
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'AVAILABLE_CONFIRMED', %s)
-                   ON CONFLICT DO NOTHING""",
-                (
-                    lineup_id,
-                    canonical_pid,
-                    pid,
-                    role,
-                    pos,
-                    norm_pos,
-                    slot,
-                    "RESOLVED" if canonical_pid is not None else "UNRESOLVED",
-                ),
-            )
-            stats["players"] += pcur.rowcount
+            c_pids.append(canonical_pid)
+            n_pids.append(pid)
+            roles.append(role)
+            positions.append(pos)
+            norm_positions.append(norm_pos)
+            slots.append(slot)
+            statuses.append("RESOLVED" if canonical_pid is not None else "UNRESOLVED")
+        pcur = connection.execute(
+            """INSERT INTO football.product_lineup_players (
+                   lineup_observation_id, canonical_player_id, provider_player_id,
+                   role, position, normalized_position, slot_order,
+                   availability_state, slot_status
+               )
+               SELECT %s, u.canonical_pid, u.native_pid, u.role, u.pos,
+                      u.norm_pos, u.slot, 'AVAILABLE_CONFIRMED', u.slot_status
+               FROM unnest(
+                   %s::uuid[], %s::text[], %s::text[], %s::text[],
+                   %s::text[], %s::smallint[], %s::text[]
+               ) AS u(canonical_pid, native_pid, role, pos, norm_pos, slot, slot_status)
+               ON CONFLICT DO NOTHING""",
+            (lineup_id, c_pids, n_pids, roles, positions, norm_positions, slots, statuses),
+        )
+        stats["players"] += pcur.rowcount if pcur.rowcount > 0 else len(players)
     return stats
 
 
@@ -340,7 +359,7 @@ def _record_materialization_state(
            ) VALUES (
                %(provider)s, %(resource)s, clock_timestamp(),
                CASE WHEN %(error)s::text IS NULL THEN clock_timestamp() ELSE NULL END,
-               CASE WHEN %(error)s::text IS NULL THEN NULL
+               CASE WHEN %(error)s::text IS NULL THEN clock_timestamp()
                     ELSE clock_timestamp() + interval '1 hour' END,
                CASE WHEN %(error)s::text IS NULL THEN 0 ELSE 1 END,
                %(error)s
@@ -351,7 +370,7 @@ def _record_materialization_state(
                failed_requests = CASE WHEN %(error)s::text IS NULL THEN 0
                                       ELSE s.failed_requests + 1 END,
                next_attempt_at = CASE
-                   WHEN %(error)s::text IS NULL THEN NULL
+                   WHEN %(error)s::text IS NULL THEN clock_timestamp()
                    ELSE clock_timestamp() + least(
                        interval '7 days',
                        interval '1 hour' * power(2, least(s.failed_requests, 6))

@@ -75,7 +75,24 @@ def test_cross_team_contradictory_player_is_unresolved() -> None:
         checksum="chk-1",
     )
     assert res["contradictory"] == 2
-    assert all(p[1] is None and p[7] == "UNRESOLVED" for _, p in writes)
+    assert all(p[1] == [None] and p[7] == ["UNRESOLVED"] for _, p in writes)
+
+
+def test_record_materialization_state_never_writes_null_next_attempt_at() -> None:
+    seen: list[str] = []
+
+    def fake_exec(sql: str, *_a: object) -> _FakeResult:
+        seen.append(sql)
+        return _FakeResult()
+
+    em._record_materialization_state(
+        SimpleNamespace(execute=fake_exec),  # type: ignore[arg-type]
+        "fotmob",
+        uuid4(),
+        error=None,
+    )
+    assert "THEN NULL" not in seen[0]
+    assert "THEN clock_timestamp()" in seen[0]
 
 
 def test_idempotent_reexecution_and_correction_append_only() -> None:
