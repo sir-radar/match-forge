@@ -39,11 +39,7 @@ func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
 // startSoccerwayFixtures starts one acquisition run; a busy lane, a pending
 // migration or a provider that may not fetch now leaves it to the next tick.
 func (application *App) startSoccerwayFixtures(ctx context.Context, initiator string, incremental bool) {
-	_, err := application.syncRunner.Start(ctx, SyncRequest{
-		Type:        SyncSoccerwayFixtures,
-		Initiator:   initiator,
-		Incremental: incremental,
-	})
+	_, err := application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures, Initiator: initiator, Incremental: incremental})
 	var conflict syncConflictError
 	if err != nil && !errors.Is(err, errSyncAlreadyRunning) && !errors.As(err, &conflict) &&
 		!routineStartRefusal(err) && ctx.Err() == nil {

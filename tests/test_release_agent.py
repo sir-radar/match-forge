@@ -1457,6 +1457,11 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "638491ea71abf7bfbdd58841294eefffb8aa5e2c": 737,
         # Mother PR #813 added 21 declarations; its REQUIRED operations are adopted.
         "3e30a65e6bed37cabd03bf9803116cb014bef17c": 813,
+        "5b6d463d0997c9c3ce36ea890afaa8444d9a2222": 1006,
+        "95b6d1dd3f7143a049e333e2b153729e2f75ebba": 1036,
+        "91dac7e1ebbd9112d3499a8c242a4d85b7973386": 1055,
+        "4b1f26eb1220148e7dbc6acd6151f831834de50c": 1059,
+        "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d": 1066,
     }
 
 
