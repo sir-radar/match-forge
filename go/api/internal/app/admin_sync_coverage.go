@@ -16,8 +16,8 @@ import (
 // computed. Quota and live-score counts inside it can therefore be up to a
 // minute plus one computation old.
 var syncCoveragePolicy = cachePolicy{
-	Name: "sync-coverage", Version: 1, MinAge: time.Minute, MaxAge: 15 * time.Minute,
-	MaxBytes: 64 << 10, Timeout: 3 * time.Minute,
+	Name: "sync-coverage", Version: 1, MinAge: time.Minute, MaxAge: 30 * time.Minute,
+	MaxBytes: 64 << 10, Timeout: 5 * time.Minute,
 }
 
 // Coverage states reported beside the runs.
