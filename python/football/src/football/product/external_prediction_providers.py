@@ -18,6 +18,7 @@ from football.product.external_prediction_sources import (
     _rejected_row,
     _text,
     _tree,
+    _walk,
 )
 from football.product.external_prediction_sources import (
     SourceDateMismatchError as SourceDateMismatchError,
@@ -166,6 +167,12 @@ def parse_soccervital(
     return tuple(rows)
 
 
+def detect_predictz_page_date(html: str) -> date:
+    """Extract the published prediction date from a PredictZ listing HTML document."""
+    page_date, _ = _predictz_page_date(_tree(html))
+    return page_date
+
+
 def parse_predictz(
     html: str,
     prediction_date: date,
@@ -185,20 +192,21 @@ def parse_predictz(
 
     rows: list[ImportedPrediction] = []
     for table in tables:
-        competition = _predictz_competition(table)
-        for row in _elements(table, tag="div", class_name="pttr"):
-            if not _has_class(row, "ptcnt"):
-                continue
-            rows.extend(
-                _predictz_row_predictions(
-                    row=row,
-                    source_page=source_page,
-                    prediction_date=prediction_date,
-                    original_date_text=date_text,
-                    competition=competition,
-                    rejected=rejected,
+        competition = ""
+        for node in _walk(table):
+            if _has_class(node, "ptlg"):
+                competition = _predictz_competition(node)
+            elif node.tag == "div" and _has_class(node, "pttr") and _has_class(node, "ptcnt"):
+                rows.extend(
+                    _predictz_row_predictions(
+                        row=node,
+                        source_page=source_page,
+                        prediction_date=prediction_date,
+                        original_date_text=date_text,
+                        competition=competition,
+                        rejected=rejected,
+                    )
                 )
-            )
 
     if not rows and not rejected:
         raise ParserBrokenError("PredictZ listing contained no prediction rows")
@@ -373,10 +381,7 @@ def _predictz_page_date(root: Element) -> tuple[date, str]:
     raise ParserBrokenError("PredictZ prediction date was not found")
 
 
-def _predictz_competition(table: Element) -> str:
-    header = _first(table, class_name="ptlg")
-    if header is None:
-        return ""
+def _predictz_competition(header: Element) -> str:
     anchor = _first(header, tag="a")
     name = _text(anchor) if anchor is not None else _text(header)
     return re.sub(r"\s+Tips$", "", name, flags=re.IGNORECASE).strip()

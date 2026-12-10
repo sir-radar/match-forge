@@ -33,6 +33,7 @@ const POSTS = new Map<string, string>([
   ["duplicate-resolution", "/v1/admin/duplicate-resolution"],
   ["fixture-date-correction", "/v1/admin/fixture-date-correction"],
   ["owner-confirmations", "/v1/admin/owner-confirmations"],
+  ["external-sources/predictz/import-html", "/v1/admin/external-sources/predictz/import-html"],
 ]);
 // Mark as Duplicate writes carry the owner session; the API verifies it.
 // Owner confirmations need the owner session; the API refuses the bearer credential there.
@@ -46,6 +47,7 @@ const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`
 const MAX_BODY = 128 * 1024;
 // A batch of up to 100 external association approvals carries a reason per case.
 const MAX_BATCH_BODY = 512 * 1024;
+const MAX_HTML_IMPORT_BODY = 4 * 1024 * 1024;
 const BATCHES = new Set(["resolution/batch-preview", "resolution/batch-apply"]);
 
 function sameOrigin(request: NextRequest, write: boolean) {
@@ -89,7 +91,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
   const body = await request.text();
-  if (body.length > (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY)) return denied(413, "invalid_request", "Request is too large");
+  const limit = path === "external-sources/predictz/import-html" ? MAX_HTML_IMPORT_BODY : (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY);
+  if (body.length > limit) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
   const ownerSession = sourceAction || DUPLICATE_WRITES.has(path) || path === "releases/operations/resume-review" || path === "releases/exemptions" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {

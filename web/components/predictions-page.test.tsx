@@ -436,6 +436,48 @@ describe("PredictionsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     expect((screen.getByLabelText("Prediction day") as HTMLInputElement).value).toBe("2026-09-28");
     expect((screen.getByLabelText("Source") as HTMLSelectElement).value).toBe("soccervital");
+    expect(screen.queryByRole("button", { name: "Import PredictZ HTML" })).toBeNull();
+  });
+
+  it("shows Import HTML button on PredictZ and uploads saved HTML", async () => {
+    const fetchMock = vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/admin/api/external-sources/predictz/import-html") {
+        return new Response(
+          JSON.stringify({
+            status: "IMPORTED",
+            source: "predictz",
+            prediction_date: "2026-12-10",
+            parsed: 82,
+            inserted: 82,
+            existing: 0,
+            competitions: ["Europa League", "Europa Conference League"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("external-prediction-sources")) {
+        return new Response(JSON.stringify({ sources: [{ ...source, source_code: "predictz", name: "PredictZ" }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(predictionPage([], url)), { status: 200 });
+    });
+
+    render(<PredictionsPage initialDate="2026-12-10" lockedSource="predictz" />);
+    expect(await screen.findByRole("button", { name: "Import PredictZ HTML" })).toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText("PredictZ HTML file") as HTMLInputElement;
+    const htmlFile = new File(["<html><body>PredictZ</body></html>"], "predictz.html", { type: "text/html" });
+    Object.defineProperty(htmlFile, "text", { value: async () => "<html><body>PredictZ</body></html>" });
+    fireEvent.change(fileInput, { target: { files: [htmlFile] } });
+
+    expect(await screen.findByText("Imported 82 predictions (2 leagues) for 2026-12-10")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/admin/api/external-sources/predictz/import-html",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ html: "<html><body>PredictZ</body></html>" }),
+      }),
+    );
   });
 });
 
