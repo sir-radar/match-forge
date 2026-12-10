@@ -56,8 +56,24 @@ def run_concurrently(steps: Sequence[tuple[str, ProviderStep]]) -> dict[str, obj
         return {name: future.result() for name, future in futures.items()}
 
 
+def resolve_competition_root(
+    connection: Connection[Any], competition_id: UUID | None
+) -> UUID | None:
+    """Resolve an optional competition ID to its canonical root competition ID."""
+    if competition_id is None:
+        return None
+    row = connection.execute(
+        "SELECT football.product_competition_root(%s)", (competition_id,)
+    ).fetchone()
+    _idle(connection)
+    return row[0] if row and row[0] is not None else competition_id
+
+
 def matchday_summary(
-    connection: Connection[Any], window: tuple[datetime, datetime]
+    connection: Connection[Any],
+    window: tuple[datetime, datetime],
+    *,
+    competition_root: UUID | None = None,
 ) -> dict[str, object]:
     """Where each served fixture of the matchday stands after the refresh."""
     rows = connection.execute(
@@ -66,7 +82,9 @@ def matchday_summary(
                    EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
                            WHERE c.fixture_id=f.fixture_id) AS incomplete
             FROM football.product_fixtures f
-            WHERE f.kickoff_at>=%s AND f.kickoff_at<%s
+            WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id)=%(competition_root)s)
               AND NOT EXISTS (
                   SELECT 1 FROM football.fixture_identity_resolutions r
                   WHERE r.member_fixture_id=f.fixture_id AND r.active
@@ -78,7 +96,7 @@ def matchday_summary(
         FROM served s
         LEFT JOIN football.product_result_recovery_state st ON st.fixture_id=s.fixture_id
         GROUP BY s.fixture_id,s.status,s.kickoff_at,s.incomplete""",
-        window,
+        {"start": window[0], "end": window[1], "competition_root": competition_root},
     ).fetchall()
     connection.commit()
     fixtures: dict[str, str] = {}
@@ -203,6 +221,7 @@ def prepare_matchday_scores(
     window: tuple[datetime, datetime],
     *,
     now: datetime | None = None,
+    competition_root: UUID | None = None,
 ) -> dict[str, Any]:
     """Fast DB-first Awaiting Results pre-pass before external provider score recovery."""
     moment = now or datetime.now(UTC)
@@ -210,9 +229,11 @@ def prepare_matchday_scores(
     rows = connection.execute(
         f"""SELECT f.fixture_id, f.kickoff_at, f.status, f.home_score
             FROM football.product_fixtures f
-            WHERE f.kickoff_at >= %s AND f.kickoff_at < %s
+            WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id) = %(competition_root)s)
               AND {SERVED.format(f="f")}""",
-        window,
+        {"start": window[0], "end": window[1], "competition_root": competition_root},
     ).fetchall()
     connection.commit()
 
@@ -290,6 +311,8 @@ def refresh_summary(
     providers: Mapping[str, object],
     errors: Mapping[str, str],
     prepass: Mapping[str, Any] | None = None,
+    *,
+    competition_root: UUID | None = None,
 ) -> dict[str, object]:
     """One compact run summary. A provider failure is reported, not a run failure:
     other providers' results stand and the fixtures stay with scheduled recovery."""
@@ -301,7 +324,7 @@ def refresh_summary(
                 recovered |= {f for f, o in fixtures.items() if o in RESOLVED}
     if prepass:
         recovered |= set(prepass.get("remediated_fixtures", ()))
-    matchday = matchday_summary(connection, window)
+    matchday = matchday_summary(connection, window, competition_root=competition_root)
     summary: dict[str, object] = {
         "status": "COMPLETED",
         "scope": "SCORE_REFRESH",
@@ -314,6 +337,8 @@ def refresh_summary(
         "providers": {name: _provider_brief(result) for name, result in providers.items()},
         "provider_errors": dict(errors),
     }
+    if competition_root is not None:
+        summary["competition_id"] = str(competition_root)
     if prepass is not None:
         summary.update(
             awaiting_results_examined=prepass["awaiting_results_examined"],

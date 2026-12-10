@@ -143,6 +143,60 @@ export type ReleaseMotherPRExemption = {
   evaluated_at?: string;
 };
 
+export type ReleaseDeploymentImpact = {
+  docs_only: boolean;
+  affected_components: string[];
+  unaffected_components: string[];
+  reusable_artifacts: string[];
+  services_to_restart: string[];
+  fallback_full_build: boolean;
+  fallback_reason?: string | null;
+};
+
+export type ReleaseBackupDecision = {
+  risk_level: string;
+  backup_requirement: string;
+  method: string;
+  reason: string;
+  target_tables?: string[];
+  reused_snapshot_id?: string;
+  reused_captured_at?: string;
+  escalated: boolean;
+  escalation_reason?: string;
+};
+
+export type ReleaseBudgetBreach = { stage: string; seconds: number; budget_seconds: number };
+
+export type ReleasePerformanceSummary = {
+  queue_wait_seconds: number;
+  active_execution_seconds: number;
+  backup_wait_seconds: number;
+  slowest_stage?: string | null;
+  slowest_stage_seconds?: number | null;
+  budget_breaches?: ReleaseBudgetBreach[];
+  bottlenecks?: string[];
+  recovered_stages?: string[];
+};
+
+export type ReleaseLockContention = {
+  lock_name: string;
+  holder_pid: number;
+  holder_alive: boolean;
+  acquired_at?: string;
+  waited_seconds?: number | null;
+};
+
+export type ReleasePerformanceComparison = {
+  baseline_average_seconds?: number;
+  recent_average_seconds?: number;
+  duration_improvement_percent?: number;
+  baseline_backup_wait_avg_seconds?: number;
+  recent_backup_wait_avg_seconds?: number;
+  backup_wait_reduction_percent?: number;
+  baseline_sample_count: number;
+  recent_sample_count: number;
+};
+
 export type ReleaseRecord = {
   release_id: string; sha: string; kind: string; state: string; step: string; attempts: number;
   service_deployed_at?: string; operations_completed_at?: string; deployment_duration_seconds?: number;
@@ -155,8 +209,15 @@ export type ReleaseRecord = {
   migration_effects?: Record<string, ReleaseMigrationEffect | null>; migration_analysis?: Record<string, ReleaseMigrationAnalysis | null>;
   outcome?: string; blocked_reason?: string | null; ci_detail?: string;
   environment?: ReleaseEnvironment | null; timings?: Record<string, number>; duration_seconds?: number;
-  build_preparation?: { reused: boolean; stages_seconds: Record<string, number>; web_build_cache?: "WARM" | "COLD" | "RESET" | null;
-    stage_mode?: "PARALLEL" | "SERIAL"; available_memory_mb?: number };
+  build_preparation?: { reused: boolean; stages_seconds: Record<string, number>; web_build_cache?: "WARM" | "COLD" | "RESET" | "REUSED" | null;
+    stage_mode?: "PARALLEL" | "SERIAL"; available_memory_mb?: number; reused_artifacts?: Record<string, string> };
+  deployment_impact?: ReleaseDeploymentImpact | null;
+  backup_decision?: ReleaseBackupDecision | null;
+  performance_summary?: ReleasePerformanceSummary | null;
+  lock_contention?: ReleaseLockContention | null;
+  restarted_services?: string[];
+  kept_services?: string[];
+  fence_waited_seconds?: number;
   backup_progress?: ReleaseBackupProgress; backup_progress_interrupted?: ReleaseBackupProgress;
   pull_request?: ReleasePull | null; migration_version?: number | null;
   backup_point?: ReleaseBackupPoint | null; restore_comparison?: RestoreComparison;
@@ -217,6 +278,7 @@ export type ReleaseView = {
   };
   backups?: ReleaseBackups | null;
   build_cache?: ReleaseBuildCache | null;
+  performance_comparison?: ReleasePerformanceComparison | null;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -264,9 +326,11 @@ function isBuildPreparation(value: unknown): boolean {
   return isObject(value) && typeof value.reused === "boolean" && isObject(value.stages_seconds) &&
     Object.values(value.stages_seconds).every((seconds) => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) &&
     (value.web_build_cache === undefined || value.web_build_cache === null ||
-      ["WARM", "COLD", "RESET"].includes(value.web_build_cache as string)) &&
+      ["WARM", "COLD", "RESET", "REUSED"].includes(value.web_build_cache as string)) &&
     (value.stage_mode === undefined || value.stage_mode === "PARALLEL" || value.stage_mode === "SERIAL") &&
-    (value.available_memory_mb === undefined || typeof value.available_memory_mb === "number" && Number.isFinite(value.available_memory_mb));
+    (value.available_memory_mb === undefined || typeof value.available_memory_mb === "number" && Number.isFinite(value.available_memory_mb)) &&
+    (value.reused_artifacts === undefined || isObject(value.reused_artifacts) &&
+      Object.values(value.reused_artifacts).every((entry) => typeof entry === "string"));
 }
 
 function isOperationWorker(value: unknown): boolean {
@@ -526,6 +590,15 @@ const RESTORE_MODES: Record<string, string> = {
   STAGED_PARALLEL: "Staged archive, parallel restore", STAGED_SERIAL: "Staged archive, serial restore", SERIAL_STREAM: "Serial streamed restore",
 };
 export const restoreModeLabel = (mode: string | undefined) => mode ? RESTORE_MODES[mode] ?? mode : "Serial streamed restore";
+const BACKUP_METHODS: Record<string, string> = {
+  NONE: "No backup required",
+  ROUTINE_PROTECTION_VERIFIED: "Reused verified routine 24h recovery point",
+  REUSED_RECENT_POINT: "Reused recent verified recovery point",
+  TARGETED_TABLE_BACKUP: "Targeted table backup",
+  FULL_VERIFIED_CHECKSUM: "Full logical backup (checksum verified)",
+  FULL_VERIFIED_RESTORE: "Full logical backup + isolated restore rehearsal",
+};
+export const backupMethodLabel = (method: string | undefined) => (method && BACKUP_METHODS[method]) ?? method ?? "Not recorded";
 export const seconds = (value: number | undefined) => value === undefined ? "Not recorded" : value >= 120 ? `${Math.floor(value / 60)} min ${Math.round(value % 60)} s` : `${value.toLocaleString("en-GB", { maximumFractionDigits: 1 })} s`;
 
 export const shortSha = (sha: string | undefined | null) => (sha ? sha.slice(0, 12) : "Unknown");

@@ -450,3 +450,73 @@ func TestReleaseProjectionIncludesMotherPRExemption(t *testing.T) {
 		t.Fatalf("unexpected mother_pr_exemption: %+v", exemption)
 	}
 }
+
+func TestReleaseProjectionIncludesAccelerationAndBackupDecision(t *testing.T) {
+	serving := strings.Repeat("b", 40)
+	baseline := strings.Repeat("a", 40)
+	raw := fmt.Sprintf(`{
+  "updated_at": "2026-12-10T08:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r2", "verified": true},
+  "agent": {"last_cycle_at": "2026-12-10T08:00:00Z", "remote": "AVAILABLE", "message": ""},
+  "recovery": {"pitr": "DISABLED"},
+  "releases": [
+    {
+      "release_id": "r1",
+      "sha": "%[2]s",
+      "kind": "MERGE",
+      "state": "SUCCEEDED",
+      "step": "VERIFY",
+      "duration_seconds": 1200.0,
+      "timings": {"PREPARE": 900.0, "BACKUP": 200.0},
+      "gates": {"ci": "PASS", "backup": "PASS", "migration": "NOT_REQUIRED", "service": "PASS", "recovery": "PENDING"}
+    },
+    {
+      "release_id": "r2",
+      "sha": "%[1]s",
+      "kind": "MERGE",
+      "state": "SUCCEEDED",
+      "step": "VERIFY",
+      "duration_seconds": 120.0,
+      "timings": {"PREPARE": 80.0, "BACKUP": 0.0, "DEPLOY": 10.0},
+      "gates": {"ci": "PASS", "backup": "PASS", "migration": "PASS", "service": "PASS", "recovery": "PENDING"},
+      "deployment_impact": {
+        "docs_only": false,
+        "affected_components": ["python_code"],
+        "unaffected_components": ["go", "web"],
+        "reusable_artifacts": ["go_bins", "web_build"],
+        "services_to_restart": ["api"],
+        "fallback_full_build": false
+      },
+      "backup_decision": {
+        "risk_level": "LOW",
+        "backup_requirement": "ROUTINE_PROTECTION",
+        "method": "ROUTINE_PROTECTION_VERIFIED",
+        "reason": "Routine recovery protection is fresh.",
+        "reused_snapshot_id": "cccccccccccccccc",
+        "escalated": false
+      },
+      "performance_summary": {
+        "queue_wait_seconds": 30.0,
+        "active_execution_seconds": 90.0,
+        "backup_wait_seconds": 0.0,
+        "recovered_stages": ["DEPLOY"]
+      },
+      "lock_contention": {
+        "lock_name": "release-backups",
+        "holder_pid": 12345,
+        "holder_alive": true
+      }
+    }
+  ]
+}`, serving, baseline)
+	view := projectReleases([]byte(raw), serving, time.Date(2026, 12, 10, 8, 0, 30, 0, time.UTC))
+	if view.LatestMerged == nil || view.LatestMerged.DeploymentImpact == nil || view.LatestMerged.BackupDecision == nil || view.LatestMerged.PerformanceSummary == nil {
+		t.Fatalf("expected acceleration fields on latest merged release: %+v", view.LatestMerged)
+	}
+	if view.PerformanceComparison == nil || view.PerformanceComparison.BaselineSampleCount != 1 || view.PerformanceComparison.RecentSampleCount != 1 {
+		t.Fatalf("expected performance comparison: %+v", view.PerformanceComparison)
+	}
+	if view.PerformanceComparison.DurationImprovementPct == nil || *view.PerformanceComparison.DurationImprovementPct <= 80 {
+		t.Fatalf("expected >80%% improvement: %+v", view.PerformanceComparison.DurationImprovementPct)
+	}
+}

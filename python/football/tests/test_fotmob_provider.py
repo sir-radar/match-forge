@@ -909,3 +909,23 @@ def test_extract_fotmob_coaches_folds_accents_and_skips_missing() -> None:
     assert coaches[0]["canonical_coach_id"] == stable_id("coach", "fotmob", "9101")
     assert coaches[0]["normalized_name"] == "jose mourinho"
     assert coaches[0]["formation"] == "4-3-3"
+
+
+def test_cli_dispatches_fotmob_remediation_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product import cli
+
+    seen: list[tuple[str, int]] = []
+
+    def fake_runner(args: object) -> int:
+        seen.append((str(getattr(args, "command", "")), int(getattr(args, "limit", 0))))
+        return 0
+
+    monkeypatch.setattr(cli, "_run_fotmob_remediation_command", fake_runner)
+    for command in ("fotmob-enrich-backfill", "fotmob-backlog-remediate", "fotmob-coach-backfill"):
+        rc = cli.main(["--database-url", "postgresql://example/db", command, "--limit", "5"])
+        assert rc == 0
+    assert seen == [
+        ("fotmob-enrich-backfill", 5),
+        ("fotmob-backlog-remediate", 5),
+        ("fotmob-coach-backfill", 5),
+    ]

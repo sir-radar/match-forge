@@ -87,6 +87,35 @@ class SoccerwayCompetition:
     route: str | None
 
 
+_NON_COMPETITION_PREFIXES = frozenset(
+    {"terms-of-use", "terms-of-use-mobile", "privacy-policy", "rankings"}
+)
+_COMPETITION_ROUTE_PATH = re.compile(
+    r"/([a-z0-9-]+/[a-z0-9-]+)(?:/(?:fixtures|results|standings))?/"
+)
+
+
+def _parse_sitemap_locs(raw: bytes) -> tuple[str, list[str]]:
+    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        raise ValueError("Soccerway sitemap contains a document type or entity")
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as error:
+        raise ValueError("Soccerway sitemap cannot be parsed") from error
+    namespaces = (
+        "{http://www.sitemaps.org/schemas/sitemap/0.9}",
+        "{https://www.sitemaps.org/schemas/sitemap/0.9}",
+    )
+    namespace = next((ns for ns in namespaces if root.tag.startswith(ns)), None)
+    if namespace is None:
+        raise ValueError("Soccerway sitemap is not a valid sitemap document")
+    kind = root.tag.removeprefix(namespace)
+    if kind not in {"urlset", "sitemapindex"}:
+        raise ValueError("Soccerway sitemap is not a URL list or sitemap index")
+    locs = [loc.text for loc in root.iter(namespace + "loc") if loc.text]
+    return kind, locs
+
+
 class SoccerwayClient:
     """Bounded reads of the daily listing and complete competition result pages."""
 
@@ -156,29 +185,36 @@ class SoccerwayClient:
     def competition_catalog(self) -> tuple[SoccerwayResponse, set[str]]:
         """Public competition route candidates, before learning their native IDs."""
         page = self._source.competition_catalog()
-        if b"<!DOCTYPE" in page.raw.upper() or b"<!ENTITY" in page.raw.upper():
-            raise ValueError("Soccerway sitemap contains a document type or entity")
-        try:
-            root = ElementTree.fromstring(page.raw)
-        except ElementTree.ParseError as error:
-            raise ValueError("Soccerway sitemap cannot be parsed") from error
-        namespaces = {
-            "{http://www.sitemaps.org/schemas/sitemap/0.9}",
-            "{https://www.sitemaps.org/schemas/sitemap/0.9}",
-        }
-        namespace = root.tag.removesuffix("urlset")
-        if namespace not in namespaces or root.tag != namespace + "urlset":
+        kind, locs = _parse_sitemap_locs(page.raw)
+        if kind != "urlset":
             raise ValueError("Soccerway sitemap is not a URL list")
         routes: set[str] = set()
-        for location in root.iter(namespace + "loc"):
-            parts = urlsplit(location.text or "")
+        for text in locs:
+            parts = urlsplit(text)
             if (parts.scheme, parts.netloc) != ("https", "www.soccerway.com"):
                 continue
-            if re.fullmatch(r"/[a-z0-9-]+/[a-z0-9-]+/", parts.path):
-                routes.add(parts.path.strip("/"))
+            matched = _COMPETITION_ROUTE_PATH.fullmatch(parts.path)
+            if not matched:
+                continue
+            route = matched.group(1)
+            prefix = route.partition("/")[0]
+            if prefix not in _NON_COMPETITION_PREFIXES:
+                routes.add(route)
         if not routes:
             raise ValueError("Soccerway sitemap names no competition routes")
         return _response(self._source.BASE_URL + page.resource_key, page, ()), routes
+
+    def sitemap_index_urls(self) -> list[str]:
+        """Discover child sitemap URLs from Soccerway's root sitemap.xml."""
+        page = self._source.sitemap_index()
+        kind, locs = _parse_sitemap_locs(page.raw)
+        if kind != "sitemapindex":
+            raise ValueError("Soccerway sitemap.xml is not a sitemap index")
+        return [
+            loc
+            for loc in locs
+            if urlsplit(loc).scheme == "https" and urlsplit(loc).netloc == "www.soccerway.com"
+        ]
 
     def competition_results(self, route: str) -> list[SoccerwayResponse]:
         """Every result of one competition season, or ``SoccerwayIncomplete``.

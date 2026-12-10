@@ -60,7 +60,13 @@ else
 fi
 rm -f .next/BUILD_ID
 
-pnpm install --frozen-lockfile
+lock_hash=$(cat package.json pnpm-lock.yaml | shasum -a 256 | cut -d " " -f 1)
+lock_cache=.next/cache/matchforge-pnpm-lock-hash
+if [ ! -f node_modules/.modules.yaml ] || [ "$(cat "$lock_cache" 2>/dev/null || true)" != "$lock_hash" ]; then
+    pnpm install --frozen-lockfile
+    mkdir -p .next/cache
+    printf '%s\n' "$lock_hash" > "$lock_cache"
+fi
 build_web() {
     NEXT_PUBLIC_MATCHFORGE_BUILD_SHA="$commit" pnpm build
 }

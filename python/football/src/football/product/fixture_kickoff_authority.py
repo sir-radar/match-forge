@@ -626,6 +626,8 @@ FROM (SELECT fixture_id FROM unresolved
       UNION SELECT fixture_id FROM conflicting
       UNION SELECT fixture_id FROM scheduled_disagreement) c
 JOIN football.product_fixtures f ON f.fixture_id=c.fixture_id
+WHERE (%(competition_root)s::uuid IS NULL
+       OR football.product_competition_root(f.competition_id)=%(competition_root)s)
 ORDER BY c.fixture_id
 LIMIT %(limit)s
 """
@@ -732,6 +734,7 @@ def reassess_kickoffs(
     fixture_ids: Sequence[UUID] | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    competition_root: UUID | None = None,
     apply_changes: bool = True,
     limit: int = REASSESS_BATCH,
 ) -> list[dict[str, Any]]:
@@ -750,6 +753,7 @@ def reassess_kickoffs(
                 "fixtures": list(fixture_ids) if fixture_ids else None,
                 "start": start,
                 "end": end,
+                "competition_root": competition_root,
                 "played": sorted(PLAYED),
                 "not_played": sorted(NOT_PLAYED),
                 "primary": PRIMARY_AUTHORITY,

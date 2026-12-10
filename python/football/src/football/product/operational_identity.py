@@ -682,6 +682,7 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         own = stable_id("provider-scoped-match", self.provider_code, row.provider_match_id)
         nearby = [candidate for candidate in nearby if candidate[0] != own]
         trusted_competitions = self._trusted_competitions_for_row(row)
+        trusted_teams = self._trusted_teams_for_row(row)
         aliases_by_team = self._team_aliases_for_candidates(nearby)
         exact = [
             candidate
@@ -691,11 +692,23 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 if trusted_competitions
                 else _competition_names_match(self.provider_code, competition_name, candidate[4])
             )
-            and _team_names_match(
-                row.home_team_name, candidate[5], aliases_by_team.get(candidate[2], frozenset())
+            and (
+                (
+                    row.provider_home_team_id is not None
+                    and trusted_teams.get(row.provider_home_team_id) == candidate[2]
+                )
+                or _team_names_match(
+                    row.home_team_name, candidate[5], aliases_by_team.get(candidate[2], frozenset())
+                )
             )
-            and _team_names_match(
-                row.away_team_name, candidate[6], aliases_by_team.get(candidate[3], frozenset())
+            and (
+                (
+                    row.provider_away_team_id is not None
+                    and trusted_teams.get(row.provider_away_team_id) == candidate[3]
+                )
+                or _team_names_match(
+                    row.away_team_name, candidate[6], aliases_by_team.get(candidate[3], frozenset())
+                )
             )
         ]
         if len(exact) > 1:
@@ -784,6 +797,25 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             (self.provider_code, row.provider_competition_id, self._competition_scope(row)),
         ).fetchall()
         return {cast(UUID, r[0]) for r in rows}
+
+    def _trusted_teams_for_row(self, row: FixtureObservation) -> dict[str, UUID]:
+        team_ids = [t for t in (row.provider_home_team_id, row.provider_away_team_id) if t]
+        if not team_ids:
+            return {}
+        rows = self.connection.execute(
+            """SELECT mapping.provider_team_id, mapping.effective_team_id
+               FROM football.product_effective_team_mappings mapping
+               JOIN football.providers provider ON provider.id = mapping.provider_id
+               WHERE provider.code = %s
+                 AND mapping.provider_team_id = ANY(%s)
+                 AND mapping.valid_to IS NULL
+                 AND mapping.mapping_confidence = 1
+                 AND football.product_mapping_trusted(
+                     'team', mapping.id, mapping.effective_team_id
+                 )""",
+            (self.provider_code, team_ids),
+        ).fetchall()
+        return {str(r[0]): cast(UUID, r[1]) for r in rows}
 
     def _team_aliases_for_candidates(
         self, nearby: Sequence[Sequence[Any]]

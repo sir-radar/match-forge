@@ -164,6 +164,8 @@ type SyncRequest struct {
 	// Fixtures Correct Fixture Dates: governed kickoff correction for one local matchday.
 	DateCorrectionMatchday string `json:"-"`
 	DateCorrectionTimezone string `json:"-"`
+	// Optional canonical competition root UUID scoping score refresh, duplicate resolution or date correction.
+	IntegrityCompetitionID string `json:"-"`
 	// Mark as Duplicate queued submit/reverse fallback when identity locks are busy.
 	DuplicateSubmitOperation string `json:"-"`
 	DuplicateSubmitActor     string `json:"-"`
@@ -235,19 +237,26 @@ type Coverage struct {
 }
 
 type SoccerwayIntegritySummary struct {
-	ActiveHoldsByReason     map[string]int         `json:"active_holds_by_reason"`
-	DiscoveryByReason       map[string]int         `json:"discovery_by_reason"`
-	EnrichmentByCategory    map[string]int         `json:"enrichment_by_category,omitempty"`
-	RichMatchSucceeded      int                    `json:"rich_match_succeeded,omitempty"`
-	RichMatchErrored        int                    `json:"rich_match_errored,omitempty"`
-	CoachObservations       int                    `json:"coach_observations,omitempty"`
-	TeamsWithCoach          int                    `json:"teams_with_coach,omitempty"`
-	DistinctCoaches         int                    `json:"distinct_coaches,omitempty"`
-	CoachConflicts          int                    `json:"coach_conflicts,omitempty"`
-	CoachBacklogLineups     int                    `json:"coach_backlog_lineups,omitempty"`
-	LatestTimingSeconds     map[string]float64     `json:"latest_timing_seconds,omitempty"`
-	LatestConvergence       map[string]interface{} `json:"latest_convergence,omitempty"`
-	LatestHybridAcquisition map[string]interface{} `json:"latest_hybrid_acquisition,omitempty"`
+	ActiveHoldsByReason     map[string]int            `json:"active_holds_by_reason"`
+	DiscoveryByReason       map[string]int            `json:"discovery_by_reason"`
+	EnrichmentByCategory    map[string]int            `json:"enrichment_by_category,omitempty"`
+	RichMatchSucceeded      int                       `json:"rich_match_succeeded,omitempty"`
+	RichMatchErrored        int                       `json:"rich_match_errored,omitempty"`
+	CoachObservations       int                       `json:"coach_observations,omitempty"`
+	TeamsWithCoach          int                       `json:"teams_with_coach,omitempty"`
+	DistinctCoaches         int                       `json:"distinct_coaches,omitempty"`
+	CoachConflicts          int                       `json:"coach_conflicts,omitempty"`
+	CoachBacklogLineups     int                       `json:"coach_backlog_lineups,omitempty"`
+	TotalActiveFixtures     int                       `json:"total_active_fixtures,omitempty"`
+	MappedFixtures          int                       `json:"mapped_fixtures,omitempty"`
+	UnmappedFixtures        int                       `json:"unmapped_fixtures,omitempty"`
+	DistinctObservedMatches int                       `json:"distinct_observed_matches,omitempty"`
+	UnboundObservedMatches  int                       `json:"unbound_observed_matches,omitempty"`
+	StaleLiveFixtures       int                       `json:"stale_live_fixtures,omitempty"`
+	CohortCoverage          map[string]map[string]int `json:"cohort_coverage,omitempty"`
+	LatestTimingSeconds     map[string]float64        `json:"latest_timing_seconds,omitempty"`
+	LatestConvergence       map[string]interface{}    `json:"latest_convergence,omitempty"`
+	LatestHybridAcquisition map[string]interface{}    `json:"latest_hybrid_acquisition,omitempty"`
 }
 
 type ProviderMatchdayCoverage struct {
@@ -661,6 +670,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"duplicate_resolution_deletion": map[bool]string{true: "true"}[request.DuplicateResolutionDeletion],
 		"date_correction_matchday":      request.DateCorrectionMatchday,
 		"date_correction_timezone":      request.DateCorrectionTimezone,
+		"competition_id":                request.IntegrityCompetitionID,
 		"duplicate_submit_operation":    request.DuplicateSubmitOperation,
 		"duplicate_submit_actor":        request.DuplicateSubmitActor,
 		"duplicate_submit_payload":      request.DuplicateSubmitPayload,
@@ -1230,6 +1240,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 	request.ScoreRefreshTimezone = stringParameter(run.Parameters, "score_refresh_timezone")
 	request.DateCorrectionMatchday = stringParameter(run.Parameters, "date_correction_matchday")
 	request.DateCorrectionTimezone = stringParameter(run.Parameters, "date_correction_timezone")
+	request.IntegrityCompetitionID = stringParameter(run.Parameters, "competition_id")
 	request.DuplicateSubmitOperation = stringParameter(run.Parameters, "duplicate_submit_operation")
 	request.DuplicateSubmitActor = stringParameter(run.Parameters, "duplicate_submit_actor")
 	request.DuplicateSubmitPayload = stringParameter(run.Parameters, "duplicate_submit_payload")
@@ -1656,6 +1667,77 @@ func unmarshalOptionalJSON(raw []byte, dest any) {
 	}
 }
 
+func (runner *CommandSyncRunner) populateSoccerwayCoverageSummary(ctx context.Context, summary *SoccerwayIntegritySummary) error {
+	var liveTot, liveMap, todayTot, todayMap, upTot, upMap, rec30Tot, rec30Map, yrTot, yrMap, oldTot, oldMap int
+	err := runner.pool.QueryRow(ctx, `
+		WITH sw_prov AS (SELECT id FROM football.providers WHERE code = 'soccerway'),
+		active AS (
+			SELECT f.fixture_id, f.kickoff_at, f.status,
+			       EXISTS (
+			           SELECT 1 FROM football.match_provider_mappings m
+			           JOIN sw_prov p ON p.id = m.provider_id
+			           WHERE m.match_id = f.fixture_id AND m.valid_to IS NULL
+			       ) AS has_sw
+			FROM football.product_fixtures f
+			WHERE NOT EXISTS (
+				SELECT 1 FROM football.fixture_identity_resolutions r
+				WHERE r.member_fixture_id = f.fixture_id AND r.active
+				  AND r.representative_fixture_id <> r.member_fixture_id
+			)
+		)
+		SELECT
+			count(*),
+			count(*) FILTER (WHERE has_sw),
+			count(*) FILTER (WHERE NOT has_sw),
+			count(*) FILTER (WHERE status IN ('LIVE','HALF_TIME','INTERRUPTED') AND kickoff_at < now() - interval '4 hours'),
+			count(*) FILTER (WHERE status IN ('LIVE','HALF_TIME','INTERRUPTED')),
+			count(*) FILTER (WHERE status IN ('LIVE','HALF_TIME','INTERRUPTED') AND has_sw),
+			count(*) FILTER (WHERE (kickoff_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date),
+			count(*) FILTER (WHERE (kickoff_at AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date AND has_sw),
+			count(*) FILTER (WHERE (kickoff_at AT TIME ZONE 'UTC')::date > (now() AT TIME ZONE 'UTC')::date),
+			count(*) FILTER (WHERE (kickoff_at AT TIME ZONE 'UTC')::date > (now() AT TIME ZONE 'UTC')::date AND has_sw),
+			count(*) FILTER (WHERE kickoff_at >= now() - interval '30 days' AND (kickoff_at AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date),
+			count(*) FILTER (WHERE kickoff_at >= now() - interval '30 days' AND (kickoff_at AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date AND has_sw),
+			count(*) FILTER (WHERE kickoff_at >= now() - interval '365 days' AND kickoff_at < now() - interval '30 days'),
+			count(*) FILTER (WHERE kickoff_at >= now() - interval '365 days' AND kickoff_at < now() - interval '30 days' AND has_sw),
+			count(*) FILTER (WHERE kickoff_at < now() - interval '365 days'),
+			count(*) FILTER (WHERE kickoff_at < now() - interval '365 days' AND has_sw)
+		FROM active
+	`).Scan(
+		&summary.TotalActiveFixtures, &summary.MappedFixtures, &summary.UnmappedFixtures, &summary.StaleLiveFixtures,
+		&liveTot, &liveMap, &todayTot, &todayMap, &upTot, &upMap, &rec30Tot, &rec30Map, &yrTot, &yrMap, &oldTot, &oldMap,
+	)
+	if err != nil {
+		return err
+	}
+	summary.CohortCoverage = map[string]map[string]int{
+		"live":       {"total": liveTot, "mapped": liveMap},
+		"today":      {"total": todayTot, "mapped": todayMap},
+		"upcoming":   {"total": upTot, "mapped": upMap},
+		"recent_30d": {"total": rec30Tot, "mapped": rec30Map},
+		"last_year":  {"total": yrTot, "mapped": yrMap},
+		"older":      {"total": oldTot, "mapped": oldMap},
+	}
+
+	return runner.pool.QueryRow(ctx, `
+		WITH sw_prov AS (SELECT id FROM football.providers WHERE code = 'soccerway'),
+		obs AS (
+			SELECT DISTINCT provider_match_id
+			FROM football.product_provider_fixture_observations
+			WHERE provider_code = 'soccerway'
+		),
+		mapped AS (
+			SELECT m.provider_match_id
+			FROM football.match_provider_mappings m
+			JOIN sw_prov p ON p.id = m.provider_id
+			WHERE m.valid_to IS NULL
+		)
+		SELECT count(*), count(*) FILTER (WHERE mapped.provider_match_id IS NULL)
+		FROM obs
+		LEFT JOIN mapped ON mapped.provider_match_id = obs.provider_match_id
+	`).Scan(&summary.DistinctObservedMatches, &summary.UnboundObservedMatches)
+}
+
 func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) (*SoccerwayIntegritySummary, error) {
 	summary := &SoccerwayIntegritySummary{}
 	var err error
@@ -1714,6 +1796,9 @@ func (runner *CommandSyncRunner) soccerwayIntegritySummary(ctx context.Context) 
 	unmarshalOptionalJSON(timingRaw, &summary.LatestTimingSeconds)
 	unmarshalOptionalJSON(convRaw, &summary.LatestConvergence)
 	unmarshalOptionalJSON(hybridRaw, &summary.LatestHybridAcquisition)
+	if err := runner.populateSoccerwayCoverageSummary(ctx, summary); err != nil {
+		return nil, err
+	}
 	return summary, nil
 }
 
@@ -2122,6 +2207,9 @@ func appendResultRecoveryArgs(args []string, request SyncRequest) []string {
 	if request.ScoreRefreshMatchday != "" {
 		args = append(args, "--matchday", request.ScoreRefreshMatchday,
 			"--timezone", request.ScoreRefreshTimezone)
+		if request.IntegrityCompetitionID != "" {
+			args = append(args, "--competition-id", request.IntegrityCompetitionID)
+		}
 	}
 	return args
 }
@@ -2176,8 +2264,12 @@ func dateCorrectionArgs(request SyncRequest) ([]string, bool) {
 		return nil, false
 	}
 	tz := valueOrDefault(request.DateCorrectionTimezone, "UTC")
-	return []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "correct-fixture-dates",
-		"--matchday", request.DateCorrectionMatchday, "--timezone", tz}, true
+	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "correct-fixture-dates",
+		"--matchday", request.DateCorrectionMatchday, "--timezone", tz}
+	if request.IntegrityCompetitionID != "" {
+		args = append(args, "--competition-id", request.IntegrityCompetitionID)
+	}
+	return args, true
 }
 
 // duplicateResolutionArgs runs Resolve Duplicates for a result recovery run that
@@ -2188,6 +2280,9 @@ func duplicateResolutionArgs(request SyncRequest) ([]string, bool) {
 	}
 	args := []string{".tools/bin/uv", "run", "python", "-m", "football.product.cli", "resolve-duplicates",
 		"--matchday", request.DuplicateResolutionMatchday, "--timezone", request.DuplicateResolutionTimezone}
+	if request.IntegrityCompetitionID != "" {
+		args = append(args, "--competition-id", request.IntegrityCompetitionID)
+	}
 	if request.DuplicateResolutionDeletion {
 		args = append(args, "--governed-deletion-minutes", strconv.Itoa(duplicateResolutionDeletionMinutes))
 	}

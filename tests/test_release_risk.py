@@ -593,6 +593,18 @@ def test_pinned_declaration_correction_passes_the_pr_check(
     assert result["added_migrations"] == []
 
 
+def test_release_sql_extracts_target_tables() -> None:
+    from scripts import release_sql
+
+    analysis = release_sql.analyze(
+        "UPDATE football.fixtures SET status = 'FT' WHERE id = 1;\n"
+        "INSERT INTO football.audit_log (msg) VALUES ('ok');\n"
+        "CREATE INDEX idx_fixtures_kickoff ON football.fixtures (kickoff_at);\n"
+    )
+    assert analysis.target_tables == ("football.fixtures", "football.audit_log")
+    assert analysis.describe()["target_tables"] == ["football.fixtures", "football.audit_log"]
+
+
 def test_pinned_correction_still_obeys_added_migration_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

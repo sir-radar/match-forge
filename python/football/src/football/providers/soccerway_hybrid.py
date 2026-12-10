@@ -6,14 +6,14 @@ import hashlib
 import html as html_lib
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from football.product.external_source_http import SourceAccessError, SourceReader
+from football.product.external_source_http import SourceAccessError
 from football.product.official_source_browser import (
     _BLOCKED_TYPES,
     _LAUNCH_ARGS,
@@ -222,6 +222,31 @@ def _extract_embedded_feeds(html_raw: bytes) -> tuple[str, ...]:
     return tuple(feeds)
 
 
+_EXPAND_SELECTORS = (
+    "a.event__more",
+    ".event__expander--close",
+    "[data-testid='wcl-accordion-header'][aria-expanded='false']",
+)
+
+
+def _expand_collapsed_sections(
+    page: Any, playwright_error: type[BaseException], max_clicks: int = 8
+) -> None:
+    """Bounded click-through for collapsed competition groups and 'Show more' paginators."""
+    clicks = 0
+    for selector in _EXPAND_SELECTORS:
+        if clicks >= max_clicks:
+            break
+        with suppress(playwright_error):
+            locator = page.locator(selector)
+            count = min(locator.count(), max_clicks - clicks)
+            for idx in range(count):
+                with suppress(playwright_error):
+                    locator.nth(idx).click(timeout=2000)
+                    clicks += 1
+                    page.wait_for_timeout(300)
+
+
 def _capture_rendered_responses(
     page: Any,
     url: str,
@@ -262,6 +287,7 @@ def _capture_rendered_responses(
     page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
     with suppress(playwright_error):
         page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_MS)
+    _expand_collapsed_sections(page, playwright_error)
     page.wait_for_timeout(SETTLE_MS)
     html_raw = page.content().encode("utf-8")
     feeds = _extract_embedded_feeds(html_raw)
@@ -290,8 +316,6 @@ def render_soccerway_fallback(
     Never raises on browser/transport errors so primary acquisition is never blocked.
     """
     try:
-        if not SourceReader(url).allows(url):
-            return []
         public = _PublicHosts()
         if not public(url):
             return []
@@ -311,3 +335,108 @@ def render_soccerway_fallback(
                 browser.close()
     except (PlaywrightError, SourceAccessError, OSError, ValueError):
         return []
+
+
+@dataclass(frozen=True, slots=True)
+class DiscrepancyRecord:
+    provider_match_id: str
+    competition_name: str
+    home_team: str
+    away_team: str
+    kickoff_at: str
+    classification: str
+    detail: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "provider_match_id": self.provider_match_id,
+            "competition_name": self.competition_name,
+            "home_team": self.home_team,
+            "away_team": self.away_team,
+            "kickoff_at": self.kickoff_at,
+            "classification": self.classification,
+            "detail": self.detail,
+        }
+
+
+@dataclass(slots=True)
+class DiscrepancyAuditReport:
+    source_count: int
+    observed_count: int
+    mapped_count: int
+    frontend_visible_count: int
+    by_classification: dict[str, int] = field(default_factory=dict)
+    records: list[DiscrepancyRecord] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source_count": self.source_count,
+            "observed_count": self.observed_count,
+            "mapped_count": self.mapped_count,
+            "frontend_visible_count": self.frontend_visible_count,
+            "by_classification": dict(sorted(self.by_classification.items())),
+            "sample_records": [r.to_dict() for r in self.records[:100]],
+        }
+
+
+def audit_soccerway_discrepancies(
+    source_rows: Sequence[PitchApiFixture],
+    *,
+    observed_ids: set[str],
+    mapped_fixture_by_match: Mapping[str, str],
+    decision_by_match: Mapping[str, tuple[str, str]] | None = None,
+    frontend_visible_fixtures: set[str] | None = None,
+) -> DiscrepancyAuditReport:
+    """Compare enumerated Soccerway fixtures against DB observations, mappings, and frontend."""
+    decisions = dict(decision_by_match) if decision_by_match else {}
+    by_class: dict[str, int] = {}
+    records: list[DiscrepancyRecord] = []
+    observed_count = 0
+    mapped_count = 0
+    frontend_count = 0
+
+    for row in source_rows:
+        mid = row.provider_match_id
+        is_observed = mid in observed_ids
+        fixture_id = mapped_fixture_by_match.get(mid)
+        if is_observed:
+            observed_count += 1
+        if fixture_id is not None:
+            mapped_count += 1
+            if frontend_visible_fixtures is None or fixture_id in frontend_visible_fixtures:
+                frontend_count += 1
+                continue
+            cls = "FRONTEND_VISIBILITY_GAP"
+            detail = f"mapped to {fixture_id} but absent from frontend inventory"
+        elif not is_observed:
+            cls = "ACQUISITION_OR_PERSISTENCE_GAP"
+            detail = "present on Soccerway source but missing from provider observations"
+        else:
+            disp, reason = decisions.get(mid, ("UNDECIDED", "awaiting alignment or convergence"))
+            cls = (
+                "IDENTITY_VERIFICATION_HOLD"
+                if disp in {"REVIEW_REQUIRED", "CONTRADICTORY"}
+                else "UNMAPPED_OBSERVATION"
+            )
+            detail = f"{disp}: {reason}"
+        by_class[cls] = by_class.get(cls, 0) + 1
+        records.append(
+            DiscrepancyRecord(
+                provider_match_id=mid,
+                competition_name=row.provider_competition_name or row.provider_competition_id,
+                home_team=row.home_team_name,
+                away_team=row.away_team_name,
+                kickoff_at=row.kickoff_at.isoformat(),
+                classification=cls,
+                detail=detail,
+            )
+        )
+
+    return DiscrepancyAuditReport(
+        source_count=len(source_rows),
+        observed_count=observed_count,
+        mapped_count=mapped_count,
+        frontend_visible_count=frontend_count,
+        by_classification=by_class,
+        records=records,
+    )

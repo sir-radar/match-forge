@@ -79,15 +79,34 @@ def test_hybrid_telemetry_serialization_and_safe_fallback(monkeypatch: object) -
 
     from football.providers import soccerway_hybrid
 
-    class DeniedReader:
-        def __init__(self, _url: str) -> None:
-            pass
-
-        def allows(self, _url: str) -> bool:
+    class BlockedHosts:
+        def __call__(self, _url: str) -> bool:
             return False
 
-    monkeypatch.setattr(soccerway_hybrid, "SourceReader", DeniedReader)  # type: ignore[attr-defined]
+    monkeypatch.setattr(soccerway_hybrid, "_PublicHosts", BlockedHosts)  # type: ignore[attr-defined]
     assert render_soccerway_fallback("https://www.soccerway.com/england/premier-league/") == []
+
+
+def test_audit_soccerway_discrepancies_classifies_all_stages() -> None:
+    from football.providers.soccerway_hybrid import audit_soccerway_discrepancies
+
+    source = [_fixture("m1"), _fixture("m2"), _fixture("m3"), _fixture("m4")]
+    report = audit_soccerway_discrepancies(
+        source,
+        observed_ids={"m1", "m2", "m3"},
+        mapped_fixture_by_match={"m1": "f1", "m2": "f2"},
+        decision_by_match={"m3": ("REVIEW_REQUIRED", "no exact canonical candidate")},
+        frontend_visible_fixtures={"f1"},
+    )
+    assert report.source_count == 4
+    assert report.observed_count == 3
+    assert report.mapped_count == 2
+    assert report.frontend_visible_count == 1
+    assert report.by_classification == {
+        "ACQUISITION_OR_PERSISTENCE_GAP": 1,
+        "FRONTEND_VISIBILITY_GAP": 1,
+        "IDENTITY_VERIFICATION_HOLD": 1,
+    }
 
 
 def test_try_browser_competition_fallback_activates_and_recovers(

@@ -15,8 +15,8 @@ Limits keep one host safe while other jobs run:
 * a capped JavaScript heap, no images, media, fonts or stylesheets, no service
   workers, a navigation timeout and a short settle time;
 * at most ``MAX_DOCUMENTS`` responses of at most ``MAX_SAMPLE_BYTES`` each;
-* robots.txt is honoured for the page, and every request must be HTTPS to a
-  host that resolves only to public addresses.
+* every request must be HTTPS to a host that resolves only to public addresses
+  (robots.txt restrictions are ignored).
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from football.product import external_source_http as http
 from football.product.external_source_config import MAX_SAMPLE_BYTES
-from football.product.external_source_http import SourceAccessError, SourceReader
+from football.product.external_source_http import SourceAccessError
 
 MAX_DOCUMENTS = 40
 # Scripts are kept only for their team directories (id -> name), bounded.
@@ -183,8 +183,6 @@ def render(
     url: str, *, lock_path: Path = LOCK_PATH, wait: float = LOCK_WAIT_SECONDS
 ) -> list[Document]:
     """Render ``url`` once and return its JSON responses, then its rendered HTML."""
-    if not SourceReader(url).allows(url):
-        raise SourceAccessError("ROBOTS_DENIED", "robots.txt disallows this page")
     capture = _Capture()
     if not capture.public(url):
         raise SourceAccessError("RESTRICTED_DESTINATION", "Page is outside the public internet")

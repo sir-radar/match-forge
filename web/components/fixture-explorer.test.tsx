@@ -831,4 +831,104 @@ describe("FixtureExplorer", () => {
     expect(afterFixtures).toBeGreaterThan(beforeFixtures);
   });
 
+  it("renders three icon-only integrity buttons per competition heading and scopes requests with dismissible feedback", async () => {
+    window.localStorage?.clear?.();
+    window.sessionStorage?.clear?.();
+    const original = fetch;
+    let resolvePendingScore: ((res: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/score-refresh")) {
+        const body = JSON.parse(String(options?.body ?? "{}"));
+        if (body.competition_id) {
+          return new Promise<Response>((resolve) => {
+            resolvePendingScore = resolve;
+          });
+        }
+      }
+      if (url.endsWith("/admin/api/duplicate-resolution")) {
+        const body = JSON.parse(String(options?.body ?? "{}"));
+        return Promise.resolve(new Response(JSON.stringify({
+          run_id: "comp-dup-1", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos",
+          competition_id: body.competition_id, reused: false,
+          result: {
+            status: "COMPLETED", resolved: 2, outcomes: { RESOLVED: 2 }, kickoff_corrections: [],
+            aliases: [], remaining: [], dismissed: [], dispositions: { RESOLVED: 2 },
+            team_identity: { merged: 0 }, unexamined_clusters: 0, cluster_errors: [],
+            duration_ms: 120, affected_dates: ["2026-09-29"],
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      if (url.endsWith("/admin/api/fixture-date-correction")) {
+        const body = JSON.parse(String(options?.body ?? "{}"));
+        return Promise.resolve(new Response(JSON.stringify({
+          run_id: "comp-date-1", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos",
+          competition_id: body.competition_id, reused: false,
+          result: {
+            status: "COMPLETED", fixtures_examined: 2, incorrectly_dated_identified: 0,
+            relocated: 0, duplicates_consolidated: 0, missing_results_recovered: 0,
+            statuses_corrected: 0, confirmed_correct: 2, awaiting_evidence: 0,
+            owner_intervention_required: 0, duration_ms: 95,
+            relocations: [], unresolved_cases: [], affected_dates: ["2026-09-29"],
+            provider_errors: {}, errors: [],
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return original(input, options);
+    }));
+
+    await act(async () => { render(<FixtureExplorer initialDate="2026-09-29" />); });
+    await screen.findByText("1 matching fixture of 1");
+
+    const scoresBtn = screen.getByTestId("competition-refresh-scores");
+    const dupBtn = screen.getByTestId("competition-resolve-duplicates");
+    const dateBtn = screen.getByTestId("competition-correct-dates");
+
+    expect(scoresBtn).toHaveAttribute("aria-label", "Refresh scores");
+    expect(scoresBtn).toHaveAttribute("data-tooltip", "Refresh scores");
+    expect(scoresBtn.textContent).toBe("");
+    expect(dupBtn).toHaveAttribute("aria-label", "Resolve duplicates");
+    expect(dupBtn).toHaveAttribute("data-tooltip", "Resolve duplicates");
+    expect(dupBtn.textContent).toBe("");
+    expect(dateBtn).toHaveAttribute("aria-label", "Correct fixture dates");
+    expect(dateBtn).toHaveAttribute("data-tooltip", "Correct fixture dates");
+    expect(dateBtn.textContent).toBe("");
+
+    // Start competition-scoped score refresh (stays running), then resolve duplicates & date correction.
+    fireEvent.click(scoresBtn);
+    await waitFor(() => expect(scoresBtn).toHaveAttribute("aria-busy", "true"));
+    expect(dupBtn).toHaveAttribute("aria-busy", "false");
+
+    fireEvent.click(dupBtn);
+    await waitFor(() => expect(screen.getByTestId("competition-integrity-feedback")).toHaveTextContent(/2 conflicts resolved/));
+
+    // Dismissing the running score refresh notification hides it without stopping the spinning icon.
+    const dismissButtons = screen.getAllByRole("button", { name: "Dismiss notification" });
+    expect(dismissButtons.length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole("button", { name: /Dismiss all/ })).toBeInTheDocument();
+
+    fireEvent.click(dismissButtons[0]);
+    expect(scoresBtn).toHaveAttribute("aria-busy", "true");
+
+    // Dismiss all remaining notifications.
+    fireEvent.click(dateBtn);
+    await waitFor(() => expect(screen.getByTestId("competition-integrity-feedback")).toHaveTextContent(/2 examined/));
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss all/ }));
+    await waitFor(() => expect(screen.queryByTestId("competition-integrity-feedback")).not.toBeInTheDocument());
+
+    // Finish the in-flight score refresh; its completion revision generates a fresh notification.
+    await act(async () => {
+      resolvePendingScore?.(new Response(JSON.stringify({
+        run_id: "comp-score-1", status: "SUCCEEDED", date: "2026-09-29", timezone: "Africa/Lagos",
+        competition_id: "comp-1", reused: false, recovered: 1, states: { VERIFIED: 1 },
+      }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    });
+    await waitFor(() => expect(screen.getByTestId("competition-integrity-feedback")).toHaveTextContent(/1 score recovered/));
+    expect(scoresBtn).toHaveAttribute("aria-busy", "false");
+
+    // Dismissing completion persists in localStorage.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+    expect(screen.queryByTestId("competition-integrity-feedback")).not.toBeInTheDocument();
+  });
+
 });

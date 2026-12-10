@@ -58,6 +58,7 @@ export type FixtureDateCorrection = {
   status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
   date: string;
   timezone: string;
+  competition_id?: string;
   reused: boolean;
   result?: FixtureDateCorrectionResult;
 };
@@ -78,7 +79,7 @@ const stringMap = (value: unknown): Record<string, string> => {
 export function parseFixtureDateCorrection(value: unknown): FixtureDateCorrection {
   if (typeof value !== "object" || value === null) throw new Error("invalid fixture date correction");
   const record = value as Record<string, unknown>;
-  const { run_id: runId, status, date, timezone } = record;
+  const { run_id: runId, status, date, timezone, competition_id: competitionId } = record;
   if (typeof runId !== "string" || typeof status !== "string" || !STATUSES.has(status) || typeof date !== "string" || typeof timezone !== "string") {
     throw new Error("invalid fixture date correction");
   }
@@ -105,7 +106,7 @@ export function parseFixtureDateCorrection(value: unknown): FixtureDateCorrectio
     provider_errors: stringMap(raw.provider_errors),
     errors: list<string>(raw.errors),
   } : undefined;
-  return { run_id: runId, status: status as FixtureDateCorrection["status"], date, timezone, reused: record.reused === true, result };
+  return { run_id: runId, status: status as FixtureDateCorrection["status"], date, timezone, ...(typeof competitionId === "string" && competitionId ? { competition_id: competitionId } : {}), reused: record.reused === true, result };
 }
 
 export const fixtureDateCorrectionFinished = (run: FixtureDateCorrection) =>
@@ -123,8 +124,8 @@ async function call(path: string, init?: RequestInit): Promise<FixtureDateCorrec
   return parseFixtureDateCorrection(body);
 }
 
-export const startFixtureDateCorrection = (date: string, signal?: AbortSignal) =>
-  call("fixture-date-correction", { method: "POST", body: JSON.stringify({ date, timezone: DISPLAY_TIME_ZONE }), signal });
+export const startFixtureDateCorrection = (date: string, signal?: AbortSignal, competitionId?: string) =>
+  call("fixture-date-correction", { method: "POST", body: JSON.stringify({ date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }), signal });
 
 export const fixtureDateCorrection = (runId: string, signal?: AbortSignal) =>
   call(`fixture-date-correction/${encodeURIComponent(runId)}`, { signal });

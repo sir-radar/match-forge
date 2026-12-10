@@ -260,6 +260,8 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
         "matchoutlook.com": "<html><body>layout changed</body></html>",
         "freepickz.com": "<html><body>layout changed</body></html>",
         "freesupertips.eu": "<html><body>layout changed</body></html>",
+        "soccervital.com": "<html><body>layout changed</body></html>",
+        "predictz.com": "<html><body>layout changed</body></html>",
     }
 
     def fetch(url: str) -> str:
@@ -277,6 +279,8 @@ def test_collection_isolates_source_failure_and_keeps_forebet_disabled() -> None
         "freesupertips_eu": "PARSER_BROKEN",
         "slybet": "NO_PREDICTIONS",
         "matchoutlook": "PARSER_BROKEN",
+        "soccervital": "PARSER_BROKEN",
+        "predictz": "PARSER_BROKEN",
         "forebet": "TECHNICALLY_UNAVAILABLE",
     }
 
@@ -543,3 +547,119 @@ def test_slybet_uses_discovered_archive_only_for_a_missing_past_date() -> None:
     )
     assert (past.status, past.source_page) == ("NO_PREDICTIONS", "https://slybet.net/future-games/")
     assert future.status == "NOT_YET_PUBLISHED"
+
+
+def test_soccervital_parser_extracts_tips_skips_odds_and_guards_dates() -> None:
+    from football.product.external_prediction_providers import (
+        SourceDateMismatchError,
+        parse_soccervital,
+    )
+
+    html = """
+    <input id="date_picker" value="30-09-2026" />
+    <table class="main">
+      <tr><td><span class="flag ENG"></span>
+        <a href="/table-premier-league-soccer-results-and-prediction.html">
+          England Premier League</a></td></tr>
+      <tr>
+        <td><a class="timegame"
+          href="/arsenal-vs-chelsea-soccer-prediction-jggaag88g.html">19:45</a></td>
+        <td class="home"><div class="homeflex"><span class="hometeam">Arsenal</span></div></td>
+        <td class="away"><div class="awayflex"><span class="awayteam">Chelsea</span></div></td>
+        <td class="center32">1.65</td><td class="center32">3.40</td><td class="center32">5.20</td>
+        <td class="center32">12</td><td class="center32">O</td><td class="center32">2:1</td>
+      </tr>
+    </table>
+    """
+    rows = parse_soccervital(html, TARGET_DATE, "https://www.soccervital.com/")
+    assert [(r.market, r.selection, r.original_selection) for r in rows] == [
+        ("DOUBLE_CHANCE", "HOME_OR_AWAY", "12"),
+        ("TOTAL_GOALS", "TOTAL_OVER_2_5", "O"),
+        ("CORRECT_SCORE", "SCORE_2_1", "2:1"),
+    ]
+    assert rows[0].source_kickoff_text == "19:45"
+    assert (
+        rows[0].fixture_reference_url
+        == "https://www.soccervital.com/arsenal-vs-chelsea-soccer-prediction-jggaag88g.html"
+    )
+
+    with pytest.raises(SourceDateMismatchError):
+        parse_soccervital(html, date(2026, 9, 29), "https://www.soccervital.com/")
+
+    with pytest.raises(ParserBrokenError):
+        parse_soccervital(
+            '<input id="date_picker" value="30-09-2026" />',
+            TARGET_DATE,
+            "https://www.soccervital.com/",
+        )
+
+
+def test_predictz_discovers_all_games_and_handles_stale_cdn_fallback() -> None:
+    from football.product.external_prediction_providers import extract_predictz_match_kickoff
+
+    truncated_html = """
+    <h1>Football Predictions For Wednesday, September 30th, 2026</h1>
+    <a href="/predictions/20260930/all-games/">
+      View All Predictions For Wednesday, September 30th, 2026</a>
+    <div class="pttable mb30">
+      <div class="pttd ptlg"><h2>
+        <a href="/predictions/england/premier-league/">Premier League Tips</a></h2></div>
+      <div class="pttr ptcnt">
+        <div class="pttd ptprd"><div class="ptpredboxsml ngreen">Home 2-0</div></div>
+        <div class="pttd ptgame">
+          <a href="/predictions/england/premier-league/1220666/">Arsenal v Chelsea</a></div>
+        <div class="pttd ptodds">
+          <a class="btnstsm" data-home="Arsenal" data-away="Chelsea" data-odds="1.75">1.75</a>
+        </div>
+      </div>
+    </div>
+    """
+    all_games_html = """
+    <h1>Football Predictions For Wednesday, September 30th, 2026</h1>
+    <div class="pttable mb30">
+      <div class="pttd ptlg"><h2>
+        <a href="/predictions/england/premier-league/">Premier League Tips</a></h2></div>
+      <div class="pttr ptcnt">
+        <div class="pttd ptprd"><div class="ptpredboxsml ngreen">Home 2-0</div></div>
+        <div class="pttd ptgame">
+          <a href="/predictions/england/premier-league/1220666/">Arsenal v Chelsea</a></div>
+        <div class="pttd ptodds">
+          <a class="btnstsm" data-home="Arsenal" data-away="Chelsea" data-odds="1.75">1.75</a>
+        </div>
+      </div>
+      <div class="pttr ptcnt">
+        <div class="pttd ptprd"><div class="ptpredboxsml nyellow">Draw 1-1</div></div>
+        <div class="pttd ptgame">
+          <a href="/predictions/england/championship/1220667/">Leeds v Norwich</a></div>
+      </div>
+    </div>
+    """
+    stale_all_games_html = truncated_html.replace("September 30th, 2026", "September 28th, 2026")
+
+    def fetch_ok(url: str) -> str:
+        return all_games_html if url.endswith("/all-games/") else truncated_html
+
+    (full,) = collect_sources(
+        TARGET_DATE, requested_source="predictz", fetcher=fetch_ok, today=TARGET_DATE
+    )
+    assert (full.status, full.date_verified, len(full.rows)) == ("ENABLED", True, 4)
+    assert [(r.market, r.selection) for r in full.rows] == [
+        ("RESULT_1X2", "HOME_WIN"),
+        ("CORRECT_SCORE", "SCORE_2_0"),
+        ("RESULT_1X2", "DRAW"),
+        ("CORRECT_SCORE", "SCORE_1_1"),
+    ]
+
+    def fetch_stale(url: str) -> str:
+        return stale_all_games_html if url.endswith("/all-games/") else truncated_html
+
+    (partial,) = collect_sources(
+        TARGET_DATE, requested_source="predictz", fetcher=fetch_stale, today=TARGET_DATE
+    )
+    assert (partial.status, partial.date_verified, len(partial.rows)) == ("PARTIAL", True, 2)
+
+    match_html = (
+        '<script type="application/ld+json">'
+        '{"@type":"SportsEvent","startDate":"2026-09-30T17:45:00+00:00"}</script>'
+    )
+    assert extract_predictz_match_kickoff(match_html) == datetime(2026, 9, 30, 17, 45, tzinfo=UTC)

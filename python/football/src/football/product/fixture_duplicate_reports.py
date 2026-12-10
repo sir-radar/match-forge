@@ -1960,6 +1960,8 @@ JOIN served b
  AND b.fixture_id>a.fixture_id AND b.kickoff_at<>a.kickoff_at
  AND b.kickoff_at BETWEEN a.kickoff_at-%(window)s AND a.kickoff_at+%(window)s
 WHERE (a.kickoff_at AT TIME ZONE 'UTC')::date<>(b.kickoff_at AT TIME ZONE 'UTC')::date
+  AND (%(competition_root)s::uuid IS NULL
+       OR a.root=%(competition_root)s OR b.root=%(competition_root)s)
 ORDER BY 1,2
 """
 
@@ -2096,6 +2098,7 @@ def resolve_cross_kickoff(
     *,
     start: datetime | None = None,
     end: datetime | None = None,
+    competition_root: UUID | None = None,
     apply: bool = True,
 ) -> list[dict[str, Any]]:
     """Consolidate served copies of one match listed at different kickoffs.
@@ -2113,6 +2116,7 @@ def resolve_cross_kickoff(
             "start": start or datetime(1900, 1, 1, tzinfo=UTC),
             "end": end or datetime(2200, 1, 1, tzinfo=UTC),
             "window": CROSS_KICKOFF_WINDOW,
+            "competition_root": competition_root,
         },
     ).fetchall()
     if owned:
