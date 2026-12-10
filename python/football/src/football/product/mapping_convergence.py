@@ -144,6 +144,48 @@ ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
 """
 
 
+def _classify_error(error: BaseException) -> str:
+    if isinstance(error, FileNotFoundError):
+        return "MISSING_SNAPSHOT"
+    if isinstance(error, OSError):
+        return "STORAGE_IO_ERROR"
+    if isinstance(error, Error):
+        return "TRANSIENT_DB"
+    if isinstance(error, ValueError):
+        return "VALIDATION_ERROR"
+    return "RUNTIME_ERROR"
+
+
+def convergence_failure_summary(
+    connection: Connection[Any], *, provider_code: str | None = None
+) -> list[dict[str, Any]]:
+    """Return actionable convergence and held-replay failures for operator/recovery visibility."""
+    rows = connection.execute(
+        """SELECT provider_code, resource_name, failed_requests,
+                  last_attempt_at, next_attempt_at, last_error
+           FROM football.product_provider_refresh_state
+           WHERE failed_requests > 0
+             AND (resource_name LIKE 'convergence-run:%%'
+                  OR resource_name LIKE 'convergence:%%'
+                  OR resource_name LIKE 'held-replay:%%')
+             AND (%s::text IS NULL OR provider_code = %s)
+           ORDER BY last_attempt_at DESC NULLS LAST, provider_code, resource_name
+           LIMIT 200""",
+        (provider_code, provider_code),
+    ).fetchall()
+    return [
+        {
+            "provider_code": str(r[0]),
+            "resource_name": str(r[1]),
+            "failed_requests": int(r[2]),
+            "last_attempt_at": r[3].isoformat() if r[3] else None,
+            "next_attempt_at": r[4].isoformat() if r[4] else None,
+            "last_error": r[5],
+        }
+        for r in rows
+    ]
+
+
 def converge_all_providers(
     connection: Connection[Any],
     data_root: Path,
@@ -211,15 +253,17 @@ def converge_all_providers(
                 _record_attempt(sync, code, None, prefix="convergence-run:")
             except (Error, OSError, ValueError, RuntimeError) as error:
                 # One provider's failure (including missing snapshot) never stops the others,
-                # and is durably recorded with backoff for retry discovery.
+                # and is durably recorded with classification and backoff for retry discovery.
                 connection.rollback()
-                err_msg = f"{type(error).__name__}: {error}"[:300]
+                kind = _classify_error(error)
+                err_msg = f"[{kind}] {type(error).__name__}: {error}"[:300]
                 try:
                     _record_attempt(sync, code, err_msg, prefix="convergence-run:")
                 except (Error, OSError):
                     connection.rollback()
                 result["providers"][code] = {
                     "error": err_msg,
+                    "classification": kind,
                     "budget_allocated_seconds": round(slice_budget.total_seconds(), 3),
                 }
         return result
@@ -272,7 +316,8 @@ def converge_provider_mappings(
                 fixture = sync.reconcile_retained_observation(source)
         except (Error, ValueError, OSError) as error:
             fixture = None
-            reason = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
+            kind = _classify_error(error)
+            reason = f"[{kind}] " + ((str(error).splitlines() or [""])[0])[:120]
         else:
             reason = "BOUND_ELSEWHERE" if fixture is not None else "RESOLVER_DECLINED"
         success = fixture is not None and fixture == proposed[native]
@@ -402,7 +447,8 @@ def replay_held_observations(
                     fixture = sync.reconcile_retained_observation(source)
             except (Error, ValueError, OSError) as error:
                 fixture = None
-                reason: str | None = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
+                kind = _classify_error(error)
+                reason: str | None = f"[{kind}] " + ((str(error).splitlines() or [""])[0])[:120]
             else:
                 reason = None if fixture is not None else "HELD"
             _record_attempt(sync, native, reason, prefix="held-replay:")

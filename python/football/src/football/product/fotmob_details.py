@@ -487,36 +487,39 @@ def remediate_fotmob_backlog(
     sync: OperationalProviderSync,
     *,
     limit: int = 100,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Replay prioritized FotMob REVIEW_REQUIRED/CONTRADICTORY observations."""
-    rows: list[tuple[Any, ...]] = []
-    for bucket_pred in _BACKLOG_BUCKETS:
-        remaining = limit - len(rows)
-        if remaining <= 0:
-            break
-        batch = sync.connection.execute(
-            f"""WITH eligible AS (
-                   SELECT d.provider_match_id, d.disposition, d.reason
-                   FROM football.native_latest_mapping_decisions d
-                   LEFT JOIN football.product_provider_history_discovery disp
-                     ON disp.provider_code = 'fotmob'
-                    AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
-                   WHERE d.provider_code = 'fotmob'
-                     AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
-                     AND ({bucket_pred})
-                     AND (disp.next_attempt_at IS NULL OR disp.next_attempt_at <= clock_timestamp())
-               )
-               SELECT o.provider_match_id, o.provider_competition_id,
-                      o.provider_home_team_id, o.provider_away_team_id,
-                      o.provider_home_team_name, o.provider_away_team_name,
-                      o.kickoff_at, o.canonical_status, o.provider_status,
-                      o.home_score, o.away_score, o.match_minute, o.added_time,
-                      o.period, o.source_updated_at, o.observed_at,
-                      o.provider_competition_name, o.source_snapshot_id,
-                      o.result_score_basis,
-                      e.disposition, e.reason
-               FROM eligible e
-               JOIN LATERAL (
+    lock = sync.connection.execute(
+        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", ("fotmob-backlog-remediate",)
+    ).fetchone()
+    sync.connection.commit()
+    if lock is None or not lock[0]:
+        return {
+            "skipped_reason": "CONCURRENT_PASS",
+            "checked": 0,
+            "resolved": 0,
+            "still_held": 0,
+            "errors": 0,
+        }
+    try:
+        rows: list[tuple[Any, ...]] = []
+        for bucket_pred in _BACKLOG_BUCKETS:
+            remaining = limit - len(rows)
+            if remaining <= 0:
+                break
+            batch = sync.connection.execute(
+                f"""WITH eligible AS (
+                       SELECT d.provider_match_id, d.disposition, d.reason
+                       FROM football.native_latest_mapping_decisions d
+                       LEFT JOIN football.product_provider_history_discovery disp
+                         ON disp.provider_code = 'fotmob'
+                        AND disp.resource_name = 'backlog-replay:' || d.provider_match_id
+                       WHERE d.provider_code = 'fotmob'
+                         AND d.disposition IN ('REVIEW_REQUIRED', 'CONTRADICTORY')
+                         AND ({bucket_pred})
+                         AND (disp.next_attempt_at IS NULL
+                              OR disp.next_attempt_at <= clock_timestamp())
+                   )
                    SELECT o.provider_match_id, o.provider_competition_id,
                           o.provider_home_team_id, o.provider_away_team_id,
                           o.provider_home_team_name, o.provider_away_team_name,
@@ -524,36 +527,67 @@ def remediate_fotmob_backlog(
                           o.home_score, o.away_score, o.match_minute, o.added_time,
                           o.period, o.source_updated_at, o.observed_at,
                           o.provider_competition_name, o.source_snapshot_id,
-                          o.result_score_basis
-                   FROM football.product_provider_fixture_observations o
-                   WHERE o.provider_code = 'fotmob'
-                     AND o.provider_match_id = e.provider_match_id
-                   ORDER BY o.observed_at DESC, o.observation_id DESC
-                   LIMIT 1
-               ) o ON true
-               ORDER BY o.kickoff_at DESC, o.provider_match_id ASC
-               LIMIT %s""",
-            (remaining,),
-        ).fetchall()
-        rows.extend(batch)
-    counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
-    for row in rows:
-        counts["checked"] += 1
-        source = row[:19]
-        native_id = str(source[0])
-        try:
-            with sync.connection.transaction():
-                fixture_id = sync.reconcile_retained_observation(source, create_missing=True)
-            if fixture_id is not None:
-                counts["resolved"] += 1
-            else:
-                counts["still_held"] += 1
-                _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
-        except (psycopg.Error, OSError, ValueError, RuntimeError) as error:
-            counts["errors"] += 1
-            _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
+                          o.result_score_basis,
+                          e.disposition, e.reason
+                   FROM eligible e
+                   JOIN LATERAL (
+                       SELECT o.provider_match_id, o.provider_competition_id,
+                              o.provider_home_team_id, o.provider_away_team_id,
+                              o.provider_home_team_name, o.provider_away_team_name,
+                              o.kickoff_at, o.canonical_status, o.provider_status,
+                              o.home_score, o.away_score, o.match_minute, o.added_time,
+                              o.period, o.source_updated_at, o.observed_at,
+                              o.provider_competition_name, o.source_snapshot_id,
+                              o.result_score_basis
+                       FROM football.product_provider_fixture_observations o
+                       WHERE o.provider_code = 'fotmob'
+                         AND o.provider_match_id = e.provider_match_id
+                       ORDER BY o.observed_at DESC, o.observation_id DESC
+                       LIMIT 1
+                   ) o ON true
+                   ORDER BY o.kickoff_at DESC, o.provider_match_id ASC
+                   LIMIT %s""",
+                (remaining,),
+            ).fetchall()
+            rows.extend(batch)
+        counts = {"checked": 0, "resolved": 0, "still_held": 0, "errors": 0}
+        for row in rows:
+            counts["checked"] += 1
+            source = row[:19]
+            native_id = str(source[0])
+            try:
+                with sync.connection.transaction():
+                    fixture_id = sync.reconcile_retained_observation(source, create_missing=True)
+                if fixture_id is not None:
+                    counts["resolved"] += 1
+                    with sync.connection.transaction():
+                        _clear_backlog_cooldown(sync.connection, native_id)
+                else:
+                    counts["still_held"] += 1
+                    with sync.connection.transaction():
+                        _record_backlog_cooldown(sync.connection, native_id, str(row[20]))
+            except (psycopg.Error, OSError, ValueError, RuntimeError) as error:
+                counts["errors"] += 1
+                with sync.connection.transaction():
+                    _record_backlog_cooldown(sync.connection, native_id, str(error)[:200])
+            sync.connection.commit()
+        return counts
+    finally:
+        sync.connection.execute(
+            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", ("fotmob-backlog-remediate",)
+        )
         sync.connection.commit()
-    return counts
+
+
+def _clear_backlog_cooldown(connection: Connection[Any], native_id: str) -> None:
+    connection.execute(
+        """UPDATE football.product_provider_history_discovery
+           SET last_attempt_at = clock_timestamp(),
+               next_attempt_at = NULL,
+               last_error = NULL
+           WHERE provider_code = 'fotmob' AND resource_name = %s""",
+        (f"backlog-replay:{native_id}",),
+    )
 
 
 def _record_backlog_cooldown(connection: Connection[Any], native_id: str, reason: str) -> None:
