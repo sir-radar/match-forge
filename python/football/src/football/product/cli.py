@@ -223,6 +223,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
     )
+    global_recon = commands.add_parser(
+        "global-reconciliation",
+        help="Checkpointed global fixture date correction and duplicate reconciliation",
+    )
+    global_recon.add_argument("--dry-run", action="store_true")
+    global_recon.add_argument("--verify", action="store_true")
+    global_recon.add_argument("--batch-days", type=int, default=10)
+    global_recon.add_argument("--lookback-days", type=int, default=30)
+    global_recon.add_argument("--lookahead-days", type=int, default=14)
+    global_recon.add_argument("--checkpoint", type=Path)
     integrity_sweep = commands.add_parser(
         "remediate-matchday-integrity",
         help="Bounded system-wide remediation of reassigned orphans and retained observations",
@@ -688,6 +698,33 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--fixture-id", type=UUID, required=True)
     preview.add_argument("--knowledge-cutoff", type=datetime.fromisoformat, required=True)
     preview.add_argument("--provider", choices=("pitchapi", "fotmob"), default="pitchapi")
+    coverage_audit = commands.add_parser("coverage-audit")
+    coverage_audit.add_argument("--provider", default="all")
+    coverage_audit.add_argument("--date", type=date.fromisoformat)
+    coverage_audit.add_argument("--from-date", type=date.fromisoformat)
+    coverage_audit.add_argument("--to-date", type=date.fromisoformat)
+    coverage_audit.add_argument("--timezone", default="UTC")
+    coverage_audit.add_argument("--country")
+    coverage_audit.add_argument("--competition")
+    coverage_audit.add_argument("--season")
+    coverage_audit.add_argument("--stage")
+    coverage_audit.add_argument(
+        "--status", choices=("live", "today", "upcoming", "finished", "historical")
+    )
+    coverage_audit.add_argument("--no-persist", action="store_true")
+    for name in ("repair-coverage-gaps", "retry-recoverable-mappings"):
+        repair_cmd = commands.add_parser(name)
+        repair_cmd.add_argument("--provider", default="soccerway")
+        repair_cmd.add_argument("--date", type=date.fromisoformat)
+        repair_cmd.add_argument("--from-date", type=date.fromisoformat)
+        repair_cmd.add_argument("--to-date", type=date.fromisoformat)
+        repair_cmd.add_argument("--limit", type=int, default=50)
+        repair_cmd.add_argument("--budget-seconds", type=int, default=120)
+        repair_cmd.add_argument(
+            "--data-root",
+            type=Path,
+            default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+        )
     add_provider_control_arguments(commands)
     return parser
 
@@ -722,10 +759,16 @@ def main(argv: list[str] | None = None) -> int:
         "historical-recovery",
         "result-review",
         "provider-integrity",
+        "coverage-audit",
+        "repair-coverage-gaps",
+        "retry-recoverable-mappings",
         *PROVIDER_CONTROL_COMMANDS,
     }:
         return {
             "provider-integrity": _run_provider_integrity,
+            "coverage-audit": _run_coverage_audit,
+            "repair-coverage-gaps": _run_coverage_repair,
+            "retry-recoverable-mappings": _run_coverage_repair,
             "official-sources": _run_official_sources,
             "historical-recovery": _run_historical_recovery,
             "refresh-competition-geography": _run_competition_geography,
@@ -786,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
         "recover-results",
         "resolve-duplicates",
         "correct-fixture-dates",
+        "global-reconciliation",
         "remediate-matchday-integrity",
         "duplicate-submit",
         "fixture-deletion",
@@ -1585,14 +1629,11 @@ def _repair_coverage_gaps(
     """Replay eligible held observations and discover unmatched external fixtures."""
     from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
     from football.product.mapping_convergence import converge_all_providers
-    from football.product.operational_provider_sync import OperationalProviderSync
-    from football.product.operational_support import SyncCounts
-    from football.product.soccerway_recovery import repair_soccerway_mappings
+    from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
 
-    sw_sync = OperationalProviderSync(
-        connection, data_root, provider_code="soccerway", season_calendar_inference=True
+    sw_coverage_repair = repair_provider_coverage_gaps(
+        connection, data_root, provider="soccerway", limit=25, budget_seconds=90
     )
-    sw_repair = repair_soccerway_mappings(sw_sync, SyncCounts(), limit=25)
     convergence = converge_all_providers(connection, data_root, limit=200)
     external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
     fotmob_remediation: dict[str, object] = {}
@@ -1604,6 +1645,7 @@ def _repair_coverage_gaps(
             remediate_fotmob_backlog,
         )
         from football.product.fotmob_discovery import discover_fixture_first
+        from football.product.operational_provider_sync import OperationalProviderSync
 
         fm_sync = OperationalProviderSync(
             connection, data_root, provider_code="fotmob", season_calendar_inference=True
@@ -1618,7 +1660,8 @@ def _repair_coverage_gaps(
         }
     connection.commit()
     return {
-        "soccerway_repair": sw_repair,
+        "soccerway_repair": sw_coverage_repair.get("soccerway_repair"),
+        "soccerway_coverage_repair": sw_coverage_repair,
         "mapping_convergence": convergence,
         "external_discovery": external_discovery,
         "fotmob_remediation": fotmob_remediation,
@@ -1650,6 +1693,48 @@ def _run_fotmob_remediation_command(args: argparse.Namespace) -> int:
                 "backfill": backfill_fotmob_coach_observations(connection, limit=args.limit),
                 "audit": audit_fotmob_coach_integrity(connection),
             }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _run_coverage_audit(args: argparse.Namespace) -> int:
+    from football.product.provider_coverage_audit import CoverageAuditScope, run_coverage_audit
+
+    from_date = args.from_date or args.date
+    to_date = args.to_date or args.date
+    scope = CoverageAuditScope(
+        provider=args.provider,
+        from_date=from_date,
+        to_date=to_date,
+        timezone=args.timezone,
+        country=args.country,
+        competition=args.competition,
+        season=args.season,
+        stage=args.stage,
+        status=args.status,
+    )
+    with psycopg.connect(args.database_url) as connection:
+        summary = run_coverage_audit(connection, scope, persist=not args.no_persist)
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
+def _run_coverage_repair(args: argparse.Namespace) -> int:
+    from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
+
+    from_date = args.from_date or args.date
+    to_date = args.to_date or args.date
+    with psycopg.connect(args.database_url) as connection:
+        summary = repair_provider_coverage_gaps(
+            connection,
+            args.data_root,
+            provider=args.provider,
+            from_date=from_date,
+            to_date=to_date,
+            limit=args.limit,
+            budget_seconds=args.budget_seconds,
+            retry_only=(args.command == "retry-recoverable-mappings"),
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
@@ -1733,6 +1818,23 @@ def _correct_fixture_dates(
     )
 
 
+def _global_reconciliation(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    """Checkpointed global fixture date correction and duplicate reconciliation."""
+    from football.product.global_reconciliation import run_global_reconciliation
+
+    return run_global_reconciliation(
+        connection,
+        checkpoint_path=getattr(args, "checkpoint", None),
+        batch_days=getattr(args, "batch_days", 10),
+        apply=not getattr(args, "dry_run", False),
+        verify=bool(getattr(args, "verify", False)),
+        lookback_days=getattr(args, "lookback_days", 30),
+        lookahead_days=getattr(args, "lookahead_days", 14),
+    )
+
+
 def _remediate_matchday_integrity(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1798,6 +1900,7 @@ _DATA_OPERATIONS: dict[
     "recover-results": lambda connection, args: _recover_results(connection, args),
     "resolve-duplicates": lambda connection, args: _resolve_duplicates(connection, args),
     "correct-fixture-dates": lambda connection, args: _correct_fixture_dates(connection, args),
+    "global-reconciliation": lambda connection, args: _global_reconciliation(connection, args),
     "remediate-matchday-integrity": lambda connection, args: _remediate_matchday_integrity(
         connection, args
     ),

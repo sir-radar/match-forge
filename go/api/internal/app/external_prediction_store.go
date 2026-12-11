@@ -67,12 +67,7 @@ const externalComparisonFromSQL = `
       AND report_work.horizon='LATEST'
 `
 
-const externalPredictionFromSQL = `
-    FROM football.external_prediction_current ep
-    JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
-    LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
-    LEFT JOIN football.external_prediction_context_current context
-      ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
+const externalCandidateProjectionFromSQL = `
     LEFT JOIN LATERAL (
         SELECT count(*) AS candidate_count,jsonb_agg(candidate ORDER BY first_ordinal) AS candidates
         FROM (
@@ -88,7 +83,28 @@ const externalPredictionFromSQL = `
             ) effective
             ORDER BY effective.id,(candidate->>'fixture_id'=effective.id) DESC NULLS LAST,ordinal
         ) distinct_candidates
-    ) candidate_projection ON jsonb_typeof(context.evidence->'candidates')='array'
+    ) candidate_projection ON jsonb_typeof(context.evidence->'candidates')='array'`
+
+const externalPredictionLightFromSQL = `
+    FROM football.external_prediction_current ep
+    JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
+    LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
+    LEFT JOIN football.external_prediction_context_current context
+      ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
+    LEFT JOIN football.product_fixtures pf ON pf.fixture_id=ep.effective_fixture_id
+    LEFT JOIN football.product_competitions pc ON pc.competition_id=pf.competition_id
+    LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
+    LEFT JOIN football.product_teams away ON away.team_id=pf.away_team_id
+    LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
+    WHERE true`
+
+const externalPredictionFromSQL = `
+    FROM football.external_prediction_current ep
+    JOIN football.external_prediction_sources eps ON eps.source_code=ep.source_code
+    LEFT JOIN football.external_prediction_bindings binding ON binding.binding_id=ep.binding_id
+    LEFT JOIN football.external_prediction_context_current context
+      ON context.prediction_id=ep.prediction_id AND ep.effective_match_status<>'MATCHED'
+    ` + externalCandidateProjectionFromSQL + `
     LEFT JOIN football.product_fixtures pf ON pf.fixture_id=ep.effective_fixture_id
     LEFT JOIN football.product_competitions pc ON pc.competition_id=pf.competition_id
     LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
@@ -98,6 +114,21 @@ const externalPredictionFromSQL = `
     LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
     ` + rivalryJoin + `
     WHERE true`
+
+const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM football.external_prediction_effective other
+        WHERE other.source_code=ep.source_code
+          AND other.effective_fixture_id=ep.effective_fixture_id
+          AND other.market=ep.market
+          AND other.last_observed_at=ep.last_observed_at
+          AND other.selection<>ep.selection
+    ) AND NOT EXISTS (
+        SELECT 1 FROM football.external_prediction_effective newer
+        WHERE newer.source_code=ep.source_code
+          AND newer.effective_fixture_id=ep.effective_fixture_id
+          AND newer.market=ep.market
+          AND (newer.last_observed_at,newer.prediction_id)>(ep.last_observed_at,ep.prediction_id)
+    ))`
 
 const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED' THEN 'VERIFIED'
             WHEN ep.effective_match_status='AMBIGUOUS' AND context.classification IS NULL THEN 'NEEDS_REVIEW'
@@ -122,10 +153,44 @@ const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED
         ) END`
 
 func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []any) {
-	query, args := externalPredictionFromSQL, []any{}
+	return buildFilteredExternalPredictions(externalPredictionFromSQL, filters, true)
+}
+
+// filteredExternalPredictionsLight omits candidate_projection, rivalryJoin (unless
+// rivalry filtering is active), comparison laterals (unless comparison filtering is
+// active), and the full-table external_prediction_current join for archive reads.
+func filteredExternalPredictionsLight(filters ExternalPredictionFilters) (string, []any) {
+	base := externalPredictionLightFromSQL
+	if filters.Agreement != "" || filters.MinProbability != nil {
+		base = strings.Replace(base, "    WHERE true", externalComparisonFromSQL+"    WHERE true", 1)
+	}
+	if filters.Rivalry != "" {
+		base = strings.Replace(base, "    WHERE true", rivalryJoin+"\n    WHERE true", 1)
+	}
+	return buildFilteredExternalPredictions(base, filters, false)
+}
+
+// filteredExternalPredictionsComparison includes comparison laterals for
+// consensus and aggregate queries, while omitting unused candidate_projection
+// and (unless filtering by rivalry) rivalryJoin.
+func filteredExternalPredictionsComparison(filters ExternalPredictionFilters) (string, []any) {
+	base := strings.Replace(externalPredictionLightFromSQL, "    WHERE true", externalComparisonFromSQL+"    WHERE true", 1)
+	if filters.Rivalry != "" {
+		base = strings.Replace(base, "    WHERE true", rivalryJoin+"\n    WHERE true", 1)
+	}
+	return buildFilteredExternalPredictions(base, filters, false)
+}
+
+func buildFilteredExternalPredictions(base string, filters ExternalPredictionFilters, _ bool) (string, []any) {
+	query, args := base, []any{}
 	if filters.Archive {
-		query = strings.Replace(query, "FROM football.external_prediction_current ep", `FROM football.external_prediction_effective ep
-		LEFT JOIN football.external_prediction_current current_selection USING(prediction_id)`, 1)
+		query = strings.Replace(query, "FROM football.external_prediction_current ep", "FROM football.external_prediction_effective ep", 1)
+	}
+	if filters.PublicRegistry {
+		query += ` AND NOT EXISTS (
+			SELECT 1 FROM football.external_source_settings settings
+			WHERE settings.source_code=eps.source_code AND settings.engine='DECLARATIVE'
+			AND NOT eps.public_predictions)`
 	}
 	if !filters.Date.IsZero() {
 		args = append(args, filters.Date)
@@ -196,17 +261,18 @@ func (store *PostgresProductStore) ExternalPredictions(ctx context.Context, filt
 	if filters.Archive {
 		return readExternalArchive(ctx, tx, filters)
 	}
-	query, args := filteredExternalPredictions(filters)
+	lightQuery, args := filteredExternalPredictionsLight(filters)
 	var total int
-	if err := tx.QueryRow(ctx, "SELECT count(*)"+externalPredictionCountScope(query, filters), args...).Scan(&total); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*)"+lightQuery, args...).Scan(&total); err != nil {
 		return ExternalPredictionPage{}, err
 	}
 	pagination := externalPagination(total, filters.Page, filters.PageSize)
-	items, err := externalPredictionRows(ctx, tx, query, args, &pagination, 0)
+	items, err := externalPredictionRows(ctx, tx, lightQuery, args, &pagination, 0, false)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
-	consensus, err := externalConsensus(ctx, tx, query, args)
+	consensusQuery, consensusArgs := filteredExternalPredictionsComparison(filters)
+	consensus, err := externalConsensus(ctx, tx, consensusQuery, consensusArgs)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
@@ -218,12 +284,12 @@ func readExternalArchive(ctx context.Context, tx pgx.Tx, filters ExternalPredict
 		return readExternalArchiveChunk(ctx, tx, filters)
 	}
 	query, args := filteredExternalPredictions(filters)
-	items, err := externalPredictionRows(ctx, tx, query, args, nil, 0)
+	items, err := externalPredictionRows(ctx, tx, query, args, nil, 0, true)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
 	filters.Archive = false
-	query, args = filteredExternalPredictions(filters)
+	query, args = filteredExternalPredictionsComparison(filters)
 	consensus, err := externalConsensus(ctx, tx, query, args)
 	if err != nil {
 		return ExternalPredictionPage{}, err
@@ -233,7 +299,7 @@ func readExternalArchive(ctx context.Context, tx pgx.Tx, filters ExternalPredict
 
 // externalPredictionRows reads rows in archive order: one page, or with page nil
 // archive rows bounded by limit when it is positive.
-func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args []any, page *Pagination, limit int) ([]ExternalPrediction, error) {
+func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args []any, page *Pagination, limit int, archive bool) ([]ExternalPrediction, error) {
 	columns := `SELECT ep.prediction_id::text,eps.name,ep.source_page,ep.prediction_date::text,
         ep.original_date_text,ep.collected_at,ep.effective_fixture_id::text,pf.kickoff_at,
         ep.competition_text,ep.home_team_text,ep.away_team_text,ep.market,ep.selection,
@@ -244,8 +310,8 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
         result.evidence->>'fixture_association',
         ep.date_status,` + externalAssociationColumns + `,`
 	columns += rivalryColumns + ","
-	if page == nil {
-		columns += "COALESCE(current_selection.source_revision_conflict,false)"
+	if page == nil && archive {
+		columns += externalArchiveRevisionConflictSQL
 	} else {
 		columns += "ep.source_revision_conflict"
 	}
@@ -258,14 +324,21 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
 		bound, boundArgs = " LIMIT $%d", []any{limit}
 	}
 	if bound != "" {
-		// Choose the bounded rows first without the per-row comparison laterals,
-		// then read the expensive columns for those rows only (V3 R12).
+		// Choose the bounded rows first without the per-row comparison/rivalry/candidate laterals,
+		// then read the expensive columns for those bounded rows only (V3 R12).
 		ids, err := externalBoundedIDs(ctx, tx, query, args, bound, boundArgs)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, ids)
-		query += fmt.Sprintf(" AND ep.prediction_id=ANY($%d::uuid[])", len(args))
+		if len(ids) == 0 {
+			return []ExternalPrediction{}, nil
+		}
+		projQuery := externalPredictionFromSQL
+		if archive {
+			projQuery = strings.Replace(projQuery, "FROM football.external_prediction_current ep", "FROM football.external_prediction_effective ep", 1)
+		}
+		query = projQuery + " AND ep.prediction_id=ANY($1::uuid[])"
+		args = []any{ids}
 	}
 	query += externalRowOrder
 	rows, err := tx.Query(ctx, columns+query, args...)
@@ -466,8 +539,65 @@ func (store *PostgresProductStore) cachedExternalSourceAggregates(ctx context.Co
 	return aggregates, json.Unmarshal(raw, &aggregates)
 }
 
+func readExternalSourceSummaries(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters) ([]ExternalSourceSummary, error) {
+	filters.Archive = true
+	query, args := filteredExternalPredictionsLight(filters)
+	countRows, err := reader.Query(ctx, "SELECT ep.source_code,count(*)::int"+query+" GROUP BY ep.source_code", args...)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for countRows.Next() {
+		var code string
+		var total int
+		if err := countRows.Scan(&code, &total); err != nil {
+			countRows.Close()
+			return nil, err
+		}
+		counts[code] = total
+	}
+	if err := countRows.Err(); err != nil {
+		countRows.Close()
+		return nil, err
+	}
+	countRows.Close()
+
+	sourceArgs := []any{}
+	statement := `SELECT source.source_code,source.name
+		FROM football.external_prediction_sources source WHERE true`
+	if filters.Source != "" {
+		statement = addFilter(statement, &sourceArgs, "source.source_code", filters.Source)
+	}
+	if len(filters.ExcludeSources) > 0 {
+		sourceArgs = append(sourceArgs, filters.ExcludeSources)
+		statement += fmt.Sprintf(" AND NOT (source.source_code=ANY($%d::text[]))", len(sourceArgs))
+	}
+	if filters.PublicRegistry {
+		statement += ` AND NOT EXISTS (
+			SELECT 1 FROM football.external_source_settings settings
+			WHERE settings.source_code=source.source_code AND settings.engine='DECLARATIVE'
+			AND NOT source.public_predictions)`
+	}
+	statement += " ORDER BY source.name,source.source_code"
+	rows, err := reader.Query(ctx, statement, sourceArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	summaries := []ExternalSourceSummary{}
+	for rows.Next() {
+		var item ExternalSourceSummary
+		if err := rows.Scan(&item.Code, &item.Name); err != nil {
+			return nil, err
+		}
+		item.TrackedSelections = counts[item.Code]
+		summaries = append(summaries, item)
+	}
+	return summaries, rows.Err()
+}
+
 func readExternalSourceAggregates(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters, codes []string) (map[string]externalSourceAggregate, error) {
-	query, args := filteredExternalPredictions(filters)
+	query, args := filteredExternalPredictionsComparison(filters)
 	if codes != nil {
 		query = addExternalSourceScope(query, &args, "ep", codes)
 	}

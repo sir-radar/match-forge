@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 
 const THRESHOLD = 300;
 const OVERSCAN = 30;
-const NEAR_END = 60;
+const NEAR_END = 30;
 
 export type RowWindow = { start: number; end: number; before: number; after: number; windowed: boolean };
 

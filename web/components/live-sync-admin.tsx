@@ -8,6 +8,7 @@ import { hrefFor, plainLabel } from "@/lib/resolution-url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
 import { LiveUpdateStatus } from "@/components/live-update-status";
+import { ProviderCoverageCenter } from "@/components/provider-coverage/provider-coverage-center";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SyncAuditLog } from "@/components/sync-audit-log";
 import { countLabel, formatTime, LIVE_HISTORY_TYPES, plural, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
@@ -91,6 +92,7 @@ export function LiveSyncAdmin({ initial, initialStatus, initialHistory, initialD
     </section>}
     <SyncAuditLog title="Provider operations" initial={initialHistory} defaults={{ type: LIVE_HISTORY_TYPES.join(",") }} typeOptions={LIVE_HISTORY_TYPES}
       revision={revision} onRetry={async (run) => { await sync.retry(run); }} retryBlocked={(run) => sync.loading || sync.retryBlocked(run)} />
+    <ProviderCoverageCenter initialDate={initialDate} />
     <ProviderMatchdayCoveragePanel rows={sync.coverage?.provider_matchdays} />
     <SoccerwayIntegrityPanel integrity={sync.coverage?.soccerway_integrity} />
     <HistoryQueue sync={sync} />

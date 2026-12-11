@@ -35,6 +35,7 @@ CONVERGENCE_LOOKAHEAD = timedelta(days=365)
 CONVERGENCE_LOCK = "football.provider_mapping_convergence"
 RETRY_BASE = timedelta(minutes=10)
 RETRY_CAP = timedelta(days=1)
+MAX_CONVERGENCE_ATTEMPTS = 8
 
 # A native is due when it was never attempted, or when its fixture, the fixture's
 # other mappings or an identity change followed its last attempt, and its retry
@@ -54,7 +55,13 @@ changed AS (
         (SELECT max(greatest(decided_at,reversed_at))
          FROM football.competition_identity_redirects),
         (SELECT max(decided_at) FROM football.provider_admission_decisions
-         WHERE provider_code=%(provider)s)) AS at
+         WHERE provider_code=%(provider)s),
+        (SELECT max(created_at) FROM football.team_provider_mappings
+         WHERE valid_to IS NULL),
+        (SELECT max(checked_at) FROM football.product_provider_competition_alignments
+         WHERE provider_code=%(provider)s),
+        (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
+         WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
 evidence AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,o.provider_competition_id,
@@ -351,7 +358,13 @@ WITH changed AS (
         (SELECT max(greatest(decided_at,reversed_at))
          FROM football.competition_identity_redirects),
         (SELECT max(decided_at) FROM football.provider_admission_decisions
-         WHERE provider_code=%(provider)s)) AS at
+         WHERE provider_code=%(provider)s),
+        (SELECT max(created_at) FROM football.team_provider_mappings
+         WHERE valid_to IS NULL),
+        (SELECT max(checked_at) FROM football.product_provider_competition_alignments
+         WHERE provider_code=%(provider)s),
+        (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
+         WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
 latest AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_match_id)
@@ -373,8 +386,14 @@ eligible AS (
             WHEN l.canonical_status IN ('LIVE', 'HALF_TIME', 'INTERRUPTED') THEN 1
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date = CURRENT_DATE THEN 2
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date > CURRENT_DATE THEN 3
-            WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 4
-            ELSE 5
+            WHEN EXISTS (
+                SELECT 1 FROM football.external_prediction_effective ep
+                WHERE ep.effective_fixture_id IS NULL
+                  AND ep.kickoff_at BETWEEN l.kickoff_at - interval '2 hours'
+                                        AND l.kickoff_at + interval '2 hours'
+            ) THEN 4
+            WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 5
+            ELSE 6
         END AS priority_tier
     FROM latest l
     LEFT JOIN football.product_provider_refresh_state r
@@ -466,11 +485,22 @@ def replay_held_observations(
                 held += 1
     finally:
         sync.season_calendar_inference = previous_inference
+    exhausted_row = sync.connection.execute(
+        """SELECT count(*)
+           FROM football.product_provider_refresh_state
+           WHERE provider_code = %s
+             AND resource_name LIKE 'held-replay:%%'
+             AND failed_requests >= %s
+             AND next_attempt_at > statement_timestamp()""",
+        (sync.provider_code, MAX_CONVERGENCE_ATTEMPTS),
+    ).fetchone()
+    exhausted_count = int(exhausted_row[0] or 0) if exhausted_row else 0
     return {
         "due": int(candidates[0][2]) if candidates else 0,
         "attempted": bound + held,
         "bound": bound,
         "held": held,
+        "exhausted_count": exhausted_count,
     }
 
 

@@ -133,7 +133,7 @@ describe("PredictionsPage", () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     expect(await screen.findByTitle("Derby: North London derby")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Derbies and rivalries"), { target: { value: "exclude" } });
-    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/archive?") && String(input).includes("rivalry=exclude"))).toBe(true));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/overview?") && String(input).includes("rivalry=exclude"))).toBe(true));
     expect(items.get("matchforge.rivalry-filter")).toBe("exclude");
     fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     await waitFor(() => expect(items.has("matchforge.rivalry-filter")).toBe(false));
@@ -161,17 +161,14 @@ describe("PredictionsPage", () => {
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
     expect(screen.getByRole("option", { name: "Unmapped Provider Market" })).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining("external-predictions/archive?date=2026-09-28"),
+      expect.stringContaining("external-predictions/overview?date=2026-09-28"),
       expect.any(Object),
     );
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/external-prediction-sources\?.*date_from=2026-09-28.*date_to=2026-09-28/),
-      expect.any(Object),
-    );
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("external-prediction-sources"))).toBe(false);
   });
 
   it("shows the complete filtered result in one table", async () => {
-    const dailyPredictions = Array.from({ length: 129 }, (_, index) => ({
+    const dailyPredictions = Array.from({ length: 89 }, (_, index) => ({
       ...prediction,
       id: `prediction-${index + 1}`,
       fixture_id: `fixture-${index + 1}`,
@@ -180,9 +177,7 @@ describe("PredictionsPage", () => {
       collected_at: `2026-09-28T${String(index % 24).padStart(2, "0")}:15:00Z`,
     }));
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
-      const payload = String(input).includes("external-prediction-sources")
-        ? { sources: [source] }
-        : predictionPage(dailyPredictions, String(input));
+      const payload = predictionPage(dailyPredictions, String(input));
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -192,52 +187,53 @@ describe("PredictionsPage", () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
 
     const table = await screen.findByLabelText("External selection records table");
-    expect(table.querySelectorAll("tbody tr")).toHaveLength(129);
-    expect(table.parentElement).toHaveTextContent("129 matching selections");
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(89);
+    expect(table.parentElement).toHaveTextContent("89 matching selections");
     expect(screen.queryByRole("button", { name: /Next page|Previous page/ })).toBeNull();
     expect(screen.queryByLabelText("Rows per page")).toBeNull();
   });
 
   it("reads a large day in chunks with one snapshot, renders a window of rows and can show them all", async () => {
-    const rows = manyPredictions(450);
+    const rows = manyPredictions(350);
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
-      return new Response(JSON.stringify(url.includes("external-prediction-sources") ? { sources: [source] } : predictionPage(rows, url)), { status: 200 });
+      return new Response(JSON.stringify(predictionPage(rows, url)), { status: 200 });
     });
     render(<PredictionsPage initialDate="2026-09-28" />);
     const table = await screen.findByLabelText("External selection records table");
-    expect(table.parentElement).toHaveTextContent("450 matching selections · 200 loaded");
+    expect(table.parentElement).toHaveTextContent("350 matching selections · 100 loaded");
     fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
-    await waitFor(() => expect(table.parentElement).toHaveTextContent("400 loaded"));
+    await waitFor(() => expect(table.parentElement).toHaveTextContent("200 loaded"));
+    fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
+    await waitFor(() => expect(table.parentElement).toHaveTextContent("300 loaded"));
     fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
     await waitFor(() => expect(table.parentElement).not.toHaveTextContent(/\d+ loaded/));
     const continued = vi.mocked(fetch).mock.calls.map(([input]) => String(input)).filter((url) => url.includes("cursor="));
-    expect(continued).toHaveLength(2);
-    expect(continued.every((url) => url.includes("as_of=2026-09-28T20%3A00%3A00Z") && url.includes("limit=200"))).toBe(true);
-    expect(table.querySelectorAll("tbody tr[data-row]").length).toBeLessThan(450);
+    expect(continued).toHaveLength(3);
+    expect(continued.every((url) => url.includes("as_of=2026-09-28T20%3A00%3A00Z") && url.includes("limit=100"))).toBe(true);
+    expect(table.querySelectorAll("tbody tr[data-row]").length).toBeLessThan(350);
     fireEvent.click(screen.getByLabelText(/Show every loaded row/));
-    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(450);
-    expect(table.querySelector("table")).toHaveAttribute("aria-rowcount", "451");
+    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(350);
+    expect(table.querySelector("table")).toHaveAttribute("aria-rowcount", "351");
   }, 20_000);
 
   it("keeps loaded rows when a later chunk fails and retries that chunk", async () => {
-    const rows = manyPredictions(250);
+    const rows = manyPredictions(150);
     let fail = true;
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("external-prediction-sources")) return new Response(JSON.stringify({ sources: [source] }), { status: 200 });
       if (url.includes("cursor=") && fail) return new Response(JSON.stringify({ error: "request timed out" }), { status: 504 });
       return new Response(JSON.stringify(predictionPage(rows, url)), { status: 200 });
     });
     render(<PredictionsPage initialDate="2026-09-28" />);
     const table = await screen.findByLabelText("External selection records table");
     fireEvent.click(screen.getByRole("button", { name: "Load more now" }));
-    expect(await screen.findByText(/Loading more selections failed/)).toBeInTheDocument();
-    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(200);
+    expect(await screen.findByText(/Loading more selections failed/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(100);
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(250));
-    expect(table.parentElement).toHaveTextContent("250 matching selections");
+    await waitFor(() => expect(table.querySelectorAll("tbody tr[data-row]")).toHaveLength(150));
+    expect(table.parentElement).toHaveTextContent("150 matching selections");
   }, 20_000);
 
   it("renders selections alongside all server consensus groups for the filtered archive", async () => {
@@ -266,14 +262,13 @@ describe("PredictionsPage", () => {
     fireEvent.change(screen.getByLabelText("Search predictions"), { target: { value: "Arsenal" } });
     fireEvent.change(screen.getByLabelText("Settlement"), { target: { value: "WON" } });
     await waitFor(() => expect(fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/archive\?date=2026-09-28&exclude_sources=soccervital%2Cpredictz&settlement=WON&search=Arsenal&limit=200$/), expect.any(Object),
+      expect.stringMatching(/overview\?date=2026-09-28&settlement=WON&search=Arsenal&limit=100$/), expect.any(Object),
     ));
     vi.mocked(fetch).mockClear();
     await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
     FakeEventSource.latest().emit("change", committedChange("predictions", 4, { entity_type: "prediction", changes: ["settlement"], invalidates: ["predictions"], payload: { settlement_state: "WON" } }));
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-prediction-sources?"), expect.any(Object));
-      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-predictions/archive?"), expect.any(Object));
+      expect(fetch).toHaveBeenCalledWith(expect.stringContaining("external-predictions/overview?"), expect.any(Object));
     }, { timeout: 3000 });
     expect(screen.getByLabelText("Settlement")).toHaveValue("WON");
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-28");
@@ -289,7 +284,7 @@ describe("PredictionsPage", () => {
     expect(screen.getByLabelText("Prediction day")).toHaveValue("2026-09-27");
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining("external-predictions/archive?date=2026-09-27"),
+        expect.stringContaining("external-predictions/overview?date=2026-09-27"),
         expect.any(Object),
       );
     });
@@ -366,7 +361,7 @@ describe("PredictionsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByText(/Refreshing selections failed/)).toBeNull());
     // Retry re-ran the refresh (first chunk without cursor=), not loadMore.
-    const retryArchiveCall = vi.mocked(fetch).mock.calls.slice(callsBeforeRetry).find(([input]) => String(input).includes("/archive?"));
+    const retryArchiveCall = vi.mocked(fetch).mock.calls.slice(callsBeforeRetry).find(([input]) => String(input).includes("/overview?"));
     expect(String(retryArchiveCall?.[0])).not.toContain("cursor=");
   }, 20_000);
 
@@ -378,7 +373,7 @@ describe("PredictionsPage", () => {
     await waitFor(() => {
       const archiveCalls = vi.mocked(fetch).mock.calls
         .map(([input]) => String(input))
-        .filter((url) => url.includes("/archive?"));
+        .filter((url) => url.includes("/overview?"));
       expect(archiveCalls.some((url) => url.includes("min_probability=0.7"))).toBe(true);
     });
 
@@ -480,29 +475,79 @@ describe("PredictionsPage", () => {
     );
   });
 
-  it("excludes soccervital and predictz on the overview page and includes them on dedicated pages", async () => {
+  it("fetches overview, soccervital, and predictz exclusively from their dedicated endpoints", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
-
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining("external-predictions/archive?date=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
-      expect.any(Object),
-    );
-    expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining("external-prediction-sources?date_from=2026-09-28&date_to=2026-09-28&exclude_sources=soccervital%2Cpredictz"),
-      expect.any(Object),
-    );
+    const overviewUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+    expect(overviewUrls.some((url) => url.includes("/v1/external-predictions/overview?date=2026-09-28&limit=100"))).toBe(true);
+    expect(overviewUrls.some((url) => url.includes("/archive") || url.includes("external-prediction-sources"))).toBe(false);
 
     vi.mocked(fetch).mockClear();
+    cleanup();
     render(<PredictionsPage initialDate="2026-09-28" lockedSource="soccervital" />);
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining("external-predictions/archive?date=2026-09-28&source=soccervital"),
-        expect.any(Object),
-      );
+      const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+      expect(urls.some((url) => url.includes("/v1/external-predictions/soccervital?date=2026-09-28&limit=100"))).toBe(true);
+      expect(urls.every((url) => !url.includes("exclude_sources") && !url.includes("/archive") && !url.includes("external-prediction-sources"))).toBe(true);
     });
-    const dedicatedUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
-    expect(dedicatedUrls.every((url) => !url.includes("exclude_sources"))).toBe(true);
+
+    vi.mocked(fetch).mockClear();
+    cleanup();
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="predictz" />);
+    await waitFor(() => {
+      const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+      expect(urls.some((url) => url.includes("/v1/external-predictions/predictz?date=2026-09-28&limit=100"))).toBe(true);
+      expect(urls.every((url) => !url.includes("exclude_sources") && !url.includes("/archive") && !url.includes("external-prediction-sources"))).toBe(true);
+    });
+  });
+
+  it("retries transient 504 errors safely, isolates provider failures, and supports manual retry", async () => {
+    let attempts = 0;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/soccervital?")) {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(JSON.stringify({ error: "gateway timeout" }), { status: 504 });
+        }
+        return new Response(JSON.stringify(predictionPage([prediction], url)), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "predictz unavailable" }), { status: 500 });
+    });
+
+    // Transient 504 on SoccerVital retries automatically once and recovers.
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="soccervital" />);
+    expect(await screen.findByRole("cell", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
+    expect(attempts).toBe(2);
+
+    // Persistent 500 on PredictZ shows an error state with Retry without affecting other pages.
+    cleanup();
+    render(<PredictionsPage initialDate="2026-09-28" lockedSource="predictz" />);
+    expect(await screen.findByText("External selections unavailable")).toBeInTheDocument();
+    expect(screen.getByText("predictz unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("cancels in-flight requests when changing the selected day", async () => {
+    const signals: AbortSignal[] = [];
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/overview?") && init?.signal) {
+        signals.push(init.signal);
+        if (url.includes("date=2026-09-28")) {
+          return new Promise<Response>(() => {});
+        }
+      }
+      return Promise.resolve(new Response(JSON.stringify(predictionPage([prediction], url)), { status: 200 }));
+    });
+
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    await waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0].aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(signals[0].aborted).toBe(true));
+    expect(await screen.findByText("No external selections match the filters for 2026-09-27.")).toBeInTheDocument();
   });
 });
 
@@ -516,7 +561,11 @@ function predictionPage(items: Record<string, unknown>[], url = "") {
   const start = Number(query.get("cursor") ?? 0);
   const next = start + limit < scoped.length ? String(start + limit) : null;
   return {
-    predictions: scoped.slice(start, start + limit), ...(start === 0 ? { consensus: [] } : {}),
+    predictions: scoped.slice(start, start + limit),
+    ...(start === 0 ? {
+      consensus: [],
+      sources: [{ code: source.code, name: source.name, tracked_selections: scoped.length }],
+    } : {}),
     total: scoped.length, next_cursor: next, as_of: "2026-09-28T20:00:00Z",
   };
 }

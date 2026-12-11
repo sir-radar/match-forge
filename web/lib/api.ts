@@ -12,6 +12,7 @@ import {
   parsePredictionPage,
   parseSources,
   parseLiveSyncProviders,
+  parseProviderCoverage,
   parseMarketScopes,
   parseSettlementPreview,
   parseSyncRun,
@@ -27,15 +28,15 @@ import { parseScoreRefresh } from "@/lib/score-refresh";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
-type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, string | boolean>; signal?: AbortSignal; origin?: string };
+type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, string | boolean>; signal?: AbortSignal; origin?: string; timeoutMs?: number };
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-function fetchResponse(path: string, options: RequestOptions) {
+function fetchResponse(path: string, options: RequestOptions, signal?: AbortSignal) {
   return fetch(`${API_BASE}${path}`, {
-    method: options.method ?? "GET", signal: options.signal,
+    method: options.method ?? "GET", signal,
     headers: { Accept: "application/json", ...(options.origin ? { Origin: options.origin } : {}), ...(options.method === "POST" ? { "Content-Type": "application/json" } : {}) },
     cache: path.startsWith("/v1/admin/backup") || path.startsWith("/v1/international-break") ? "no-store" : undefined,
     body: options.body ? JSON.stringify(options.body) : undefined,
@@ -43,9 +44,20 @@ function fetchResponse(path: string, options: RequestOptions) {
 }
 
 async function request<T>(path: string, parse: (value: unknown) => T, options: RequestOptions = {}): Promise<T> {
-  const response = await fetchResponse(path, options);
-  if (!response.ok) throw await responseError(response);
-  return parse(await response.json());
+  const deadline = options.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined;
+  const signal = deadline && options.signal
+    ? AbortSignal.any([options.signal, deadline])
+    : (options.signal ?? deadline);
+  try {
+    const response = await fetchResponse(path, options, signal);
+    if (!response.ok) throw await responseError(response);
+    return parse(await response.json());
+  } catch (error) {
+    if (deadline?.aborted && !options.signal?.aborted) {
+      throw new ApiError("Request timed out. The server took too long to respond.", 504);
+    }
+    throw error;
+  }
 }
 
 async function responseError(response: Response): Promise<ApiError> {
@@ -83,7 +95,7 @@ async function requestBackupStatus(path: string, options: RequestOptions): Promi
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   let response: Response;
   try {
-    response = await fetchResponse(path, { ...options, signal });
+    response = await fetchResponse(path, { ...options, signal }, signal);
   } catch {
     const error = options.origin
       ? "The web server could not reach the backup API. Check the local API address and retry."
@@ -151,7 +163,10 @@ export const api = {
   }, { signal }),
   performanceList: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/performance?${query}`, parsePerformanceList, { signal }),
   predictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions?${query}`, parsePredictionPage, { signal }),
-  predictionChunk: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, { signal }),
+  predictionChunk: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
+  overviewPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/overview?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
+  soccervitalPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/soccervital?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
+  predictzPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/predictz?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
   startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }, signal }),
   scoreRefresh: (runId: string, signal?: AbortSignal) => request(`/v1/score-refresh/${encodeURIComponent(runId)}`, parseScoreRefresh, { signal }),
@@ -172,6 +187,10 @@ export const api = {
   startSoccerwayBackfill: (body: Record<string, string | boolean>) => startSync("soccerway-backfill", body),
   startPitchAPISync: (body: Record<string, string>) => startSync("pitchapi", body),
   startAllDataSync: (body: Record<string, string>) => startSync("all", body),
+  providerCoverage: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/admin/provider-coverage?${query}`, parseProviderCoverage, { signal }),
+  runCoverageAudit: (body: Record<string, string>) => startSync("coverage-audit", body),
+  repairCoverageGaps: (body: Record<string, string>) => startSync("repair-coverage-gaps", body),
+  retryRecoverableMappings: (body: Record<string, string>) => startSync("retry-recoverable-mappings", body),
   syncRuns: (signal?: AbortSignal, includeCoverage = true) => request(includeCoverage ? "/v1/admin/sync-runs" : "/v1/admin/sync-runs?include_coverage=false", parseSyncRuns, { signal }),
   syncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}`, parseSyncRun, { signal }),
   stopSyncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/stop`, parseSyncRun, { method: "POST", signal }),

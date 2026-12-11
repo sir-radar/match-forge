@@ -694,3 +694,196 @@ def test_contextual_catalogue_cache_reuses_countries_and_windows(
     assoc.contextual_decision(cursor, uuid4(), catalogue_cache=cache)
     assert countries_calls == 1
     assert window_calls == 1
+
+
+@pytest.mark.parametrize(
+    ("source_comp", "fixture_comp", "fixture_country"),
+    [
+        ("UEFA Champions League", "CAF Champions League", "Africa"),
+        ("UEFA Europa League", "AFC Champions League Elite", "Asia"),
+        ("CONMEBOL Libertadores", "UEFA Europa League", "Europe"),
+        ("CONCACAF Champions Cup", "CONMEBOL Libertadores", "South America"),
+        ("POL CUP", "Ekstraklasa", "Poland"),
+        ("Nicaragua Primera Division Apertura", "Primera Division", "El Salvador"),
+    ],
+)
+def test_cross_region_confederation_and_distinct_competitions_conflict(
+    source_comp: str, fixture_comp: str, fixture_country: str
+) -> None:
+    countries = COUNTRIES | {
+        "poland",
+        "nicaragua",
+        "el salvador",
+        "europe",
+        "africa",
+        "asia",
+        "south america",
+    }
+    target = fixture(
+        "Home FC", "Away FC", competition=fixture_comp, country=fixture_country, kind="LEAGUE"
+    )
+    prediction = source("Home FC", "Away FC", competition=source_comp, source_code="soccervital")
+    decision = decide(prediction, [target], countries)
+    assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "COMPETITION_MISMATCH")
+
+
+def test_global_international_is_compatible_with_continental_but_not_domestic() -> None:
+    countries = COUNTRIES | {"europe", "england"}
+    euro = fixture(
+        "Home FC", "Away FC", competition="UEFA Champions League", country="Europe", kind="CUP"
+    )
+    domestic = fixture(
+        "Home FC", "Away FC", competition="Premier League", country="England", kind="LEAGUE"
+    )
+    pred = source("Home FC", "Away FC", competition="World")
+    assert decide(pred, [euro], countries).classification == "CONTEXTUAL_MATCH"
+    domestic_decision = decide(pred, [domestic], countries)
+    assert (domestic_decision.classification, domestic_decision.reason) == (
+        "NEEDS_REVIEW",
+        "COMPETITION_MISMATCH",
+    )
+
+
+def test_distinct_womens_competitions_do_not_match() -> None:
+    countries = COUNTRIES | {"europe"}
+    target = fixture(
+        "Home W", "Away W", competition="UEFA Europa Cup - Women", country="Europe", kind="CUP"
+    )
+    prediction = source("Home W", "Away W", competition="UEFA Champions League Woman")
+    ctx = competition_context(prediction.competition, countries)
+    assert (
+        competition_relation(
+            ctx,
+            name=target.competition_name,
+            country=target.competition_country,
+            competition_type=target.competition_type,
+            division=target.division,
+        )
+        == "COMPATIBLE"
+    )
+    # Different women's competitions must not produce a competition MATCH.
+    assert decide(prediction, [target], countries).reason != "COMPETITION_MATCH"
+
+
+@pytest.mark.parametrize(
+    ("printed", "catalogue"),
+    [
+        ("OHiggins", "O'Higgins"),
+        ("Inter Club dEscaldes", "Inter Club d'Escaldes"),
+    ],
+)
+def test_elided_apostrophe_team_names_match_exact(printed: str, catalogue: str) -> None:
+    assert match_name(name_form(printed), name_form(catalogue)) == "EXACT"
+
+
+def test_reserve_u21_matches_reserve_without_matching_first_team() -> None:
+    assert match_name(name_form("Jong PSV U21"), name_form("Jong PSV")) == "EXACT"
+    assert match_name(name_form("Jong PSV U21"), name_form("PSV II")) == "EXACT"
+    assert match_name(name_form("Jong PSV U21"), name_form("PSV")) is None
+    assert match_name(name_form("PSV U21"), name_form("PSV II")) is None
+    assert match_name(name_form("PSV U21"), name_form("PSV U19")) is None
+
+
+def test_verified_twin_selects_verified_over_unredirected_provisional_copy() -> None:
+    countries = COUNTRIES | {"spain"}
+    verified = fixture(
+        "Elche",
+        "Sevilla",
+        competition="La Liga",
+        country="Spain",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        key="verified-elche-sevilla",
+    )
+    provisional = fixture(
+        "Elche",
+        "Sevilla",
+        competition="LaLiga",
+        country="Spain",
+        kind="LEAGUE",
+        identity="PROVISIONAL",
+        key="provisional-elche-sevilla",
+    )
+    prediction = source("Elche", "Sevilla", competition="Spain La Liga", source_code="soccervital")
+    decision = decide(prediction, [provisional, verified], countries)
+    assert (decision.classification, decision.reason) == (
+        "CONTEXTUAL_MATCH",
+        "UNIQUE_VERIFIED_TWIN",
+    )
+    assert decision.fixture_id == verified.effective_fixture_id
+
+
+def test_two_verified_reversed_fixtures_stay_in_review() -> None:
+    countries = COUNTRIES | {"australia"}
+    first = fixture(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        key="aus-1",
+    )
+    second = fixture(
+        "South Melbourne",
+        "Preston Lions",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        key="aus-2",
+    )
+    prediction = source(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australia Australian Championship",
+        source_code="soccervital",
+    )
+    decision = decide(prediction, [first, second], countries)
+    assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "MULTIPLE_CANDIDATES")
+
+
+@pytest.mark.parametrize(
+    ("printed", "catalogue"),
+    [
+        ("SCU Torreense", "Torreense"),
+        ("Union Saint Gilloise", "Union St. Gilloise"),
+        ("Dynamo Zagreb", "Dinamo Zagreb"),
+        ("Paphos", "Pafos"),
+        ("RB Salzburg", "Red Bull Salzburg"),
+    ],
+)
+def test_orthographic_team_variants_match_exact(printed: str, catalogue: str) -> None:
+    assert match_name(name_form(printed), name_form(catalogue)) == "EXACT"
+
+
+def test_quarantined_reversed_rival_is_excluded_when_straight_verified_exists() -> None:
+    countries = COUNTRIES | {"australia"}
+    straight = fixture(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        key="aus-straight",
+    )
+    quarantined_reversed = fixture(
+        "South Melbourne",
+        "Preston Lions",
+        competition="Australian Championship",
+        country="Australia",
+        kind="LEAGUE",
+        identity="VERIFIED",
+        resolution="IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED",
+        key="aus-reversed",
+    )
+    prediction = source(
+        "Preston Lions",
+        "South Melbourne",
+        competition="Australia Australian Championship",
+        source_code="soccervital",
+    )
+    decision = decide(prediction, [straight, quarantined_reversed], countries)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == straight.effective_fixture_id
