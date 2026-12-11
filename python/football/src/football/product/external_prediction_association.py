@@ -14,7 +14,7 @@ from uuid import UUID
 
 from psycopg import Cursor
 
-from football.product.domain import sha256_json
+from football.product.domain import normalize_team_name, sha256_json
 from football.product.external_match_context import country_key
 from football.product.external_prediction_matching import (
     POLICY_VERSION,
@@ -22,6 +22,7 @@ from football.product.external_prediction_matching import (
     Decision,
     ScheduleChange,
     SourcePrediction,
+    TeamAliasEntry,
     decide,
     search_window,
 )
@@ -144,6 +145,28 @@ WITH selected AS (
     FROM football.product_effective_team_aliases
     WHERE team_id IN (SELECT home_team_id FROM fixtures UNION SELECT away_team_id FROM fixtures)
     GROUP BY team_id
+), canonical_aliases AS (
+    SELECT target.team_id,
+           jsonb_agg(
+               jsonb_build_object(
+                   'name', a.alias_name,
+                   'provider_code', a.provider_code,
+                   'alias_kind', a.alias_kind,
+                   'provenance', a.provenance,
+                   'confidence', a.confidence,
+                   'valid_from', a.valid_from,
+                   'valid_to', a.valid_to
+               )
+               ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id
+           ) AS entries
+    FROM (SELECT home_team_id AS team_id FROM fixtures
+          UNION SELECT away_team_id AS team_id FROM fixtures) target
+    CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
+        football.product_team_merge_at(target.team_id, statement_timestamp()),
+        statement_timestamp()
+    )) AS member(team_id)
+    JOIN football.canonical_team_aliases a ON a.team_id=member.team_id AND a.active
+    GROUP BY target.team_id
 ), earlier AS (
     SELECT o.canonical_fixture_id AS fixture_id,
         array_agg(DISTINCT o.kickoff_at ORDER BY o.kickoff_at) AS kickoffs
@@ -199,7 +222,9 @@ SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competi
          THEN 'AMBIGUOUS_QUARANTINED' ELSE r.resolution_status END AS resolution_status,
     coalesce(f.representative_id,f.fixture_id) AS effective_fixture_id,
     coalesce(earlier.kickoffs,'{}') AS earlier_kickoffs,
-    coalesce(schedule_changes.proofs,'[]') AS schedule_changes
+    coalesce(schedule_changes.proofs,'[]') AS schedule_changes,
+    coalesce(home_canonical.entries,'[]') AS home_canonical_aliases,
+    coalesce(away_canonical.entries,'[]') AS away_canonical_aliases
 FROM fixtures f
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
@@ -208,6 +233,8 @@ JOIN football.matches m ON m.id=f.fixture_id
 JOIN football.seasons s ON s.id=m.season_id
 LEFT JOIN aliases home_alias ON home_alias.team_id=f.home_team_id
 LEFT JOIN aliases away_alias ON away_alias.team_id=f.away_team_id
+LEFT JOIN canonical_aliases home_canonical ON home_canonical.team_id=f.home_team_id
+LEFT JOIN canonical_aliases away_canonical ON away_canonical.team_id=f.away_team_id
 LEFT JOIN earlier ON earlier.fixture_id=f.fixture_id
 LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
@@ -230,6 +257,26 @@ LEFT JOIN football.native_identity_states native ON native.provider_code=identit
 def load_countries(cursor: Cursor[dict[str, Any]]) -> frozenset[str]:
     rows = cursor.execute("SELECT DISTINCT country FROM football.product_competitions").fetchall()
     return frozenset(country_key(row["country"]) for row in rows)
+
+
+def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> dict[str, tuple[UUID, ...]]:
+    """Map normalized canonical and alias names to their surviving team IDs."""
+    rows = cursor.execute(
+        """SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
+                  name
+           FROM football.product_teams
+           UNION
+           SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
+                  alias_name AS name
+           FROM football.canonical_team_aliases
+           WHERE active"""
+    ).fetchall()
+    grouped: dict[str, set[UUID]] = {}
+    for row in rows:
+        norm = normalize_team_name(row["name"])
+        if norm:
+            grouped.setdefault(norm, set()).add(UUID(str(row["team_id"])))
+    return {name: tuple(sorted(ids, key=str)) for name, ids in grouped.items()}
 
 
 def load_candidates(
@@ -265,9 +312,10 @@ def source_prediction(row: dict[str, Any]) -> SourcePrediction:
 
 @dataclass(slots=True)
 class ContextualCatalogueCache:
-    """Per-batch cache of countries and candidate-fixture windows."""
+    """Per-batch cache of countries, known teams, and candidate-fixture windows."""
 
     countries: frozenset[str] | None = None
+    known_teams: dict[str, tuple[UUID, ...]] | None = None
     windows: dict[tuple[date, date], list[CandidateFixture]] = field(default_factory=dict)
 
 
@@ -281,15 +329,44 @@ def contextual_decision(
     source = source_facts(cursor, prediction_id)
     start, end = search_window(source.prediction_date)
     if catalogue_cache is None:
-        return source, decide(source, load_candidates(cursor, start, end), load_countries(cursor))
+        return source, decide(
+            source,
+            load_candidates(cursor, start, end),
+            load_countries(cursor),
+            known_teams=load_known_team_index(cursor),
+        )
     if catalogue_cache.countries is None:
         catalogue_cache.countries = load_countries(cursor)
+    if catalogue_cache.known_teams is None:
+        catalogue_cache.known_teams = load_known_team_index(cursor)
     window = (start, end)
     candidates = catalogue_cache.windows.get(window)
     if candidates is None:
         candidates = load_candidates(cursor, start, end)
         catalogue_cache.windows[window] = candidates
-    return source, decide(source, candidates, catalogue_cache.countries)
+    return source, decide(
+        source,
+        candidates,
+        catalogue_cache.countries,
+        known_teams=catalogue_cache.known_teams,
+    )
+
+
+def _alias_entries(raw: list[dict[str, Any]] | None) -> tuple[TeamAliasEntry, ...]:
+    if not raw:
+        return ()
+    return tuple(
+        TeamAliasEntry(
+            name=item["name"],
+            provider_code=item.get("provider_code"),
+            alias_kind=item.get("alias_kind"),
+            provenance=item.get("provenance"),
+            confidence=item.get("confidence"),
+            valid_from=date.fromisoformat(item["valid_from"]) if item.get("valid_from") else None,
+            valid_to=date.fromisoformat(item["valid_to"]) if item.get("valid_to") else None,
+        )
+        for item in raw
+    )
 
 
 def _candidate(row: dict[str, Any]) -> CandidateFixture:
@@ -312,6 +389,8 @@ def _candidate(row: dict[str, Any]) -> CandidateFixture:
         season_id=row["season_id"],
         season_start=row["season_start"],
         season_end=row["season_end"],
+        home_aliases=_alias_entries(row.get("home_canonical_aliases")),
+        away_aliases=_alias_entries(row.get("away_canonical_aliases")),
         schedule_changes=tuple(
             ScheduleChange(
                 datetime.fromisoformat(prior),

@@ -1,0 +1,383 @@
+"""Canonical team alias registry and promotion helpers.
+
+Aliases attach to existing V3 canonical team IDs (resolved through any active
+team merge) and carry provenance, confidence, optional provider scoping, and
+optional validity dates. They never merge distinct canonical clubs.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+from uuid import UUID
+
+from psycopg import Cursor
+
+from football.product.domain import normalize_team_name
+
+VALID_ALIAS_KINDS = frozenset(
+    {
+        "HISTORICAL_NAME",
+        "CLUB_RENAME",
+        "ABBREVIATION",
+        "SPONSOR_NAME",
+        "MULTILINGUAL",
+        "TRANSLITERATION",
+        "NICKNAME",
+        "PROVIDER_LABEL",
+    }
+)
+VALID_CONFIDENCES = frozenset({"CONFIRMED", "CORROBORATED"})
+
+
+@dataclass(frozen=True, slots=True)
+class CanonicalTeamAlias:
+    """One active canonical or provider-scoped team alias."""
+
+    alias_id: UUID
+    team_id: UUID
+    alias_name: str
+    normalized_name: str
+    alias_kind: str
+    provider_code: str | None
+    country: str | None
+    confidence: str
+    provenance: str
+    valid_from: date | None = None
+    valid_to: date | None = None
+    evidence: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmedAliasSeed:
+    """Curated, evidence-backed alias attached to an existing canonical club."""
+
+    canonical_name: str
+    alias_name: str
+    alias_kind: str
+    provenance: str
+    country: str | None = None
+    provider_code: str | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+
+
+CURATED_CANONICAL_TEAM_ALIASES: tuple[ConfirmedAliasSeed, ...] = (
+    ConfirmedAliasSeed(
+        "FC Iberia 1999",
+        "Saburtalo Tbilisi",
+        "CLUB_RENAME",
+        "FC Saburtalo Tbilisi renamed to FC Iberia 1999 in 2024; external label retained",
+        country="Georgia",
+    ),
+    ConfirmedAliasSeed(
+        "FC Iberia 1999",
+        "FC Saburtalo Tbilisi",
+        "CLUB_RENAME",
+        "FC Saburtalo Tbilisi renamed to FC Iberia 1999 in 2024; external label retained",
+        country="Georgia",
+    ),
+    ConfirmedAliasSeed(
+        "Cong An Ha Noi",
+        "Công An Nhân Dân",
+        "CLUB_RENAME",
+        "Cong An Nhan Dan renamed to Cong An Ha Noi FC",
+        country="Vietnam",
+    ),
+    ConfirmedAliasSeed(
+        "SC Delhi",
+        "Sporting Delhi",
+        "ABBREVIATION",
+        "Sporting Club Delhi printed as SC Delhi in catalogue and Sporting Delhi externally",
+        country="India",
+    ),
+    ConfirmedAliasSeed(
+        "St. Truiden",
+        "St Truidense",
+        "MULTILINGUAL",
+        "Sint-Truidense VV printed as St Truidense and St. Truiden across providers",
+        country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "Johor DT",
+        "Johor Darul Takzim FC",
+        "ABBREVIATION",
+        "Johor Darul Ta'zim FC abbreviated as Johor DT",
+        country="Malaysia",
+    ),
+    ConfirmedAliasSeed(
+        "FK Jablonec",
+        "Baumit Jablonec",
+        "SPONSOR_NAME",
+        "Historical sponsor name Baumit Jablonec for FK Jablonec",
+        country="Czech-Republic",
+    ),
+    ConfirmedAliasSeed(
+        "Al-Fayha",
+        "Al Faiha",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Al Faiha / Al-Fayha",
+        country="Saudi Arabia",
+    ),
+    ConfirmedAliasSeed(
+        "OH Leuven",
+        "Oud-Heverlee Leuven",
+        "ABBREVIATION",
+        "Oud-Heverlee Leuven abbreviated as OH Leuven",
+        country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "OH Leuven",
+        "Oud Heverlee",
+        "ABBREVIATION",
+        "Oud-Heverlee Leuven printed as Oud Heverlee / OH Leuven",
+        country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "Al-Qadisiyah FC",
+        "Al Qadisiya",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Al Qadisiya / Al-Qadisiyah FC",
+        country="Saudi Arabia",
+    ),
+    ConfirmedAliasSeed(
+        "Sumqayıt",
+        "Sumgayit",
+        "TRANSLITERATION",
+        "Azerbaijani/English transliteration Sumgayit / Sumqayıt",
+        country="Azerbaijan",
+    ),
+    ConfirmedAliasSeed(
+        "Virton",
+        "Excelsior Virton",
+        "HISTORICAL_NAME",
+        "Royal Excelsior Virton full name vs short catalogue name Virton",
+        country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "Tottenham Hotspur W",
+        "Spurs Women",
+        "NICKNAME",
+        "Tottenham Hotspur Women commonly printed as Spurs Women",
+        country="England",
+    ),
+    ConfirmedAliasSeed(
+        "Hamburger SV",
+        "Hamburg",
+        "ABBREVIATION",
+        "Hamburger SV commonly printed as Hamburg",
+        country="Germany",
+    ),
+    ConfirmedAliasSeed(
+        "BFC Preussen",
+        "Preussen Berlin",
+        "PROVIDER_LABEL",
+        "BFC Preussen (Berlin) printed as Preussen Berlin by PredictZ",
+        country="Germany",
+    ),
+    ConfirmedAliasSeed(
+        "Al Buqa'a",
+        "Al Baqaa",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Al Baqaa / Al Buqa'a",
+        country="Jordan",
+    ),
+    ConfirmedAliasSeed(
+        "Police FC",
+        "Kenya Police",
+        "PROVIDER_LABEL",
+        "Kenya Police FC printed as Police FC in Kenyan Premier League catalogue",
+        country="Kenya",
+    ),
+    ConfirmedAliasSeed(
+        "Moghreb Tetouan",
+        "Maghrib Tetouan",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Maghrib Tetouan / Moghreb Tetouan",
+        country="Morocco",
+    ),
+    ConfirmedAliasSeed(
+        "Widad Témara",
+        "Wydad Temara",
+        "TRANSLITERATION",
+        "Arabic transliteration variant Wydad Temara / Widad Temara",
+        country="Morocco",
+    ),
+    ConfirmedAliasSeed(
+        "Al-Ittihad FC",
+        "Ittihad Jeddah",
+        "PROVIDER_LABEL",
+        "Al-Ittihad Club (Jeddah) printed as Ittihad Jeddah in Saudi Pro League",
+        country="Saudi Arabia",
+    ),
+    ConfirmedAliasSeed(
+        "Gent U23",
+        "KAA Gent II",
+        "PROVIDER_LABEL",
+        "Jong KAA Gent / Gent U23 printed as KAA Gent II in Challenger Pro League",
+        country="Belgium",
+    ),
+    ConfirmedAliasSeed(
+        "Gent U23",
+        "Jeugd KAA Gent B",
+        "PROVIDER_LABEL",
+        "Jong KAA Gent / Gent U23 printed as Jeugd KAA Gent B in Challenger Pro League",
+        country="Belgium",
+    ),
+)
+
+
+def register_canonical_team_alias(
+    cursor: Cursor[dict[str, Any]],
+    *,
+    team_id: UUID,
+    alias_name: str,
+    alias_kind: str,
+    confidence: str,
+    provenance: str,
+    recorded_by: str,
+    provider_code: str | None = None,
+    country: str | None = None,
+    valid_from: date | None = None,
+    valid_to: date | None = None,
+    evidence: dict[str, Any] | None = None,
+) -> UUID:
+    """Register or reuse an active canonical team alias on the surviving V3 team."""
+    if alias_kind not in VALID_ALIAS_KINDS:
+        raise ValueError(f"invalid alias_kind: {alias_kind}")
+    if confidence not in VALID_CONFIDENCES:
+        raise ValueError(f"invalid confidence: {confidence}")
+    cleaned_alias = alias_name.strip()
+    if not cleaned_alias:
+        raise ValueError("alias_name must not be empty")
+    normalized = normalize_team_name(cleaned_alias)
+    if not normalized:
+        raise ValueError("alias_name produced an empty normalized name")
+    if not provenance.strip():
+        raise ValueError("provenance must not be empty")
+    if not recorded_by.strip():
+        raise ValueError("recorded_by must not be empty")
+
+    merged = cursor.execute(
+        "SELECT football.product_team_merge_at(%s, statement_timestamp()) AS team_id",
+        (team_id,),
+    ).fetchone()
+    target_team_id = UUID(str(merged["team_id"])) if merged and merged["team_id"] else team_id
+
+    existing = cursor.execute(
+        """SELECT alias_id FROM football.canonical_team_aliases
+           WHERE team_id = %s
+             AND normalized_name = %s
+             AND coalesce(provider_code, '') = coalesce(%s, '')
+             AND active""",
+        (target_team_id, normalized, provider_code),
+    ).fetchone()
+    if existing:
+        return UUID(str(existing["alias_id"]))
+
+    inserted = cursor.execute(
+        """INSERT INTO football.canonical_team_aliases (
+               team_id, alias_name, normalized_name, alias_kind, provider_code,
+               country, confidence, provenance, evidence, valid_from, valid_to, recorded_by
+           )
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+           RETURNING alias_id""",
+        (
+            target_team_id,
+            cleaned_alias,
+            normalized,
+            alias_kind,
+            provider_code,
+            country,
+            confidence,
+            provenance.strip(),
+            json.dumps(evidence or {}, sort_keys=True),
+            valid_from,
+            valid_to,
+            recorded_by.strip(),
+        ),
+    ).fetchone()
+    assert inserted is not None
+    return UUID(str(inserted["alias_id"]))
+
+
+def promote_confirmed_team_alias(
+    cursor: Cursor[dict[str, Any]],
+    *,
+    team_id: UUID,
+    alias_name: str,
+    alias_kind: str,
+    provenance: str,
+    recorded_by: str,
+    provider_code: str | None = None,
+    country: str | None = None,
+    prediction_id: UUID | None = None,
+    fixture_id: UUID | None = None,
+) -> UUID:
+    """Promote an owner-confirmed identity resolution into a reusable canonical alias."""
+    evidence: dict[str, Any] = {}
+    if prediction_id is not None:
+        evidence["prediction_id"] = str(prediction_id)
+    if fixture_id is not None:
+        evidence["fixture_id"] = str(fixture_id)
+    return register_canonical_team_alias(
+        cursor,
+        team_id=team_id,
+        alias_name=alias_name,
+        alias_kind=alias_kind,
+        confidence="CONFIRMED",
+        provenance=provenance,
+        recorded_by=recorded_by,
+        provider_code=provider_code,
+        country=country,
+        evidence=evidence,
+    )
+
+
+def seed_confirmed_canonical_aliases(
+    cursor: Cursor[dict[str, Any]], *, recorded_by: str
+) -> dict[str, int]:
+    """Idempotently register curated aliases when the canonical team matches name and country."""
+    registered = 0
+    skipped = 0
+    for item in CURATED_CANONICAL_TEAM_ALIASES:
+        rows = cursor.execute(
+            """SELECT DISTINCT football.product_team_merge_at(t.team_id, statement_timestamp())
+                               AS canonical_team_id
+               FROM football.product_teams t
+               WHERE t.name = %s
+                 AND (
+                     %s::text IS NULL
+                     OR lower(coalesce(t.country, '')) = lower(%s::text)
+                     OR EXISTS (
+                         SELECT 1 FROM football.product_fixtures f
+                         JOIN football.product_competitions c
+                           ON c.competition_id = football.product_competition_root(f.competition_id)
+                         WHERE (f.home_team_id = t.team_id OR f.away_team_id = t.team_id)
+                           AND lower(c.country) = lower(%s::text)
+                     )
+                 )""",
+            (item.canonical_name, item.country, item.country, item.country),
+        ).fetchall()
+        if not rows:
+            skipped += 1
+            continue
+        for row in rows:
+            register_canonical_team_alias(
+                cursor,
+                team_id=UUID(str(row["canonical_team_id"])),
+                alias_name=item.alias_name,
+                alias_kind=item.alias_kind,
+                confidence="CONFIRMED",
+                provenance=item.provenance,
+                recorded_by=recorded_by,
+                provider_code=item.provider_code,
+                country=item.country,
+                valid_from=item.valid_from,
+                valid_to=item.valid_to,
+                evidence={"seed": "CURATED_CANONICAL_TEAM_ALIASES"},
+            )
+            registered += 1
+    return {"registered": registered, "skipped": skipped}

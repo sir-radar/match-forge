@@ -18,6 +18,7 @@ from football.product.external_prediction_matching import (
     Decision,
     ScheduleChange,
     SourcePrediction,
+    TeamAliasEntry,
     date_relation,
     decide,
 )
@@ -887,3 +888,217 @@ def test_quarantined_reversed_rival_is_excluded_when_straight_verified_exists() 
     decision = decide(prediction, [straight, quarantined_reversed], countries)
     assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
     assert decision.fixture_id == straight.effective_fixture_id
+
+
+def test_canonical_alias_entries_respect_provider_scope_and_validity_dates() -> None:
+    target = replace(
+        fixture(
+            "FC Iberia 1999",
+            "FK Crvena Zvezda",
+            competition="UEFA Europa Conference League",
+            country="Europe",
+            kind="CUP",
+        ),
+        home_aliases=(
+            TeamAliasEntry(
+                name="Saburtalo Tbilisi",
+                alias_kind="CLUB_RENAME",
+                provenance="club_rename_2024",
+                valid_from=date(2020, 1, 1),
+                valid_to=date(2026, 12, 31),
+            ),
+            TeamAliasEntry(
+                name="ProviderOnlyLabel",
+                provider_code="other_source",
+                alias_kind="PROVIDER_LABEL",
+                provenance="scoped",
+            ),
+        ),
+    )
+    prediction = source(
+        "Saburtalo Tbilisi",
+        "Crvena Zvezda",
+        competition="Europa Conference League",
+        source_code="predictz",
+    )
+    decision = decide(prediction, [target], COUNTRIES)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.candidates[0].home_alias_provenance == "CLUB_RENAME:club_rename_2024"
+
+    # Provider-scoped alias does not apply to a different source.
+    wrong_provider = source(
+        "ProviderOnlyLabel",
+        "Crvena Zvezda",
+        competition="Europa Conference League",
+        source_code="predictz",
+    )
+    assert decide(wrong_provider, [target], COUNTRIES).classification == "NEEDS_REVIEW"
+
+    # Expired alias is ignored.
+    expired = replace(
+        target,
+        home_aliases=(
+            TeamAliasEntry(
+                name="Saburtalo Tbilisi",
+                alias_kind="CLUB_RENAME",
+                provenance="expired",
+                valid_to=date(2025, 12, 31),
+            ),
+        ),
+    )
+    assert decide(prediction, [expired], COUNTRIES).classification == "NEEDS_REVIEW"
+
+
+def test_reserve_jeugd_and_arabic_article_variants() -> None:
+    assert "RESERVE" in name_form("Jeugd KAA Gent B").markers
+    assert match_name(name_form("Gent"), name_form("Gent U23")) is None
+    assert match_name(name_form("Gent W"), name_form("Gent U23")) is None
+    assert match_name(name_form("Diriyah Club"), name_form("Al Diriyah")) == "VARIANT"
+    assert match_name(name_form("Ittihad Jeddah"), name_form("Al-Ittihad FC")) == "VARIANT"
+
+
+def test_cross_country_named_competition_does_not_block_compatible_league() -> None:
+    countries = COUNTRIES | {"azerbaijan"}
+    azerbaijan = fixture(
+        "Qabala",
+        "Kapaz",
+        competition="Premyer Liqa",
+        country="Azerbaijan",
+        kind="LEAGUE",
+        key="az-1",
+    )
+    england = fixture(
+        "Everton",
+        "Chelsea",
+        competition="Premier League",
+        country="England",
+        kind="LEAGUE",
+        key="eng-1",
+    )
+    prediction = source(
+        "Gabala",
+        "FC Kapaz",
+        competition="Azerbaijan Premier League",
+        source_code="predictz",
+    )
+    # With alias "Gabala" -> "Qabala", English Premier League must not cause
+    # COMPETITION_UNCONFIRMED.
+    azerbaijan_with_alias = replace(
+        azerbaijan,
+        home_aliases=(
+            TeamAliasEntry(name="Gabala", alias_kind="TRANSLITERATION", provenance="az"),
+        ),
+    )
+    decision = decide(prediction, [azerbaijan_with_alias, england], countries)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+
+
+def test_ranked_prefers_verified_exact_over_provisional_variant_without_competition() -> None:
+    countries = COUNTRIES | {"netherlands"}
+    rep_id = uuid5(UUID(int=9), "roda-rep")
+    provisional_variant = replace(
+        fixture(
+            "Roda JC Kerkrade",
+            "Den Bosch",
+            competition="Eerste Divisie",
+            country="Netherlands",
+            identity="PROVISIONAL",
+            resolution="DUPLICATE_RESOLVED",
+            key="roda-prov",
+        ),
+        effective_fixture_id=rep_id,
+    )
+    verified_exact = replace(
+        fixture(
+            "Roda",
+            "Den Bosch",
+            competition="Eerste Divisie",
+            country="Netherlands",
+            identity="VERIFIED",
+            key="roda-ver",
+        ),
+        fixture_id=rep_id,
+        effective_fixture_id=rep_id,
+    )
+    prediction = source("Roda", "Den Bosch", competition="", source_code="freesupertips_eu")
+    decision = decide(prediction, [provisional_variant, verified_exact], countries)
+    assert (decision.classification, decision.reason) == ("CONTEXTUAL_MATCH", "UNIQUE_SAME_DAY")
+    assert decision.fixture_id == rep_id
+
+
+def test_verified_twin_accepts_compatible_identical_competition() -> None:
+    countries = COUNTRIES | {"vietnam"}
+    verified = fixture(
+        "Nam Dinh",
+        "Song Lam Nghe An",
+        competition="V.League 1",
+        country="Vietnam",
+        identity="VERIFIED",
+        key="vn-ver",
+    )
+    provisional = fixture(
+        "Nam Định",
+        "Song Lam Nghe An",
+        competition="V.League 1",
+        country="Vietnam",
+        identity="PROVISIONAL",
+        resolution="UNIQUE",
+        key="vn-prov",
+    )
+    prediction = source(
+        "Nam Dinh",
+        "Song Lam Nghe An",
+        competition="Vietnam V League",
+        source_code="predictz",
+    )
+    decision = decide(prediction, [verified, provisional], countries)
+    assert (decision.classification, decision.reason) == (
+        "CONTEXTUAL_MATCH",
+        "UNIQUE_VERIFIED_TWIN",
+    )
+    assert decision.fixture_id == verified.effective_fixture_id
+
+
+def test_distinct_club_conflict_diagnosis_blocks_auto_merge_and_validates_schema() -> None:
+    import json
+
+    import jsonschema
+    from football.product.domain import normalize_team_name
+
+    countries = COUNTRIES | {"azerbaijan"}
+    cand = fixture(
+        "Xankəndi FK",
+        "Gancabasar",
+        competition="Birinci Dasta",
+        country="Azerbaijan",
+        identity="PROVISIONAL",
+        key="az-xank",
+    )
+    cebrayil_id = uuid5(UUID(int=7), "cebrayil")
+    gancabasar_id = cand.away_team_id
+    assert gancabasar_id is not None
+    known_teams = {
+        normalize_team_name("Cəbrayıl"): (cebrayil_id,),
+        normalize_team_name("Gancabasar"): (gancabasar_id,),
+    }
+    prediction = source(
+        "Xankəndi FK",
+        "Cəbrayıl",
+        competition="Azerbaijan Birinci Dasta",
+        source_code="soccervital",
+    )
+    decision = decide(prediction, [cand], countries, known_teams=known_teams)
+    assert (decision.classification, decision.reason) == ("NEEDS_REVIEW", "OPPONENT_UNCONFIRMED")
+    assert decision.diagnosis is not None
+    assert decision.diagnosis["category"] == "DISTINCT_CLUB_CONFLICT"
+    assert decision.diagnosis["recommended_action"] == "DO_NOT_MERGE_DISTINCT_CLUBS"
+    assert decision.diagnosis["distinct_known_team_ids"] == [str(cebrayil_id)]
+
+    schema_path = (
+        Path(__file__).resolve().parents[3]
+        / "schemas"
+        / "contracts"
+        / "external-prediction-contextual-match-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.validate(decision.evidence(prediction), schema)

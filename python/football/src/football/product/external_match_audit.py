@@ -21,6 +21,7 @@ from football.product.external_prediction_association import (
     SOURCE_FACTS,
     load_candidates,
     load_countries,
+    load_known_team_index,
     source_prediction,
 )
 from football.product.external_prediction_matching import (
@@ -94,13 +95,19 @@ def census(
         if not rows:
             return {"policy_version": POLICY_VERSION, "total": 0, "predictions": []}
         countries = load_countries(cursor)
+        known_teams = load_known_team_index(cursor)
         first, _ = search_window(rows[0]["prediction_date"])
         _, last = search_window(rows[-1]["prediction_date"])
         catalogue = _Catalogue(load_candidates(cursor, first, last))
         records = [
             _record(
                 row,
-                decide(source_prediction(row), catalogue.window(row["prediction_date"]), countries),
+                decide(
+                    source_prediction(row),
+                    catalogue.window(row["prediction_date"]),
+                    countries,
+                    known_teams=known_teams,
+                ),
             )
             for row in rows
         ]
@@ -177,6 +184,7 @@ def _record(row: dict[str, Any], decision: Decision) -> dict[str, Any]:
         "candidate_count": len({item.fixture.effective_fixture_id for item in decision.candidates}),
         "candidate_dates": sorted({str(item.date) for item in decision.candidates}),
         "candidates": [item.evidence() for item in decision.candidates],
+        "diagnosis": decision.diagnosis,
     }
 
 
@@ -230,9 +238,51 @@ def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             )
         ),
         "candidate_cohorts": _cohorts(records),
+        "unresolved_patterns": _unresolved_patterns(records),
         "calibration": _calibration(records),
         "predictions": records,
     }
+
+
+def _unresolved_patterns(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate repeated unresolved predictions to surface reusable identity improvements."""
+    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in records:
+        if row.get("classification") in {"VERIFIED", "CONTEXTUAL_MATCH"}:
+            continue
+        diag = row.get("diagnosis")
+        if not isinstance(diag, dict):
+            continue
+        key = (
+            str(diag.get("category") or ""),
+            str(diag.get("unmatched_team_text") or ""),
+            str(diag.get("candidate_team_id") or ""),
+            str(diag.get("candidate_team_name") or ""),
+        )
+        groups[key].append(row)
+    patterns: list[dict[str, Any]] = []
+    for (category, unmatched_text, cand_id, cand_name), items in groups.items():
+        first_diag = items[0]["diagnosis"]
+        patterns.append(
+            {
+                "category": category,
+                "unmatched_team_text": unmatched_text or None,
+                "candidate_team_id": cand_id or None,
+                "candidate_team_name": cand_name or None,
+                "recommended_action": first_diag.get("recommended_action"),
+                "prediction_count": len(items),
+                "sources": sorted({str(item["source_code"]) for item in items}),
+                "sample_prediction_ids": [str(item["prediction_id"]) for item in items[:5]],
+            }
+        )
+    return sorted(
+        patterns,
+        key=lambda item: (
+            -item["prediction_count"],
+            item["category"],
+            item["unmatched_team_text"] or "",
+        ),
+    )
 
 
 def _status_census(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
