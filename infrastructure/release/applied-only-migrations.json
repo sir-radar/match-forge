@@ -49,5 +49,11 @@
     "disposition": "OWNER_DIRECTED_OUT_OF_BAND_APPLY_RETAINED",
     "reason": "Applied to the operating database with Goose outside the release agent, by owner direction on 6 December 2026, to run the #887 duplicate remediation before its release. It ran as the bootstrap role; the new objects were re-owned to matchforge_owner with sibling ACLs and the grants check was clean. Applied at 2026-12-06T12:49:40Z (successor refresh trigger running as its owner). The SQL is the file merged in #893 (d975eba2) and ships unchanged in every later source; the serving build 8f9f064a predates it, so the release agent saw it as applied-only. The ledger row and its effects are kept.",
     "reference": "https://github.com/sir-radar/match-forge/pull/893"
+  },
+  {
+    "version": 20261211032653,
+    "disposition": "MERGED_MIGRATION_APPLIED_RETAINED",
+    "reason": "The operating Goose ledger records this migration applied at 2026-12-11T03:33:35.096Z. Its SQL and registered behavior test are included in PR #1123 (7302146b); the migration declaration says previous-build-compatible. The currently running source predates #1123, so the release agent reports the version as applied-only. Retain the ledger row and schema effects while #1123's reviewed migration is shipped.",
+    "reference": "https://github.com/sir-radar/match-forge/pull/1123"
   }
 ]
