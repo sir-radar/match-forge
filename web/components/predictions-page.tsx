@@ -10,14 +10,17 @@ import { useRivalryFilter } from "@/hooks/use-rivalry-filter";
 import { parseRivalryFilter, RIVALRY_FILTER_OPTIONS, type RivalryFilter } from "@/lib/rivalry-filter";
 import { Icon } from "@/components/icon";
 import { Logo } from "@/components/logo";
-import { useResource } from "@/hooks/use-resource";
-import { usePredictionChunks } from "@/hooks/use-prediction-chunks";
+import { usePredictionChunks, type PredictionEndpoint } from "@/hooks/use-prediction-chunks";
 import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import { api } from "@/lib/api";
 import { safeHttpUrl } from "@/lib/url";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
-import type { ExternalPrediction, ExternalSource, ExternalConsensus, ExternalPredictionChunk } from "@/lib/contracts";
+import type {
+  ExternalPrediction,
+  ExternalSourceSummary,
+  ExternalConsensus,
+  ExternalPredictionChunk,
+} from "@/lib/contracts";
 import { AssociationSummary } from "@/components/external-association";
 
 
@@ -85,30 +88,30 @@ export function PredictionsPage({
   });
   const [rivalry, setRivalry] = useRivalryFilter();
   const filters = useMemo(() => ({ ...baseFilters, rivalry }), [baseFilters, rivalry]);
-  const predictionQuery = useMemo(() => buildPredictionQuery(day, filters), [day, filters]);
-  const sourceQuery = useMemo(() => buildSourceQuery(day, filters), [day, filters]);
-  const loadSources = useCallback(
-    (signal: AbortSignal) => api.sources(new URLSearchParams(sourceQuery), signal),
-    [sourceQuery],
+  const endpoint: PredictionEndpoint = lockedSource ?? "overview";
+  const predictionQuery = useMemo(
+    () => buildPredictionQuery(day, filters, Boolean(lockedSource)),
+    [day, filters, lockedSource],
   );
-  const sources = useResource(`external-sources-${sourceQuery}`, loadSources);
-  const initialQuery = lockedSource ? `date=${initialDate}&source=${lockedSource}` : `date=${initialDate}`;
-  // The whole selected scope, read in bounded chunks without page controls.
-  const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery);
-  const { retry: retrySources } = sources;
+  const initialQuery = buildPredictionQuery(
+    initialDate,
+    { ...EMPTY_FILTERS, source: lockedSource ?? "" },
+    Boolean(lockedSource),
+  );
+  // The whole selected scope, read in bounded chunks from its dedicated endpoint.
+  const predictions = usePredictionChunks(predictionQuery, initialArchive, initialQuery, endpoint);
   const { refresh: refreshPredictions } = predictions;
   const refresh = useCallback(() => {
-    retrySources();
     refreshPredictions();
-  }, [retrySources, refreshPredictions]);
+  }, [refreshPredictions]);
 
   // Captures, settlement revisions and comparison reports arrive as committed
-  // changes; a burst reloads the archive and sources once. Settlement does not
-  // depend on any MatchForge forecast.
+  // changes; a burst reloads the archive once. Settlement does not depend on
+  // any MatchForge forecast.
   const reload = useCoalesced(refresh, 1000);
   useLiveScope("predictions", predictions.checkpoint, { onChange: reload, onReset: reload });
 
-  const sourceItems = sources.data ?? [];
+  const sourceItems = predictions.sources;
   const consensus = predictions.consensus;
   const totalSelections = predictions.total ?? predictions.items.length;
   const reviewed = sourceItems.length;
@@ -128,8 +131,16 @@ export function PredictionsPage({
     <div className="min-h-screen bg-mf-surface text-mf-ink antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
-        <Intro day={day} lockedSource={lockedSource} title={pageTitle} subtitle={pageSubtitle} />
-        <MetricStrip reviewed={reviewed} tracked={tracked} count={totalSelections} />
+        <Intro
+          lockedSource={lockedSource}
+          title={pageTitle}
+          subtitle={pageSubtitle}
+          onImported={lockedSource === "predictz" ? (importedDate) => {
+            setDay(importedDate);
+            refresh();
+          } : undefined}
+        />
+        <MetricStrip reviewed={reviewed} tracked={tracked} />
         <ExternalSettlementControl day={day} source={filters.source} />
         <FiltersBar
           day={day}
@@ -138,7 +149,7 @@ export function PredictionsPage({
           lockedSource={lockedSource}
           sources={sourceItems}
           count={totalSelections}
-          refreshing={sources.refreshing || predictions.refreshing}
+          refreshing={predictions.refreshing}
           status={requestState(predictions)}
           onDayChange={setDay}
           onFilterChange={updateFilter}
@@ -146,7 +157,6 @@ export function PredictionsPage({
           onRefresh={refresh}
         />
 
-        <SourceFailure error={sources.error} retry={sources.retry} />
         <ConsensusResource loading={predictions.loading} rows={consensus} />
 
         <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
@@ -155,11 +165,6 @@ export function PredictionsPage({
       <PredictionsFooter />
     </div>
   );
-}
-
-function SourceFailure({ error, retry }: { error: string | null; retry: () => void }) {
-  if (!error) return null;
-  return <div className="px-4 pt-3"><ErrorState label="Source registry unavailable" message={error} retry={retry} /></div>;
 }
 
 function ConsensusResource({ loading, rows }: {
@@ -208,7 +213,7 @@ function PredictionsHeader({ status }: { status: string }) {
           <div className={`hidden items-center gap-2 rounded-sm border border-mf-line bg-mf-container px-2 py-1 text-mf-9 uppercase tracking-wider sm:flex ${mono}`}>Selections: {status}</div>
           <div className={`hidden items-center gap-1 text-mf-10 text-mf-muted lg:flex ${mono}`}><span aria-hidden="true">◷</span> {DISPLAY_TIME_ZONE}</div>
           <div className="hidden h-4 w-px bg-mf-high lg:block" />
-          <span className="grid h-8 w-8 place-items-center rounded-full bg-mf-primary text-mf-on-primary"><Icon name="person" className="h-4.5 w-4.5" /><span className="sr-only">Operator profile</span></span>
+          <span className="grid h-8 w-8 place-items-center rounded-full bg-mf-primary text-mf-on-primary"><Icon name="person" className="h-[18px] w-[18px]" /><span className="sr-only">Operator profile</span></span>
         </div>
       </div>
     </header>
@@ -228,15 +233,15 @@ function HeaderLink({ href, current = false, children }: { href: string; current
 }
 
 function Intro({
-  day,
   lockedSource,
   title,
   subtitle,
+  onImported,
 }: {
-  day: string;
   lockedSource?: "soccervital" | "predictz";
   title?: string;
   subtitle?: string;
+  onImported?: (importedDate: string) => void;
 }) {
   const tabs: Array<{ href: string; label: string; active: boolean }> = [
     { href: "/predictions", label: "Overview", active: !lockedSource },
@@ -247,78 +252,130 @@ function Intro({
     <section className="w-full border-b border-mf-high bg-mf-lowest px-4 py-3">
       <div className="mx-auto grid max-w-[1720px] gap-3 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-center">
         <div>
-          <div className={`mb-1 flex flex-wrap items-center gap-1 text-mf-10 font-semibold tracking-wider ${mono}`}>
-            <span className="h-1.5 w-1.5 rounded-full bg-mf-secondary" />
-            <span className="uppercase text-mf-secondary">Independent comparison archive</span>
-            <span className="text-mf-outline">/</span>
-            <span className="text-mf-muted">VERIFIED_EXTERNAL_EVID_V2</span>
+          <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
+          <p className="mt-1 max-w-3xl text-mf-12 leading-5 text-mf-muted">{subtitle ?? "Public predictions are stored for comparison with MatchForge forecasts."}</p>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
+              {tabs.map((tab) => (
+                <Link
+                  key={tab.href}
+                  href={tab.href}
+                  aria-current={tab.active ? "page" : undefined}
+                  className={`rounded-sm border px-2.5 py-1 text-mf-11 font-semibold transition-colors ${mono} ${
+                    tab.active
+                      ? "border-mf-primary bg-mf-primary/15 text-mf-primary"
+                      : "border-mf-high bg-mf-low text-mf-muted hover:border-mf-line hover:text-mf-ink"
+                  }`}
+                >
+                  {tab.label}
+                </Link>
+              ))}
+            </nav>
+            {lockedSource === "predictz" && onImported && <PredictZHtmlImport onImported={onImported} />}
           </div>
-          <div className="flex items-baseline gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
-            <span className={`hidden text-mf-10 text-mf-outline md:inline ${mono}`}>{day}</span>
-          </div>
-          <p className="mt-1 max-w-3xl text-mf-12 leading-5 text-mf-muted">{subtitle ?? "Public selections are cataloged strictly as immutable empirical evidence. They never calibrate, feed, weight, or overwrite MatchForge Poisson goal models or probability densities."}</p>
-          <nav aria-label="External prediction sources" className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {tabs.map((tab) => (
-              <Link
-                key={tab.href}
-                href={tab.href}
-                aria-current={tab.active ? "page" : undefined}
-                className={`rounded-sm border px-2.5 py-1 text-mf-11 font-semibold transition-colors ${mono} ${
-                  tab.active
-                    ? "border-mf-primary bg-mf-primary/15 text-mf-primary"
-                    : "border-mf-high bg-mf-low text-mf-muted hover:border-mf-line hover:text-mf-ink"
-                }`}
-              >
-                {tab.label}
-              </Link>
-            ))}
-          </nav>
         </div>
 
-        <div className="flex items-center gap-2 rounded-sm border border-mf-primary/25 bg-mf-low px-3 py-2">
-          <Icon name="verified" className="h-5 w-5 text-mf-primary" />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <strong className={`text-mf-10 uppercase tracking-wide text-mf-primary ${mono}`}>Model influence: 0.00%</strong>
-              <span className={`rounded-sm border border-mf-primary/30 bg-mf-primary/10 px-1.5 py-0.5 text-mf-9 uppercase text-mf-primary ${mono}`}>Air-gapped</span>
-            </div>
-            <p className={`mt-0.5 text-mf-9 text-mf-outline ${mono}`}>Strict isolation: external evidence does not alter model probabilities.</p>
+        <div className="flex items-start gap-2 rounded-sm border border-mf-primary/25 bg-mf-low px-3 py-2">
+          <Icon name="verified" className="h-5 w-5 shrink-0 text-mf-primary" />
+          <div className="min-w-0">
+            <strong className={`text-mf-10 uppercase tracking-wide text-mf-primary ${mono}`}>Model influence: 0.00%</strong>
+            <p className="mt-0.5 text-mf-11 leading-4 text-mf-muted">External selections never change MatchForge forecast probabilities.</p>
           </div>
-          <button type="button" disabled title="Proof log is not exposed by the current API" className={`ml-auto flex shrink-0 items-center gap-1 rounded-sm bg-mf-high px-2 py-1 text-mf-9 text-mf-muted ${mono}`}><Icon name="verified" className="h-3.5 w-3.5 text-mf-secondary" />Proof Log</button>
         </div>
       </div>
     </section>
   );
 }
 
-function MetricStrip({ reviewed, tracked, count }: { reviewed: number; tracked: number; count: number }) {
+type PredictZImportResult = {
+  prediction_date?: string;
+  parsed?: number;
+  inserted?: number;
+  existing?: number;
+  competitions?: string[];
+  error?: string;
+};
+
+function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string) => void }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const html = await file.text();
+      const response = await fetch("/admin/api/external-sources/predictz/import-html", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ html }),
+      });
+      const data = (await response.json()) as PredictZImportResult;
+      if (!response.ok) {
+        setStatus({ kind: "error", text: data.error ?? "Import failed" });
+        return;
+      }
+      const dateLabel = data.prediction_date ?? "selected date";
+      const count = data.parsed ?? 0;
+      const comps = data.competitions?.length ?? 0;
+      setStatus({
+        kind: "ok",
+        text: `Imported ${count} predictions (${comps} leagues) for ${dateLabel}`,
+      });
+      if (data.prediction_date) onImported(data.prediction_date);
+    } catch {
+      setStatus({ kind: "error", text: "Could not upload PredictZ HTML file" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".html,.htm,text/html"
+        aria-label="PredictZ HTML file"
+        className="sr-only"
+        onChange={handleFileChange}
+      />
+      <button
+        type="button"
+        disabled={busy}
+        aria-label="Import PredictZ HTML"
+        onClick={() => inputRef.current?.click()}
+        className={`rounded-sm border border-mf-primary/60 bg-mf-primary/15 px-3 py-1 text-mf-11 font-semibold text-mf-primary transition-colors hover:bg-mf-primary/25 disabled:opacity-50 ${mono}`}
+      >
+        {busy ? "Importing…" : "Import HTML"}
+      </button>
+      {status && (
+        <span className={`text-mf-11 ${mono} ${status.kind === "error" ? "text-mf-error" : "text-mf-primary"}`}>
+          {status.text}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function MetricStrip({ reviewed, tracked }: { reviewed: number; tracked: number }) {
   return (
     <section className="w-full border-b border-mf-high bg-mf-surface px-4 py-3" aria-label="External prediction summary">
-      <div className="mx-auto grid max-w-[1720px] grid-cols-1 gap-3 sm:grid-cols-3">
-        <Metric icon="monitoring" label="Prediction sources" value={fmt(reviewed)} detail="Available filters" footerLabel="Source directory" footerValue={`${fmt(reviewed)} sources`} />
-        <Metric icon="table" label="Stored selections" value={fmt(tracked)} detail="Recorded records" footerLabel="Current filters" footerValue={`${fmt(count)} selections`} />
-        <Metric icon="verified" label="Model influence" value="0.0%" detail="Immutable isolation" footerLabel="Feedback prevention" footerValue="Zero weight" accent />
-      </div>
+      <dl className="mx-auto grid max-w-[1720px] grid-cols-2 gap-4">
+        <div className="border-l-2 border-mf-secondary pl-3">
+          <dt className={`text-mf-10 uppercase text-mf-muted ${mono}`}>Prediction sources</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-mf-ink ${mono}`}>{fmt(reviewed)}</dd>
+        </div>
+        <div className="border-l-2 border-mf-primary pl-3">
+          <dt className={`text-mf-10 uppercase text-mf-muted ${mono}`}>Stored selections</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-mf-ink ${mono}`}>{fmt(tracked)}</dd>
+        </div>
+      </dl>
     </section>
-  );
-}
-
-function Metric({ icon, label, value, detail, footerLabel, footerValue, accent = false }: {
-  icon: "monitoring" | "verified" | "table";
-  label: string;
-  value: string;
-  detail: string;
-  footerLabel: string;
-  footerValue: string;
-  accent?: boolean;
-}) {
-  return (
-    <article className={`flex min-h-28 flex-col justify-between rounded-sm border bg-mf-low p-3 ${accent ? "border-mf-primary/25" : "border-mf-high"}`}>
-      <div className={`flex items-center justify-between text-mf-9 uppercase tracking-wider ${accent ? "text-mf-primary" : "text-mf-muted"} ${mono}`}><span>{label}</span><Icon name={icon} className={`h-4.5 w-4.5 ${accent ? "text-mf-primary" : "text-mf-secondary"}`} /></div>
-      <div className="mt-2 flex flex-wrap items-baseline gap-1.5"><strong className={`text-2xl font-bold ${accent ? "text-mf-primary" : "text-mf-ink"} ${mono}`}>{value}</strong><span className={`text-mf-9 font-semibold ${accent ? "text-mf-primary" : "text-mf-muted"} ${mono}`}>{detail}</span></div>
-      <div className={`mt-2 flex items-center justify-between border-t border-mf-high pt-2 text-mf-9 text-mf-outline ${mono}`}><span>{footerLabel}</span><span className={accent ? "text-mf-primary" : "text-mf-muted"}>{footerValue}</span></div>
-    </article>
   );
 }
 
@@ -327,7 +384,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   today: string;
   filters: FacetFilters;
   lockedSource?: "soccervital" | "predictz";
-  sources: ExternalSource[];
+  sources: ExternalSourceSummary[];
   count: number;
   refreshing: boolean;
   status: string;
@@ -350,7 +407,7 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
             <Icon name="calendar" className="ml-2 h-4 w-4 shrink-0 text-mf-outline" />
             <label className="min-w-0 flex-1">
               <span className="sr-only">Prediction day</span>
-              <input aria-label="Prediction day" type="date" value={day} max={today} onChange={(event) => event.target.value && onDayChange(event.target.value)} className={`h-7.5 w-full min-w-0 border-0 bg-transparent px-2 text-mf-10 text-mf-ink outline-none ${mono}`} />
+              <input aria-label="Prediction day" type="date" value={day} max={today} onChange={(event) => event.target.value && onDayChange(event.target.value)} className={`h-[30px] w-full min-w-0 border-0 bg-transparent px-2 text-mf-10 text-mf-ink outline-none ${mono}`} />
             </label>
             <button type="button" onClick={() => onDayChange(addDays(day, 1))} aria-label="Next day" disabled={day >= today} className="grid h-full w-8 shrink-0 place-items-center border-l border-mf-high text-mf-muted hover:bg-mf-high hover:text-mf-ink disabled:cursor-not-allowed disabled:opacity-35"><Icon name="chevron-right" className="h-4 w-4" /></button>
           </div>
@@ -380,11 +437,10 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
             <span className="mr-1 uppercase tracking-wider text-mf-outline">Active filters:</span>
             <FilterPill label="Date" value={day} onRemove={null} />
             {active.map(([key, value]) => <FilterPill key={key} label={FILTER_LABELS[key]} value={filterDisplay(key, value)} onRemove={() => onFilterChange(key, "")} />)}
-            <span className="inline-flex items-center gap-1 rounded-sm border border-mf-line bg-mf-container px-2 py-0.5"><span>Isolation:</span><strong className="text-mf-primary">Zero Weight</strong><span aria-hidden="true">▣</span></span>
             {active.length > 0 && <button type="button" onClick={onReset} className="ml-1 text-mf-outline underline hover:text-mf-ink">Clear all</button>}
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <span className="rounded-sm border border-mf-line bg-mf-container px-2 py-0.5">Showing <strong className="text-mf-primary">{fmt(count)}</strong> selections for {day}</span>
+            <span className="rounded-sm border border-mf-line bg-mf-container px-2 py-0.5"><strong className="text-mf-primary">{fmt(count)}</strong> matching selections</span>
             <span className="flex items-center gap-1 text-mf-outline" aria-live="polite"><span className={`h-2 w-2 rounded-full ${refreshing ? "bg-mf-secondary" : "bg-mf-primary"}`} />Records: {status}</span>
           </div>
         </div>
@@ -533,20 +589,15 @@ function EmptyState({ day, reset }: { day: string; reset: () => void }) {
   return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-mf-high bg-mf-lowest p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-mf-high"><Icon name="search" className="h-7 w-7 text-mf-outline" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-mf-muted">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-mf-primary px-3 py-1.5 font-semibold text-mf-on-primary">Reset All Filters</button></div></div>;
 }
 
-function buildPredictionQuery(day: string, filters: FacetFilters) {
+function buildPredictionQuery(day: string, filters: FacetFilters, omitSource: boolean) {
   const query = new URLSearchParams({ date: day });
-  appendFilters(query, filters);
+  appendFilters(query, filters, omitSource);
   return query.toString();
 }
 
-function buildSourceQuery(day: string, filters: FacetFilters) {
-  const query = new URLSearchParams({ date_from: day, date_to: day });
-  appendFilters(query, filters);
-  return query.toString();
-}
-
-function appendFilters(query: URLSearchParams, filters: FacetFilters) {
+function appendFilters(query: URLSearchParams, filters: FacetFilters, omitSource: boolean) {
   Object.entries(filters).forEach(([key, value]) => {
+    if (omitSource && key === "source") return;
     if (value) query.set(key, value);
   });
 }

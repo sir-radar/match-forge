@@ -96,7 +96,7 @@ export async function SourceRegistry({ day, search, page }: { day: string; searc
     {!sources.length ? <EmptyMessage title={search ? "No sources match the search" : "No registered sources"}>
       {search && <Link prefetch={false} href={`${basePath}?date=${day}`}>Clear search</Link>}
     </EmptyMessage> : <>
-      <div role="region" aria-label="Source registry table" tabIndex={0} className="overflow-x-auto">
+      <div role="region" aria-label="Source registry table" tabIndex={0} className="contain-paint overflow-x-auto">
         <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
           <thead><tr>{["Source", "Status", "Next action", "Latest collection attempt", "Tracked picks", "Verified associations", "Eligible to settle", "Prospective hit rate", "Source details"].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
           <tbody>{sources.map((source) => <tr className="align-top" key={source.code}>

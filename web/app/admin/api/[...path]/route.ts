@@ -10,7 +10,7 @@ import { OWNER_SESSION_COOKIE } from "@/lib/owner-session";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const GETS = [new RegExp("^resolution/(identity|fixtures|external|missing|results|parity|cutover|history|detail|overview|deletions)$"), new RegExp(`^sync-runs/${UUID}$`), /^rivalries$/,
-  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/];
+  /^official-sources\/competitions$/, /^fixture-duplicates\/(search|submissions)$/, new RegExp(`^duplicate-resolution/${UUID}$`), new RegExp(`^fixture-date-correction/${UUID}$`), /^official-sources\/[a-z][a-z0-9_]{0,62}\/[a-z][a-z0-9_]{0,62}$/, /^provider-coverage$/];
 const POSTS = new Map<string, string>([
   ["releases/deployment-pause", "/v1/admin/releases/deployment-pause"],
   ["releases/retry", "/v1/admin/releases/retry"],
@@ -23,6 +23,9 @@ const POSTS = new Map<string, string>([
   ["resolution/apply", "/v1/admin/resolution/apply"],
   ["resolution/batch-apply", "/v1/admin/resolution/batch-apply"],
   ["sync/result-recovery", "/v1/admin/sync/result-recovery"],
+  ["sync/coverage-audit", "/v1/admin/sync/coverage-audit"],
+  ["sync/repair-coverage-gaps", "/v1/admin/sync/repair-coverage-gaps"],
+  ["sync/retry-recoverable-mappings", "/v1/admin/sync/retry-recoverable-mappings"],
   ["sync/rivalry-maintenance", "/v1/admin/sync/rivalry-maintenance"],
   ["rivalry-bindings", "/v1/admin/rivalry-bindings"],
   ["rivalries/bulk", "/v1/admin/rivalries/bulk"],
@@ -33,6 +36,7 @@ const POSTS = new Map<string, string>([
   ["duplicate-resolution", "/v1/admin/duplicate-resolution"],
   ["fixture-date-correction", "/v1/admin/fixture-date-correction"],
   ["owner-confirmations", "/v1/admin/owner-confirmations"],
+  ["external-sources/predictz/import-html", "/v1/admin/external-sources/predictz/import-html"],
 ]);
 // Mark as Duplicate writes carry the owner session; the API verifies it.
 // Owner confirmations need the owner session; the API refuses the bearer credential there.
@@ -46,6 +50,7 @@ const SOURCE_CONTROL = new RegExp(`^external-sources/runs/${UUID}/(stop|retry)$`
 const MAX_BODY = 128 * 1024;
 // A batch of up to 100 external association approvals carries a reason per case.
 const MAX_BATCH_BODY = 512 * 1024;
+const MAX_HTML_IMPORT_BODY = 4 * 1024 * 1024;
 const BATCHES = new Set(["resolution/batch-preview", "resolution/batch-apply"]);
 
 function sameOrigin(request: NextRequest, write: boolean) {
@@ -89,7 +94,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!target) return denied(404, "not_found", "Unsupported Admin request");
   if (!(request.headers.get("content-type") ?? "").startsWith("application/json")) return denied(415, "invalid_request", "Content-Type must be application/json");
   const body = await request.text();
-  if (body.length > (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY)) return denied(413, "invalid_request", "Request is too large");
+  const limit = path === "external-sources/predictz/import-html" ? MAX_HTML_IMPORT_BODY : (BATCHES.has(path) ? MAX_BATCH_BODY : MAX_BODY);
+  if (body.length > limit) return denied(413, "invalid_request", "Request is too large");
   const authorization = APPROVALS.has(path) || sourceAction ? request.headers.get("authorization") ?? undefined : undefined;
   const ownerSession = sourceAction || DUPLICATE_WRITES.has(path) || path === "releases/operations/resume-review" || path === "releases/exemptions" || path === "rivalry-bindings" || path === "rivalries/bulk" ? request.cookies.get(OWNER_SESSION_COOKIE)?.value : undefined;
   try {

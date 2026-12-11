@@ -48,8 +48,9 @@ const (
 	manualBackupMigration       int64 = 202611100300
 	soccerwaySyncMigration      int64 = 20261123022000
 	statisticsRecoveryMigration int64 = 20261129072913
-	providerIntegrityMigration  int64 = 20261205053409
-	soccerwayFixturesMigration  int64 = 20261207043244
+	providerIntegrityMigration    int64 = 20261205053409
+	soccerwayFixturesMigration    int64 = 20261207043244
+	providerCoverageSyncMigration int64 = 20261210150000
 )
 
 func gooseMigrationAppliedProbe(versionID int64) string {
@@ -81,9 +82,12 @@ var syncSchemaProbes = map[SyncType]string{
 	SyncStatisticsRecovery:  gooseMigrationAppliedProbe(statisticsRecoveryMigration),
 	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
 	SyncProviderIntegrity:   gooseMigrationAppliedProbe(providerIntegrityMigration),
-	SyncSoccerwayLive:       soccerwaySyncProbe,
-	SyncSoccerwayBackfill:   soccerwaySyncProbe,
-	SyncSoccerwayFixtures:   gooseMigrationAppliedProbe(soccerwayFixturesMigration),
+	SyncSoccerwayLive:            soccerwaySyncProbe,
+	SyncSoccerwayBackfill:        soccerwaySyncProbe,
+	SyncSoccerwayFixtures:        gooseMigrationAppliedProbe(soccerwayFixturesMigration),
+	SyncProviderCoverageAudit:    gooseMigrationAppliedProbe(providerCoverageSyncMigration),
+	SyncCoverageGapRepair:        gooseMigrationAppliedProbe(providerCoverageSyncMigration),
+	SyncRetryRecoverableMappings: gooseMigrationAppliedProbe(providerCoverageSyncMigration),
 }
 
 func requireProviderSyncSchema(

@@ -823,3 +823,44 @@ def test_a_persistent_deadlock_is_raised_after_the_last_attempt(
     with pytest.raises(DeadlockDetected):
         same_event.retry_deadlocks(connection, work)  # type: ignore[arg-type]
     assert connection.opened == same_event.DEADLOCK_ATTEMPTS
+
+
+def test_development_markers_compatible_in_senior_leagues_only() -> None:
+    assert same_event.development_markers_compatible(frozenset({"RESERVE"}), frozenset({"U23"}))
+    assert same_event.development_markers_compatible(frozenset({"RESERVE"}), frozenset({"U21"}))
+    assert not same_event.development_markers_compatible(frozenset(), frozenset({"RESERVE"}))
+    assert not same_event.development_markers_compatible(
+        frozenset({"WOMEN"}), frozenset({"RESERVE"})
+    )
+    assert not same_event.development_markers_compatible(frozenset({"U19"}), frozenset({"RESERVE"}))
+    assert not same_event.development_markers_compatible(
+        frozenset({"RESERVE"}), frozenset({"U23"}), frozenset({"U23"})
+    )
+
+
+def test_season_conflicts_allows_stale_bounds_at_same_kickoff_only() -> None:
+    from datetime import date
+
+    anchor_comp = PL[0]
+    base = replace(
+        fixture(1, ARSENAL_PL, NEWCASTLE, competition=PL, verified=True, providers=("fotmob",)),
+        anchor_competition_id=anchor_comp,
+        season_id=UUID(int=1),
+        season_start=date(2026, 7, 1),
+        season_end=date(2026, 7, 10),
+    )
+    other = replace(
+        base,
+        fixture_id=UUID(int=2),
+        season_id=UUID(int=2),
+        season_start=None,
+        season_end=None,
+    )
+    assert same_event._season_conflicts([base, other]) == []
+    later = replace(other, kickoff_at=SATURDAY + timedelta(hours=24))
+    assert same_event._season_conflicts([base, later]) == ["SEASON_CONFLICT"]
+    # None anchor_competition_id falls back to competition_id, isolating distinct competitions
+    no_anchor_a = replace(base, anchor_competition_id=None, competition_id=UUID(int=100))
+    no_anchor_b = replace(later, anchor_competition_id=None, competition_id=UUID(int=101))
+    assert same_event._season_conflicts([no_anchor_a, no_anchor_b]) == []
+    assert "POSTPONED" in same_event._ELSEWHERE

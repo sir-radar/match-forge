@@ -833,6 +833,21 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "product_provider_coverage_audits": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_coverage_gaps": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "product_provider_discovery_knowledge": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "product_provider_fixture_observations": {
       "domain": "evidence",
       "kind": "evidence",

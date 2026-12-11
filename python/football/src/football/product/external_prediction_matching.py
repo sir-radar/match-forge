@@ -344,6 +344,7 @@ def _plausible_candidates(paired: tuple[Assessment, ...]) -> tuple[Assessment, .
             item.season_relation == "CONFLICT"
             or (qualified.competition == "MATCH" and item.competition == "CONFLICT")
             or (qualified.date == "EXACT_KICKOFF" and item.date == "KICKOFF_MISMATCH")
+            or (not qualified.reversed and item.reversed and item.unresolved)
         )
     )
 
@@ -370,12 +371,6 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     """
     if any(not item.strong for item in paired) or len({i.fixture.kickoff_at for i in paired}) > 1:
         return None
-    keys = {
-        (fixture.competition_id, fixture.season_id, fixture.home_team_id, fixture.away_team_id)
-        for fixture in (item.fixture for item in paired)
-    }
-    if len(keys) != 1 or None in next(iter(keys)):
-        return None
     verified = [
         item
         for item in paired
@@ -385,7 +380,19 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     rivals = [item for item in paired if item.fixture.effective_fixture_id not in targets]
     if len(targets) != 1 or any(item.fixture.identity_status != "PROVISIONAL" for item in rivals):
         return None
-    return verified[0]
+    keys = {
+        (fixture.competition_id, fixture.season_id, fixture.home_team_id, fixture.away_team_id)
+        for fixture in (item.fixture for item in paired)
+    }
+    if len(keys) == 1 and None not in next(iter(keys)):
+        return verified[0]
+    exact_straight = all(
+        item.home == item.away == "EXACT" and not item.reversed for item in paired
+    )
+    countries = {country_key(item.fixture.competition_country) for item in paired}
+    if exact_straight and len(countries) == 1 and verified[0].competition == "MATCH":
+        return verified[0]
+    return None
 
 
 def _review_reason(

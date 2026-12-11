@@ -14,6 +14,7 @@ resumes after a host restart.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
@@ -2578,6 +2579,7 @@ class Agent:
                 or not any(r["state"] != "CI_FAILED" for r in self.open_records())
             )
             self.maintain_build_cache(idle)
+            self.maintain_artifacts(idle)
             self.maintain_backups(idle)
             return "OK"
 
@@ -2824,7 +2826,9 @@ class Agent:
     ) -> None:
         if not exemptions:
             return
-        latest_exemption = exemptions.get(target["sha"]) or exemptions[included[-1]["sha"]]
+        latest_exemption = exemptions.get(target["sha"]) or next(
+            exemptions[merge["sha"]] for merge in reversed(included) if merge["sha"] in exemptions
+        )
         target["mother_pr_exemption"] = latest_exemption
         self.event(
             target,
@@ -3214,15 +3218,23 @@ class Agent:
         build is using. A cleared cache is refilled by the next build.
         """
         cache = self.state.setdefault("build_cache", {})
+        changed = False
         request = self.read_cache_request()
-        cache["pending"] = request
         if request is not None and idle:
             cache["last_prune"] = self.prune_build_cache(request)
             self.build_cache_request.unlink(missing_ok=True)
             cache["pending"] = None
             cache.pop("observed_at", None)
-        elif request is not None:
-            cache["pending"] = request | {"waiting_for": "the release in progress"}
+            changed = True
+        else:
+            new_pending = (
+                request | {"waiting_for": "the release in progress"}
+                if request is not None
+                else None
+            )
+            if "pending" not in cache or cache.get("pending") != new_pending:
+                cache["pending"] = new_pending
+                changed = True
         observed = cache.get("observed_at")
         if (
             observed is None
@@ -3237,7 +3249,9 @@ class Agent:
                     for name, folder in BUILD_CACHES.items()
                 ],
             )
-        self.save()
+            changed = True
+        if changed:
+            self.save()
 
     def read_cache_request(self) -> dict[str, Any] | None:
         path = self.build_cache_request
@@ -3297,15 +3311,124 @@ class Agent:
         )
         return result
 
+    @property
+    def artifacts_root(self) -> Path:
+        return self.config.releases_root / ".artifacts"
+
+    def _release_dir_if_sha(self, sha: Any) -> Path | None:
+        if isinstance(sha, str) and SHA.fullmatch(sha):
+            rel = self.config.releases_root / sha
+            if rel.is_dir():
+                return rel
+        return None
+
+    def _protected_release_dirs(self) -> list[Path]:
+        """Return every active, preparing, retained, or rollback-eligible release directory."""
+        root = self.config.releases_root
+        candidates: list[Path] = []
+        for link_name in ("current", "previous"):
+            link = root / link_name
+            if link.exists() or link.is_symlink():
+                with contextlib.suppress(OSError):
+                    candidates.append(link.resolve())
+        for base, match_sha in ((root, True), (root / ".superseded", False)):
+            if not base.is_dir():
+                continue
+            for entry in base.iterdir():
+                if entry.is_dir() and (not match_sha or SHA.fullmatch(entry.name)):
+                    candidates.append(entry)
+        shas = [
+            (self.state.get(key) or {}).get("sha") for key in ("running", "previous_running")
+        ] + [record.get("sha") for record in self.state.get("releases", [])]
+        for sha in shas:
+            if (rel := self._release_dir_if_sha(sha)) is not None:
+                candidates.append(rel)
+        return list(dict.fromkeys(candidates))
+
+    def referenced_artifacts(self) -> set[Path]:
+        """Collect resolved shared artifact paths referenced by any protected release."""
+        if not self.artifacts_root.is_dir():
+            return set()
+        resolved_root = self.artifacts_root.resolve()
+        referenced: set[Path] = set()
+        for release_dir in self._protected_release_dirs():
+            for rel_path in ("web/node_modules", "web/.next", ".venv"):
+                link = release_dir / rel_path
+                if not link.is_symlink():
+                    continue
+                with contextlib.suppress(OSError):
+                    target = link.resolve()
+                    if target.is_relative_to(resolved_root):
+                        referenced.add(target)
+        return referenced
+
+    def _prune_artifact_kind(self, kind_dir: Path, referenced: set[Path]) -> tuple[int, int, int]:
+        removed = 0
+        staging_removed = 0
+        freed_bytes = 0
+        if not kind_dir.is_dir():
+            return removed, staging_removed, freed_bytes
+        for entry in sorted(kind_dir.iterdir()):
+            name = entry.name
+            is_temp = name.startswith((".staging.", ".corrupt.", ".pruning."))
+            if not is_temp:
+                with contextlib.suppress(OSError):
+                    if entry.resolve() in referenced:
+                        continue
+            doomed = (
+                entry
+                if name.startswith(".pruning.")
+                else entry.with_name(f".pruning-{name}-{secrets.token_hex(4)}")
+            )
+            try:
+                size = directory_bytes(entry) if entry.is_dir() else entry.stat().st_size
+                if doomed != entry:
+                    entry.rename(doomed)
+                if doomed.is_dir():
+                    remove_tree(doomed)
+                else:
+                    doomed.unlink(missing_ok=True)
+            except OSError:
+                continue
+            freed_bytes += size
+            if is_temp:
+                staging_removed += 1
+            else:
+                removed += 1
+        return removed, staging_removed, freed_bytes
+
+    def maintain_artifacts(self, idle: bool) -> dict[str, Any]:
+        """Remove unreferenced shared web artifacts and abandoned staging trees while idle."""
+        previous = self.state.get("artifact_gc") or {}
+        if not idle:
+            return previous
+        referenced = self.referenced_artifacts()
+        removed_total = 0
+        staging_total = 0
+        freed_total = 0
+        if self.artifacts_root.is_dir():
+            for kind in ("web-deps", "web-build", "python-env"):
+                removed, staging_removed, freed = self._prune_artifact_kind(
+                    self.artifacts_root / kind, referenced
+                )
+                removed_total += removed
+                staging_total += staging_removed
+                freed_total += freed
+        summary = {
+            "observed_at": iso(self.clock()),
+            "referenced_count": len(referenced),
+            "removed_count": removed_total,
+            "staging_removed_count": staging_total,
+            "freed_bytes": freed_total,
+        }
+        self.state["artifact_gc"] = summary
+        if removed_total or staging_total or not previous:
+            self.save()
+        return summary
+
     def maintain_backups(self, idle: bool) -> None:
         """Scheduled points, integrity checks and copies run only between releases."""
         previous = self.state.get("backups") or {}
-        if idle:
-            self.state["backups"] = previous | {
-                "activity": "MAINTAINING",
-                "since": iso(self.clock()),
-            }
-            self.save()
 
         def publish(status: dict[str, Any]) -> None:
             self.state["backups"] = previous | status | {"activity": "MAINTAINING"}
@@ -3316,8 +3439,10 @@ class Agent:
                 status = self.backups.maintain(idle, publish) if acquired else previous
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
-        self.state["backups"] = status | {"activity": "IDLE"}
-        self.save()
+        updated = status | {"activity": "IDLE"}
+        if updated != previous:
+            self.state["backups"] = updated
+            self.save()
 
     def verify_baseline(self) -> None:
         running = self.state["running"]
@@ -4623,10 +4748,15 @@ class Agent:
             self.pause_api(
                 record, "WRITERS_PAUSED", "Stopped the API so running work drains before migrating."
             )
-        for _ in range(max(1, self.config.drain_timeout_seconds)):
+        budget = float(max(1, self.config.drain_timeout_seconds))
+        waited = 0.0
+        intervals = iter((0.25, 0.5))
+        while waited < budget:
             if not self.database.busy():
                 return
-            self.sleep(1)
+            interval = min(next(intervals, 1.0), budget - waited)
+            self.sleep(interval)
+            waited += interval
         if self.database.busy():
             if not record["writers_fenced"]:
                 self.restore_previous_api(record)
@@ -4648,6 +4778,16 @@ class Agent:
         else:
             self.state["schema_sha"] = record["sha"]
             record["gates"]["recovery"] = "FORWARD_RECOVERY_REQUIRED"
+
+    def _restart_services(self, services_to_restart: list[str]) -> None:
+        if len(services_to_restart) <= 1:
+            for name in services_to_restart:
+                self.services.restart(name)
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(services_to_restart)) as pool:
+            futures = [pool.submit(self.services.restart, name) for name in services_to_restart]
+            for future in futures:
+                future.result()
 
     def step_deploy(self, record: dict[str, Any]) -> None:
         current = self.config.releases_root / "current"
@@ -4690,8 +4830,7 @@ class Agent:
         point_symlink(
             self.config.releases_root / "previous", self.release_dir(self.state["running"]["sha"])
         )
-        for name in services_to_restart:
-            self.services.restart(name)
+        self._restart_services(services_to_restart)
         if services_to_restart:
             self.event(
                 record,
@@ -4724,7 +4863,7 @@ class Agent:
         self, sha: str, release_id: str, *, expected_kept: set[str] | None = None
     ) -> dict[str, dict[str, Any]] | None:
         deadline = time.monotonic() + self.config.verify_timeout_seconds
-        delay = 0.5
+        delay = 0.25
         while True:
             versions = self.probe_all(sha, release_id, expected_kept=expected_kept)
             if versions is not None or time.monotonic() >= deadline:

@@ -298,6 +298,7 @@ SELECT k.team_id,k.kickoff_at,f.fixture_id
 FROM unnest(%s::uuid[],%s::timestamptz[]) k(team_id,kickoff_at)
 JOIN football.product_fixtures f ON f.kickoff_at=k.kickoff_at
  AND k.team_id IN (f.home_team_id,f.away_team_id)
+ AND f.status NOT IN ('POSTPONED','CANCELLED','ABANDONED')
 WHERE NOT EXISTS (
     SELECT 1 FROM football.fixture_identity_resolutions r
     WHERE r.member_fixture_id=f.fixture_id AND r.active
@@ -491,6 +492,29 @@ def markers(member: Member, side: str) -> frozenset[str]:
     return name_form(getattr(member, side)).markers | competition_markers(member.competition)
 
 
+_DEVELOPMENT_MARKERS = frozenset({"RESERVE", "U21", "U23"})
+
+
+def development_markers_compatible(
+    left_markers: frozenset[str],
+    right_markers: frozenset[str],
+    comp_markers: frozenset[str] = frozenset(),
+) -> bool:
+    """In senior competitions, RESERVE (II/B/Jong) and U21/U23 labels name the same
+    club's development squad across providers (e.g. 'PSV II' vs 'Jong PSV U21',
+    'Atalanta II' vs 'Atalanta U23'). Never waive WOMEN, U15-U19, or senior vs reserve."""
+    if left_markers == right_markers:
+        return True
+    if comp_markers:
+        return False
+    return (
+        bool(left_markers)
+        and bool(right_markers)
+        and left_markers <= _DEVELOPMENT_MARKERS
+        and right_markers <= _DEVELOPMENT_MARKERS
+    )
+
+
 def markers_disagree(members: Sequence[Member], facts: Facts, side: str) -> bool:
     """Women's, youth or reserve markers differ on ``side``, so the copies name
     different teams.
@@ -509,11 +533,21 @@ def markers_disagree(members: Sequence[Member], facts: Facts, side: str) -> bool
         for left, right in combinations(members, 2)
         if markers(left, side) != markers(right, side)
     ]
-    if any(markers(left, side) ^ markers(right, side) != {"RESERVE"} for left, right in differing):
+    non_dev = [
+        (left, right)
+        for left, right in differing
+        if not development_markers_compatible(
+            markers(left, side),
+            markers(right, side),
+            competition_markers(left.competition) | competition_markers(right.competition),
+        )
+    ]
+    if not non_dev:
+        return False
+    if any(markers(left, side) ^ markers(right, side) != {"RESERVE"} for left, right in non_dev):
         return True
     return not all(
-        side_link(facts, left, right, side) in (IDENTICAL, CORROBORATED)
-        for left, right in differing
+        side_link(facts, left, right, side) in (IDENTICAL, CORROBORATED) for left, right in non_dev
     )
 
 
@@ -739,11 +773,12 @@ def _season_conflicts(members: Sequence[Member]) -> list[str]:
         for member in members
     ):
         reasons.append("ANCHOR_COMPETITION_UNRESOLVED")
-    seasons: dict[UUID | None, list[Member]] = defaultdict(list)
+    seasons: dict[UUID, list[Member]] = defaultdict(list)
     for member in members:
-        seasons[member.anchor_competition_id].append(member)
+        seasons[member.anchor_competition_id or member.competition_id].append(member)
     if any(
         len({member.season_id for member in group}) > 1
+        and len({member.kickoff_at for member in group}) > 1
         and any(not _season_contains_kickoff(member) for member in group)
         for group in seasons.values()
     ):

@@ -1269,6 +1269,7 @@ class Worker:
             operations.PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
+            operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1280,6 +1281,34 @@ class Worker:
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def reconcile_global_fixtures(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from football.product import global_reconciliation
+
+        audit = self.directory / "operation-evidence" / operation["id"]
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        checkpoint_path = audit / "checkpoint.json"
+        limit = operations.HANDLERS[operations.GLOBAL_RECONCILIATION_HANDLER].batch_limit
+        with self.connect() as db:
+            result = global_reconciliation.run_global_reconciliation(
+                db,
+                checkpoint_path=checkpoint_path,
+                batch_days=limit,
+                apply=True,
+            )
+        progress["reconciliation"] = {
+            "status": result["status"],
+            "completed_days": result["completed_days"],
+            "remaining_days": result["remaining_days"],
+            "totals": result["totals"],
+            "serving_sha": running["sha"],
+        }
+        return result["status"] == "COMPLETED"
 
     def reconcile_external_fixtures(
         self,

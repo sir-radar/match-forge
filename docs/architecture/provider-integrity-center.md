@@ -1165,3 +1165,24 @@ Two existing owner rules shape it: directive section 2 keeps unverified
 OpenFootball data out of model input, and the 2 December clarification keeps the
 owner's yes on every physical deletion manifest. PR 2 records both, with the full
 directive.
+
+## Shared Provider Coverage Integrity Foundation (Handoff)
+
+Under `AUTHORIZE_SOCCERWAY_CONTINUOUS_COVERAGE_REMEDIATION_V1` (Task #1090), the
+following provider-independent coverage audit, gap tracking, recovery, and UI
+components were delivered ahead of PIC PRs 17–20 and 23. When the PIC programme
+resumes, reuse and extend these contracts rather than rebuilding parallel ones:
+
+- **Database tables** (`20261210140000_provider_coverage_integrity.sql`):
+  - `football.product_provider_coverage_audits`
+  - `football.product_provider_coverage_gaps`
+  - `football.product_provider_discovery_knowledge`
+- **Python audit & recovery modules**:
+  - `product/provider_coverage_audit.py` (`CoverageAuditScope`, `run_coverage_audit`)
+  - `product/provider_coverage_recovery.py` (`repair_provider_coverage_gaps`)
+  - CLI subcommands: `coverage-audit`, `repair-coverage-gaps`, `retry-recoverable-mappings`
+- **Go Admin API** (`admin_provider_coverage.go`, `20261210150000_provider_coverage_sync_types.sql`):
+  - `GET /v1/admin/provider-coverage` (`REPEATABLE READ READ ONLY`)
+  - `POST /v1/admin/sync/coverage-audit`, `POST /v1/admin/sync/repair-coverage-gaps`, `POST /v1/admin/sync/retry-recoverable-mappings` (lane `PROVIDER_COVERAGE`, permission-checked via `football.provider_permission()`)
+- **Shared Admin UI** (`web/components/provider-coverage/provider-coverage-center.tsx`):
+  - `ProviderCoverageCenter` (Views A–D: Overview, Coverage Gaps, Live Activity, Improvements & Diagnostics; dynamic provider selector from `football.providers`; `admin:sync` SSE updates), currently embedded in Live Sync (`web/components/live-sync-admin.tsx`) and ready to be embedded in `/admin/providers`.

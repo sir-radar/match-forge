@@ -114,6 +114,11 @@ const (
 	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
 	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
 	SyncProviderIntegrity SyncType = "PROVIDER_INTEGRITY"
+	// SyncProviderCoverageAudit, SyncCoverageGapRepair, and SyncRetryRecoverableMappings
+	// run provider-independent coverage audits and recovery on PROVIDER_COVERAGE.
+	SyncProviderCoverageAudit    SyncType = "PROVIDER_COVERAGE_AUDIT"
+	SyncCoverageGapRepair        SyncType = "COVERAGE_GAP_REPAIR"
+	SyncRetryRecoverableMappings SyncType = "RETRY_RECOVERABLE_MAPPINGS"
 )
 
 // providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
@@ -278,9 +283,15 @@ type ProviderMatchdayCoverage struct {
 	LastDurationSeconds   *float64   `json:"last_duration_seconds"`
 	RequestFailures       int        `json:"request_failures"`
 	RecoveryProgress      string     `json:"recovery_progress"`
-	EnrichedCount         int        `json:"enriched_count"`
-	CoachObservations     int        `json:"coach_observations"`
-	StatsCoveragePct      *float64   `json:"stats_coverage_pct"`
+	EnrichedCount           int        `json:"enriched_count"`
+	CoachObservations       int        `json:"coach_observations"`
+	StatsCoveragePct        *float64   `json:"stats_coverage_pct"`
+	ReferenceCanonicalCount int        `json:"reference_canonical_count,omitempty"`
+	ReferenceCoveragePct    *float64   `json:"reference_coverage_pct,omitempty"`
+	BlockedCount            int        `json:"blocked_count,omitempty"`
+	UnknownCount            int        `json:"unknown_count,omitempty"`
+	UnsupportedCount        int        `json:"unsupported_count,omitempty"`
+	PermissionLevel         string     `json:"permission_level,omitempty"`
 }
 
 type ProviderHistoryProgress struct {
@@ -1515,24 +1526,27 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 					AND (home_score IS NULL OR away_score IS NULL)) AS missing_live_scores
 			FROM football.product_fixtures
 		), observation_counts AS (
-			SELECT count(DISTINCT (observation.provider_code, observation.provider_match_id))
-					FILTER (WHERE fixture.identity_status = 'VERIFIED') AS verified_matches,
-				count(*) FILTER (WHERE observation.provider_code = 'fotmob'
-					AND observation.canonical_fixture_id IS NOT NULL) AS fotmob_mapped,
-				count(*) FILTER (WHERE observation.provider_code = 'fotmob'
-					AND observation.canonical_fixture_id IS NULL) AS fotmob_unmapped,
-				count(*) FILTER (WHERE observation.provider_code = 'pitchapi'
-					AND observation.canonical_fixture_id IS NOT NULL) AS pitchapi_mapped,
-				count(*) FILTER (WHERE observation.provider_code = 'pitchapi'
-					AND observation.canonical_fixture_id IS NULL) AS pitchapi_unmapped
-			FROM football.product_provider_fixture_observations observation
-			LEFT JOIN football.product_fixtures fixture ON fixture.fixture_id = observation.canonical_fixture_id
+			SELECT count(*) FILTER (WHERE provider_code = 'fotmob'
+					AND canonical_fixture_id IS NOT NULL) AS fotmob_mapped,
+				count(*) FILTER (WHERE provider_code = 'fotmob'
+					AND canonical_fixture_id IS NULL) AS fotmob_unmapped,
+				count(*) FILTER (WHERE provider_code = 'pitchapi'
+					AND canonical_fixture_id IS NOT NULL) AS pitchapi_mapped,
+				count(*) FILTER (WHERE provider_code = 'pitchapi'
+					AND canonical_fixture_id IS NULL) AS pitchapi_unmapped
+			FROM football.product_provider_fixture_observations
+			WHERE provider_code IN ('fotmob', 'pitchapi')
+		), verified_matches AS (
+			SELECT count(DISTINCT (m.provider_id, m.provider_match_id)) AS verified_matches
+			FROM football.match_provider_mappings m
+			JOIN football.product_fixtures fixture ON fixture.fixture_id = m.match_id
+			WHERE m.valid_to IS NULL AND fixture.identity_status = 'VERIFIED'
 		)
 		SELECT
 			(SELECT count(*) FROM eligible_history),
 			history_counts.historical_matches - (SELECT count(*) FROM eligible_history),
 			fixture_counts.provisional,
-			observation_counts.verified_matches,
+			verified_matches.verified_matches,
             (SELECT count(*) FROM football.fixture_identity_resolutions
              WHERE active AND resolution_status IN
                  ('AMBIGUOUS_QUARANTINED', 'IMPOSSIBLE_TEAM_SCHEDULE_QUARANTINED')),
@@ -1568,7 +1582,7 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), -1),
 			COALESCE((SELECT exhausted FROM football.provider_request_budgets
 			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), false)
-		FROM history_counts CROSS JOIN fixture_counts CROSS JOIN observation_counts
+		FROM history_counts CROSS JOIN fixture_counts CROSS JOIN observation_counts CROSS JOIN verified_matches
 	`).Scan(
 		&coverage.EligibleHistory,
 		&coverage.ExcludedHistory,
@@ -1858,9 +1872,13 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 		canonical_missing AS (
 			SELECT p.code AS provider_code,
 			       (f.kickoff_at AT TIME ZONE 'UTC')::date::text AS matchday,
+			       count(*) AS reference_canonical_count,
 			       count(*) FILTER (WHERE m.match_id IS NULL) AS canonical_missing_count
 			FROM football.product_effective_fixtures f
-			CROSS JOIN (VALUES ('soccerway'), ('fotmob'), ('pitchapi'), ('api_football')) AS p(code)
+			CROSS JOIN (
+				SELECT code FROM football.providers
+				WHERE code !~ '^provider_(sprint2_)?[0-9a-f]{32}$'
+			) AS p(code)
 			JOIN football.providers prov ON prov.code = p.code
 			LEFT JOIN football.match_provider_mappings m
 			  ON m.match_id = f.fixture_id AND m.provider_id = prov.id AND m.valid_to IS NULL
@@ -1926,12 +1944,15 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 		       r.finished_at, r.duration_sec,
 		       COALESCE((r.day_summaries->a.matchday::text->>'failed')::integer, r.request_failures, 0),
 		       COALESCE(ea.enriched_count, 0),
-		       COALESCE(ca.coach_observations, 0)
+		       COALESCE(ca.coach_observations, 0),
+		       COALESCE(cm.reference_canonical_count, 0),
+		       COALESCE(perm.level, 'NONE')
 		FROM agg a
 		LEFT JOIN canonical_missing cm ON cm.provider_code = a.provider_code AND cm.matchday = a.matchday
 		LEFT JOIN latest_runs r ON r.provider_code = a.provider_code
 		LEFT JOIN enrichment_agg ea ON ea.provider_code = a.provider_code AND ea.matchday = a.matchday
 		LEFT JOIN coach_agg ca ON ca.provider_code = a.provider_code AND ca.matchday = a.matchday
+		LEFT JOIN LATERAL football.provider_permission(a.provider_code, 'FETCH', NULL, '{}'::jsonb) perm ON true
 		ORDER BY a.matchday DESC, a.provider_code
 	`)
 	if err != nil {
@@ -1956,6 +1977,8 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			&item.RequestFailures,
 			&item.EnrichedCount,
 			&item.CoachObservations,
+			&item.ReferenceCanonicalCount,
+			&item.PermissionLevel,
 		); err != nil {
 			return nil, err
 		}
@@ -1979,6 +2002,21 @@ func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
 	if item.MappedCount > 0 {
 		pct := float64(item.EnrichedCount) * 100.0 / float64(item.MappedCount)
 		item.StatsCoveragePct = &pct
+	}
+	if item.ReferenceCanonicalCount > 0 {
+		refMapped := item.ReferenceCanonicalCount - item.CanonicalMissingCount
+		if refMapped < 0 {
+			refMapped = 0
+		}
+		pct := float64(refMapped) * 100.0 / float64(item.ReferenceCanonicalCount)
+		item.ReferenceCoveragePct = &pct
+	}
+	if item.PermissionLevel == "NONE" {
+		item.BlockedCount = item.MissingCount + item.CanonicalMissingCount
+		item.RecoverableGaps = 0
+	}
+	if item.SourceCount == nil {
+		item.UnknownCount = 1
 	}
 	if item.RequestFailures > 0 {
 		item.EnumerationStatus = "INCOMPLETE_SOURCE_ENUMERATION"
@@ -2186,9 +2224,12 @@ func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 		SyncPitchAPI:            "pitchapi-sync",
 		SyncAllData:             "sync-all",
 		SyncOfficialSources:     "official-sources",
-		SyncSoccerwayLive:       "soccerway-live",
-		SyncSoccerwayBackfill:   "soccerway-backfill",
-		SyncSoccerwayFixtures:   "soccerway-fixtures",
+		SyncSoccerwayLive:            "soccerway-live",
+		SyncSoccerwayBackfill:        "soccerway-backfill",
+		SyncSoccerwayFixtures:        "soccerway-fixtures",
+		SyncProviderCoverageAudit:    "coverage-audit",
+		SyncCoverageGapRepair:        "repair-coverage-gaps",
+		SyncRetryRecoverableMappings: "retry-recoverable-mappings",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -2229,13 +2270,16 @@ func appendPendingOnlyArgs(args []string, request SyncRequest) []string {
 }
 
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
-	SyncOfficialSources:    appendOfficialSourceArgs,
-	SyncSoccerwayBackfill:  appendSoccerwayBackfillArgs,
-	SyncSoccerwayFixtures:  appendSoccerwayFixturesArgs,
-	SyncHistoryBackfill:    appendHistorySyncArgs,
-	SyncResultRecovery:     appendResultRecoveryArgs,
-	SyncForecastRefresh:    appendPendingOnlyArgs,
-	SyncExternalSettlement: appendPendingOnlyArgs,
+	SyncOfficialSources:          appendOfficialSourceArgs,
+	SyncSoccerwayBackfill:        appendSoccerwayBackfillArgs,
+	SyncSoccerwayFixtures:        appendSoccerwayFixturesArgs,
+	SyncHistoryBackfill:          appendHistorySyncArgs,
+	SyncResultRecovery:           appendResultRecoveryArgs,
+	SyncForecastRefresh:          appendPendingOnlyArgs,
+	SyncExternalSettlement:       appendPendingOnlyArgs,
+	SyncProviderCoverageAudit:    appendProviderCoverageArgs,
+	SyncCoverageGapRepair:        appendProviderCoverageArgs,
+	SyncRetryRecoverableMappings: appendProviderCoverageArgs,
 }
 
 func appendSyncTypeArgs(args []string, request SyncRequest) []string {

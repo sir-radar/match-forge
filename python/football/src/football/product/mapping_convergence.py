@@ -35,6 +35,7 @@ CONVERGENCE_LOOKAHEAD = timedelta(days=365)
 CONVERGENCE_LOCK = "football.provider_mapping_convergence"
 RETRY_BASE = timedelta(minutes=10)
 RETRY_CAP = timedelta(days=1)
+MAX_CONVERGENCE_ATTEMPTS = 8
 
 # A native is due when it was never attempted, or when its fixture, the fixture's
 # other mappings or an identity change followed its last attempt, and its retry
@@ -54,7 +55,13 @@ changed AS (
         (SELECT max(greatest(decided_at,reversed_at))
          FROM football.competition_identity_redirects),
         (SELECT max(decided_at) FROM football.provider_admission_decisions
-         WHERE provider_code=%(provider)s)) AS at
+         WHERE provider_code=%(provider)s),
+        (SELECT max(created_at) FROM football.team_provider_mappings
+         WHERE valid_to IS NULL),
+        (SELECT max(checked_at) FROM football.product_provider_competition_alignments
+         WHERE provider_code=%(provider)s),
+        (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
+         WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
 evidence AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_match_id) o.provider_match_id,o.provider_competition_id,
@@ -144,6 +151,48 @@ ORDER BY o.provider_match_id,o.observed_at DESC,o.observation_id DESC
 """
 
 
+def _classify_error(error: BaseException) -> str:
+    if isinstance(error, FileNotFoundError):
+        return "MISSING_SNAPSHOT"
+    if isinstance(error, OSError):
+        return "STORAGE_IO_ERROR"
+    if isinstance(error, Error):
+        return "TRANSIENT_DB"
+    if isinstance(error, ValueError):
+        return "VALIDATION_ERROR"
+    return "RUNTIME_ERROR"
+
+
+def convergence_failure_summary(
+    connection: Connection[Any], *, provider_code: str | None = None
+) -> list[dict[str, Any]]:
+    """Return actionable convergence and held-replay failures for operator/recovery visibility."""
+    rows = connection.execute(
+        """SELECT provider_code, resource_name, failed_requests,
+                  last_attempt_at, next_attempt_at, last_error
+           FROM football.product_provider_refresh_state
+           WHERE failed_requests > 0
+             AND (resource_name LIKE 'convergence-run:%%'
+                  OR resource_name LIKE 'convergence:%%'
+                  OR resource_name LIKE 'held-replay:%%')
+             AND (%s::text IS NULL OR provider_code = %s)
+           ORDER BY last_attempt_at DESC NULLS LAST, provider_code, resource_name
+           LIMIT 200""",
+        (provider_code, provider_code),
+    ).fetchall()
+    return [
+        {
+            "provider_code": str(r[0]),
+            "resource_name": str(r[1]),
+            "failed_requests": int(r[2]),
+            "last_attempt_at": r[3].isoformat() if r[3] else None,
+            "next_attempt_at": r[4].isoformat() if r[4] else None,
+            "last_error": r[5],
+        }
+        for r in rows
+    ]
+
+
 def converge_all_providers(
     connection: Connection[Any],
     data_root: Path,
@@ -205,11 +254,19 @@ def converge_all_providers(
                 provider_result["budget_allocated_seconds"] = round(slice_budget.total_seconds(), 3)
                 result["providers"][code] = provider_result
                 _record_attempt(sync, code, None, prefix="convergence-run:")
-            except Error as error:
-                # One provider's failure never stops the others.
+            except (Error, OSError, ValueError, RuntimeError) as error:
+                # One provider's failure (including missing snapshot) never stops the others,
+                # and is durably recorded with classification and backoff for retry discovery.
                 connection.rollback()
+                kind = _classify_error(error)
+                err_msg = f"[{kind}] {type(error).__name__}: {error}"[:300]
+                try:
+                    _record_attempt(sync, code, err_msg, prefix="convergence-run:")
+                except (Error, OSError):
+                    connection.rollback()
                 result["providers"][code] = {
-                    "error": f"{type(error).__name__}: {error}"[:300],
+                    "error": err_msg,
+                    "classification": kind,
                     "budget_allocated_seconds": round(slice_budget.total_seconds(), 3),
                 }
         return result
@@ -260,9 +317,10 @@ def converge_provider_mappings(
         try:
             with sync.connection.transaction():
                 fixture = sync.reconcile_retained_observation(source)
-        except (Error, ValueError) as error:
+        except (Error, ValueError, OSError) as error:
             fixture = None
-            reason = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
+            kind = _classify_error(error)
+            reason = f"[{kind}] " + ((str(error).splitlines() or [""])[0])[:120]
         else:
             reason = "BOUND_ELSEWHERE" if fixture is not None else "RESOLVER_DECLINED"
         success = fixture is not None and fixture == proposed[native]
@@ -300,7 +358,13 @@ WITH changed AS (
         (SELECT max(greatest(decided_at,reversed_at))
          FROM football.competition_identity_redirects),
         (SELECT max(decided_at) FROM football.provider_admission_decisions
-         WHERE provider_code=%(provider)s)) AS at
+         WHERE provider_code=%(provider)s),
+        (SELECT max(created_at) FROM football.team_provider_mappings
+         WHERE valid_to IS NULL),
+        (SELECT max(checked_at) FROM football.product_provider_competition_alignments
+         WHERE provider_code=%(provider)s),
+        (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
+         WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
 latest AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_match_id)
@@ -322,8 +386,14 @@ eligible AS (
             WHEN l.canonical_status IN ('LIVE', 'HALF_TIME', 'INTERRUPTED') THEN 1
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date = CURRENT_DATE THEN 2
             WHEN (l.kickoff_at AT TIME ZONE 'UTC')::date > CURRENT_DATE THEN 3
-            WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 4
-            ELSE 5
+            WHEN EXISTS (
+                SELECT 1 FROM football.external_prediction_effective ep
+                WHERE ep.effective_fixture_id IS NULL
+                  AND ep.kickoff_at BETWEEN l.kickoff_at - interval '2 hours'
+                                        AND l.kickoff_at + interval '2 hours'
+            ) THEN 4
+            WHEN l.kickoff_at >= CURRENT_DATE - interval '30 days' THEN 5
+            ELSE 6
         END AS priority_tier
     FROM latest l
     LEFT JOIN football.product_provider_refresh_state r
@@ -402,9 +472,10 @@ def replay_held_observations(
             try:
                 with sync.connection.transaction():
                     fixture = sync.reconcile_retained_observation(source)
-            except (Error, ValueError) as error:
+            except (Error, ValueError, OSError) as error:
                 fixture = None
-                reason: str | None = "BLOCKED: " + ((str(error).splitlines() or [""])[0])[:120]
+                kind = _classify_error(error)
+                reason: str | None = f"[{kind}] " + ((str(error).splitlines() or [""])[0])[:120]
             else:
                 reason = None if fixture is not None else "HELD"
             _record_attempt(sync, native, reason, prefix="held-replay:")
@@ -414,11 +485,22 @@ def replay_held_observations(
                 held += 1
     finally:
         sync.season_calendar_inference = previous_inference
+    exhausted_row = sync.connection.execute(
+        """SELECT count(*)
+           FROM football.product_provider_refresh_state
+           WHERE provider_code = %s
+             AND resource_name LIKE 'held-replay:%%'
+             AND failed_requests >= %s
+             AND next_attempt_at > statement_timestamp()""",
+        (sync.provider_code, MAX_CONVERGENCE_ATTEMPTS),
+    ).fetchone()
+    exhausted_count = int(exhausted_row[0] or 0) if exhausted_row else 0
     return {
         "due": int(candidates[0][2]) if candidates else 0,
         "attempted": bound + held,
         "bound": bound,
         "held": held,
+        "exhausted_count": exhausted_count,
     }
 
 

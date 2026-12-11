@@ -38,9 +38,30 @@ type externalPredictionCursor struct {
 }
 
 const (
-	minExternalChunk = 10
-	maxExternalChunk = 500
+	minExternalChunk          = 10
+	maxExternalChunk          = 500
+	defaultDedicatedChunkSize = 100
 )
+
+var overviewExcludedSources = []string{"predictz", "soccervital"}
+
+func mergeExcludedSources(existing, required []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(required))
+	out := make([]string, 0, len(existing)+len(required))
+	for _, list := range [][]string{existing, required} {
+		for _, code := range list {
+			if code == "" {
+				continue
+			}
+			if _, ok := seen[code]; ok {
+				continue
+			}
+			seen[code] = struct{}{}
+			out = append(out, code)
+		}
+	}
+	return out
+}
 
 var errInvalidExternalCursor = errors.New("invalid cursor")
 
@@ -102,21 +123,21 @@ func parseExternalChunkPosition(asOf, cursor string, chunk *ExternalPredictionCh
 }
 
 // readExternalArchiveChunk reads one chunk; only the first chunk carries the
-// consensus, which describes the whole current scope.
+// consensus and source summaries, which describe the whole current scope.
 func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPredictionFilters) (ExternalPredictionPage, error) {
 	chunk := *filters.Chunk
-	query, args := filteredExternalPredictions(filters)
+	query, args := filteredExternalPredictionsLight(filters)
 	if chunk.AsOf.IsZero() {
 		// The snapshot covers every row in scope now, including one stamped
 		// later than this read.
-		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at))"+externalPredictionCountScope(query, filters), args...).Scan(&chunk.AsOf)
+		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at))"+query, args...).Scan(&chunk.AsOf)
 		if err != nil {
 			return ExternalPredictionPage{}, err
 		}
 	}
 	args = append(args, chunk.AsOf)
 	query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
-	if err := tx.QueryRow(ctx, "SELECT count(*)"+externalPredictionCountScope(query, filters), args...).Scan(&chunk.Total); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total); err != nil {
 		return ExternalPredictionPage{}, err
 	}
 	if chunk.After != nil {
@@ -124,7 +145,7 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 		query += fmt.Sprintf(" AND (ep.prediction_date,ep.collected_at,ep.prediction_id)<($%d::date,$%d,$%d::uuid)",
 			len(args)-2, len(args)-1, len(args))
 	}
-	items, err := externalPredictionRows(ctx, tx, query, args, nil, chunk.Size+1)
+	items, err := externalPredictionRows(ctx, tx, query, args, nil, chunk.Size+1, filters.Archive)
 	if err != nil {
 		return ExternalPredictionPage{}, err
 	}
@@ -135,10 +156,19 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 	}
 	page := ExternalPredictionPage{Predictions: items, Chunk: &chunk}
 	if chunk.After == nil {
-		filters.Archive = false
-		query, args = filteredExternalPredictions(filters)
-		if page.Consensus, err = externalConsensus(ctx, tx, query, args); err != nil {
-			return ExternalPredictionPage{}, err
+		if filters.SkipConsensus || filters.Source != "" {
+			page.Consensus = []ExternalConsensus{}
+		} else {
+			filters.Archive = false
+			consensusQuery, consensusArgs := filteredExternalPredictionsComparison(filters)
+			if page.Consensus, err = externalConsensus(ctx, tx, consensusQuery, consensusArgs); err != nil {
+				return ExternalPredictionPage{}, err
+			}
+		}
+		if filters.IncludeSources {
+			if page.Sources, err = readExternalSourceSummaries(ctx, tx, filters); err != nil {
+				return ExternalPredictionPage{}, err
+			}
 		}
 	}
 	return page, tx.Commit(ctx)

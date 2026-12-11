@@ -7,15 +7,15 @@ export const dynamic = "force-dynamic";
 
 export default async function PredictZPredictionsPage() {
   const initialDate = displayDay();
-  const query = new URLSearchParams({ date: initialDate, source: "predictz", limit: "200" });
-  const archive = await adminGet(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, 3_000);
+  const query = new URLSearchParams({ date: initialDate, limit: "100" });
+  const archive = await adminGet(`/v1/external-predictions/predictz?${query}`, parsePredictionChunk, 5_000);
   return (
     <PredictionsPage
       initialDate={initialDate}
       initialArchive={archive.ok ? archive.data : undefined}
       lockedSource="predictz"
       pageTitle="PredictZ predictions"
-      pageSubtitle="PredictZ daily and full-day (/all-games/) predictions (1X2 and Correct Score) evaluated against MatchForge."
+      pageSubtitle="PredictZ predictions compared with MatchForge forecasts."
     />
   );
 }
