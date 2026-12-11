@@ -7,9 +7,10 @@ const linkClass = "flex min-h-11 items-center justify-center rounded-sm px-1 py-
 
 export function AdminNavigation() {
   const pathname = usePathname();
-  return <nav aria-label="Admin navigation" className="my-3 grid grid-cols-3 gap-1 md:grid-cols-5 xl:grid-cols-9">
+  return <nav aria-label="Admin navigation" className="my-3 grid grid-cols-3 gap-1 md:grid-cols-5 xl:grid-cols-10">
     <Link className={linkClass} href="/admin/data-sync" aria-current={pathname === "/admin/data-sync" ? "page" : undefined}>Data Sync</Link>
     <Link className={linkClass} href="/admin/live-sync" aria-current={pathname === "/admin/live-sync" ? "page" : undefined}>Live Sync</Link>
+    <Link className={linkClass} href="/admin/provider-coverage" aria-current={pathname === "/admin/provider-coverage" ? "page" : undefined}>Provider Coverage &amp; Integrity</Link>
     <Link className={linkClass} href="/admin/resolution" aria-current={pathname === "/admin/resolution" ? "page" : undefined}>Resolution Center</Link>
     <Link className={linkClass} href="/admin/market-readiness" aria-current={pathname === "/admin/market-readiness" ? "page" : undefined}>Market Readiness</Link>
     <Link className={linkClass} href="/admin/external-sources" aria-current={pathname === "/admin/external-sources" ? "page" : undefined}>External Sources</Link>
