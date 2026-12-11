@@ -1753,11 +1753,14 @@ selections alone cannot supply a calibrated probability or a return estimate.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
-teams, competition, kickoff and identity resolutions, never status or scores:
+teams (including `football.canonical_team_aliases` with provenance, provider
+scoping and validity windows), competition, kickoff and identity resolutions,
+never status or scores, and attaches a structured `diagnosis` to unresolved
+decisions:
 
 - Team names match exactly, through retained aliases, or by abbreviation or
   omitted trailing words. Women's, youth and reserve markers must agree.

@@ -148,3 +148,39 @@ def test_summary_counts_cohorts_and_blind_false_associations() -> None:
 
 def test_calibration_without_policy_matches_has_no_rate() -> None:
     assert audit._calibration([])["false_association_rate"] is None
+
+
+def test_unresolved_patterns_aggregates_repeated_missing_aliases() -> None:
+    r1 = _record(
+        prediction_id="p1",
+        source_code="predictz",
+        policy_classification="NEEDS_REVIEW",
+        policy_reason="OPPONENT_UNCONFIRMED",
+        diagnosis={
+            "category": "MISSING_TEAM_ALIAS",
+            "unmatched_team_text": "Saburtalo Tbilisi",
+            "candidate_team_id": "t1",
+            "candidate_team_name": "FC Iberia 1999",
+            "recommended_action": "CONFIRM_AND_REGISTER_TEAM_ALIAS",
+        },
+    )
+    r2 = _record(
+        prediction_id="p2",
+        source_code="tips1960",
+        policy_classification="NEEDS_REVIEW",
+        policy_reason="OPPONENT_UNCONFIRMED",
+        diagnosis={
+            "category": "MISSING_TEAM_ALIAS",
+            "unmatched_team_text": "Saburtalo Tbilisi",
+            "candidate_team_id": "t1",
+            "candidate_team_name": "FC Iberia 1999",
+            "recommended_action": "CONFIRM_AND_REGISTER_TEAM_ALIAS",
+        },
+    )
+    for r in (r1, r2):
+        audit._attach_outcome(r, {})
+    patterns = audit._summary([r1, r2])["unresolved_patterns"]
+    assert len(patterns) == 1
+    assert patterns[0]["prediction_count"] == 2
+    assert patterns[0]["sources"] == ["predictz", "tips1960"]
+    assert patterns[0]["unmatched_team_text"] == "Saburtalo Tbilisi"

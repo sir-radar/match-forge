@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -15,6 +15,7 @@ from football.product.competition_identity import (
     competition_markers,
     competition_name_key,
 )
+from football.product.domain import normalize_team_name
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,
@@ -28,7 +29,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -99,6 +100,26 @@ class ScheduleChange:
 
 
 @dataclass(frozen=True, slots=True)
+class TeamAliasEntry:
+    """Provider-aware, validity-bounded canonical team alias."""
+
+    name: str
+    provider_code: str | None = None
+    alias_kind: str | None = None
+    provenance: str | None = None
+    confidence: str | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None
+
+    def applies_to(self, source_code: str, reference_date: date) -> bool:
+        if self.provider_code is not None and self.provider_code != source_code:
+            return False
+        if self.valid_from is not None and reference_date < self.valid_from:
+            return False
+        return self.valid_to is None or reference_date <= self.valid_to
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateFixture:
     """A catalogue fixture near the prediction date; no status or score fields."""
 
@@ -121,6 +142,8 @@ class CandidateFixture:
     home_team_id: UUID | None = None
     away_team_id: UUID | None = None
     schedule_changes: tuple[ScheduleChange, ...] = ()
+    home_aliases: tuple[TeamAliasEntry, ...] = ()
+    away_aliases: tuple[TeamAliasEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +158,8 @@ class Assessment:
     season_relation: Literal["MATCH", "UNKNOWN", "CONFLICT"] | None = None
     competition_markers: frozenset[str] = frozenset()
     schedule_change: ScheduleChange | None = None
+    home_alias_provenance: str | None = None
+    away_alias_provenance: str | None = None
 
     @property
     def paired(self) -> bool:
@@ -169,6 +194,50 @@ class Assessment:
             or self.fixture.identity_status == "QUARANTINED"
         )
 
+    def supporting_evidence(self) -> list[str]:
+        tags: list[str] = []
+        if self.home is not None:
+            tags.append(f"HOME_{self.home}")
+        if self.away is not None:
+            tags.append(f"AWAY_{self.away}")
+        if self.home_alias_provenance:
+            tags.append("HOME_CANONICAL_ALIAS")
+        if self.away_alias_provenance:
+            tags.append("AWAY_CANONICAL_ALIAS")
+        if self.competition in {"MATCH", "COMPATIBLE"}:
+            tags.append(f"COMPETITION_{self.competition}")
+        if self.date in ACCEPTED_DATES:
+            tags.append(f"DATE_{self.date}")
+        if self.fixture.identity_status == "VERIFIED" and not self.unresolved:
+            tags.append("VERIFIED_FIXTURE")
+        if self.schedule_change is not None:
+            tags.append("SCHEDULE_CHANGE_VERIFIED")
+        return tags
+
+    def conflicting_evidence(self) -> list[str]:
+        tags = [
+            tag
+            for cond, tag in (
+                (self.home is None, "HOME_UNMATCHED"),
+                (self.away is None, "AWAY_UNMATCHED"),
+                (self.reversed, "ORIENTATION_REVERSED"),
+                (self.competition == "CONFLICT", "COMPETITION_CONFLICT"),
+                (self.category_unconfirmed, "CATEGORY_UNCONFIRMED"),
+            )
+            if cond
+        ]
+        if self.season_relation in {"CONFLICT", "UNKNOWN"}:
+            tags.append(f"SEASON_{self.season_relation}")
+        if self.date in {"KICKOFF_MISMATCH", "ADJACENT_DAY"}:
+            tags.append(str(self.date))
+        elif self.date is None:
+            tags.append("DATE_OUT_OF_WINDOW")
+        if self.unresolved:
+            tags.append("QUARANTINED_OR_UNRESOLVED_FIXTURE")
+        elif self.fixture.identity_status == "PROVISIONAL":
+            tags.append("PROVISIONAL_FIXTURE")
+        return tags
+
     def evidence(self) -> dict[str, Any]:
         fixture = self.fixture
         return {
@@ -193,6 +262,18 @@ class Assessment:
             "orientation": "REVERSED" if self.reversed else "HOME_AWAY",
             "competition_relation": self.competition,
             "date_relation": self.date,
+            "supporting_evidence": self.supporting_evidence(),
+            "conflicting_evidence": self.conflicting_evidence(),
+            **(
+                {"home_alias_provenance": self.home_alias_provenance}
+                if self.home_alias_provenance
+                else {}
+            ),
+            **(
+                {"away_alias_provenance": self.away_alias_provenance}
+                if self.away_alias_provenance
+                else {}
+            ),
             **(
                 {"schedule_change": self.schedule_change.evidence()} if self.schedule_change else {}
             ),
@@ -205,6 +286,7 @@ class Decision:
     reason: str
     fixture_id: UUID | None = None
     candidates: tuple[Assessment, ...] = field(default=())
+    diagnosis: dict[str, Any] | None = field(default=None, repr=False, compare=False)
 
     def evidence(self, source: SourcePrediction) -> dict[str, Any]:
         chosen = next(
@@ -215,7 +297,7 @@ class Decision:
             ),
             None,
         )
-        return {
+        payload: dict[str, Any] = {
             "policy_version": POLICY_VERSION,
             "classification": self.classification,
             "reason": self.reason,
@@ -234,6 +316,9 @@ class Decision:
             },
             "candidates": [item.evidence() for item in self.candidates],
         }
+        if self.diagnosis is not None:
+            payload["diagnosis"] = self.diagnosis
+        return payload
 
 
 def source_timezones(source_code: str) -> tuple[str, ...]:
@@ -250,6 +335,8 @@ def decide(
     source: SourcePrediction,
     fixtures: Sequence[CandidateFixture],
     countries: frozenset[str],
+    *,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None = None,
 ) -> Decision:
     """Classify one prediction against the fixtures in its search window."""
     context = competition_context(source.competition, countries)
@@ -257,11 +344,15 @@ def decide(
     concacaf = source_key == _CONCACAF_NATIONS_LEAGUE
     home, away = (scoped_name_form(name, concacaf) for name in (source.home_team, source.away_team))
     if not home.core or not away.core:
-        return Decision("UNMATCHED", "SOURCE_CONTEXT_MISSING")
+        return _with_diagnosis(
+            Decision("UNMATCHED", "SOURCE_CONTEXT_MISSING"),
+            source,
+            known_teams=known_teams,
+        )
     assessments = []
     for fixture in fixtures:
         scoped = concacaf and _is_concacaf(fixture)
-        if _mentions(home, fixture, scoped) or _mentions(away, fixture, scoped):
+        if _mentions(source, home, fixture, scoped) or _mentions(source, away, fixture, scoped):
             assessments.append(_assess(source, home, away, context, fixture, scoped))
     paired = _ranked(item for item in assessments if item.paired)
     if source.native_contradicted or source.conflicting_evidence:
@@ -270,29 +361,66 @@ def decide(
             if source.native_contradicted
             else "SOURCE_EVIDENCE_CONFLICT"
         )
-        return Decision("NEEDS_REVIEW", reason, candidates=paired)
+        return _with_diagnosis(
+            Decision("NEEDS_REVIEW", reason, candidates=paired),
+            source,
+            known_teams=known_teams,
+        )
     if paired:
-        # A known scope or a named competition elsewhere in the window makes
+        # A known scope or a compatible named competition elsewhere in the window makes
         # a dissimilar candidate label a reason to review.
         named = source_key in {_PREMIER_LEAGUE_CUP, _CONCACAF_NATIONS_LEAGUE} or (
             bool(source_key.words)
             and any(
-                _competition_key(fixture.competition_name) == source_key for fixture in fixtures
+                _competition_key(fixture.competition_name) == source_key
+                and competition_relation(
+                    context,
+                    name=fixture.competition_name,
+                    country=fixture.competition_country,
+                    competition_type=fixture.competition_type,
+                    division=fixture.division,
+                )
+                != "CONFLICT"
+                for fixture in fixtures
             )
         )
-        return _classify_paired(context, paired, named=named)
+        return _with_diagnosis(
+            _classify_paired(context, paired, named=named),
+            source,
+            known_teams=known_teams,
+        )
     if not fixtures:
-        return Decision("UNMATCHED", "NO_FIXTURES_FOR_DATE")
+        return _with_diagnosis(
+            Decision("UNMATCHED", "NO_FIXTURES_FOR_DATE"),
+            source,
+            known_teams=known_teams,
+        )
     # One-sided fixtures on nearby days are kept so a reviewer can see what was close.
     category = _ranked(item for item in assessments if item.date and item.category_unconfirmed)
     if category:
-        return Decision("NEEDS_REVIEW", "TEAM_CATEGORY_UNCONFIRMED", candidates=category)
+        return _with_diagnosis(
+            Decision("NEEDS_REVIEW", "TEAM_CATEGORY_UNCONFIRMED", candidates=category),
+            source,
+            known_teams=known_teams,
+        )
     near = _ranked(item for item in assessments if item.date and (item.home or item.away))
     if any(_plausible_opponent_miss(item) for item in near):
-        return Decision("NEEDS_REVIEW", "OPPONENT_UNCONFIRMED", candidates=near[:NEAR_CANDIDATES])
+        return _with_diagnosis(
+            Decision("NEEDS_REVIEW", "OPPONENT_UNCONFIRMED", candidates=near[:NEAR_CANDIDATES]),
+            source,
+            known_teams=known_teams,
+        )
     if near:
-        return Decision("UNMATCHED", "ONE_TEAM_ONLY", candidates=near[:NEAR_CANDIDATES])
-    return Decision("UNMATCHED", "NO_CORRESPONDING_FIXTURE")
+        return _with_diagnosis(
+            Decision("UNMATCHED", "ONE_TEAM_ONLY", candidates=near[:NEAR_CANDIDATES]),
+            source,
+            known_teams=known_teams,
+        )
+    return _with_diagnosis(
+        Decision("UNMATCHED", "NO_CORRESPONDING_FIXTURE"),
+        source,
+        known_teams=known_teams,
+    )
 
 
 def _plausible_opponent_miss(item: Assessment) -> bool:
@@ -386,11 +514,13 @@ def _verified_twin(paired: tuple[Assessment, ...]) -> Assessment | None:
     }
     if len(keys) == 1 and None not in next(iter(keys)):
         return verified[0]
-    exact_straight = all(
-        item.home == item.away == "EXACT" and not item.reversed for item in paired
-    )
+    exact_straight = all(item.home == item.away == "EXACT" and not item.reversed for item in paired)
     countries = {country_key(item.fixture.competition_country) for item in paired}
-    if exact_straight and len(countries) == 1 and verified[0].competition == "MATCH":
+    if (
+        exact_straight
+        and len(countries) == 1
+        and verified[0].competition in {"MATCH", "COMPATIBLE"}
+    ):
         return verified[0]
     return None
 
@@ -426,12 +556,17 @@ def _blocker(item: Assessment) -> str:
 
 
 def _ranked(items: Iterable[Assessment]) -> tuple[Assessment, ...]:
-    """Strongest first, then a stable fixture order; never a nearest-match pick."""
+    """Strongest, verified, exact-name candidates first; never a nearest-match pick."""
     return tuple(
         sorted(
             items,
             key=lambda item: (
                 not item.strong,
+                item.unresolved,
+                item.fixture.identity_status != "VERIFIED",
+                item.fixture.fixture_id != item.fixture.effective_fixture_id,
+                (item.home != "EXACT") + (item.away != "EXACT"),
+                item.competition != "MATCH",
                 item.reversed,
                 item.date not in ACCEPTED_DATES,
                 item.competition == "CONFLICT",
@@ -468,6 +603,14 @@ def _season_relation(
     return "CONFLICT"
 
 
+def _eligible_alias_entries(
+    aliases: tuple[TeamAliasEntry, ...],
+    source_code: str,
+    reference_date: date,
+) -> tuple[TeamAliasEntry, ...]:
+    return tuple(entry for entry in aliases if entry.applies_to(source_code, reference_date))
+
+
 def _assess(
     source: SourcePrediction,
     home: NameForm,
@@ -492,29 +635,51 @@ def _assess(
     )
     source_markers = context.markers or (frozenset({"U21"}) if scoped_u21 else frozenset())
     home, away = (_with_markers(form, source_markers) for form in (home, away))
+    ref_date = fixture.kickoff_at.date()
+    home_alias_entries = _eligible_alias_entries(fixture.home_aliases, source.source_code, ref_date)
+    away_alias_entries = _eligible_alias_entries(fixture.away_aliases, source.source_code, ref_date)
     home_names = _team_forms(fixture.home_names, markers, concacaf)
     away_names = _team_forms(fixture.away_names, markers, concacaf)
-    straight = (_best(home, home_names), _best(away, away_names))
-    swapped = (_best(home, away_names), _best(away, home_names))
+    home_alias_forms = _alias_forms(home_alias_entries, markers, concacaf)
+    away_alias_forms = _alias_forms(away_alias_entries, markers, concacaf)
+
+    straight_home, straight_home_prov = _best_with_alias(home, home_names, home_alias_forms)
+    straight_away, straight_away_prov = _best_with_alias(away, away_names, away_alias_forms)
+    straight = (straight_home, straight_away)
+
+    swapped_home, swapped_home_prov = _best_with_alias(home, away_names, away_alias_forms)
+    swapped_away, swapped_away_prov = _best_with_alias(away, home_names, home_alias_forms)
+    swapped = (swapped_home, swapped_away)
+
     reversed_only = None in straight and None not in swapped
     rules = swapped if reversed_only else straight
+    home_prov, away_prov = (
+        (swapped_home_prov, swapped_away_prov)
+        if reversed_only
+        else (straight_home_prov, straight_away_prov)
+    )
     category_unconfirmed = (
         not source_markers
         and None in rules
-        and (_same_base(home, home_names) and _same_base(away, away_names))
+        and (
+            _same_base(home, home_names + tuple(form for form, _ in home_alias_forms))
+            and _same_base(away, away_names + tuple(form for form, _ in away_alias_forms))
+        )
     )
-    date = date_relation(source, fixture)
+    date_rel = date_relation(source, fixture)
     return Assessment(
         fixture=fixture,
         home=rules[0],
         away=rules[1],
         reversed=reversed_only,
         competition=relation,
-        date=date,
+        date=date_rel,
         category_unconfirmed=category_unconfirmed,
         season_relation=_season_relation(context, fixture),
         competition_markers=source_markers if scoped_u21 else markers,
-        schedule_change=_schedule_change(source, fixture) if date == "RESCHEDULED" else None,
+        schedule_change=_schedule_change(source, fixture) if date_rel == "RESCHEDULED" else None,
+        home_alias_provenance=home_prov,
+        away_alias_provenance=away_prov,
     )
 
 
@@ -533,27 +698,47 @@ def _schedule_change(source: SourcePrediction, fixture: CandidateFixture) -> Sch
     )
 
 
-def _mentions(source: NameForm, fixture: CandidateFixture, concacaf: bool) -> bool:
+def _mentions(
+    source_pred: SourcePrediction,
+    source: NameForm,
+    fixture: CandidateFixture,
+    concacaf: bool,
+) -> bool:
     """Cheap first-word screen; match_name requires the first words to correspond."""
-    word, abbreviated = source.core[0]
-    leading = source.canonical.split(" ", 1)[0]
+    ref_date = fixture.kickoff_at.date()
+    alias_names = tuple(
+        entry.name
+        for entry in (fixture.home_aliases + fixture.away_aliases)
+        if entry.applies_to(source_pred.source_code, ref_date)
+    )
+    all_names = fixture.home_names + fixture.away_names + alias_names
+    leading_pairs = _leading_words(all_names, concacaf)
+    source_keys: list[tuple[str, bool]] = [source.core[0]]
+    if len(source.core) >= 2 and not source.core[0][1] and source.core[0][0] in {"al", "el"}:
+        source_keys.append(source.core[1])
+    if source.canonical:
+        source_keys.append((source.canonical.split(" ", 1)[0], False))
     return any(
-        key in (word, leading)
-        or (abbreviated and key.startswith(word))
-        or (key_abbreviated and word.startswith(key))
-        for key, key_abbreviated in _leading_words(
-            fixture.home_names + fixture.away_names, concacaf
-        )
+        key == src_word
+        or (src_abbr and key.startswith(src_word))
+        or (key_abbr and src_word.startswith(key))
+        for src_word, src_abbr in source_keys
+        for key, key_abbr in leading_pairs
     )
 
 
 @lru_cache(maxsize=262144)
 def _leading_words(names: tuple[str, ...], concacaf: bool) -> frozenset[tuple[str, bool]]:
     forms = [scoped_name_form(name, concacaf) for name in names]
-    return frozenset(
-        {form.core[0] for form in forms if form.core}
-        | {(form.canonical.split(" ", 1)[0], False) for form in forms if form.canonical}
-    )
+    words: set[tuple[str, bool]] = set()
+    for form in forms:
+        if form.core:
+            words.add(form.core[0])
+            if len(form.core) >= 2 and not form.core[0][1] and form.core[0][0] in {"al", "el"}:
+                words.add(form.core[1])
+        if form.canonical:
+            words.add((form.canonical.split(" ", 1)[0], False))
+    return frozenset(words)
 
 
 def _with_markers(form: NameForm, markers: frozenset[str]) -> NameForm:
@@ -573,9 +758,42 @@ def _team_forms(
     )
 
 
-def _best(source: NameForm, names: tuple[NameForm, ...]) -> NameRule | None:
-    rules = {match_name(source, name) for name in names}
-    return "EXACT" if "EXACT" in rules else "VARIANT" if "VARIANT" in rules else None
+def _alias_forms(
+    entries: tuple[TeamAliasEntry, ...], competition: frozenset[str], concacaf: bool
+) -> tuple[tuple[NameForm, str], ...]:
+    forms: list[tuple[NameForm, str]] = []
+    for entry in entries:
+        form = scoped_name_form(entry.name, concacaf)
+        markers = form.markers or competition
+        provenance = (
+            f"{entry.alias_kind}:{entry.provenance}"
+            if entry.alias_kind and entry.provenance
+            else entry.alias_kind or entry.provenance or "CANONICAL_ALIAS"
+        )
+        forms.append((_with_markers(form, markers), provenance))
+    return tuple(forms)
+
+
+def _best_with_alias(
+    source: NameForm,
+    names: tuple[NameForm, ...],
+    alias_forms: tuple[tuple[NameForm, str], ...],
+) -> tuple[NameRule | None, str | None]:
+    base_rules = {match_name(source, name) for name in names}
+    if "EXACT" in base_rules:
+        return "EXACT", None
+    best_alias_rule: NameRule | None = None
+    best_alias_prov: str | None = None
+    for form, prov in alias_forms:
+        rule = match_name(source, form)
+        if rule == "EXACT":
+            return "EXACT", prov
+        if rule == "VARIANT" and best_alias_rule is None:
+            best_alias_rule = "VARIANT"
+            best_alias_prov = prov
+    if "VARIANT" in base_rules:
+        return "VARIANT", None
+    return best_alias_rule, best_alias_prov
 
 
 def _same_base(source: NameForm, names: tuple[NameForm, ...]) -> bool:
@@ -617,3 +835,135 @@ def _near_boundary(source: SourcePrediction, kickoff: datetime) -> bool:
         if day_start - MIDNIGHT_WINDOW <= local < day_end + MIDNIGHT_WINDOW:
             return True
     return False
+
+
+def _with_diagnosis(
+    decision: Decision,
+    source: SourcePrediction,
+    *,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None = None,
+) -> Decision:
+    if decision.classification == "CONTEXTUAL_MATCH":
+        return decision
+    return replace(decision, diagnosis=_build_diagnosis(decision, source, known_teams=known_teams))
+
+
+def _unmatched_side_details(
+    top: Assessment | None,
+    source: SourcePrediction,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None,
+) -> tuple[str | None, str | None, str | None, str | None, list[str]]:
+    if top is None or (top.home is not None and top.away is not None):
+        return None, None, None, None, []
+    if top.home is None and top.away is None:
+        return "BOTH", None, None, None, []
+    if top.home is None:
+        side = "HOME"
+        unmatched_text = source.home_team
+        candidate_team_id = str(top.fixture.home_team_id) if top.fixture.home_team_id else None
+        candidate_team_name = top.fixture.home_names[0]
+    else:
+        side = "AWAY"
+        unmatched_text = source.away_team
+        candidate_team_id = str(top.fixture.away_team_id) if top.fixture.away_team_id else None
+        candidate_team_name = top.fixture.away_names[0]
+
+    distinct_ids: list[str] = []
+    if unmatched_text and known_teams and candidate_team_id is not None:
+        known_ids = known_teams.get(normalize_team_name(unmatched_text), ())
+        distinct_ids = [str(tid) for tid in known_ids if str(tid) != candidate_team_id]
+    return side, unmatched_text, candidate_team_id, candidate_team_name, distinct_ids
+
+
+_STATIC_DIAGNOSIS: dict[str, tuple[str, str, str]] = {
+    "SOURCE_EVIDENCE_CONFLICT": (
+        "CONTRADICTORY_EVIDENCE",
+        "Source evidence conflicts with native identity.",
+        "REVIEW_CONFLICTING_EVIDENCE",
+    ),
+    "NATIVE_IDENTITY_CONTRADICTED": (
+        "CONTRADICTORY_EVIDENCE",
+        "Native identity is contradicted.",
+        "REVIEW_CONFLICTING_EVIDENCE",
+    ),
+    "SOURCE_CONTEXT_MISSING": (
+        "SOURCE_CONTEXT_MISSING",
+        "Source prediction is missing usable team names.",
+        "INSPECT_SOURCE_PARSER",
+    ),
+    "TEAM_CATEGORY_UNCONFIRMED": (
+        "TEAM_CATEGORY_MISMATCH",
+        "Base names match but youth/reserve/women markers are unconfirmed.",
+        "VERIFY_TEAM_CATEGORY_MARKERS",
+    ),
+    "NO_FIXTURES_FOR_DATE": (
+        "MISSING_FIXTURE",
+        "No fixture in the catalogue window matched either team.",
+        "VERIFY_PROVIDER_FIXTURE_COVERAGE",
+    ),
+    "NO_CORRESPONDING_FIXTURE": (
+        "MISSING_FIXTURE",
+        "No fixture in the catalogue window matched either team.",
+        "VERIFY_PROVIDER_FIXTURE_COVERAGE",
+    ),
+    "CANONICAL_IDENTITY_UNRESOLVED": (
+        "UNRESOLVED_CANONICAL_CROSSWALK",
+        "Candidate fixture is quarantined or awaiting canonical identity resolution.",
+        "RESOLVE_CANONICAL_FIXTURE_DUPLICATE",
+    ),
+    "MULTIPLE_CANDIDATES": (
+        "AMBIGUOUS_CANDIDATES",
+        "Multiple candidate fixtures survived in the search window.",
+        "RESOLVE_CANONICAL_FIXTURE_DUPLICATE",
+    ),
+    "WEAK_CORROBORATION": (
+        "WEAK_CORROBORATION",
+        "Matched via variant name or midnight boundary without competition confirmation.",
+        "CONFIRM_MATCH_OR_COMPETITION",
+    ),
+}
+
+
+def _build_diagnosis(
+    decision: Decision,
+    source: SourcePrediction,
+    *,
+    known_teams: Mapping[str, tuple[UUID, ...]] | None = None,
+) -> dict[str, Any]:
+    reason = decision.reason
+    top = decision.candidates[0] if decision.candidates else None
+    side, unmatched_text, cand_id, cand_name, distinct_ids = _unmatched_side_details(
+        top, source, known_teams
+    )
+    if reason in {"OPPONENT_UNCONFIRMED", "ONE_TEAM_ONLY"}:
+        if distinct_ids:
+            category = "DISTINCT_CLUB_CONFLICT"
+            actionable = (
+                f"Source team '{unmatched_text}' resolves to a different known canonical club "
+                f"than candidate '{cand_name}'."
+            )
+            recommended = "DO_NOT_MERGE_DISTINCT_CLUBS"
+        else:
+            category = "MISSING_TEAM_ALIAS"
+            actionable = (
+                f"Matched one side on candidate fixture; '{unmatched_text}' has no matching alias "
+                f"for '{cand_name}'."
+            )
+            recommended = "CONFIRM_AND_REGISTER_TEAM_ALIAS"
+    elif reason in _STATIC_DIAGNOSIS:
+        category, actionable, recommended = _STATIC_DIAGNOSIS[reason]
+    else:
+        category = "CONTRADICTORY_EVIDENCE"
+        actionable = f"Paired candidate blocked by {reason}."
+        recommended = "REVIEW_CONFLICTING_EVIDENCE"
+
+    return {
+        "category": category,
+        "actionable_reason": actionable,
+        "missing_side": side,
+        "unmatched_team_text": unmatched_text,
+        "candidate_team_id": cand_id,
+        "candidate_team_name": cand_name,
+        "distinct_known_team_ids": distinct_ids,
+        "recommended_action": recommended,
+    }

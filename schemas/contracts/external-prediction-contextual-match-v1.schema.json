@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["policy_version", "classification", "reason", "fixture_id", "date_relation", "source", "candidates"],
   "properties": {
-    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5"]},
+    "policy_version": {"enum": ["EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V1", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V2", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V3", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V4", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V5", "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6"]},
     "classification": {"enum": ["CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]},
     "reason": {
       "enum": [
@@ -68,6 +68,10 @@
           "orientation": {"enum": ["HOME_AWAY", "REVERSED"]},
           "competition_relation": {"enum": ["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]},
           "date_relation": {"$ref": "#/$defs/date_relation"},
+          "supporting_evidence": {"type": "array", "items": {"type": "string"}},
+          "conflicting_evidence": {"type": "array", "items": {"type": "string"}},
+          "home_alias_provenance": {"type": "string"},
+          "away_alias_provenance": {"type": "string"},
           "schedule_change": {
             "type": "object",
             "additionalProperties": false,
@@ -85,6 +89,33 @@
       }
     },
     "historical_recovery": {"type": "boolean"},
+    "diagnosis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["category", "actionable_reason", "recommended_action"],
+      "properties": {
+        "category": {
+          "enum": [
+            "MISSING_TEAM_ALIAS",
+            "DISTINCT_CLUB_CONFLICT",
+            "UNRESOLVED_CANONICAL_CROSSWALK",
+            "AMBIGUOUS_CANDIDATES",
+            "MISSING_FIXTURE",
+            "CONTRADICTORY_EVIDENCE",
+            "TEAM_CATEGORY_MISMATCH",
+            "WEAK_CORROBORATION",
+            "SOURCE_CONTEXT_MISSING"
+          ]
+        },
+        "actionable_reason": {"type": "string"},
+        "missing_side": {"enum": ["HOME", "AWAY", "BOTH", null]},
+        "unmatched_team_text": {"type": ["string", "null"]},
+        "candidate_team_id": {"type": ["string", "null"]},
+        "candidate_team_name": {"type": ["string", "null"]},
+        "distinct_known_team_ids": {"type": "array", "items": {"type": "string"}},
+        "recommended_action": {"type": "string"}
+      }
+    },
     "review": {
       "type": "object",
       "additionalProperties": false,
