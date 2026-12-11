@@ -29,14 +29,14 @@ type liveSyncReader interface {
 	LiveSyncProviders(context.Context, time.Duration) (liveSyncSnapshot, error)
 }
 
-// API-Football writes no live observations or mapping decisions, so those stay null.
+// API-Football writes observations and mapping decisions just like the other operational providers.
 const liveDeliverySampleLimit = 5000
 
 const liveSyncProvidersSQL = `
 WITH providers(provider_code, sync_type, observes) AS (
     VALUES ('fotmob','FOTMOB_SYNC',true),('pitchapi','PITCHAPI_SYNC',true),
            ('soccerway','SOCCERWAY_LIVE',true),('soccervital','SOCCERVITAL_LIVE',true),
-           ('api_football','MVP_SYNC',false)
+           ('api_football','MVP_SYNC',true)
 ), since AS (SELECT clock_timestamp() - make_interval(secs => $1) AS at),
 soccerway_runs AS (
     SELECT status, finished_at, summary->>'ended' AS ended,

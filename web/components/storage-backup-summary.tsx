@@ -6,7 +6,7 @@ import { formatStorageBytes, formatStorageTime } from "@/lib/storage";
 // Independent server data keeps a missing backup drive from hiding storage reviews.
 export async function StorageBackupSummary() {
   const { view, error } = await api.backup(undefined, process.env.WEB_ORIGIN ?? "http://127.0.0.1:3000");
-  return <section aria-labelledby="storage-backups" className="space-y-3 rounded-sm border border-[var(--outline)] p-5">
+  return <section aria-labelledby="storage-backups" className="space-y-3 rounded-sm border border-mf-outline p-5">
     <h2 id="storage-backups" className="text-xl font-semibold">Backup storage and recovery</h2>
     {error && <p role="alert">{error}</p>}
     {view && <BackupMeasurements availability={view.availability} />}

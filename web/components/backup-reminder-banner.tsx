@@ -30,9 +30,9 @@ export function BackupReminderBanner({ reminder }: { reminder: BackupReminder })
     try { window.localStorage.setItem(STORAGE_KEY, reminder.dismissKey); } catch { /* closes for this page view only */ }
     setClosed(true);
   };
-  return <div role="alert" className="m-4 mb-0 flex flex-wrap items-center gap-3 border-l-4 border-[var(--warning)] bg-[var(--container)] px-4 py-3 text-sm">
-    <p className="min-w-0 flex-1"><b className="mr-2 text-[var(--warning)]">Backup reminder</b>{message(reminder)}</p>
+  return <div role="alert" className="m-4 mb-0 flex flex-wrap items-center gap-3 border-l-4 border-mf-warning bg-mf-container px-4 py-3 text-sm">
+    <p className="min-w-0 flex-1"><b className="mr-2 text-mf-warning">Backup reminder</b>{message(reminder)}</p>
     <Link href="/admin/backup" className="min-h-11 content-center underline">Backup &amp; Recovery</Link>
-    <button type="button" onClick={close} className="min-h-11 min-w-11 cursor-pointer border border-[var(--outline)] px-3">Dismiss</button>
+    <button type="button" onClick={close} className="min-h-11 min-w-11 cursor-pointer border border-mf-outline px-3">Dismiss</button>
   </div>;
 }

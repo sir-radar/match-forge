@@ -138,7 +138,7 @@ function Trend({ rows, bucket }: { rows: Cohort[]; bucket: string }) {
     <span className="inline-flex items-end gap-0.5 align-middle" aria-hidden="true">
       {recent.map((row) => {
         const settled = row.won + row.lost;
-        return <span key={row.bucket} className="inline-block w-1.5 bg-[var(--primary)]" style={{ height: settled ? `${Math.max(2, Math.round((row.won / settled) * 20))}px` : "1px", opacity: settled ? 1 : 0.3 }} />;
+        return <span key={row.bucket} className="inline-block w-1.5 bg-mf-primary" style={{ height: settled ? `${Math.max(2, Math.round((row.won / settled) * 20))}px` : "1px", opacity: settled ? 1 : 0.3 }} />;
       })}
     </span>
     <span className="ml-2">By {bucket}</span>

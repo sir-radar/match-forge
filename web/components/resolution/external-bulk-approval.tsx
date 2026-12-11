@@ -118,7 +118,7 @@ export function ExternalBulkApproval({ rows, onClose, onFinished }: { rows: Bulk
   };
 
   return <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onKeyDown={onKeyDown}>
-    <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="bulk-approval-title" className="grid max-h-[90vh] w-full max-w-3xl gap-3 overflow-y-auto bg-[var(--surface,var(--container))] p-4 shadow-lg">
+    <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="bulk-approval-title" className="grid max-h-[90vh] w-full max-w-3xl gap-3 overflow-y-auto bg-mf-surface p-4 shadow-lg">
       <div className="flex items-center justify-between gap-2">
         <h3 id="bulk-approval-title" className="font-semibold">Approve {rows.length} fixture association{rows.length === 1 ? "" : "s"}</h3>
         <button type="button" className="mf-button" disabled={busy} onClick={onClose}>Close</button>
@@ -140,7 +140,7 @@ export function ExternalBulkApproval({ rows, onClose, onFinished }: { rows: Bulk
             const blocked = excluded.find((item) => item.case_key === row.case_key);
             return <li key={row.case_key} className="mf-notice">
               <AssociationLine row={row} />
-              {checked && <p className={blocked ? "text-sm text-[var(--error)]" : "text-sm"}>{blocked ? `Excluded (${plainLabel(blocked.outcome)}): ${blocked.error}` : "Ready to approve"}</p>}
+              {checked && <p className={blocked ? "text-sm text-mf-error" : "text-sm"}>{blocked ? `Excluded (${plainLabel(blocked.outcome)}): ${blocked.error}` : "Ready to approve"}</p>}
             </li>;
           })}</ol>
         </section>)}

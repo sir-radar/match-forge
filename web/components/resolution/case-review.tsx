@@ -216,7 +216,7 @@ function ActionPanel({ caseKey, actions, recommended, onApplied }: { caseKey: st
       <button type="submit" className="mf-button mf-button-primary" disabled={busy || !reason.trim() || missing}>{busy && !prepared ? "Checking evidence…" : "Preview the change"}</button>
     </fieldset>
     {failure && <SectionFailure failure={failure} what={action.label} />}
-    {prepared && <section aria-label="Approval preview" className="grid gap-2 border-t border-[var(--high)] pt-3">
+    {prepared && <section aria-label="Approval preview" className="grid gap-2 border-t border-mf-high pt-3">
       <h4 className="font-semibold">{prepared.allowed ? "Ready to apply" : "Blocked"}: {plainLabel(String(prepared.qualification.reason ?? "")).split(";")[0]}</h4>
       <p className="text-sm">{action.effect} Earlier forecasts, evidence and knowledge cutoffs stay unchanged.</p>
       <details><summary>Exact evidence and impact</summary><pre className="resolution-json">{JSON.stringify(prepared.qualification, null, 2)}</pre></details>

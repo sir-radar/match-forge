@@ -1,16 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { ProviderCoverageResponse } from "@/lib/contracts";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { countLabel, formatTime, PROVIDER_LABELS, STATUS_LABELS } from "@/lib/sync-labels";
 
-type TabId = "overview" | "gaps" | "activity" | "improvements";
+export type ProviderCoverageTabId = "overview" | "gaps" | "activity" | "improvements";
 
 type Props = {
   initialDate: string;
   initialData?: ProviderCoverageResponse;
+  initialTab?: ProviderCoverageTabId;
 };
 
 function defaultFromDate(toDate: string): string {
@@ -19,7 +20,7 @@ function defaultFromDate(toDate: string): string {
   return new Date(parsed - 7 * 86_400_000).toISOString().slice(0, 10);
 }
 
-export function ProviderCoverageCenter({ initialDate, initialData }: Props) {
+export function ProviderCoverageCenter({ initialDate, initialData, initialTab = "overview" }: Props) {
   const [provider, setProvider] = useState(initialData?.scope.provider ?? "all");
   const [fromDate, setFromDate] = useState(initialData?.scope.from_date ?? defaultFromDate(initialDate));
   const [toDate, setToDate] = useState(initialData?.scope.to_date ?? initialDate);
@@ -29,13 +30,14 @@ export function ProviderCoverageCenter({ initialDate, initialData }: Props) {
   const [country, setCountry] = useState("");
   const [sort, setSort] = useState("last_seen_desc");
   const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<TabId>("overview");
+  const [tab, setTab] = useState<ProviderCoverageTabId>(initialTab);
   const [data, setData] = useState<ProviderCoverageResponse | null>(initialData ?? null);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [expandedGap, setExpandedGap] = useState<string | null>(null);
+  const skipInitialLoad = useRef(Boolean(initialData));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -63,6 +65,10 @@ export function ProviderCoverageCenter({ initialDate, initialData }: Props) {
   }, [provider, fromDate, toDate, gapType, status, competition, country, sort, page]);
 
   useEffect(() => {
+    if (skipInitialLoad.current) {
+      skipInitialLoad.current = false;
+      return;
+    }
     void load();
   }, [load]);
 
@@ -298,7 +304,7 @@ export function ProviderCoverageCenter({ initialDate, initialData }: Props) {
             ["gaps", `B. Coverage Gaps (${data?.gaps.total ?? 0})`],
             ["activity", "C. Live Activity"],
             ["improvements", `D. Improvements (${data?.improvements.length ?? 0})`],
-          ] as [TabId, string][]
+          ] as [ProviderCoverageTabId, string][]
         ).map(([id, label]) => (
           <button
             key={id}

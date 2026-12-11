@@ -95,26 +95,26 @@ export function associationRefresh(pending: boolean | undefined, basis: string |
 
 export function AssociationSummary({ item }: { item: ExternalPrediction }) {
   const association = item.association;
-  if (!association) return item.match_status === "MATCHED" ? null : <p className="text-[#bbcabf]">{readable(item.match_status)} fixture</p>;
+  if (!association) return item.match_status === "MATCHED" ? null : <p className="text-mf-muted">{readable(item.match_status)} fixture</p>;
   const linked = association.fixture_home_team && association.fixture_away_team;
   const reviewable = association.classification === "NEEDS_REVIEW" || association.classification === "UNMATCHED";
-  return <details className="text-[#bbcabf]">
+  return <details className="text-mf-muted">
     <summary className="cursor-pointer">{associationLabel(association)}</summary>
     <dl className="mt-1 grid max-w-md grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 whitespace-normal">
-      <dt className="text-[#86948a]">Source</dt><dd>{item.home_team} vs {item.away_team} · {item.competition && `${item.competition} · `}{item.prediction_date}</dd>
-      {linked && <><dt className="text-[#86948a]">MatchForge fixture</dt><dd>{association.fixture_home_team} vs {association.fixture_away_team}{association.fixture_competition ? ` · ${association.fixture_competition}` : ""}</dd></>}
-      <dt className="text-[#86948a]">How</dt><dd>{EXPLANATIONS[association.reason] ?? readable(association.reason)}{association.candidate_count > 1 ? ` ${association.candidate_count} candidate fixtures retained.` : ""}</dd>
-      <dt className="text-[#86948a]">Settlement</dt><dd>{association.settlement_eligible ? "Eligible" : association.settlement_blocker ? `Waiting: ${readable(association.settlement_blocker)}` : "Not eligible yet"}</dd>
-      {association.evaluation && <><dt className="text-[#86948a]">Accuracy</dt><dd>{association.evaluation === "PROSPECTIVE" ? "Counts as a pre-kickoff prediction" : "Retrospective only; excluded from prospective accuracy"}</dd></>}
-      {association.policy_version && <><dt className="text-[#86948a]">Policy</dt><dd className="break-all">{association.policy_version}</dd></>}
-      {association.decided_at && <><dt className="text-[#86948a]">Last evaluation</dt><dd>{associationTime(association.decided_at)}</dd></>}
+      <dt className="text-mf-outline">Source</dt><dd>{item.home_team} vs {item.away_team} · {item.competition && `${item.competition} · `}{item.prediction_date}</dd>
+      {linked && <><dt className="text-mf-outline">MatchForge fixture</dt><dd>{association.fixture_home_team} vs {association.fixture_away_team}{association.fixture_competition ? ` · ${association.fixture_competition}` : ""}</dd></>}
+      <dt className="text-mf-outline">How</dt><dd>{EXPLANATIONS[association.reason] ?? readable(association.reason)}{association.candidate_count > 1 ? ` ${association.candidate_count} candidate fixtures retained.` : ""}</dd>
+      <dt className="text-mf-outline">Settlement</dt><dd>{association.settlement_eligible ? "Eligible" : association.settlement_blocker ? `Waiting: ${readable(association.settlement_blocker)}` : "Not eligible yet"}</dd>
+      {association.evaluation && <><dt className="text-mf-outline">Accuracy</dt><dd>{association.evaluation === "PROSPECTIVE" ? "Counts as a pre-kickoff prediction" : "Retrospective only; excluded from prospective accuracy"}</dd></>}
+      {association.policy_version && <><dt className="text-mf-outline">Policy</dt><dd className="break-all">{association.policy_version}</dd></>}
+      {association.decided_at && <><dt className="text-mf-outline">Last evaluation</dt><dd>{associationTime(association.decided_at)}</dd></>}
       {reviewable && <>
-        <dt className="text-[#86948a]">Refresh</dt><dd>{associationRefresh(association.refresh_pending, association.basis)}</dd>
+        <dt className="text-mf-outline">Refresh</dt><dd>{associationRefresh(association.refresh_pending, association.basis)}</dd>
         {!!association.candidates?.length && <>
-          <dt className="text-[#86948a]">Candidate fixtures</dt>
+          <dt className="text-mf-outline">Candidate fixtures</dt>
           <dd><ul className="space-y-2">{association.candidates.map((candidate) => <li key={candidate.fixture_id}><CandidateChecks candidate={candidate} /></li>)}</ul></dd>
         </>}
-        <dt className="text-[#86948a]">Action</dt><dd>{association.classification === "NEEDS_REVIEW" ? "Owner review required." : "Owner review available."} See Admin › Resolution Center › External Predictions.</dd>
+        <dt className="text-mf-outline">Action</dt><dd>{association.classification === "NEEDS_REVIEW" ? "Owner review required." : "Owner review available."} See Admin › Resolution Center › External Predictions.</dd>
       </>}
     </dl>
   </details>;

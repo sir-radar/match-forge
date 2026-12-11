@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { duplicateResolutionMessage, parseDuplicateResolution } from "@/lib/duplicate-resolution";
 import { fixtureDateCorrectionMessage, parseFixtureDateCorrection } from "@/lib/fixture-date-correction";
+import { forgetRun, rememberRun, storedRun } from "@/lib/persisted-run";
+
+it("keeps active runs separate by operation and matchday, and tolerates unavailable storage", () => {
+  window.sessionStorage.clear();
+  rememberRun("duplicate", "2026-12-05", "run-a");
+  rememberRun("duplicate", "2026-12-06", "run-b");
+  rememberRun("correction", "2026-12-05", "run-c");
+  expect(storedRun("duplicate", "2026-12-05")).toBe("run-a");
+  expect(storedRun("correction", "2026-12-05")).toBe("run-c");
+  forgetRun("duplicate", "2026-12-05");
+  expect(storedRun("duplicate", "2026-12-05")).toBeNull();
+  expect(storedRun("duplicate", "2026-12-06")).toBe("run-b");
+  window.sessionStorage.setItem("duplicate", "broken json");
+  expect(storedRun("duplicate", "2026-12-06")).toBeNull();
+  expect(() => rememberRun("duplicate", "2026-12-06", "run-d")).not.toThrow();
+  expect(() => forgetRun("duplicate", "2026-12-06")).not.toThrow();
+});
 
 describe("duplicate resolution", () => {
   it("summarises resolved conflicts, corrected kickoffs, aliases and what remains", () => {

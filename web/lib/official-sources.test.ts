@@ -1,6 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { officialOverview, officialScope, officialWorkspace } from "@/test-fixtures/official-sources";
+import { postEdit, postOfficial } from "./official-source-actions";
 import { diagnosisText, parseOfficialDetail, parseOfficialOverview } from "./official-sources";
+
+it("keeps official source conflict plans and owner lock errors distinct", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ plan: { accepted: false }, run: { run_id: "active" } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: "Owner session locked" }, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await expect(postEdit("publisher", "scope", { preview: true })).resolves.toMatchObject({ plan: { accepted: false }, run_id: "active" });
+    await expect(postOfficial("publisher/scope/actions", { action: "run" })).rejects.toMatchObject({ message: "Owner session locked", code: "owner_locked" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("official source contract", () => {
   it("parses the overview", () => {

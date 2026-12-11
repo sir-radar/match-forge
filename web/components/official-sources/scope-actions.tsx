@@ -102,7 +102,7 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
       <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
     </div>
-    {searchError && <span role="alert" className="text-sm text-[var(--error)]">{searchError}</span>}
+    {searchError && <span role="alert" className="text-sm text-mf-error">{searchError}</span>}
     <label className="grid gap-1 text-sm">Competition
       <select value={competition} onChange={(event) => setCompetition(event.target.value)}>
         <option value="">Not mapped</option>
@@ -121,7 +121,7 @@ function MapForm({ scope, action, send }: { scope: OfficialScope; action: Offici
     <label className="grid gap-1 text-sm">Results table mapping for HTML or PDF table adapters (JSON, optional)
       <textarea rows={4} value={mapping} onChange={(event) => setMapping(event.target.value)} spellCheck={false}
         placeholder='{"version":1,"columns":{"date":"Date","time":"Kick-off","home":"Home","away":"Away","score":"Score"},"date_formats":["%d/%m/%Y"]}' />
-      {mappingError && <span role="alert" className="text-[var(--error)]">{mappingError}</span>}</label>
+      {mappingError && <span role="alert" className="text-mf-error">{mappingError}</span>}</label>
     <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={Boolean(mappingError)} perform={() => send("map", {
       competition_id: competition, source_competition_code: code, score_basis: basis, season_label: season,
       evidence_urls: evidence.split(/\s+/).filter(Boolean),

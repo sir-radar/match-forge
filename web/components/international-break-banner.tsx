@@ -40,12 +40,12 @@ export function InternationalBreakBanner({ reminder }: { reminder: International
     try { window.localStorage.setItem(STORAGE_KEY, reminder.windowId); } catch { /* closes for this page view only */ }
     setClosed(true);
   };
-  return <section aria-labelledby="international-break-reminder-title" className="m-4 mb-0 flex flex-wrap items-center gap-3 border-l-4 border-[var(--primary)] bg-[var(--container)] px-4 py-3 text-sm">
+  return <section aria-labelledby="international-break-reminder-title" className="m-4 mb-0 flex flex-wrap items-center gap-3 border-l-4 border-mf-primary bg-mf-container px-4 py-3 text-sm">
     <div className="min-w-0 flex-1">
-      <h2 id="international-break-reminder-title" className="font-bold text-[var(--primary)]">International break reminder</h2>
+      <h2 id="international-break-reminder-title" className="font-bold text-mf-primary">International break reminder</h2>
       <p>Men&apos;s club football is returning after the international break. Consider prioritising Goals Markets (Over/Under, BTTS and Team Goals) when reviewing this weekend&apos;s men&apos;s fixtures. Check the published probabilities and data quality first.</p>
-      <p className="text-[var(--muted)]">Men&apos;s leagues returning: {returningLeagues(reminder)}.</p>
+      <p className="text-mf-muted">Men&apos;s leagues returning: {returningLeagues(reminder)}.</p>
     </div>
-    <button type="button" onClick={close} aria-label="Dismiss international break reminder" className="min-h-11 min-w-11 cursor-pointer border border-[var(--outline)] px-3">Dismiss</button>
+    <button type="button" onClick={close} aria-label="Dismiss international break reminder" className="min-h-11 min-w-11 cursor-pointer border border-mf-outline px-3">Dismiss</button>
   </section>;
 }

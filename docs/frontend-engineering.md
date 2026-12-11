@@ -101,7 +101,10 @@ It loads scope counts and progress only when opened. Historical reads use
 persisted settlements and comparisons. Bulk and history operations sit
 in a collapsed Advanced section. Live Sync (`/admin/live-sync`) owns provider
 monitoring, request budgets, cooldowns, provider job history and manual provider
-fetches. Both read the same backend history (`GET /v1/admin/sync-runs/history`)
+fetches. Provider Coverage & Integrity (`/admin/provider-coverage`) is the dedicated
+page for cross-provider coverage audits, gap reconciliation, matchday coverage and
+acquisition integrity diagnostics. Both Live Sync and Data Sync read the same backend
+history (`GET /v1/admin/sync-runs/history`)
 through `components/sync-audit-log.tsx`. Official Sources (`/admin/data-sync/official-sources`) is
 the Data Sync sub-page for the official-source registry: add or discover sources,
 admission, schedules, run now, backfill and per-scope history. An open source

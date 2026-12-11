@@ -201,7 +201,7 @@ export function ActionButton({ label, owner, perform, confirm, primary, onResult
       onClick={() => action.needsUnlock ? setUnlocking(true) : void execute()}>
       {action.pending ? pendingLabel ?? "Working…" : allowedAt ? `Retry after ${clock.format(new Date(allowedAt))}` : label}
     </button>}
-    {action.error && <span role="alert" className="text-sm text-[var(--error)]">{action.error}</span>}
+    {action.error && <span role="alert" className="text-sm text-mf-error">{action.error}</span>}
     {job && <JobProgress runId={job} label={progressLabel} cancellable />}
     {!job && action.activeRun && <JobProgress runId={action.activeRun} label="Another source job" />}
   </span>;
