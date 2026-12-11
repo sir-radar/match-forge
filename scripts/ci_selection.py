@@ -1128,6 +1128,7 @@ INTEGRATION_MANIFEST = "scripts/storage-integration-tests.txt"
 GROUP_JOBS = {
     "critical": "storage",
     "feature": "storage",
+    "storage": "storage",
     "identity": "storage-identity",
     "recovery": "storage-recovery",
     "live": "live",

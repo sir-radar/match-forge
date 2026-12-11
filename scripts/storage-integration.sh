@@ -16,11 +16,11 @@ esac
 set --
 while read -r group test_file; do
 	case "$group" in
-		critical|feature|identity|recovery|live) ;;
+		critical|feature|identity|recovery|live|storage) ;;
 		*) printf 'Unknown integration test group: %s\n' "$group" >&2; exit 8 ;;
 	esac
 	case "$shard:$group" in
-		all:*|storage:critical|storage:feature|storage:identity|storage:recovery|\
+		all:*|storage:critical|storage:feature|storage:identity|storage:recovery|storage:storage|\
 		core:critical|core:feature|identity:identity|recovery:recovery|live:live)
 			# INTEGRATION_TESTS (ci_selection's focused list) keeps only affected tests.
 			case " ${INTEGRATION_TESTS:-all} " in
