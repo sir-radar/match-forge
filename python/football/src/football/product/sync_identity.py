@@ -43,16 +43,37 @@ class ProductIdentityMixin(ProductSyncBase):
             found = cursor.fetchone()
         return None if found is None else cast(UUID, found[0])
 
+    def _existing_competition_id(self, provider_competition_id: str) -> UUID | None:
+        found = self._mapped_competition_id(provider_competition_id)
+        if found is not None:
+            return found
+        stable_comp = stable_id("competition", PROVIDER_CODE, provider_competition_id)
+        with self.connection.cursor() as cursor:
+            existing_row = cursor.execute(
+                """SELECT football.product_competition_root(id)
+                   FROM football.competitions WHERE id = %s""",
+                (stable_comp,),
+            ).fetchone()
+        if existing_row is not None and existing_row[0] is not None:
+            return cast(UUID, existing_row[0])
+        return None
+
     def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
         found = self._mapped_competition_id(provider_competition_id)
         if found is not None:
             return found
-        competition_id = stable_id("competition", PROVIDER_CODE, provider_competition_id)
+        existing = self._existing_competition_id(provider_competition_id)
+        competition_id = (
+            existing
+            if existing is not None
+            else stable_id("competition", PROVIDER_CODE, provider_competition_id)
+        )
         with self.connection.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
-                (competition_id,),
-            )
+            if existing is None:
+                cursor.execute(
+                    "INSERT INTO football.competitions (id) VALUES (%s) ON CONFLICT DO NOTHING",
+                    (competition_id,),
+                )
             cursor.execute(
                 """
                 INSERT INTO football.competition_provider_mappings (
@@ -73,18 +94,47 @@ class ProductIdentityMixin(ProductSyncBase):
         country: str,
         snapshot_id: UUID,
         observed_at: datetime,
-    ) -> UUID:
+        *,
+        create_missing: bool = True,
+    ) -> UUID | None:
         provider_team_id = str(_integer(row, "id"))
         normalized_name = normalize_team_name(str(row["name"]))
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT team_id FROM football.product_team_aliases
-                WHERE provider_code = %s AND provider_team_id = %s
+                SELECT football.product_team_merge_at(mapping.effective_team_id, %s)
+                FROM football.product_effective_team_mappings mapping
+                JOIN football.providers provider ON provider.id = mapping.provider_id
+                WHERE provider.code = %s AND mapping.provider_team_id = %s
+                  AND mapping.valid_to IS NULL
+                ORDER BY mapping.mapping_confidence DESC, mapping.first_seen_at
+                LIMIT 1
                 """,
-                (PROVIDER_CODE, provider_team_id),
+                (observed_at, PROVIDER_CODE, provider_team_id),
             )
             found = cursor.fetchone()
+            if found is None:
+                cursor.execute(
+                    """
+                    SELECT football.product_team_merge_at(team_id, %s)
+                    FROM football.product_team_aliases
+                    WHERE provider_code = %s AND provider_team_id = %s
+                    """,
+                    (observed_at, PROVIDER_CODE, provider_team_id),
+                )
+                found = cursor.fetchone()
+            if found is None:
+                stable_team = stable_id("team", PROVIDER_CODE, provider_team_id)
+                cursor.execute(
+                    """
+                    SELECT football.product_team_merge_at(id, %s)
+                    FROM football.teams WHERE id = %s
+                    """,
+                    (observed_at, stable_team),
+                )
+                found = cursor.fetchone()
+        if found is None and not create_missing:
+            return None
         team_id = (
             cast(UUID, found[0])
             if found is not None
@@ -102,8 +152,10 @@ class ProductIdentityMixin(ProductSyncBase):
                 """
                 INSERT INTO football.product_teams (team_id, name, country, crest_url, updated_at)
                 VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (team_id) DO UPDATE SET name = EXCLUDED.name,
-                    crest_url = EXCLUDED.crest_url, updated_at = EXCLUDED.updated_at
+                ON CONFLICT (team_id) DO UPDATE SET
+                    name = COALESCE(NULLIF(football.product_teams.name, ''), EXCLUDED.name),
+                    crest_url = COALESCE(football.product_teams.crest_url, EXCLUDED.crest_url),
+                    updated_at = GREATEST(football.product_teams.updated_at, EXCLUDED.updated_at)
                 """,
                 (team_id, row["name"], country or None, row.get("logo"), observed_at),
             )

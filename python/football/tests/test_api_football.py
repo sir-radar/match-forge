@@ -248,6 +248,91 @@ def test_context_capability_distinguishes_explicit_unsupported_from_unknown() ->
 
     assert context_capability(supported, "INJURIES") is CapabilityStatus.SUPPORTED
     assert context_capability(unsupported, "LINEUPS") is CapabilityStatus.UNSUPPORTED_BY_COMPETITION
+
+
+def test_fixtures_for_date_supports_explicit_timezone_and_rejects_invalid() -> None:
+    calls: list[str] = []
+
+    def transport(url: str, headers: object) -> bytes:
+        calls.append(url)
+        return b'{"errors":[],"response":[]}'
+
+    client = ApiFootballClient("secret", transport=transport)
+    client.fixtures_for_date(date(2026, 12, 11), timezone="Europe/London")
+    assert calls == [
+        "https://v3.football.api-sports.io/fixtures?date=2026-12-11&timezone=Europe%2FLondon"
+    ]
+    with pytest.raises(ValueError, match="invalid API-Football timezone"):
+        client.fixtures_for_date(date(2026, 12, 11), timezone="Mars/Olympus")
+
+
+def test_fixtures_for_range_and_live_fixtures() -> None:
+    calls: list[str] = []
+
+    def transport(url: str, headers: object) -> bytes:
+        calls.append(url)
+        return (
+            b'{"errors":[],"results":1,"paging":{"current":1,"total":1},'
+            b'"response":[{"fixture":{"id":7}}]}'
+        )
+
+    client = ApiFootballClient("secret", transport=transport)
+    ranged = client.fixtures_for_range(39, 2026, date(2026, 12, 30), date(2027, 1, 2))
+    live = client.live_fixtures()
+
+    assert len(ranged.rows) == 1
+    assert len(live.rows) == 1
+    assert calls == [
+        "https://v3.football.api-sports.io/fixtures?from=2026-12-30&league=39&season=2026&timezone=UTC&to=2027-01-02",
+        "https://v3.football.api-sports.io/fixtures?live=all",
+    ]
+    with pytest.raises(ValueError, match="from_date must not be after to_date"):
+        client.fixtures_for_range(39, 2026, date(2026, 12, 5), date(2026, 12, 4))
+
+
+def test_pagination_merges_pages_and_preserves_partial_on_mid_page_error() -> None:
+    def full_transport(url: str, headers: object) -> bytes:
+        if "page=2" in url:
+            return json.dumps(
+                {
+                    "errors": [],
+                    "results": 2,
+                    "paging": {"current": 2, "total": 2},
+                    "response": [{"fixture": {"id": 2}}],
+                }
+            ).encode()
+        return json.dumps(
+            {
+                "errors": [],
+                "results": 2,
+                "paging": {"current": 1, "total": 2},
+                "response": [{"fixture": {"id": 1}}],
+            }
+        ).encode()
+
+    full = ApiFootballClient("secret", transport=full_transport).fixtures_for_date(
+        date(2026, 12, 11), paginate=True
+    )
+    assert [row["fixture"]["id"] for row in full.rows] == [1, 2]
+    assert (full.paging_current, full.paging_total, full.partial) == (2, 2, False)
+
+    def partial_transport(url: str, headers: object) -> bytes:
+        if "page=2" in url:
+            return b'{"errors":{"requests":"daily limit reached"},"response":[]}'
+        return json.dumps(
+            {
+                "errors": [],
+                "results": 2,
+                "paging": {"current": 1, "total": 2},
+                "response": [{"fixture": {"id": 1}}],
+            }
+        ).encode()
+
+    partial = ApiFootballClient("secret", transport=partial_transport).fixtures_for_date(
+        date(2026, 12, 11), paginate=True
+    )
+    assert [row["fixture"]["id"] for row in partial.rows] == [1]
+    assert (partial.paging_current, partial.paging_total, partial.partial) == (1, 2, True)
     assert context_capability({}, "INJURIES") is CapabilityStatus.UNKNOWN
 
 
