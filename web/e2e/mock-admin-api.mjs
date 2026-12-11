@@ -1,3 +1,4 @@
+// fallow-ignore-file unused-file -- Playwright launches this script from playwright.config.ts.
 // Deterministic stand-in for the private Admin API, used by synthetic browser
 // tests. The Next server (not the browser) calls it, exactly as it calls the Go
 // API. Special search terms trigger classified failures. Real-backend journeys

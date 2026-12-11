@@ -8,8 +8,8 @@ import {
   type StorageHistoryEntry, type StorageResource, type StorageReview, type StorageView,
 } from "@/lib/storage";
 
-const button = "min-h-11 rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:opacity-50";
-const panel = "rounded-sm border border-[var(--outline)] p-4";
+const button = "min-h-11 rounded-sm border border-mf-outline px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mf-secondary disabled:opacity-50";
+const panel = "rounded-sm border border-mf-outline p-4";
 const summary = "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4";
 
 export function StorageAdmin({ initial, initialError = null, children }: {
@@ -85,7 +85,7 @@ function ReviewDetails({ review }: { review: StorageReview }) {
   const actions = new Map(review.actions.map((action) => [action.resource_id, action]));
   return <>
     <p>Measured {formatStorageTime(review.observed_at)}. File allocation can include shared APFS extents. PostgreSQL bytes overlap Docker volume usage.</p>
-    <dl className="grid gap-4 rounded-sm border border-[var(--outline)] p-5 sm:grid-cols-3">
+    <dl className="grid gap-4 rounded-sm border border-mf-outline p-5 sm:grid-cols-3">
       <div><dt>Available disk capacity</dt><dd className="text-2xl font-semibold">{formatStorageBytes(review.capacity.free_bytes)}</dd></div>
       <div><dt>Disk capacity</dt><dd className="text-2xl font-semibold">{formatStorageBytes(review.capacity.total_bytes)}</dd></div>
       <div><dt>Physical space reclaimed</dt><dd className="text-2xl font-semibold">0 bytes</dd></div>

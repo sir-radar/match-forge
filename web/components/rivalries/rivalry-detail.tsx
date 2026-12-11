@@ -24,7 +24,7 @@ export async function RivalryDetail({ id }: { id: string }) {
   const result = await adminGet(`/v1/admin/rivalries/${encodeURIComponent(id)}`, parse);
   if (!result.ok) return <SectionFailure what="Rivalry" failure={result.error} />;
   const rivalry = result.data;
-  return <section id="rivalry-review" className="space-y-4 rounded border border-[var(--line)] p-4" aria-labelledby="rivalry-review-title">
+  return <section id="rivalry-review" className="space-y-4 rounded border border-mf-line p-4" aria-labelledby="rivalry-review-title">
     <header className="space-y-1">
       <h2 id="rivalry-review-title">{rivalry.name}</h2>
       <p><span className="mf-badge" data-priority={rivalry.status === "CANDIDATE" ? 1 : rivalry.status === "VERIFIED" ? 2 : undefined}>{RIVALRY_STATUS_LABELS[rivalry.status]}</span> · {rivalry.kind === "DERBY" ? "Derby" : "Rivalry"} · {rivalry.types.map((type) => type.toLowerCase().replaceAll("_", " ")).join(", ")} · {rivalry.geographic_scope.toLowerCase()} · revision {rivalry.revision}</p>

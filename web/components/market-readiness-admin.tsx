@@ -8,7 +8,6 @@ import { useCoalesced } from "@/hooks/use-live-events";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { TableScroll } from "@/components/table-scroll";
 import { formatCompetitionDisplayName } from "@/lib/competition-display";
-import styles from "./market-readiness-admin.module.css";
 
 // Market Readiness shows whether qualified data exists to evaluate each market.
 // Data readiness is not model qualification, market activation or approval.
@@ -63,23 +62,23 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
   };
   return <div className="page sync-admin">
     <header className="page-heading"><div><h1>Market Readiness</h1><p>Whether qualified data exists to evaluate each market for a competition and season. This does not approve, publish or change forecasts.</p></div></header>
-    <section className={`coverage-panel market-readiness ${styles.root}`} aria-labelledby="market-scope-title">
+    <section className="coverage-panel market-readiness" aria-labelledby="market-scope-title">
       <header><h2 id="market-scope-title">Choose a competition and season</h2></header>
       <form className="sync-controls flex-wrap" onSubmit={submit}>
-        <label>Find competition<input type="search" value={search} placeholder="e.g. Premier League England" onChange={(event) => { searchRequest.current?.abort(); setSearch(event.target.value); lookup(); }} /></label>
-        <label>Competition<select required value={competitionId} onChange={(event) => setCompetitionId(event.target.value)}>
+        <label className="min-w-0 flex-1 text-mf-10!">Find competition<input type="search" value={search} placeholder="e.g. Premier League England" onChange={(event) => { searchRequest.current?.abort(); setSearch(event.target.value); lookup(); }} /></label>
+        <label className="min-w-0 flex-1 text-mf-10!">Competition<select required value={competitionId} onChange={(event) => setCompetitionId(event.target.value)}>
           <option value="">Choose a competition</option>
           {competitions.map((item) => <option key={item.competition_id} value={item.competition_id}>{formatCompetitionDisplayName(item.country, item.name)}</option>)}
         </select></label>
-        <label>Season<select required value={seasonId} disabled={!competition} onChange={(event) => setSeasonId(event.target.value)}>
+        <label className="min-w-0 flex-1 text-mf-10!">Season<select required value={seasonId} disabled={!competition} onChange={(event) => setSeasonId(event.target.value)}>
           {(competition?.seasons ?? []).map((season) => <option key={season.season_id} value={season.season_id}>{seasonLabel(season)}</option>)}
         </select></label>
-        <details><summary>Advanced</summary><label>Knowledge cutoff<input type="datetime-local" value={cutoff} onChange={(event) => setCutoff(event.target.value)} /></label><p className="text-xs">Blank uses the current time.</p></details>
-        <button type="submit" disabled={!competition || !seasonId} className="min-h-9 bg-[var(--primary)] px-4 font-extrabold text-[#003824] disabled:opacity-40">Check readiness</button>
+        <details><summary className="min-h-9 cursor-pointer px-3 py-2">Advanced</summary><label className="min-w-0 flex-1 text-mf-10!">Knowledge cutoff<input type="datetime-local" value={cutoff} onChange={(event) => setCutoff(event.target.value)} /></label><p className="text-xs">Blank uses the current time.</p></details>
+        <button type="submit" disabled={!competition || !seasonId} className="min-h-9 bg-mf-primary px-4 font-extrabold text-mf-on-primary disabled:opacity-40">Check readiness</button>
       </form>
-      {searchError && <p role="alert" className="p-3">{searchError}</p>}
-      {competitions.length === 0 && <p className="p-3">No competitions with seasons match this search.</p>}
-      {scopes.has_more && <p className="p-3" role="status">Showing {competitions.length} of {scopes.matched.toLocaleString("en-GB")} matching competitions. Add a word from the name or country to find the rest.</p>}
+      {searchError && <p role="alert" className="p-3 wrap-anywhere">{searchError}</p>}
+      {competitions.length === 0 && <p className="p-3 wrap-anywhere">No competitions with seasons match this search.</p>}
+      {scopes.has_more && <p className="p-3 wrap-anywhere" role="status">Showing {competitions.length} of {scopes.matched.toLocaleString("en-GB")} matching competitions. Add a word from the name or country to find the rest.</p>}
     </section>
     {scope ? <ScopedReadiness scope={scope} /> : <p className="p-3">Choose a competition and season to see which markets have the data they need.</p>}
   </div>;
@@ -88,9 +87,9 @@ export function MarketReadinessAdmin({ initialScopes }: { initialScopes: MarketS
 function ScopedReadiness({ scope }: { scope: MarketScope }) {
   const load = useCallback((signal: AbortSignal) => api.marketCapabilities(scope, signal), [scope]);
   const report = useResource(JSON.stringify(scope), load);
-  return <section className={`coverage-panel ${styles.root}`} aria-label="Market readiness results">
+  return <section className="coverage-panel" aria-label="Market readiness results">
     {report.loading && <ResourceLoading label="Checking market readiness" />}
-    {report.refreshing && <p role="status">Refreshing market readiness…</p>}
+    {report.refreshing && <p role="status" className="m-0 p-3 wrap-anywhere">Refreshing market readiness…</p>}
     {report.error && <ResourceError message={report.error} retry={report.retry} />}
     {report.data && <ReadinessReport report={report.data} />}
   </section>;
@@ -101,21 +100,21 @@ function ReadinessReport({ report }: { report: MarketCapabilitySummary }) {
   for (const row of report.markets) counts.set(readiness(row.status), (counts.get(readiness(row.status)) ?? 0) + 1);
   return <>
     <dl aria-label="Readiness summary">{(["Data ready for evaluation", "More data required", "Not supported", "Readiness unknown"] as Readiness[]).map((name) => <div key={name}><dt>{name}</dt><dd>{counts.get(name) ?? 0}</dd></div>)}</dl>
-    <p className="p-3 text-sm" role="status">Data readiness only. Model qualification, market activation and publication stay with forecast governance. New market settlement is not implemented.</p>
+    <p className="p-3 text-sm wrap-anywhere" role="status">Data readiness only. Model qualification, market activation and publication stay with forecast governance. New market settlement is not implemented.</p>
     {!report.markets.length && <EmptyState title="No markets returned" detail="This does not establish that any market is supported." />}
     {MARKET_GROUPS.map((group) => {
       const rows = report.markets.filter((row) => row.group === group);
       if (!rows.length) return null;
-      return <details key={group} className="px-3"><summary className="cursor-pointer py-2 font-semibold">{groups[group]} — {rows.length} markets</summary>
+      return <details key={group} className="px-3"><summary className="min-h-9 cursor-pointer px-3 py-2 font-semibold">{groups[group]} — {rows.length} markets</summary>
         <TableScroll label={`${groups[group]} readiness`}><table className="w-full text-sm"><thead><tr><th scope="col">Market</th><th scope="col">Readiness</th><th scope="col">What is missing</th><th scope="col">What to do next</th></tr></thead><tbody>{rows.map((row) => <tr key={row.market_id}>
-          <th scope="row">{row.market_id.replaceAll("_", " ").toLowerCase()}</th>
-          <td><b>{readiness(row.status)}</b></td>
-          <td>{row.unavailable_reason ?? "Nothing reported missing"}{row.unqualified_inputs.length > 0 && <p className="text-xs">Inputs without qualified data: {row.unqualified_inputs.join(", ")}</p>}</td>
-          <td>{row.next_action}<details><summary className="text-xs">Technical details</summary><p className="text-xs">Status {row.status} · {row.semantic_version} · evaluation {row.evaluation_status} · publication {row.publication_status}{row.model_id ? ` · model ${row.model_id} ${row.model_version}` : ""}</p></details></td>
+          <th scope="row" className="min-w-48 max-w-64 whitespace-normal! wrap-anywhere">{row.market_id.replaceAll("_", " ").toLowerCase()}</th>
+          <td className="min-w-56 max-w-md whitespace-normal! align-top wrap-anywhere"><b>{readiness(row.status)}</b></td>
+          <td className="min-w-56 max-w-md whitespace-normal! align-top wrap-anywhere">{row.unavailable_reason ?? "Nothing reported missing"}{row.unqualified_inputs.length > 0 && <p className="text-xs">Inputs without qualified data: {row.unqualified_inputs.join(", ")}</p>}</td>
+          <td className="min-w-56 max-w-md whitespace-normal! align-top wrap-anywhere">{row.next_action}<details><summary className="min-h-9 cursor-pointer px-3 py-2 text-xs">Technical details</summary><p className="text-xs">Status {row.status} · {row.semantic_version} · evaluation {row.evaluation_status} · publication {row.publication_status}{row.model_id ? ` · model ${row.model_id} ${row.model_version}` : ""}</p></details></td>
         </tr>)}</tbody></table></TableScroll>
       </details>;
     })}
-    <details className="px-3 pb-3"><summary className="cursor-pointer py-2">Provider sources and limitations</summary>
+    <details className="px-3 pb-3"><summary className="min-h-9 cursor-pointer px-3 py-2">Provider sources and limitations</summary>
       <p className="text-sm">Candidate provider resources are not verified for this scope; access is separate from coverage and qualification.</p>
       <ul className="text-sm">{report.provider_candidates.map((source) => <li key={`${source.provider}:${source.resource}:${source.availability}`}>{source.provider} · {source.resource} · {source.availability}</li>)}</ul>
       <ul className="text-sm">{report.limitations.map((item) => <li key={item}>{item}</li>)}</ul>

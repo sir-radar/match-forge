@@ -11,12 +11,12 @@ const SETTLEMENT_META: Record<
   WON: {
     label: "WON",
     icon: "✓",
-    classes: "border-[#4edea3]/40 bg-emerald-950/40 text-[#4edea3]",
+    classes: "border-mf-primary/40 bg-emerald-950/40 text-mf-primary",
   },
   LOST: {
     label: "LOST",
     icon: "✕",
-    classes: "border-[#ffb4ab]/40 bg-rose-950/40 text-[#ffb4ab]",
+    classes: "border-mf-error/40 bg-rose-950/40 text-mf-error",
   },
   PENDING: {
     label: "PENDING",
@@ -42,7 +42,7 @@ export function SettlementBadge({
     <span
       data-settlement={state}
       title={title}
-      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide tabular-nums ${meta.classes}`}
+      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 font-mono text-mf-9 font-semibold uppercase tracking-wide tabular-nums ${meta.classes}`}
     >
       <span aria-hidden="true">{meta.icon}</span>
       <span>{meta.label}</span>

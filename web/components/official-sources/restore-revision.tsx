@@ -30,7 +30,7 @@ export function RestoreRevision({ publisher, scope, revision, target }: { publis
         confirm={`Restore revision ${target}? It is saved as revision ${plan.next_revision}; nothing is deleted.`}
         perform={() => postEdit(publisher, scope, { preview: false, revision, rollback_to: target })} />}
     </div>
-    {error && <p role="alert" className="text-sm text-[var(--error)]">{error}</p>}
+    {error && <p role="alert" className="text-sm text-mf-error">{error}</p>}
     {plan && <PlanReview plan={plan} blocking={plan.issues.filter((issue) => issue.severity === "BLOCKING")} warnings={plan.issues.filter((issue) => issue.severity === "WARNING")} />}
   </div>;
 }

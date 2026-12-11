@@ -51,7 +51,7 @@ function collectionCheck(source: ExternalSource): Check {
 
 function CheckCell({ check }: { check: Check }) {
   const symbol = check.ok === true ? "✓" : check.ok === false ? "!" : "–";
-  return <td><span aria-hidden="true" className={check.ok === false ? "text-[var(--error)]" : check.ok ? "text-[var(--primary)]" : "mf-muted"}>{symbol} </span>{check.label}</td>;
+  return <td><span aria-hidden="true" className={check.ok === false ? "text-mf-error" : check.ok ? "text-mf-primary" : "mf-muted"}>{symbol} </span>{check.label}</td>;
 }
 
 function attention(source: ExternalSource, runtime?: Runtime) {

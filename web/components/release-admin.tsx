@@ -8,7 +8,7 @@ import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
 import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
-const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
+const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
 const BUILD_STAGES = [
@@ -95,7 +95,7 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
     {stages && Object.keys(stages).length > 0 && <><dt>Stages</dt><dd><ol>{Object.entries(stages).map(([name, stage]) =>
       <li key={name}><code>{name}</code> · {STAGE_LABELS[stage.status] ?? stage.status}
         {stage.finished_at ? ` ${date(stage.finished_at)}` : stage.started_at ? ` since ${date(stage.started_at)}` : ""}
-        {stage.error && <> · <span className="text-[var(--error)]">{stage.error}</span></>}</li>)}</ol></dd></>}
+        {stage.error && <> · <span className="text-mf-error">{stage.error}</span></>}</li>)}</ol></dd></>}
     {measurements && <><dt>Before → after</dt><dd><ul>{Object.entries(measurements).map(([name, value]) =>
       <li key={name}><code>{name}</code>: {value.before ?? "–"} → {value.after ?? "–"}</li>)}</ul></dd></>}
     {operation.issues && <><dt>Evidence</dt><dd>{operation.issues.map((issue) => {
@@ -118,13 +118,13 @@ function OperationOverview({ operation }: { operation: ReleaseOperation }) {
   const failure = operation.failure;
   return <div className="mt-1 space-y-1 text-sm">
     {progress && <p>{progress}</p>}
-    {failure && <div className="border-l-2 border-[var(--error)] pl-2">
+    {failure && <div className="border-l-2 border-mf-error pl-2">
       <p><strong>{ATTENTION_OPERATIONS.has(operation.status) ? "Problem" : "Last problem"}</strong> · {date(failure.at)}{failure.stage && ` · stage ${failure.stage}`}</p>
       <p>{failure.summary}</p>
       {failure.error && failure.error !== failure.summary && <p className="break-words"><code>{failure.error}</code></p>}
     </div>}
     {next && <p><strong>Next</strong> · {next}</p>}
-    {operation.updated_at && <p className="text-[var(--muted)]">Last worker update {date(operation.updated_at)}</p>}
+    {operation.updated_at && <p className="text-mf-muted">Last worker update {date(operation.updated_at)}</p>}
   </div>;
 }
 
@@ -209,7 +209,7 @@ function ResumeReview({ operation, controls }: { operation: ReleaseOperation; co
     {canApprove && <div className="mt-2 grid justify-items-start gap-2">
       <p>The worker checked readiness, database identity, the migration ledger and the saved checkpoint. Review the dependency changes and record why they are safe for this checkpoint.</p>
       <label className="grid gap-1">Compatibility evidence
-        <textarea className="rounded border border-[var(--highest)] bg-[var(--lowest)] p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea className="rounded border border-mf-highest bg-mf-lowest p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
       </label>
       <ActionButton label="Review & Refresh Resume" owner perform={approve} disabled={requested || !reason.trim()}
         confirm="Approve these dependency changes for this saved operation checkpoint?" onResult={() => setRequested(true)} />
@@ -332,7 +332,7 @@ function DeploymentPauseControl({ pause, update }: {
     setSaving(false);
   }
 
-  return <div className="my-4 space-y-2 border-b border-[var(--highest)] pb-4">
+  return <div className="my-4 space-y-2 border-b border-mf-highest pb-4">
     <p role="status"><strong>{pause?.paused ? "Deployments paused" : pause ? "Automatic deployments enabled" : "Deployment pause control unavailable"}</strong>
       {pause?.paused_at && <> · since {date(pause.paused_at)}</>}
     </p>
@@ -348,7 +348,7 @@ function DeploymentPauseControl({ pause, update }: {
 
 function GateList({ record }: { record: ReleaseRecord }) {
   return <ul className="flex flex-wrap gap-2" aria-label={`Gates for ${shortSha(record.sha)}`}>
-    {RELEASE_GATES.map(([key, label]) => <li key={key} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{label}: {gateLabel(record.gates[key])}</li>)}
+    {RELEASE_GATES.map(([key, label]) => <li key={key} className="rounded-sm border border-mf-outline px-2 py-1 text-sm">{label}: {gateLabel(record.gates[key])}</li>)}
   </ul>;
 }
 
@@ -451,11 +451,11 @@ function ExemptDeploymentControl({ record }: { record: ReleaseRecord }) {
       </button>
       {submitted && <p role="status">Exemption recorded for PR #{action.pull_request}. The release agent will unblock this deployment on its next cycle.</p>}
     </div>
-    {open && <div className="rounded-sm border border-[var(--highest)] p-3 text-sm space-y-2">
+    {open && <div className="rounded-sm border border-mf-highest p-3 text-sm space-y-2">
       <p><strong>{EXEMPTION_LABELS[action.code]}</strong> · PR #{action.pull_request} · <code>{shortSha(action.merge_sha)}</code></p>
       <p>Exempts only this operation declaration check. Migration, backup, configuration, and health checks still run.</p>
       <label className="grid gap-1">Exemption reason
-        <textarea className="rounded border border-[var(--highest)] bg-[var(--lowest)] p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
+        <textarea className="rounded border border-mf-highest bg-mf-lowest p-2" maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
       </label>
       <div className="flex flex-wrap items-center gap-2">
         <ActionButton label="Exempt deployment" owner perform={submit} disabled={submitted || !reason.trim()}
@@ -504,14 +504,14 @@ function MotherPRExemptionSummary({ exemption }: { exemption: ReleaseMotherPRExe
   const skipped = exemption.skipped_operations ?? [];
   const deferred = exemption.deferred_operations ?? [];
   const blockers = exemption.blockers ?? [];
-  return <div className="mt-3 rounded-sm border border-[var(--highest)] p-3 text-sm space-y-2">
+  return <div className="mt-3 rounded-sm border border-mf-highest p-3 text-sm space-y-2">
     <p><strong>{exemption.applied ? "Mother PR deployment exemption applied" : "Mother PR deployment blocked by safeguard"}</strong>
       {exemption.pr_number !== undefined && ` · PR #${exemption.pr_number}`}
       {exemption.task_issue !== undefined && ` · Task #${exemption.task_issue}`}
     </p>
     <p>{exemption.manifests_inspected} declaration(s) inspected · {exemption.ignored_none_manifests} NONE ignored · {skipped.length} skipped · {deferred.length} deferred</p>
     {exemption.detection_signals && exemption.detection_signals.length > 0 && <p>Detection signals: {exemption.detection_signals.join(", ")}</p>}
-    {blockers.length > 0 && <ul className="list-disc ps-5 text-[var(--error)]" role="alert">
+    {blockers.length > 0 && <ul className="list-disc ps-5 text-mf-error" role="alert">
       {blockers.map((blocker, index) => <li key={`${blocker.code}-${index}`}>
         <strong>{blocker.code}</strong>{blocker.manifest && <> (<code>{blocker.manifest}</code>)</>}: {blocker.detail}
       </li>)}
@@ -532,7 +532,7 @@ function MotherPRExemptionSummary({ exemption }: { exemption: ReleaseMotherPRExe
 }
 
 function ManualExemptionsSummary({ exemptions }: { exemptions: ReleaseManualExemption[] }) {
-  return <div className="mt-3 rounded-sm border border-[var(--highest)] p-3 text-sm space-y-1">
+  return <div className="mt-3 rounded-sm border border-mf-highest p-3 text-sm space-y-1">
     <p><strong>Owner operation-declaration exemptions applied ({exemptions.length})</strong></p>
     <ul className="list-disc ps-5">
       {exemptions.map((item) => <li key={item.sha}>
@@ -714,7 +714,7 @@ function StepTimings({ record }: { record: ReleaseRecord }) {
   const timings = record.timings ?? {};
   return <div>
     <h3>Step timings</h3>
-    <ul className="flex flex-wrap gap-2">{RELEASE_STEPS.filter((step) => timings[step] !== undefined).map((step) => <li key={step} className="rounded-sm border border-[var(--outline)] px-2 py-1 text-sm">{stepLabel(step)}: {seconds(timings[step])}</li>)}</ul>
+    <ul className="flex flex-wrap gap-2">{RELEASE_STEPS.filter((step) => timings[step] !== undefined).map((step) => <li key={step} className="rounded-sm border border-mf-outline px-2 py-1 text-sm">{stepLabel(step)}: {seconds(timings[step])}</li>)}</ul>
   </div>;
 }
 

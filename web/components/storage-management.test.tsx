@@ -1,7 +1,18 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StorageManagement } from "@/components/storage-management";
-import { parseInventory, parseResource } from "@/lib/storage-management";
+import { parseInventory, parseResource, storageManagement } from "@/lib/storage-management";
+
+it("keeps a storage batch ID inside its path segment", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({}));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    await storageManagement.cancel("../resources");
+    expect(fetch.mock.calls[0][0]).toBe("http://127.0.0.1:8080/v1/admin/storage/operations/..%2Fresources/cancel");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const id = (c: string) => c.repeat(64);
 const resource = (over: Record<string, unknown>) => ({

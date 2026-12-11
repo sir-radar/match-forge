@@ -7,8 +7,8 @@ import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { api, ApiError } from "@/lib/api";
 import { backupScopeLabel, releaseDecisionLabel, restoreLabel, walArchiveLabel, type BackupAvailability, type BackupScope, type BackupView } from "@/lib/backup";
 
-const button = "rounded-sm border border-[var(--outline)] px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--secondary)] disabled:cursor-not-allowed disabled:opacity-50";
-const panel = "rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-5";
+const button = "rounded-sm border border-mf-outline px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mf-secondary disabled:cursor-not-allowed disabled:opacity-50";
+const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const bytes = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB` : "Not measured";
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 
@@ -253,7 +253,7 @@ function BackupLatestPanel({ view }: { view: BackupView | null }) {
 function BackupControls({ state }: { state: BackupState }) {
   const { busy, active, confirm, statusError, primary, load, refresh } = state;
   const availability = state.view?.availability;
-  return <div className="flex flex-wrap gap-3"><button tabIndex={0} ref={primary} className={`${button} bg-[var(--secondary)] text-[var(--lowest)]`} disabled={busy || !!statusError || !!active || confirm || availability?.state !== "READY" || !availability.scope} onClick={() => void load(true)}>Back Up Now</button><button tabIndex={0} className={button} disabled={busy} onClick={refresh}>{statusError ? "Retry status" : "Refresh drive status"}</button></div>;
+  return <div className="flex flex-wrap gap-3"><button tabIndex={0} ref={primary} className={`${button} bg-mf-secondary text-mf-lowest`} disabled={busy || !!statusError || !!active || confirm || availability?.state !== "READY" || !availability.scope} onClick={() => void load(true)}>Back Up Now</button><button tabIndex={0} className={button} disabled={busy} onClick={refresh}>{statusError ? "Retry status" : "Refresh drive status"}</button></div>;
 }
 function BackupConfirmation({ state }: { state: BackupState }) {
   const { confirm, confirmation, busy, submit, dismissConfirmation } = state;
