@@ -213,60 +213,13 @@ describe("LiveSyncAdmin", () => {
     await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync/fotmob") && call.init?.method === "POST")).toBe(true));
   });
 
-  it("renders per-provider matchday coverage with unknown source totals kept unknown", async () => {
-    const withCoverage = {
-      ...status,
-      coverage: {
-        ...status.coverage,
-        provider_matchdays: [
-          {
-            provider: "soccerway",
-            matchday: "2026-12-09",
-            source_count: null,
-            acquired_count: 231,
-            mapped_count: 104,
-            unique_contribution: 12,
-            missing_count: 127,
-            canonical_missing_count: 32,
-            recoverable_gaps: 159,
-            coverage_pct: 45.02,
-            acquisition_pct: null,
-            mapping_pct: 45.02,
-            admission_blockers: ["provider season label unavailable"],
-            enumeration_status: "UNKNOWN_SOURCE_TOTAL",
-            last_successful_at: "2026-12-09T12:41:08Z",
-            last_duration_seconds: 2513.3,
-            request_failures: 0,
-            recovery_progress: "REPLAY_ELIGIBLE",
-          },
-        ],
-        soccerway_integrity: {
-          active_holds_by_reason: { "no exact canonical candidate": 42 },
-          discovery_by_reason: { NO_VERIFIED_CANDIDATE: 120 },
-          latest_timing_seconds: { source_fetch: 2.5, ingest_resolution: 1.1 },
-        },
-      },
-    };
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/v1/admin/sync-runs/history")) return json({ items: [], page_size: 25, total: 0, next_cursor: null, observed_at: "2026-12-09T12:45:00Z" });
-      if (url.includes("/v1/admin/sync-runs")) return json(withCoverage);
-      return json({ ...providers, window: "24h" });
-    }));
+  it("does not render relocated provider coverage or integrity panels and links to the dedicated page", () => {
+    serve();
     render(<LiveSyncAdmin initial={providers} initialDate="2026-12-09" />);
-    const panel = (await screen.findByRole("heading", { name: "Provider matchday coverage" })).closest("section")!;
-    expect(within(panel).getByText("2026-12-09")).toBeInTheDocument();
-    expect(within(panel).getByText("Unknown")).toBeInTheDocument();
-    expect(within(panel).getByText("231")).toBeInTheDocument();
-    expect(within(panel).getByText("104 (45%)")).toBeInTheDocument();
-    expect(within(panel).getByText("32")).toBeInTheDocument();
-    expect(within(panel).getByText("159")).toBeInTheDocument();
-    expect(within(panel).getByText("provider season label unavailable")).toBeInTheDocument();
-    expect(within(panel).getByText("UNKNOWN_SOURCE_TOTAL · REPLAY_ELIGIBLE")).toBeInTheDocument();
-    const integrityPanel = (await screen.findByRole("heading", { name: "Soccerway integrity" })).closest("section")!;
-    expect(within(integrityPanel).getByText("no exact canonical candidate: 42")).toBeInTheDocument();
-    expect(within(integrityPanel).getByText("NO_VERIFIED_CANDIDATE: 120")).toBeInTheDocument();
-    expect(within(integrityPanel).getByText("source_fetch: 2.50s")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Provider Coverage Integrity Center" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Provider matchday coverage" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Soccerway integrity" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Provider Coverage & Integrity" })).toHaveAttribute("href", "/admin/provider-coverage");
   });
 });
 
