@@ -859,6 +859,15 @@ def test_integration_file_ownership_needs_both_revisions(repository: Path) -> No
     assert json.loads(classify(repository, stable)["plan"]) == sorted(FULL)
 
 
+def test_storage_group_maps_to_storage_job(repository: Path) -> None:
+    path = "tests/integration/test_migration_example.py"
+    manifest = "scripts/storage-integration-tests.txt"
+    base = commit(repository, {path: "x = 1\n", manifest: f"storage {path}\n"})
+    commit(repository, {path: "x = 2\n"})
+
+    assert set(json.loads(classify(repository, base)["plan"])) == {"policy", "storage", "go"}
+
+
 def rev(repository: Path, name: str) -> str:
     return subprocess.check_output(["git", "rev-parse", name], cwd=repository, text=True).strip()
 
