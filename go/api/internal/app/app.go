@@ -193,6 +193,8 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-live", application.startSync(SyncSoccerwayLive))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-backfill", application.startSync(SyncSoccerwayBackfill))
 	mux.HandleFunc("POST /v1/admin/sync/soccerway-fixtures", application.startSync(SyncSoccerwayFixtures))
+	mux.HandleFunc("POST /v1/admin/sync/soccervital", application.startSync(SyncSoccerVital))
+	mux.HandleFunc("POST /v1/admin/sync/soccervital-live", application.startSync(SyncSoccerVitalLive))
 	mux.HandleFunc("GET /v1/admin/provider-coverage", application.getProviderCoverage)
 	mux.HandleFunc("POST /v1/admin/sync/coverage-audit", application.startSync(SyncProviderCoverageAudit))
 	mux.HandleFunc("POST /v1/admin/sync/repair-coverage-gaps", application.startSync(SyncCoverageGapRepair))
@@ -243,6 +245,9 @@ func (application *App) Run(ctx context.Context) error {
 	application.startSoccerwaySchedule(ctx)
 	if application.config.SoccerwayFixturesInterval > 0 {
 		go application.runSoccerwayFixtureSchedule(ctx)
+	}
+	if application.config.SoccerVitalEnabled && application.config.SoccerVitalSyncInterval > 0 {
+		go application.runSoccerVitalSyncSchedule(ctx)
 	}
 	application.startReadModelSchedules(ctx)
 	go application.runSyncRunReaper(ctx)
@@ -319,6 +324,9 @@ func operationalProviderTypes(config Config) []SyncType {
 	if config.PitchAPIEnabled {
 		types = append(types, SyncPitchAPI)
 	}
+	if config.SoccerVitalLiveEnabled {
+		types = append(types, SyncSoccerVitalLive)
+	}
 	return types
 }
 
@@ -372,7 +380,7 @@ const operationalSyncLookaheadDays = 1
 // scheduledOperationalSyncRequest covers yesterday (late results) through the
 // lookahead day (upcoming fixtures) in the Africa/Lagos product day.
 func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncRequest {
-	if syncType == SyncSoccerwayLive {
+	if syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive {
 		return SyncRequest{Type: syncType}
 	}
 	lagosNow := now.In(time.FixedZone("Africa/Lagos", 60*60))
@@ -431,6 +439,29 @@ func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-ch
 		case <-ticker.C:
 		case <-retry:
 		case <-wake:
+		}
+	}
+}
+
+func (application *App) runSoccerVitalSyncSchedule(ctx context.Context) {
+	ticker := time.NewTicker(application.config.SoccerVitalSyncInterval)
+	defer ticker.Stop()
+	for {
+		_, err := application.syncRunner.Start(ctx, SyncRequest{
+			Type:            SyncSoccerVital,
+			Initiator:       "scheduled-soccervital",
+			SoccerVitalMode: "all",
+			DetailsLimit:    application.config.SoccerVitalDetailsLimit,
+		})
+		var conflict syncConflictError
+		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && !errors.As(err, &conflict) &&
+			!routineStartRefusal(err) && ctx.Err() == nil {
+			application.logger.Warn("scheduled SoccerVital sync failed to start", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

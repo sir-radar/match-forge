@@ -28,7 +28,7 @@ import { parseScoreRefresh } from "@/lib/score-refresh";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8080";
 
-type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, string | boolean>; signal?: AbortSignal; origin?: string; timeoutMs?: number };
+type RequestOptions = { method?: "GET" | "POST"; body?: Record<string, string | number | boolean>; signal?: AbortSignal; origin?: string; timeoutMs?: number };
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -185,6 +185,8 @@ export const api = {
   startFotMobSync: (body: Record<string, string>) => startSync("fotmob", body),
   startSoccerwayLive: (body: Record<string, string | boolean>) => startSync("soccerway-live", body),
   startSoccerwayBackfill: (body: Record<string, string | boolean>) => startSync("soccerway-backfill", body),
+  startSoccerVital: (body: Record<string, string | number | boolean>) => startSync("soccervital", body),
+  startSoccerVitalLive: (body: Record<string, string | number | boolean>) => startSync("soccervital-live", body),
   startPitchAPISync: (body: Record<string, string>) => startSync("pitchapi", body),
   startAllDataSync: (body: Record<string, string>) => startSync("all", body),
   providerCoverage: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/admin/provider-coverage?${query}`, parseProviderCoverage, { signal }),
@@ -201,6 +203,6 @@ function scopeFields(scope: SettlementScope): Record<string, string> {
   return Object.fromEntries(Object.entries(scope).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
 }
 
-function startSync(action: string, body: Record<string, string | boolean>): Promise<SyncRun> {
+function startSync(action: string, body: Record<string, string | number | boolean>): Promise<SyncRun> {
   return request(`/v1/admin/sync/${action}`, parseSyncRun, { method: "POST", body });
 }

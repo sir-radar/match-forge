@@ -69,6 +69,14 @@ from football.product.result_recovery import (
 from football.product.result_recovery_audit import add_audit_arguments, run_audit
 from football.product.schedule_corroboration import repair_retained_mappings
 from football.product.score_refresh import matchday_window, refresh_summary, run_concurrently
+from football.product.soccervital_sync import (
+    VALID_SYNC_MODES as SOCCERVITAL_SYNC_MODES,
+)
+from football.product.soccervital_sync import (
+    recover_soccervital_results,
+    run_soccervital_live,
+    sync_soccervital,
+)
 from football.product.soccerway_live import DEFAULT_RUN_SECONDS as DEFAULT_LIVE_SECONDS
 from football.product.soccerway_live import LIVE_MODES, run_soccerway_live
 from football.product.soccerway_live import MAX_RUN_SECONDS as MAX_LIVE_SECONDS
@@ -105,6 +113,7 @@ from football.providers.pitchapi import (
     UrllibPitchApiTransport,
     normalize_pitchapi_matches,
 )
+from football.providers.soccervital import SoccervitalClient
 from football.providers.soccerway import DAY_WINDOW as SOCCERWAY_DAY_WINDOW
 from football.providers.soccerway import SoccerwayClient
 from football.providers.sources.soccerway import SoccerwaySource
@@ -374,6 +383,30 @@ def build_parser() -> argparse.ArgumentParser:
             type=Path,
             default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
         )
+    soccervital_sync = commands.add_parser(
+        "soccervital-sync",
+        help="SoccerVital fixtures, results, and timed-event synchronization",
+    )
+    soccervital_sync.add_argument("--from-date", type=date.fromisoformat)
+    soccervital_sync.add_argument("--date", type=date.fromisoformat)
+    soccervital_sync.add_argument("--mode", choices=SOCCERVITAL_SYNC_MODES, default="all")
+    soccervital_sync.add_argument("--details-limit", type=int, default=10)
+    soccervital_sync.add_argument("--live-details-limit", type=int, default=10)
+    soccervital_sync.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
+    soccervital_live = commands.add_parser(
+        "soccervital-live",
+        help="SoccerVital live score and timed-event polling",
+    )
+    soccervital_live.add_argument("--live-details-limit", type=int, default=10)
+    soccervital_live.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     rivalries = commands.add_parser(
         "rivalry-maintenance",
         help="import the rivalry registry, refresh team bindings and discover candidates",
@@ -836,6 +869,8 @@ def main(argv: list[str] | None = None) -> int:
         "soccerway-backfill",
         "soccerway-live",
         "soccerway-fixtures",
+        "soccervital-sync",
+        "soccervital-live",
         "refresh-forecasts",
         "refresh-context-reports",
         "refresh-public-reports",
@@ -1481,6 +1516,21 @@ def _recovery_steps(
             )
 
         steps.append(("soccerway", run_soccerway))
+    if _soccervital_enabled():
+
+        def run_soccervital(connection: psycopg.Connection[Any]) -> dict[str, object]:
+            sync, client = _soccervital_sync(connection, args.data_root)
+            return recover_soccervital_results(
+                sync,
+                client,
+                limit=args.limit,
+                day=args.date,
+                fixture_id=args.fixture_id,
+                window=window,
+                competition_root=competition_root,
+            )
+
+        steps.append(("soccervital", run_soccervital))
     api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
     if api_key:
 
@@ -1909,7 +1959,58 @@ _DATA_OPERATIONS: dict[
     "soccerway-backfill": lambda connection, args: _soccerway_backfill(connection, args),
     "soccerway-live": lambda connection, args: _soccerway_live(connection, args),
     "soccerway-fixtures": lambda connection, args: _soccerway_fixtures(connection, args),
+    "soccervital-sync": lambda connection, args: _soccervital_sync_cmd(connection, args),
+    "soccervital-live": lambda connection, args: _soccervital_live_cmd(connection, args),
 }
+
+
+def _soccervital_enabled() -> bool:
+    return os.environ.get("MATCHFORGE_SOCCERVITAL_ENABLED", "true").strip().lower() != "false"
+
+
+def _soccervital_sync(
+    connection: psycopg.Connection[Any], data_root: Path
+) -> tuple[OperationalProviderSync, SoccervitalClient]:
+    if not _soccervital_enabled():
+        raise ValueError("SoccerVital is disabled (MATCHFORGE_SOCCERVITAL_ENABLED=false)")
+    require_provider_permission(connection, "soccervital")
+    connection.commit()
+    sync = OperationalProviderSync(
+        connection,
+        data_root,
+        provider_code="soccervital",
+        minimum_interval_seconds=1.0,
+    )
+    return sync, SoccervitalClient()
+
+
+def _soccervital_sync_cmd(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    today = datetime.now(UTC).date()
+    through_date = args.date or (today + timedelta(days=1))
+    from_date = args.from_date or (args.date or (today - timedelta(days=1)))
+    sync, client = _soccervital_sync(connection, args.data_root)
+    return sync_soccervital(
+        sync,
+        client,
+        from_date,
+        through_date,
+        mode=args.mode,
+        details_limit=args.details_limit,
+        live_details_limit=args.live_details_limit,
+    )
+
+
+def _soccervital_live_cmd(
+    connection: psycopg.Connection[Any], args: argparse.Namespace
+) -> dict[str, object]:
+    sync, client = _soccervital_sync(connection, args.data_root)
+    return run_soccervital_live(
+        sync,
+        client,
+        live_details_limit=args.live_details_limit,
+    )
 
 
 # Soccerway pages are fetched politely: at most one request every two seconds.

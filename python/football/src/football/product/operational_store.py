@@ -42,6 +42,7 @@ from football.providers.fotmob import (
     FotmobResponse,
 )
 from football.providers.pitchapi import PitchApiFixture, PitchApiResponse
+from football.providers.soccervital import SoccervitalResponse
 from football.providers.soccerway import SoccerwayResponse
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.storage.raw import ImmutableFileStore
@@ -57,10 +58,13 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         provider_id = stable_id("provider", self.provider_code)
         snapshot_id = stable_id("source-snapshot", self.provider_code, resource_name, digest)
         resource_id = stable_id("source-resource", snapshot_id, resource_name)
-        # Soccerway page and list-feed bytes are kept as served, under their media type.
-        text = isinstance(response, SoccerwayResponse)
+        # Soccerway and SoccerVital page/list responses are kept as served, under their media type.
+        text = isinstance(response, (SoccerwayResponse, SoccervitalResponse))
         media_type = response.content_type if text else "application/json"
-        suffix = ".txt" if text else ".json"
+        if isinstance(response, SoccervitalResponse) and "html" in media_type.lower():
+            suffix = ".html"
+        else:
+            suffix = ".txt" if text else ".json"
         relative = (
             Path("operational")
             / self.provider_code
@@ -76,6 +80,12 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
                 """,
                 (provider_id, self.provider_code, self.provider_code),
             )
+            existing_provider = cursor.execute(
+                "SELECT id FROM football.providers WHERE code = %s",
+                (self.provider_code,),
+            ).fetchone()
+            if existing_provider is not None:
+                provider_id = existing_provider[0]
             cursor.execute(
                 """
                 INSERT INTO football.source_snapshots (
@@ -649,7 +659,7 @@ class OperationalStoreMixin(OperationalProviderSyncBase):
         fixture_id: UUID | None,
         resource_type: str,
         payload: Mapping[str, Any] | list[Any],
-        response: FotmobResponse | PitchApiResponse | SoccerwayResponse,
+        response: FotmobResponse | PitchApiResponse | SoccerwayResponse | SoccervitalResponse,
         snapshot_id: UUID,
         *,
         eligibility: str,

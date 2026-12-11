@@ -9,6 +9,7 @@ import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { useSyncAdminState } from "@/hooks/use-sync-admin";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
+import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
 import { SyncAuditLog } from "@/components/sync-audit-log";
 import { countLabel, formatTime, LIVE_HISTORY_TYPES, plural, PROVIDER_LABELS, RECOVERY_OUTCOME_LABELS, runLabel, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
 
@@ -138,6 +139,7 @@ function enabled(view: LiveSyncProviders, provider: LiveProvider["provider"]): b
   if (provider === "fotmob") return view.configuration.fotmob_enabled;
   if (provider === "pitchapi") return view.configuration.pitchapi_enabled;
   if (provider === "soccerway") return view.configuration.soccerway_live_enabled;
+  if (provider === "soccervital") return view.configuration.soccervital_live_enabled ?? null;
   return null;
 }
 
@@ -270,7 +272,7 @@ function ManualFetch({ sync, configuration }: { sync: SyncState; configuration: 
         onClick={() => void start(item.type, item.run)}>{submitting[item.type] === item.type ? "Starting…" : item.on ? item.label : `${item.label} (disabled)`}</button>)}
     </div>
     {Object.entries(actionErrors).filter(([key, message]) => message && key !== "SOCCERWAY_LIVE" && !sync.runs.some((run) => run.run_id === key && run.sync_type === "SOCCERWAY_LIVE")).map(([key, message]) => <p key={key} role="alert" className="px-3 pb-2 text-sm">{syncTypeLabel(key as SyncType) ?? "Sync"}: {message}</p>)}
-    <div className="sync-actions"><SoccerwaySyncOperation sync={sync} type="SOCCERWAY_LIVE" /></div>
+    <div className="sync-actions"><SoccerwaySyncOperation sync={sync} type="SOCCERWAY_LIVE" /><SoccerVitalSyncOperation sync={sync} type="SOCCERVITAL_LIVE" /></div>
   </details>;
 }
 

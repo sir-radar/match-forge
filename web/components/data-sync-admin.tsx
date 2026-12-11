@@ -5,6 +5,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
+import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
@@ -33,8 +34,8 @@ const ADVANCED_ACTIONS: Action[] = [
   { type: "HISTORY_BACKFILL", historyProvider: "pitchapi", title: "PitchAPI history", description: "Resume importing completed matches by season.", button: "Acquire PitchAPI history", start: api.startHistoryBackfill },
 ];
 
-const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
-const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE"];
+const AUDIT_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "SOCCERVITAL_SYNC", "SOCCERVITAL_LIVE", "MVP_SYNC", "RESULT_RECOVERY", "EXTERNAL_PREDICTION_SETTLEMENT", "PUBLIC_REPORTS", "FORECAST_REFRESH", "EXTERNAL_PREDICTIONS", "HISTORY_BACKFILL", "ALL_DATA", "OPENFOOTBALL", "FOOTBALL_DATA_UK", "RIVALRY_MAINTENANCE", "OFFICIAL_SOURCES", "STORAGE_LIFECYCLE"];
+const LIVE_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERVITAL_LIVE"];
 
 type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?: SyncRunHistory; initialAudit?: AuditFilters; };
 
@@ -79,7 +80,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       busy={(action) => submitting[action.type] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}
       onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs}
-      blockedReason={(action) => blockedReason(action.type)} soccerway={<SoccerwaySyncOperation sync={state} type="SOCCERWAY_BACKFILL" />} />
+      blockedReason={(action) => blockedReason(action.type)} soccerway={<><SoccerwaySyncOperation sync={state} type="SOCCERWAY_BACKFILL" /><SoccerVitalSyncOperation sync={state} type="SOCCERVITAL_SYNC" /></>} />
   </div>;
 }
 

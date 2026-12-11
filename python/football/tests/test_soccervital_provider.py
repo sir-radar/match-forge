@@ -8,14 +8,21 @@ from football.product.result_recovery import (
     classify,
 )
 from football.providers.base import ProviderFetchError
-from football.providers.normalization.soccervital import normalize_events, normalize_livescores
+from football.providers.normalization.soccervital import (
+    normalize_events,
+    normalize_events_payload,
+    normalize_livescores,
+    normalize_schedule,
+)
 from football.providers.soccervital import (
     SOCCERVITAL_CAPABILITIES,
     SoccervitalClient,
     SoccervitalResponse,
     parse_livescores_html,
     parse_match_events_html,
+    parse_match_page_params,
     parse_match_result_html,
+    parse_schedule_html,
     parse_scoresgo_json,
 )
 
@@ -151,3 +158,118 @@ def test_soccervital_registered_in_recovery_and_respects_verified_results() -> N
     )
     res = client.fetch_match_result("1653979")
     assert parse_match_result_html(res.raw.decode("utf-8")) == ("FT", 1, 0)
+
+
+def test_soccervital_schedule_match_page_and_extended_events() -> None:
+    schedule_html = """
+    <table class="main">
+      <tr><td class="flag">
+        <a href="/table-england-premier-league/">England Premier League</a>
+      </td></tr>
+      <tr>
+        <td><a class="timegame" href="/livescores/arsenal-vs-chelsea-m1653979">15:00</a></td>
+        <td class="hometeam">Arsenal</td>
+        <td class="resultgame">2 - 1</td>
+        <td class="awayteam">Chelsea</td>
+      </tr>
+    </table>
+    """
+    sched_rows = parse_schedule_html(schedule_html)
+    assert len(sched_rows) == 1
+    assert sched_rows[0].provider_match_id == "1653979"
+    assert sched_rows[0].status_text == "15:00"
+
+    sched_resp = SoccervitalResponse(
+        resource_url="https://www.soccervital.com/soccer-games/?date=11-12-2026",
+        fetched_at=NOW,
+        sha256="c" * 64,
+        raw=schedule_html.encode("utf-8"),
+        content_type="text/html",
+    )
+    normalized_sched = normalize_schedule(sched_resp, match_date=date(2026, 12, 11))
+    assert normalized_sched[0].kickoff_at == datetime(2026, 12, 11, 15, 0, tzinfo=UTC)
+
+    static_id, team_id = parse_match_page_params(
+        '<script>var var1 = "1653510";'
+        '$("#loadscore").load("https://www.soccervital.com/loadscorenew.php?team=2047&static_id="+var1);'
+        "</script>"
+    )
+    assert (static_id, team_id) == ("1653510", "2047")
+
+    # Prediction-style schedule link + inline event cells (as served by live SoccerVital)
+    pred_sched = """
+    <table class="main">
+      <tr><td><span class="flag UEFA"></span></td>
+        <td colspan="8"><a href="/table-uefa-europa-league.html">UEFA Europa League</a></td></tr>
+      <tr>
+        <td><a href="/anderlecht-vs-1899-hoffenheim-soccer-prediction-jggaag76g.html"
+               class="timegame">17:45</a></td>
+        <td class="home"><div class="hometeam">Anderlecht</div></td>
+        <td class="away"><div class="awayteam">1899 Hoffenheim</div></td>
+      </tr>
+    </table>
+    """
+    pred_rows = parse_schedule_html(pred_sched)
+    assert len(pred_rows) == 1
+    assert pred_rows[0].provider_match_id == "jggaag76g"
+    assert (pred_rows[0].home_score, pred_rows[0].away_score) == (None, None)
+
+    inline_events_html = """
+    <tbody>
+      <tr><td colspan="4"></td>
+        <td colspan="2">8’ <img src="/assets/imgs/yc.gif" alt="yellowcard"> Jose Quiros</td></tr>
+      <tr><td></td><td colspan="2">11’
+        <img src="/assets/imgs/yc.gif" alt="yellowcard"> Joshua Navarro</td>
+        <td colspan="3"></td></tr>
+    </tbody>
+    """
+    inline_evs = parse_match_events_html(inline_events_html)
+    assert [(e.minute, e.side, e.player, e.event_type) for e in inline_evs] == [
+        (8, "away", "Jose Quiros", "YELLOW_CARD"),
+        (11, "home", "Joshua Navarro", "YELLOW_CARD"),
+    ]
+
+    events_html = """
+    <table>
+      <tr><td>12´</td><td><img src="/img/og.gif" /> Defender (OG)</td><td></td></tr>
+      <tr><td>34´</td><td></td><td align="right">Striker (P) <img src="/img/pg.gif" /></td></tr>
+      <tr><td>55´</td><td><img src="/img/pm.gif" /> Winger</td><td></td></tr>
+      <tr><td>88´</td><td><img src="/img/yrc.gif" /> Midfielder</td><td></td></tr>
+      <tr><td>95´</td><td><img src="/img/var.gif" /> VAR check</td><td></td></tr>
+    </table>
+    """
+    parsed = parse_match_events_html(events_html)
+    assert [(e.event_type, e.own_goal, e.penalty, e.missed_penalty, e.period) for e in parsed] == [
+        ("GOAL", True, False, False, "1H"),
+        ("GOAL", False, True, False, "1H"),
+        ("MISSED_PENALTY", False, True, True, "2H"),
+        ("RED_CARD", False, False, False, "2H"),
+        ("VAR", False, False, False, "ET"),
+    ]
+
+    ev_resp = SoccervitalResponse(
+        resource_url="https://www.soccervital.com/loadscorenew.php?team=42&static_id=1653979",
+        fetched_at=NOW,
+        sha256="d" * 64,
+        raw=events_html.encode("utf-8"),
+        content_type="text/html",
+    )
+    payload = normalize_events_payload(
+        ev_resp,
+        provider_match_id="1653979",
+        home_team_id="sv_team:arsenal",
+        away_team_id="sv_team:chelsea",
+    )
+    assert len(payload["events"]) == 5
+    assert payload["events"][0]["id"].startswith("soccervital:")
+    assert payload["events"][0]["own_goal"] is True
+    assert payload["events"][2]["type"] == "MISSED_PENALTY"
+
+    client = SoccervitalClient(fetcher=lambda url, _b: (url.encode("utf-8"), "text/html"))
+    with pytest.raises(ValueError):
+        client.fetch_schedule_by_date(date(2026, 10, 1), today=date(2026, 12, 10))
+    with pytest.raises(ValueError):
+        client.fetch_match_page("https://evil.example.com/loadscorenew.php")
+    assert client.fetch_schedule_by_date(
+        date(2026, 12, 11), today=date(2026, 12, 10)
+    ).resource_url.endswith("date=11-12-2026")
