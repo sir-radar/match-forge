@@ -104,7 +104,7 @@ _REPLAYABLE_FINAL = """snapshot.acquired_at<=statement_timestamp()
 # Providers that keep retained fixture observations. New final evidence for one of
 # them wakes a fixture whose recovery horizon has passed; Soccerway's archived
 # season pages deliver exactly such evidence long after kickoff.
-_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital'"
+_OBSERVING_PROVIDERS = "'fotmob','pitchapi','soccerway','soccervital','api_football'"
 _RETAINED_EVIDENCE_WAKE = f"""EXISTS (
     SELECT 1 FROM football.product_provider_fixture_observations o
     JOIN football.source_snapshots snapshot

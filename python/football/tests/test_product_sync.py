@@ -2,7 +2,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -34,11 +34,42 @@ def test_fixture_sync_dates_include_previous_day_for_result_updates() -> None:
     )
 
 
-def test_fixture_sync_dates_limit_explicit_backfill_to_live_provider_window() -> None:
+def test_fixture_sync_dates_honor_exact_inclusive_ranges() -> None:
+    # Single day (from == to)
+    assert _fixture_sync_dates(date(2026, 10, 3), date(2026, 10, 3)) == (date(2026, 10, 3),)
+    # Short range spanning 5 days (no silent truncation)
     assert _fixture_sync_dates(date(2026, 10, 3), date(2026, 9, 29)) == (
+        date(2026, 9, 29),
+        date(2026, 9, 30),
+        date(2026, 10, 1),
         date(2026, 10, 2),
         date(2026, 10, 3),
     )
+    # Year boundary
+    assert _fixture_sync_dates(date(2027, 1, 2), date(2026, 12, 30)) == (
+        date(2026, 12, 30),
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+        date(2027, 1, 2),
+    )
+    # Leap day boundary
+    assert _fixture_sync_dates(date(2024, 3, 1), date(2024, 2, 28)) == (
+        date(2024, 2, 28),
+        date(2024, 2, 29),
+        date(2024, 3, 1),
+    )
+    # Long range (30 days)
+    long_range = _fixture_sync_dates(date(2026, 11, 15), date(2026, 10, 17))
+    assert (long_range[0], long_range[-1], len(long_range)) == (
+        date(2026, 10, 17),
+        date(2026, 11, 15),
+        30,
+    )
+
+
+def test_fixture_sync_dates_reject_excessive_range() -> None:
+    with pytest.raises(ValueError, match="at most 367 days"):
+        _fixture_sync_dates(date(2027, 10, 5), date(2026, 10, 3))
 
 
 def test_fixture_sync_dates_reject_backfill_start_after_end() -> None:
@@ -561,11 +592,13 @@ def test_fixture_sync_includes_stored_future_competitions(
         Path("data"),
         Path("artifact"),
     )
-    monkeypatch.setattr(sync, "_store_requested_fixtures", lambda _date: (1, [(39, 2026)]))
+    monkeypatch.setattr(
+        sync, "_store_requested_fixtures", lambda _date, **_kwargs: (1, [(39, 2026)])
+    )
     monkeypatch.setattr(sync, "_scheduled_history_leagues", lambda: {(999, 2026)})
     monkeypatch.setattr(sync, "_history_sync_attempts", lambda _leagues: {})
 
-    fixture_count, leagues = sync._sync_fixtures((date(2026, 10, 4),))
+    fixture_count, leagues, _telemetry, _stats = sync._sync_fixtures((date(2026, 10, 4),))
 
     assert fixture_count == 1
     assert leagues == [(39, 2026), (999, 2026)]
@@ -602,9 +635,13 @@ def test_run_uses_history_for_dates_before_live_provider_window(
     )
     monkeypatch.setattr(sync, "_store_competitions", lambda *_args: 0)
 
-    def sync_fixtures(dates: tuple[date, ...]) -> tuple[int, list[Any]]:
+    def sync_fixtures(
+        dates: tuple[date, ...], **_kwargs: object
+    ) -> tuple[int, list[Any], dict[str, object], Any]:
+        from football.product.sync_storage import MappingStats
+
         provider_dates.extend(dates)
-        return 0, []
+        return 0, [], {}, MappingStats()
 
     def backfill_fixtures(start: date, end: date, _observed_at: datetime) -> int:
         history_ranges.append((start, end))
@@ -637,12 +674,18 @@ def test_run_uses_history_for_dates_before_live_provider_window(
         lambda _connection, _root, provider, **_kwargs: admissions.append(provider),
     )
 
-    result = sync.run(date(2026, 10, 3), fixture_from_date=date(2019, 12, 30))
+    result = sync.run(date(2026, 10, 3), fixture_from_date=date(2026, 9, 29))
 
     if quota_exhausted:
         assert result["competition_discovery_error"] == "API-Football quota exhausted"
-    assert provider_dates == [date(2026, 10, 2), date(2026, 10, 3)]
-    assert history_ranges == [(date(2019, 12, 30), date(2026, 10, 3))]
+    assert provider_dates == [
+        date(2026, 9, 29),
+        date(2026, 9, 30),
+        date(2026, 10, 1),
+        date(2026, 10, 2),
+        date(2026, 10, 3),
+    ]
+    assert history_ranges == [(date(2026, 9, 29), date(2026, 10, 3))]
     assert admissions == ["api_football", "football_data_org"]
 
 
@@ -702,7 +745,7 @@ def test_dated_fixture_write_commits_each_chunk_to_release_identity_lock(
     monkeypatch.setattr(sync, "_record_response", lambda *_args: snapshot_id)
 
     def store(
-        chunk: Any, _snapshot: UUID, _observed: datetime, *, requested_day: date
+        chunk: Any, _snapshot: UUID, _observed: datetime, *, requested_day: date, **_kwargs: object
     ) -> list[Any]:
         assert requested_day == date(2026, 11, 16)
         events.append(f"store:{len(chunk)}")
@@ -734,10 +777,86 @@ def test_product_sync_reports_phases_through_its_progress_reporter(
     sync = ProductSync(cast(Any, _Connection()), cast(Any, None), Path("data"), Path("artifact"))
     phases: list[str] = []
     sync.progress = phases.append
-    monkeypatch.setattr(sync, "_store_requested_fixtures", lambda _date: (0, []))
+    monkeypatch.setattr(sync, "_store_requested_fixtures", lambda _date, **_kwargs: (0, []))
     monkeypatch.setattr(sync, "_scheduled_history_leagues", lambda: set())
     monkeypatch.setattr(sync, "_history_sync_attempts", lambda _leagues: {})
 
     sync._sync_fixtures((date(2026, 11, 15), date(2026, 11, 16)))
 
     assert phases == ["Fetching fixtures for 2026-11-15", "Fetching fixtures for 2026-11-16"]
+
+
+def test_sync_fixtures_reuses_cache_and_stops_cleanly_on_quota_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from football.product.api_football_planner import (
+        BudgetState,
+        DateCoverageState,
+        plan_acquisition,
+    )
+
+    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    days = (date(2026, 12, 9), date(2026, 12, 10), date(2026, 12, 11))
+    plan = plan_acquisition(
+        days,
+        now=now,
+        budget=BudgetState(0, 100, 10, False, None),
+        coverage_by_date={
+            date(2026, 12, 9): DateCoverageState(
+                day=date(2026, 12, 9),
+                last_snapshot_at=datetime(2026, 12, 10, 1, 0, tzinfo=UTC),
+                all_fixtures_terminal=True,
+                latest_kickoff_at=datetime(2026, 12, 9, 20, 0, tzinfo=UTC),
+            )
+        },
+    )
+    sync = ProductSync(cast(Any, _Connection()), cast(Any, None), Path("data"), Path("artifact"))
+    replayed: list[date] = []
+    fetched: list[date] = []
+
+    def replay(day: date, **_kwargs: object) -> tuple[int, list[tuple[int, int]]]:
+        replayed.append(day)
+        return 3, [(39, 2026)]
+
+    def fetch(day: date, **_kwargs: object) -> tuple[int, list[tuple[int, int]]]:
+        fetched.append(day)
+        if day == date(2026, 12, 11):
+            raise ApiFootballError("quota exhausted", retry_after=now + timedelta(hours=1))
+        return 2, []
+
+    monkeypatch.setattr(sync, "_replay_retained_date_snapshot", replay)
+    monkeypatch.setattr(sync, "_store_requested_fixtures", fetch)
+    monkeypatch.setattr(sync, "_scheduled_history_leagues", lambda: set())
+    monkeypatch.setattr(sync, "_history_sync_attempts", lambda _leagues: {})
+
+    count, leagues, telemetry, _stats = sync._sync_fixtures(days, plan=plan)
+
+    assert count == 3
+    assert leagues == [(39, 2026)]
+    assert replayed == [date(2026, 12, 9)]
+    # 2026-12-11 was prioritized first and hit quota -> 2026-12-10 was skipped without wasted call
+    assert fetched == [date(2026, 12, 11)]
+    assert telemetry["cached_dates"] == ["2026-12-09"]
+    assert telemetry["fetched_dates"] == []
+    assert telemetry["skipped_budget_dates"] == ["2026-12-11", "2026-12-10"]
+
+
+def test_history_job_skips_standings_request_when_snapshot_is_fresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed_at = datetime(2026, 12, 11, 10, 0, tzinfo=UTC)
+    standings_calls: list[tuple[int, int]] = []
+
+    class Client:
+        def standings(self, league_id: int, season: int) -> ApiResponse:
+            standings_calls.append((league_id, season))
+            return ApiResponse("/standings", observed_at, b"{}", (), None)
+
+    sync = ProductSync(
+        cast(Any, _Connection()), cast(Any, Client()), Path("data"), Path("artifact")
+    )
+    monkeypatch.setattr(sync, "_sync_league_history", lambda *_args: (UUID(int=1), observed_at, 5))
+    monkeypatch.setattr(sync, "_has_fresh_standings_snapshot", lambda _l, _s: True)
+
+    assert sync._sync_history_job(39, 2026) == (5, 0)
+    assert standings_calls == []

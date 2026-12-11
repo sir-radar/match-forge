@@ -15,6 +15,7 @@ from typing import Any, Protocol, cast
 from psycopg import connect
 
 from football.product.history_requests import retry_after_time
+from football.product.kickoff_time import valid_timezone
 from football.providers.base import HttpResponseV1, ProviderFetchError, open_bounded, read_bounded
 
 API_BASE_URL = "https://v3.football.api-sports.io"
@@ -26,6 +27,16 @@ class RequestReservation:
     window_date: date
     sequence: int
     requested_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetSnapshot:
+    window_date: date
+    requests_used: int
+    remaining_day: int | None
+    remaining_minute: int | None
+    exhausted: bool
+    deferred_until: datetime | None
 
 
 class RequestBudget(Protocol):
@@ -187,6 +198,52 @@ class PostgresApiFootballBudget:
                 (daily, daily, until, detail[:1000], reservation.window_date),
             )
 
+    def snapshot(self) -> BudgetSnapshot:
+        """Read today's UTC budget state and any active provider cooldown."""
+        with (
+            connect(self.database_url, autocommit=True) as connection,
+            connection.cursor() as cursor,
+        ):
+            row = cursor.execute(
+                """WITH clock AS (SELECT clock_timestamp() AS now)
+                   SELECT (now AT TIME ZONE 'UTC')::date AS window_date,
+                          COALESCE((SELECT b.requests_used
+                                      FROM football.provider_request_budgets b
+                                     WHERE b.provider_code = 'api_football'
+                                       AND b.window_date = (now AT TIME ZONE 'UTC')::date), 0),
+                          (SELECT b.remaining_requests
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.window_date = (now AT TIME ZONE 'UTC')::date),
+                          (SELECT CASE
+                                      WHEN b.minute_window IS NOT NULL
+                                       AND b.minute_window > now - interval '1 minute'
+                                      THEN b.minute_remaining
+                                      ELSE NULL
+                                  END
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.window_date = (now AT TIME ZONE 'UTC')::date),
+                          COALESCE((SELECT b.exhausted
+                                      FROM football.provider_request_budgets b
+                                     WHERE b.provider_code = 'api_football'
+                                       AND b.window_date = (now AT TIME ZONE 'UTC')::date), false),
+                          (SELECT max(b.deferred_until)
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.deferred_until > now)
+                   FROM clock""",
+            ).fetchone()
+        assert row is not None
+        return BudgetSnapshot(
+            window_date=row[0],
+            requests_used=int(row[1]),
+            remaining_day=row[2],
+            remaining_minute=row[3],
+            exhausted=bool(row[4]),
+            deferred_until=row[5],
+        )
+
 
 def _monotonic_remaining(current: int | None, reported: int | None, later: int = 0) -> int | None:
     if reported is None:
@@ -250,6 +307,10 @@ class ApiResponse:
     rows: tuple[Mapping[str, Any], ...]
     remaining_day: int | None
     remaining_minute: int | None = None
+    paging_current: int = 1
+    paging_total: int = 1
+    results_count: int | None = None
+    partial: bool = False
 
 
 class ApiFootballClient:
@@ -269,8 +330,48 @@ class ApiFootballClient:
     def competitions(self) -> ApiResponse:
         return self._get("/leagues", {"current": "true"})
 
-    def fixtures_for_date(self, requested_date: date) -> ApiResponse:
-        return self._get("/fixtures", {"date": requested_date.isoformat()})
+    def fixtures_for_date(
+        self,
+        requested_date: date,
+        *,
+        timezone: str | None = None,
+        paginate: bool = False,
+    ) -> ApiResponse:
+        query: dict[str, str] = {"date": requested_date.isoformat()}
+        if timezone is not None:
+            if not valid_timezone(timezone):
+                raise ValueError(f"invalid API-Football timezone: {timezone}")
+            query["timezone"] = timezone
+        return self._get_paginated("/fixtures", query, paginate=paginate)
+
+    def fixtures_for_range(
+        self,
+        league_id: int,
+        season: int,
+        from_date: date,
+        to_date: date,
+        *,
+        timezone: str = "UTC",
+        paginate: bool = True,
+    ) -> ApiResponse:
+        if from_date > to_date:
+            raise ValueError("from_date must not be after to_date")
+        if not valid_timezone(timezone):
+            raise ValueError(f"invalid API-Football timezone: {timezone}")
+        return self._get_paginated(
+            "/fixtures",
+            {
+                "league": str(league_id),
+                "season": str(season),
+                "from": from_date.isoformat(),
+                "to": to_date.isoformat(),
+                "timezone": timezone,
+            },
+            paginate=paginate,
+        )
+
+    def live_fixtures(self) -> ApiResponse:
+        return self._get("/fixtures", {"live": "all"})
 
     def finished_fixtures(self, league_id: int, season: int) -> ApiResponse:
         return self._get(
@@ -342,6 +443,26 @@ class ApiFootballClient:
         response = payload.get("response")
         if not isinstance(response, list):
             raise ApiFootballError("API-Football response must contain a list")
+        paging = payload.get("paging")
+        paging_current = 1
+        paging_total = 1
+        if isinstance(paging, Mapping):
+            raw_current = paging.get("current")
+            raw_total = paging.get("total")
+            if (
+                isinstance(raw_current, int)
+                and not isinstance(raw_current, bool)
+                and raw_current >= 1
+            ):
+                paging_current = raw_current
+            if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 1:
+                paging_total = raw_total
+        raw_results = payload.get("results")
+        results_count = (
+            raw_results
+            if isinstance(raw_results, int) and not isinstance(raw_results, bool)
+            else None
+        )
         return ApiResponse(
             path,
             fetched_at,
@@ -349,6 +470,49 @@ class ApiFootballClient:
             tuple(cast(list[Mapping[str, Any]], response)),
             remaining,
             minute_remaining,
+            paging_current=paging_current,
+            paging_total=paging_total,
+            results_count=results_count,
+            partial=paging_current < paging_total,
+        )
+
+    def _get_paginated(
+        self, path: str, query: Mapping[str, str], *, paginate: bool = False
+    ) -> ApiResponse:
+        first = self._get(path, query)
+        if not paginate or first.paging_total <= first.paging_current:
+            return first
+        rows = list(first.rows)
+        last = first
+        for page in range(first.paging_current + 1, first.paging_total + 1):
+            try:
+                page_response = self._get(path, {**query, "page": str(page)})
+            except ApiFootballError:
+                return ApiResponse(
+                    last.path,
+                    last.fetched_at,
+                    first.raw,
+                    tuple(rows),
+                    last.remaining_day,
+                    last.remaining_minute,
+                    paging_current=last.paging_current,
+                    paging_total=first.paging_total,
+                    results_count=first.results_count,
+                    partial=True,
+                )
+            rows.extend(page_response.rows)
+            last = page_response
+        return ApiResponse(
+            last.path,
+            last.fetched_at,
+            first.raw,
+            tuple(rows),
+            last.remaining_day,
+            last.remaining_minute,
+            paging_current=last.paging_current,
+            paging_total=last.paging_total,
+            results_count=first.results_count,
+            partial=last.paging_current < last.paging_total,
         )
 
     def _record_quota(

@@ -5,10 +5,20 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, cast
+
+from psycopg import Error as PsycopgError
 
 from football.product.api_football import (
     ApiFootballError,
+    CapabilityStatus,
+)
+from football.product.api_football_planner import (
+    AcquisitionPlan,
+    BudgetState,
+    DateCoverageState,
+    DatePlanAction,
+    plan_acquisition,
 )
 from football.product.context_ingestion import ContextObservationStore
 from football.product.context_sync import (
@@ -21,6 +31,7 @@ from football.product.identity_admission import admit_provider_mappings
 from football.product.provider_admission import require_provider_permission
 from football.product.sync_forecasts import ProductForecastMixin
 from football.product.sync_history import ProductHistoryMixin
+from football.product.sync_storage import MappingStats
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
     HISTORY_JOB_LEASE,
@@ -54,16 +65,35 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         fixture_from_date: date | None = None,
         history_concurrency: int = 3,
         refresh: bool = True,
-    ) -> dict[str, int | str]:
+        persist_new_fixtures: bool = True,
+        force_refresh: bool = False,
+        plan_window_days: int | None = None,
+        daily_reserve: int | None = None,
+    ) -> dict[str, Any]:
         if history_concurrency <= 0:
             raise ValueError("history_concurrency must be positive")
         require_provider_permission(self.connection, PROVIDER_CODE)
         self.connection.commit()
         fixture_dates = _fixture_sync_dates(requested_date, fixture_from_date)
         fixture_history_start = fixture_from_date or fixture_dates[0]
+        budget_before = self._read_budget_state(daily_reserve=daily_reserve or 0)
+        plan = self._build_acquisition_plan(
+            fixture_dates,
+            budget_before,
+            plan_window_days=plan_window_days,
+            force_refresh=force_refresh,
+        )
         self.progress("Discovering competitions")
-        competition_count, remaining, discovery_error = self._sync_competitions()
-        fixture_count, league_seasons = self._sync_fixtures(fixture_dates)
+        competition_count, remaining, discovery_error, competitions_cached = (
+            self._sync_competitions(fetch_competitions=plan.fetch_competitions)
+        )
+        if remaining is None and budget_before.remaining_day is not None:
+            remaining = budget_before.remaining_day
+        fixture_count, league_seasons, date_telemetry, mapping_stats = self._sync_fixtures(
+            fixture_dates,
+            plan=plan,
+            persist_new_fixtures=persist_new_fixtures,
+        )
         self.progress("Fetching pre-match context")
         context_observations = self.sync_context(remaining) if discovery_error is None else 0
         self._recover_abandoned_history_jobs()
@@ -91,8 +121,10 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             else 0
         )
         self.connection.commit()
-        result: dict[str, int | str] = {
+        budget_after = self._read_budget_state(daily_reserve=daily_reserve or 0)
+        result: dict[str, Any] = {
             "competitions": competition_count,
+            "competitions_cached": competitions_cached,
             "fixtures": fixture_count,
             "context_observations": context_observations,
             "fixtures_from_history": history_fixture_count,
@@ -106,22 +138,186 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             "history_queue_failed": queue_result["failed"],
             "history_queue_pending_retry": queue_result["pending_retry"],
             "history_queue_peak_concurrency": queue_result["peak_concurrency"],
+            "budget": {
+                "requests_used_before": budget_before.requests_used,
+                "requests_used_after": budget_after.requests_used,
+                "requests_consumed": max(
+                    0, budget_after.requests_used - budget_before.requests_used
+                ),
+                "remaining_day": budget_after.remaining_day,
+                "remaining_minute": budget_after.remaining_minute,
+                "exhausted": budget_after.exhausted,
+                "planned_requests": plan.estimated_requests,
+            },
+            "date_range": {
+                "from_date": fixture_dates[0].isoformat(),
+                "to_date": fixture_dates[-1].isoformat(),
+                "requested_days": len(fixture_dates),
+                **date_telemetry,
+            },
+            "mapping_coverage": mapping_stats.to_dict(),
         }
         if discovery_error is not None:
             result["competition_discovery_error"] = discovery_error
         return result
 
-    def _sync_competitions(self) -> tuple[int, int | None, str | None]:
+    def _read_budget_state(self, *, daily_reserve: int = 0) -> BudgetState:
+        try:
+            row = self.connection.execute(
+                """WITH clock AS (SELECT clock_timestamp() AS now)
+                   SELECT COALESCE((SELECT b.requests_used
+                                      FROM football.provider_request_budgets b
+                                     WHERE b.provider_code = 'api_football'
+                                       AND b.window_date = (now AT TIME ZONE 'UTC')::date), 0),
+                          (SELECT b.remaining_requests
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.window_date = (now AT TIME ZONE 'UTC')::date),
+                          (SELECT CASE
+                                      WHEN b.minute_window IS NOT NULL
+                                       AND b.minute_window > now - interval '1 minute'
+                                      THEN b.minute_remaining
+                                      ELSE NULL
+                                  END
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.window_date = (now AT TIME ZONE 'UTC')::date),
+                          COALESCE((SELECT b.exhausted
+                                      FROM football.provider_request_budgets b
+                                     WHERE b.provider_code = 'api_football'
+                                       AND b.window_date = (now AT TIME ZONE 'UTC')::date), false),
+                          (SELECT max(b.deferred_until)
+                             FROM football.provider_request_budgets b
+                            WHERE b.provider_code = 'api_football'
+                              AND b.deferred_until > now)
+                   FROM clock"""
+            ).fetchone()
+            self.connection.commit()
+        except (PsycopgError, AttributeError):
+            return BudgetState(0, None, None, False, None, daily_reserve=daily_reserve)
+        if row is None:
+            return BudgetState(0, None, None, False, None, daily_reserve=daily_reserve)
+        return BudgetState(
+            requests_used=int(row[0]),
+            remaining_day=row[1],
+            remaining_minute=row[2],
+            exhausted=bool(row[3]),
+            deferred_until=row[4],
+            daily_reserve=daily_reserve,
+        )
+
+    def _build_acquisition_plan(
+        self,
+        fixture_dates: Sequence[date],
+        budget: BudgetState,
+        *,
+        plan_window_days: int | None,
+        force_refresh: bool,
+    ) -> AcquisitionPlan:
+        now = datetime.now(UTC)
+        competitions_last_fetched_at: datetime | None = None
+        coverage_by_date: dict[date, DateCoverageState] = {}
+        try:
+            comp_row = self.connection.execute(
+                """SELECT max(s.acquired_at)
+                     FROM football.source_snapshots s
+                     JOIN football.providers p ON p.id = s.provider_id
+                    WHERE p.code = %s
+                      AND s.source_identity = 'competitions'
+                      AND s.status = 'validated'""",
+                (PROVIDER_CODE,),
+            ).fetchone()
+            if comp_row is not None:
+                competitions_last_fetched_at = cast(datetime | None, comp_row[0])
+
+            identities = [f"fixtures-{day.isoformat()}" for day in fixture_dates]
+            snapshot_rows = self.connection.execute(
+                """SELECT s.source_identity, max(s.acquired_at)
+                     FROM football.source_snapshots s
+                     JOIN football.providers p ON p.id = s.provider_id
+                    WHERE p.code = %s
+                      AND s.source_identity = ANY(%s)
+                      AND s.status = 'validated'
+                    GROUP BY s.source_identity""",
+                (PROVIDER_CODE, identities),
+            ).fetchall()
+            snapshots_by_identity = {
+                str(identity): cast(datetime, acquired_at)
+                for identity, acquired_at in snapshot_rows
+            }
+
+            fixture_rows = self.connection.execute(
+                """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date AS day,
+                          count(*) AS total_fixtures,
+                          count(*) FILTER (
+                              WHERE NOT EXISTS (
+                                  SELECT 1 FROM football.match_provider_mappings m
+                                  JOIN football.providers p ON p.id = m.provider_id
+                                  WHERE m.match_id = f.fixture_id
+                                    AND p.code = %s
+                                    AND m.valid_to IS NULL
+                              )
+                          ) AS unmapped_fixtures,
+                          count(*) FILTER (
+                              WHERE f.status IN (
+                                  'SCHEDULED', 'LIVE', 'HALF_TIME', 'SUSPENDED', 'INTERRUPTED'
+                              )
+                          ) AS pending_or_live,
+                          bool_and(
+                              f.status IN ('FINISHED', 'CANCELLED', 'ABANDONED', 'AWARDED')
+                          ) AS all_terminal,
+                          max(f.kickoff_at) AS latest_kickoff_at
+                     FROM football.product_fixtures f
+                    WHERE (f.kickoff_at AT TIME ZONE 'UTC')::date = ANY(%s)
+                    GROUP BY 1""",
+                (PROVIDER_CODE, list(fixture_dates)),
+            ).fetchall()
+            for day_val, total, unmapped, pending_live, all_term, latest_ko in fixture_rows:
+                coverage_by_date[cast(date, day_val)] = DateCoverageState(
+                    day=cast(date, day_val),
+                    last_snapshot_at=snapshots_by_identity.get(
+                        f"fixtures-{cast(date, day_val).isoformat()}"
+                    ),
+                    total_canonical_fixtures=int(total),
+                    unmapped_canonical_fixtures=int(unmapped),
+                    pending_or_live_fixtures=int(pending_live),
+                    all_fixtures_terminal=bool(all_term),
+                    latest_kickoff_at=cast(datetime | None, latest_ko),
+                )
+            for day in fixture_dates:
+                if day not in coverage_by_date:
+                    coverage_by_date[day] = DateCoverageState(
+                        day=day,
+                        last_snapshot_at=snapshots_by_identity.get(f"fixtures-{day.isoformat()}"),
+                    )
+            self.connection.commit()
+        except (PsycopgError, AttributeError):
+            pass
+        return plan_acquisition(
+            fixture_dates,
+            now=now,
+            budget=budget,
+            coverage_by_date=coverage_by_date,
+            competitions_last_fetched_at=competitions_last_fetched_at,
+            plan_window_days=plan_window_days,
+            force_refresh=force_refresh,
+        )
+
+    def _sync_competitions(
+        self, *, fetch_competitions: bool = True
+    ) -> tuple[int, int | None, str | None, bool]:
+        if not fetch_competitions:
+            return 0, None, None, True
         try:
             response = self.client.competitions()
         except ApiFootballError as error:
             if self.history_fallback is None:
                 raise
-            return 0, None, str(error)
+            return 0, None, str(error), False
         snapshot = self._record_response("competitions", response)
         count = self._store_competitions(response.rows, snapshot, response.fetched_at)
         self.connection.commit()
-        return count, response.remaining_day, None
+        return count, response.remaining_day, None, False
 
     def sync_context(self, remaining_day: int | None, now: datetime | None = None) -> int:
         """Fetch enabled pre-match context without letting provider failures break fixture sync."""
@@ -236,26 +432,154 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
     def _sync_fixtures(
         self,
         fixture_dates: Sequence[date],
-    ) -> tuple[int, list[tuple[int, int]]]:
+        *,
+        plan: AcquisitionPlan | None = None,
+        persist_new_fixtures: bool = True,
+    ) -> tuple[int, list[tuple[int, int]], dict[str, object], MappingStats]:
         fixture_count = 0
         league_seasons: set[tuple[int, int]] = set()
-        for fixture_date in fixture_dates:
+        mapping_stats = MappingStats()
+        fetched_dates: list[str] = []
+        cached_dates: list[str] = []
+        skipped_plan_window_dates: list[str] = list(
+            d.isoformat() for d in (plan.skipped_plan_window_dates if plan else ())
+        )
+        skipped_budget_dates: list[str] = list(
+            d.isoformat() for d in (plan.skipped_budget_dates if plan else ())
+        )
+        if plan is None:
+            actions = [(day, DatePlanAction.FETCH) for day in fixture_dates]
+        else:
+            actions = [
+                (item.day, item.action)
+                for item in plan.date_actions
+                if item.action in {DatePlanAction.FETCH, DatePlanAction.REUSE_CACHE}
+            ]
+
+        budget_exhausted = False
+        for fixture_date, action in actions:
+            if action is DatePlanAction.REUSE_CACHE:
+                self.progress(f"Replaying cached fixtures for {fixture_date.isoformat()}")
+                self.connection.commit()
+                stored_count, stored_leagues = self._replay_retained_date_snapshot(
+                    fixture_date,
+                    persist_new_fixtures=persist_new_fixtures,
+                    mapping_stats=mapping_stats,
+                )
+                fixture_count += stored_count
+                league_seasons.update(stored_leagues)
+                cached_dates.append(fixture_date.isoformat())
+                self.connection.commit()
+                continue
+
+            if budget_exhausted:
+                skipped_budget_dates.append(fixture_date.isoformat())
+                continue
+
             self.progress(f"Fetching fixtures for {fixture_date.isoformat()}")
             self.connection.commit()
-            stored_count, stored_leagues = self._store_requested_fixtures(fixture_date)
-            fixture_count += stored_count
-            league_seasons.update(stored_leagues)
+            try:
+                stored_count, stored_leagues = self._store_requested_fixtures(
+                    fixture_date,
+                    persist_new_fixtures=persist_new_fixtures,
+                    mapping_stats=mapping_stats,
+                )
+                fixture_count += stored_count
+                league_seasons.update(stored_leagues)
+                fetched_dates.append(fixture_date.isoformat())
+            except ApiFootballError as error:
+                if error.capability_status is CapabilityStatus.PLAN_RESTRICTION:
+                    skipped_plan_window_dates.append(fixture_date.isoformat())
+                elif error.retry_after is not None:
+                    skipped_budget_dates.append(fixture_date.isoformat())
+                    budget_exhausted = True
+                else:
+                    raise
             self.connection.commit()
+
         league_seasons.update(self._scheduled_history_leagues())
         ordered_leagues = _history_sync_candidates(
             league_seasons,
             self._history_sync_attempts(league_seasons),
         )
-        return fixture_count, ordered_leagues
+        telemetry: dict[str, object] = {
+            "fetched_dates": fetched_dates,
+            "cached_dates": cached_dates,
+            "skipped_plan_window_dates": skipped_plan_window_dates,
+            "skipped_budget_dates": skipped_budget_dates,
+        }
+        return fixture_count, ordered_leagues, telemetry, mapping_stats
 
-    def _store_requested_fixtures(self, requested_date: date) -> tuple[int, list[tuple[int, int]]]:
+    def _replay_retained_date_snapshot(
+        self,
+        requested_date: date,
+        *,
+        persist_new_fixtures: bool = True,
+        mapping_stats: MappingStats | None = None,
+    ) -> tuple[int, list[tuple[int, int]]]:
+        try:
+            row = self.connection.execute(
+                """SELECT s.id, s.acquired_at, s.manifest_path, s.manifest_sha256
+                     FROM football.source_snapshots s
+                     JOIN football.providers p ON p.id = s.provider_id
+                    WHERE p.code = %s
+                      AND s.source_identity = %s
+                      AND s.status = 'validated'
+                    ORDER BY s.acquired_at DESC, s.id DESC
+                    LIMIT 1""",
+                (PROVIDER_CODE, f"fixtures-{requested_date.isoformat()}"),
+            ).fetchone()
+        except (PsycopgError, AttributeError):
+            return 0, []
+        if row is None:
+            return 0, []
+        from football.product.history_requalification import _rows as retained_fixture_rows
+
+        snapshot_id, acquired_at, path, sha256 = row
+        try:
+            rows = retained_fixture_rows(self.data_root, path, sha256)
+        except (OSError, ValueError):
+            return 0, []
+        fixtures: list[Mapping[str, Any]] = []
+        for start in range(0, len(rows), FIXTURE_COMMIT_CHUNK):
+            chunk = rows[start : start + FIXTURE_COMMIT_CHUNK]
+            stored = self._store_fixtures(
+                chunk,
+                snapshot_id,
+                acquired_at,
+                requested_day=requested_date,
+                persist_new_fixtures=persist_new_fixtures,
+                mapping_stats=mapping_stats,
+            )
+            self._qualify_finished_history(stored, snapshot_id, acquired_at)
+            self.connection.commit()
+            fixtures.extend(stored)
+        return len(fixtures), _league_seasons(fixtures)
+
+    def _store_requested_fixtures(
+        self,
+        requested_date: date,
+        *,
+        persist_new_fixtures: bool = True,
+        mapping_stats: MappingStats | None = None,
+    ) -> tuple[int, list[tuple[int, int]]]:
         try:
             response = self.client.fixtures_for_date(requested_date)
+        except ApiFootballError as error:
+            if (
+                error.capability_status is CapabilityStatus.PLAN_RESTRICTION
+                or error.retry_after is not None
+            ):
+                fallback = self._fallback_fixtures(requested_date)
+                if fallback is not None:
+                    snapshot = self._record_fallback_response(
+                        f"fixtures-{requested_date}", fallback
+                    )
+                    return self._store_fallback_fixtures(
+                        fallback.rows, snapshot, fallback.fetched_at, requested_day=requested_date
+                    )
+                raise
+            response = None
         except RuntimeError:
             response = None
         if response is not None and response.rows:
@@ -268,7 +592,12 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             for start in range(0, len(response.rows), FIXTURE_COMMIT_CHUNK):
                 chunk = response.rows[start : start + FIXTURE_COMMIT_CHUNK]
                 stored = self._store_fixtures(
-                    chunk, snapshot, response.fetched_at, requested_day=requested_date
+                    chunk,
+                    snapshot,
+                    response.fetched_at,
+                    requested_day=requested_date,
+                    persist_new_fixtures=persist_new_fixtures,
+                    mapping_stats=mapping_stats,
                 )
                 self._qualify_finished_history(stored, snapshot, response.fetched_at)
                 self.connection.commit()
