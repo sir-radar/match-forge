@@ -100,7 +100,14 @@ def test_every_integration_test_runs_under_the_harness() -> None:
         for path in (ROOT / "tests" / "integration").glob("test_*.py")
     }
     assert listed.keys() == present
-    assert set(listed.values()) == {"critical", "feature", "identity", "recovery", "live", "storage"}
+    assert set(listed.values()) == {
+        "critical",
+        "feature",
+        "identity",
+        "recovery",
+        "live",
+        "storage",
+    }
     assert all(
         shard in {"critical", "storage"}
         for path, shard in listed.items()
