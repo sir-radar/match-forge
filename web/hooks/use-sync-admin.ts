@@ -186,6 +186,8 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
   };
   const startSoccerway = (type: "SOCCERWAY_LIVE" | "SOCCERWAY_BACKFILL", body: Record<string, string | boolean>) =>
     submit(type, type, () => (type === "SOCCERWAY_LIVE" ? api.startSoccerwayLive(body) : api.startSoccerwayBackfill(body)));
+  const startSoccerVital = (type: "SOCCERVITAL_SYNC" | "SOCCERVITAL_LIVE", body: Record<string, string | number | boolean>) =>
+    submit(type, type, () => (type === "SOCCERVITAL_LIVE" ? api.startSoccerVitalLive(body) : api.startSoccerVital(body)));
   const start = (type: SyncType, operation: (body: Record<string, string>) => Promise<SyncRun>, provider?: HistoryProvider) => {
     const { season, competition, country } = filters;
     const fields: Partial<SyncFilters> & { provider?: HistoryProvider } = type === "EXTERNAL_PREDICTION_SETTLEMENT" ? {} : type === "HISTORY_BACKFILL"
@@ -207,7 +209,7 @@ export function useSyncAdminState(initialDate: string, initial?: SyncRunsRespons
     return mutate(run.run_id, "RETRY", () => api.retrySyncRun(run.run_id), run.lanes);
   };
   const submitting: Record<string, string | undefined> = Object.fromEntries([...submissions].map(([key, value]) => [key, value.action]));
-  return { accessDenied, actionErrors, active, blockedReason, checkpoint, clock, coverage, coverageState, error, filters, loading, operation, operations, providerConfiguration, recover, refreshHistory, retry, retryBlocked, runs, setFilters, settle, start, startSoccerway, stop, submitting, reload, laneBusy };
+  return { accessDenied, actionErrors, active, blockedReason, checkpoint, clock, coverage, coverageState, error, filters, loading, operation, operations, providerConfiguration, recover, refreshHistory, retry, retryBlocked, runs, setFilters, settle, start, startSoccerway, startSoccerVital, stop, submitting, reload, laneBusy };
 }
 
 function errorMessage(cause: unknown): string {

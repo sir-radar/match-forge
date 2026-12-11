@@ -119,6 +119,9 @@ const (
 	SyncProviderCoverageAudit    SyncType = "PROVIDER_COVERAGE_AUDIT"
 	SyncCoverageGapRepair        SyncType = "COVERAGE_GAP_REPAIR"
 	SyncRetryRecoverableMappings SyncType = "RETRY_RECOVERABLE_MAPPINGS"
+	// SyncSoccerVital and SyncSoccerVitalLive run SoccerVital sync and live polling on dedicated lanes.
+	SyncSoccerVital     SyncType = "SOCCERVITAL_SYNC"
+	SyncSoccerVitalLive SyncType = "SOCCERVITAL_LIVE"
 )
 
 // providerIntegrityKinds are the assessment kinds a PROVIDER_INTEGRITY run may start.
@@ -151,6 +154,8 @@ type SyncRequest struct {
 	ScheduledHistory        bool     `json:"-"`
 	RefreshHistory          bool     `json:"refresh,omitempty"`
 	Incremental             bool     `json:"incremental,omitempty"`
+	SoccerVitalMode         string   `json:"mode,omitempty"`
+	DetailsLimit            int      `json:"details_limit,omitempty"`
 	PendingOnly             bool     `json:"-"`
 	ResumedAfterShutdown    bool     `json:"-"`
 	ManualRequestID         string   `json:"-"`
@@ -265,24 +270,24 @@ type SoccerwayIntegritySummary struct {
 }
 
 type ProviderMatchdayCoverage struct {
-	Provider              string     `json:"provider"`
-	Matchday              string     `json:"matchday"`
-	SourceCount           *int       `json:"source_count"`
-	AcquiredCount         int        `json:"acquired_count"`
-	MappedCount           int        `json:"mapped_count"`
-	UniqueContribution    int        `json:"unique_contribution"`
-	MissingCount          int        `json:"missing_count"`
-	CanonicalMissingCount int        `json:"canonical_missing_count"`
-	RecoverableGaps       int        `json:"recoverable_gaps"`
-	CoveragePct           float64    `json:"coverage_pct"`
-	AcquisitionPct        *float64   `json:"acquisition_pct"`
-	MappingPct            *float64   `json:"mapping_pct"`
-	AdmissionBlockers     []string   `json:"admission_blockers"`
-	EnumerationStatus     string     `json:"enumeration_status"`
-	LastSuccessfulAt      *time.Time `json:"last_successful_at"`
-	LastDurationSeconds   *float64   `json:"last_duration_seconds"`
-	RequestFailures       int        `json:"request_failures"`
-	RecoveryProgress      string     `json:"recovery_progress"`
+	Provider                string     `json:"provider"`
+	Matchday                string     `json:"matchday"`
+	SourceCount             *int       `json:"source_count"`
+	AcquiredCount           int        `json:"acquired_count"`
+	MappedCount             int        `json:"mapped_count"`
+	UniqueContribution      int        `json:"unique_contribution"`
+	MissingCount            int        `json:"missing_count"`
+	CanonicalMissingCount   int        `json:"canonical_missing_count"`
+	RecoverableGaps         int        `json:"recoverable_gaps"`
+	CoveragePct             float64    `json:"coverage_pct"`
+	AcquisitionPct          *float64   `json:"acquisition_pct"`
+	MappingPct              *float64   `json:"mapping_pct"`
+	AdmissionBlockers       []string   `json:"admission_blockers"`
+	EnumerationStatus       string     `json:"enumeration_status"`
+	LastSuccessfulAt        *time.Time `json:"last_successful_at"`
+	LastDurationSeconds     *float64   `json:"last_duration_seconds"`
+	RequestFailures         int        `json:"request_failures"`
+	RecoveryProgress        string     `json:"recovery_progress"`
 	EnrichedCount           int        `json:"enriched_count"`
 	CoachObservations       int        `json:"coach_observations"`
 	StatsCoveragePct        *float64   `json:"stats_coverage_pct"`
@@ -415,7 +420,7 @@ func syncRunInterruptionStatus(cause error) string {
 }
 
 func liveSyncLane(syncType SyncType) bool {
-	return syncType == SyncFotMob || syncType == SyncPitchAPI || syncType == SyncSoccerwayLive
+	return syncType == SyncFotMob || syncType == SyncPitchAPI || syncType == SyncSoccerwayLive || syncType == SyncSoccerVitalLive
 }
 
 const (
@@ -1892,6 +1897,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			           WHEN 'SOCCERWAY_FIXTURES' THEN 'soccerway'
 			           WHEN 'FOTMOB_SYNC' THEN 'fotmob'
 			           WHEN 'PITCHAPI_SYNC' THEN 'pitchapi'
+			           WHEN 'SOCCERVITAL_SYNC' THEN 'soccervital'
 			           ELSE 'api_football'
 			       END AS provider_code,
 			       finished_at,
@@ -1904,7 +1910,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       COALESCE(summary->'fixture_acquisition'->'days', summary->'days') AS day_summaries
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
-			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC')
+			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC', 'SOCCERVITAL_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		),
 		enrichment_agg AS (
@@ -1913,7 +1919,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       count(DISTINCT r.canonical_fixture_id) FILTER (WHERE r.resource_type = 'STATISTICS') AS enriched_count
 			FROM football.product_provider_resource_observations r
 			JOIN football.product_effective_fixtures f ON f.fixture_id = r.canonical_fixture_id
-			WHERE r.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football')
+			WHERE r.provider_code IN ('soccerway', 'fotmob', 'pitchapi', 'api_football', 'soccervital')
 			  AND f.kickoff_at >= CURRENT_DATE - interval '7 days'
 			  AND f.kickoff_at < CURRENT_DATE + interval '8 days'
 			GROUP BY r.provider_code, (f.kickoff_at AT TIME ZONE 'UTC')::date
@@ -2208,28 +2214,30 @@ func backupCommandArgs(request SyncRequest) ([]string, error) {
 }
 func providerSyncCommandArgs(request SyncRequest) ([]string, error) {
 	command := map[SyncType]string{
-		SyncMVP:                 "sync",
-		SyncOpenFootball:        "backfill-openfootball",
-		SyncFootballDataUK:      "backfill-football-data-uk",
-		SyncHistoryBackfill:     "backfill-history",
-		SyncResultRecovery:      "recover-results",
-		SyncRivalryMaintenance:  "rivalry-maintenance",
-		SyncStatisticsRecovery:  "recover-statistics",
-		SyncForecastRefresh:     "refresh-forecasts",
-		SyncContextReports:      "refresh-context-reports",
-		SyncPublicReports:       "refresh-public-reports",
-		SyncExternalPredictions: "external-predictions",
-		SyncExternalSettlement:  "settle-external-predictions",
-		SyncFotMob:              "fotmob-sync",
-		SyncPitchAPI:            "pitchapi-sync",
-		SyncAllData:             "sync-all",
-		SyncOfficialSources:     "official-sources",
+		SyncMVP:                      "sync",
+		SyncOpenFootball:             "backfill-openfootball",
+		SyncFootballDataUK:           "backfill-football-data-uk",
+		SyncHistoryBackfill:          "backfill-history",
+		SyncResultRecovery:           "recover-results",
+		SyncRivalryMaintenance:       "rivalry-maintenance",
+		SyncStatisticsRecovery:       "recover-statistics",
+		SyncForecastRefresh:          "refresh-forecasts",
+		SyncContextReports:           "refresh-context-reports",
+		SyncPublicReports:            "refresh-public-reports",
+		SyncExternalPredictions:      "external-predictions",
+		SyncExternalSettlement:       "settle-external-predictions",
+		SyncFotMob:                   "fotmob-sync",
+		SyncPitchAPI:                 "pitchapi-sync",
+		SyncAllData:                  "sync-all",
+		SyncOfficialSources:          "official-sources",
 		SyncSoccerwayLive:            "soccerway-live",
 		SyncSoccerwayBackfill:        "soccerway-backfill",
 		SyncSoccerwayFixtures:        "soccerway-fixtures",
 		SyncProviderCoverageAudit:    "coverage-audit",
 		SyncCoverageGapRepair:        "repair-coverage-gaps",
 		SyncRetryRecoverableMappings: "retry-recoverable-mappings",
+		SyncSoccerVital:              "soccervital-sync",
+		SyncSoccerVitalLive:          "soccervital-live",
 	}[request.Type]
 	if command == "" {
 		return nil, fmt.Errorf("unsupported sync type %q", request.Type)
@@ -2269,10 +2277,26 @@ func appendPendingOnlyArgs(args []string, request SyncRequest) []string {
 	return args
 }
 
+func appendSoccerVitalArgs(args []string, request SyncRequest) []string {
+	if request.SoccerVitalMode != "" {
+		args = append(args, "--mode", request.SoccerVitalMode)
+	}
+	if request.DetailsLimit > 0 {
+		if request.Type == SyncSoccerVitalLive {
+			args = append(args, "--live-details-limit", strconv.Itoa(request.DetailsLimit))
+		} else {
+			args = append(args, "--details-limit", strconv.Itoa(request.DetailsLimit))
+		}
+	}
+	return args
+}
+
 var syncTypeArgBuilders = map[SyncType]func([]string, SyncRequest) []string{
 	SyncOfficialSources:          appendOfficialSourceArgs,
 	SyncSoccerwayBackfill:        appendSoccerwayBackfillArgs,
 	SyncSoccerwayFixtures:        appendSoccerwayFixturesArgs,
+	SyncSoccerVital:              appendSoccerVitalArgs,
+	SyncSoccerVitalLive:          appendSoccerVitalArgs,
 	SyncHistoryBackfill:          appendHistorySyncArgs,
 	SyncResultRecovery:           appendResultRecoveryArgs,
 	SyncForecastRefresh:          appendPendingOnlyArgs,
@@ -2390,6 +2414,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
 		SyncPitchAPI: true, SyncAllData: true, SyncExternalSettlement: true, SyncOfficialSources: true,
 		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
+		SyncSoccerVital: true,
 	}
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
@@ -2398,6 +2423,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
 		SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
 		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
+		SyncSoccerVital: true,
 	}
 	if request.FromDate != "" && fromDateTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
@@ -2519,15 +2545,17 @@ func (application *App) retrySyncRun(response http.ResponseWriter, request *http
 }
 
 type syncInput struct {
-	FullHistory bool   `json:"full_history"`
-	Date        string `json:"date"`
-	FixtureID   string `json:"fixture_id"`
-	FromDate    string `json:"from_date"`
-	Season      string `json:"season"`
-	Competition string `json:"competition"`
-	Country     string `json:"country"`
-	Provider    string `json:"provider"`
-	Refresh     bool   `json:"refresh"`
+	FullHistory  bool   `json:"full_history"`
+	Date         string `json:"date"`
+	FixtureID    string `json:"fixture_id"`
+	FromDate     string `json:"from_date"`
+	Season       string `json:"season"`
+	Competition  string `json:"competition"`
+	Country      string `json:"country"`
+	Provider     string `json:"provider"`
+	Refresh      bool   `json:"refresh"`
+	Mode         string `json:"mode"`
+	DetailsLimit int    `json:"details_limit"`
 }
 
 func readSyncInput(request *http.Request) (syncInput, error) {
@@ -2561,6 +2589,29 @@ func (input *syncInput) validate(syncType SyncType) error {
 	}
 	if input.Provider != "" && !supportsHistoryProvider(syncType, input.Provider) {
 		return errors.New("provider must be fotmob or pitchapi and is only supported for historical backfill")
+	}
+	if err := input.validateSoccerVital(syncType); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (input *syncInput) validateSoccerVital(syncType SyncType) error {
+	if input.Mode != "" {
+		if syncType != SyncSoccerVital {
+			return errors.New("mode is only supported for SoccerVital sync")
+		}
+		if input.Mode != "all" && input.Mode != "fixtures" && input.Mode != "results" && input.Mode != "events" {
+			return errors.New("mode must be all, fixtures, results, or events")
+		}
+	}
+	if input.DetailsLimit != 0 {
+		if syncType != SyncSoccerVital && syncType != SyncSoccerVitalLive {
+			return errors.New("details_limit is only supported for SoccerVital operations")
+		}
+		if input.DetailsLimit < 0 || input.DetailsLimit > 100 {
+			return errors.New("details_limit must be between 0 and 100")
+		}
 	}
 	return nil
 }
@@ -2610,6 +2661,7 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 			Season: input.Season, Competition: input.Competition, Country: input.Country,
 			HistoryProvider: input.Provider, RefreshHistory: input.Refresh,
 			FullHistory: input.FullHistory, SoccerwayManual: isSoccerwaySync(syncType),
+			SoccerVitalMode: input.Mode, DetailsLimit: input.DetailsLimit,
 		})
 		if err != nil {
 			application.writeSyncError(response, err)

@@ -24,7 +24,7 @@ import (
 // COALESCE evaluates lazily, so hidden copies are read only when the fixture has no
 // content of its own.
 func servedResourceJoin(alias, resourceType, key string) string {
-	order := `ORDER BY (resource.provider_code='soccerway'), resource.observed_at DESC,
+	order := `ORDER BY (resource.provider_code='soccervital'), (resource.provider_code='soccerway'), resource.observed_at DESC,
 	             resource.resource_observation_id DESC LIMIT 1`
 	content := `resource.payload->'` + key + `' <> '[]'::jsonb`
 	own := `SELECT resource.resource_observation_id

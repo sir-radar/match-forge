@@ -30,7 +30,7 @@ func providerFetchLevels(param string) string {
 }
 
 // syncProviders are the providers a single-provider sync type can fetch from.
-var syncProviders = []string{"openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway"}
+var syncProviders = []string{"openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway", "soccervital"}
 
 // syncProvider names the one provider a sync type fetches from, or "" for
 // composite and provider-neutral types.
@@ -46,6 +46,8 @@ func syncProvider(request SyncRequest) string {
 		return "pitchapi"
 	case SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures:
 		return "soccerway"
+	case SyncSoccerVital, SyncSoccerVitalLive:
+		return "soccervital"
 	case SyncHistoryBackfill:
 		return request.HistoryProvider
 	case SyncProviderCoverageAudit, SyncCoverageGapRepair, SyncRetryRecoverableMappings:

@@ -45,12 +45,13 @@ func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Poo
 }
 
 const (
-	manualBackupMigration       int64 = 202611100300
-	soccerwaySyncMigration      int64 = 20261123022000
-	statisticsRecoveryMigration int64 = 20261129072913
+	manualBackupMigration         int64 = 202611100300
+	soccerwaySyncMigration        int64 = 20261123022000
+	statisticsRecoveryMigration   int64 = 20261129072913
 	providerIntegrityMigration    int64 = 20261205053409
 	soccerwayFixturesMigration    int64 = 20261207043244
 	providerCoverageSyncMigration int64 = 20261210150000
+	soccerVitalSyncMigration      int64 = 20261211032214
 )
 
 func gooseMigrationAppliedProbe(versionID int64) string {
@@ -74,20 +75,22 @@ func requireSoccerwayQueueSchema(ctx context.Context, pool *pgxpool.Pool) error 
 
 // syncSchemaProbes names the schema object each sync type needs before it can start.
 var syncSchemaProbes = map[SyncType]string{
-	SyncExternalPredictions: `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
-	SyncExternalSettlement:  "SELECT to_regprocedure('football.guard_external_settlement_transition()') IS NOT NULL",
-	SyncManualBackup:        gooseMigrationAppliedProbe(manualBackupMigration),
-	SyncResultRecovery:      "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
-	SyncRivalryMaintenance:  "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
-	SyncStatisticsRecovery:  gooseMigrationAppliedProbe(statisticsRecoveryMigration),
-	SyncOfficialSources:     "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
-	SyncProviderIntegrity:   gooseMigrationAppliedProbe(providerIntegrityMigration),
+	SyncExternalPredictions:      `SELECT to_regclass('football.external_prediction_capture_evidence') IS NOT NULL`,
+	SyncExternalSettlement:       "SELECT to_regprocedure('football.guard_external_settlement_transition()') IS NOT NULL",
+	SyncManualBackup:             gooseMigrationAppliedProbe(manualBackupMigration),
+	SyncResultRecovery:           "SELECT to_regclass('football.product_result_recovery_candidates') IS NOT NULL",
+	SyncRivalryMaintenance:       "SELECT to_regclass('football.rivalry_definitions') IS NOT NULL",
+	SyncStatisticsRecovery:       gooseMigrationAppliedProbe(statisticsRecoveryMigration),
+	SyncOfficialSources:          "SELECT to_regclass('football.official_source_scopes') IS NOT NULL",
+	SyncProviderIntegrity:        gooseMigrationAppliedProbe(providerIntegrityMigration),
 	SyncSoccerwayLive:            soccerwaySyncProbe,
 	SyncSoccerwayBackfill:        soccerwaySyncProbe,
 	SyncSoccerwayFixtures:        gooseMigrationAppliedProbe(soccerwayFixturesMigration),
 	SyncProviderCoverageAudit:    gooseMigrationAppliedProbe(providerCoverageSyncMigration),
 	SyncCoverageGapRepair:        gooseMigrationAppliedProbe(providerCoverageSyncMigration),
 	SyncRetryRecoverableMappings: gooseMigrationAppliedProbe(providerCoverageSyncMigration),
+	SyncSoccerVital:              gooseMigrationAppliedProbe(soccerVitalSyncMigration),
+	SyncSoccerVitalLive:          gooseMigrationAppliedProbe(soccerVitalSyncMigration),
 }
 
 func requireProviderSyncSchema(

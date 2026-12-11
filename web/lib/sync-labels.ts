@@ -17,6 +17,7 @@ const SYNC_TYPE_LABELS: Record<SyncType, string> = {
   COVERAGE_GAP_REPAIR: "Coverage gap repair",
   RETRY_RECOVERABLE_MAPPINGS: "Retry recoverable mappings",
   STATISTICS_RECOVERY: "Statistics recovery", PROVIDER_INTEGRITY: "Provider integrity assessment",
+  SOCCERVITAL_SYNC: "SoccerVital fixtures, results and events", SOCCERVITAL_LIVE: "SoccerVital live scores",
 };
 
 const OFFICIAL_OPERATIONS: Record<string, string> = {
@@ -43,10 +44,10 @@ export function runLabel(run: SyncRun): string {
 
 export const STATUS_LABELS: Record<SyncRun["status"], string> = { QUEUED: "Queued", RUNNING: "Running", SUCCEEDED: "Succeeded", FAILED: "Failed", CANCELLED: "Stopped" };
 
-export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitchapi: "PitchAPI", soccerway: "Soccerway", api_football: "API-Football" };
+export const PROVIDER_LABELS: Record<string, string> = { fotmob: "FotMob", pitchapi: "PitchAPI", soccerway: "Soccerway", soccervital: "SoccerVital", api_football: "API-Football" };
 
 /** Provider acquisition and recovery operations shown on Live Sync. */
-export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "MVP_SYNC", "RESULT_RECOVERY", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "PROVIDER_COVERAGE_AUDIT", "COVERAGE_GAP_REPAIR", "RETRY_RECOVERABLE_MAPPINGS"];
+export const LIVE_HISTORY_TYPES: SyncType[] = ["FOTMOB_SYNC", "PITCHAPI_SYNC", "SOCCERWAY_LIVE", "SOCCERVITAL_LIVE", "MVP_SYNC", "RESULT_RECOVERY", "SOCCERWAY_BACKFILL", "SOCCERWAY_FIXTURES", "SOCCERVITAL_SYNC", "PROVIDER_COVERAGE_AUDIT", "COVERAGE_GAP_REPAIR", "RETRY_RECOVERABLE_MAPPINGS"];
 
 // Recovery outcomes recorded by product_result_recovery_state, in operator words.
 export const RECOVERY_OUTCOME_LABELS: Record<string, string> = {

@@ -34,7 +34,7 @@ class LiveUpdate:
 # Live providers in default preference order. Preference only breaks ties
 # between otherwise equivalent evidence from different providers; a source clock,
 # a match clock or a score that cannot go back always decides first (#505).
-LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi")
+LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi", "soccervital")
 # Soccerway and Flashscore are one Livesport feed: they never corroborate each other.
 SAME_FEED = frozenset({"soccerway", "flashscore"})
 # Provider clocks and MatchForge receipts are compared across providers only
@@ -383,6 +383,11 @@ def _normalize_event(
     added = _integer(row.get("overloadTime" if provider == "fotmob" else "minute_added"), 30)
     if provider == "fotmob":
         provider_team_id = home_team_id if bool(row.get("isHome")) else away_team_id
+    elif provider == "soccervital":
+        side_raw = _text(row.get("side") or row.get("team_side")).upper()
+        provider_team_id = (
+            home_team_id if side_raw == "HOME" else away_team_id if side_raw == "AWAY" else ""
+        )
     else:
         provider_team_id = _text(row.get("team_id"))
     side = (
@@ -431,6 +436,8 @@ def _normalize_event(
 
 def _event_type(value: str, card: str) -> str | None:
     label = f"{value} {card}".casefold().replace("_", "")
+    if "missed" in label and "pen" in label:
+        return "MISSED_PENALTY"
     if "disallowed" in label or "cancelledgoal" in label:
         return "DISALLOWED_GOAL"
     if "goal" in label:
@@ -441,6 +448,8 @@ def _event_type(value: str, card: str) -> str | None:
         return "YELLOW_CARD"
     if "substitution" in label or label.strip() == "sub":
         return "SUBSTITUTION"
+    if "var" in label:
+        return "VAR"
     return None
 
 
