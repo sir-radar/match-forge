@@ -173,8 +173,8 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 	for _, provider := range providers {
 		var code string
 		_ = json.Unmarshal(provider["provider"], &code)
-		if code == "api_football" && (string(provider["observations"]) != "null" || string(provider["associations"]) != "null") {
-			t.Fatalf("API-Football records no observations; they must be unknown: %s", raw)
+		if string(provider["observations"]) == "null" || string(provider["associations"]) == "null" {
+			t.Fatalf("provider %s must report observations and associations: %s", code, raw)
 		}
 		if _, ok := provider["runs"]; !ok {
 			t.Fatalf("provider %s has no run counts", code)

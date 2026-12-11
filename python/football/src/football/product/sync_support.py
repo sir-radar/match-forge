@@ -129,10 +129,14 @@ class _PreparedForecast:
 def _fixture_sync_dates(
     requested_date: date, fixture_from_date: date | None = None
 ) -> tuple[date, ...]:
-    if fixture_from_date is not None and fixture_from_date > requested_date:
-        raise ValueError("fixture backfill start date must not be after requested date")
-    live_window_start = requested_date - timedelta(days=1)
-    start = max(fixture_from_date or live_window_start, live_window_start)
+    if fixture_from_date is not None:
+        if fixture_from_date > requested_date:
+            raise ValueError("fixture backfill start date must not be after requested date")
+        if (requested_date - fixture_from_date).days > 366:
+            raise ValueError("fixture sync date range must be at most 367 days")
+        start = fixture_from_date
+    else:
+        start = requested_date - timedelta(days=1)
     return tuple(
         start + timedelta(days=offset) for offset in range((requested_date - start).days + 1)
     )
