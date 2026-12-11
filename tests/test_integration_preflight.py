@@ -4,6 +4,7 @@ not start without a current API binary and Playwright."""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -79,3 +80,38 @@ def test_an_unregistered_integration_test_is_refused(tmp_path: Path) -> None:
     assert refused.returncode == 8 and "tests/integration/test_new.py" in refused.stderr
     manifest.write_text("feature tests/integration/test_new.py\n")
     assert _run(tmp_path, "tests/test_plain.py").returncode == 0
+
+
+def test_storage_group_is_accepted_and_selected_by_storage_shard(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    runner = scripts / "storage-integration.sh"
+    shutil.copyfile(SCRIPT.with_name("storage-integration.sh"), runner)
+    runner.chmod(0o755)
+    (scripts / "toolchain.sh").write_text(":\n")
+    preflight = scripts / "integration-preflight.sh"
+    preflight.write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FOOTBALL_PROJECT_ROOT/preflight-args"\n'
+    )
+    preflight.chmod(0o755)
+    manifest = scripts / "storage-integration-tests.txt"
+    test_file = "tests/integration/test_migration_example.py"
+    manifest.write_text(f"storage {test_file}\n")
+
+    result = subprocess.run(
+        [str(runner)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "FOOTBALL_PROJECT_ROOT": str(tmp_path),
+            "INTEGRATION_SHARD": "storage",
+            "INTEGRATION_TESTS": test_file,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert "Unknown integration test group" not in result.stderr
+    assert "Missing .env" in result.stderr
+    assert (tmp_path / "preflight-args").read_text().strip() == test_file
