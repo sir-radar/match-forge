@@ -41,8 +41,9 @@ _AFFIXES = frozenset(
     | {"nk", "ks", "sd", "ca", "cfc", "kv", "kfc", "calcio"}
     | {"ik", "ff", "il", "aif", "tc", "sl", "us", "ss", "jk", "hnk", "hsk", "ofk", "pfc"}
     | {"fbc", "vfb", "vfl", "ssv", "bsc", "scu"}
+    | {"bfc", "kaa", "rfc", "rsc", "krc", "kvc", "tsv", "fsv", "spvgg", "tus", "vfr", "sg", "usv"}
 )
-_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong", "promesas"})
+_RESERVE = frozenset({"ii", "reserve", "reserves", "res", "jong", "promesas", "jeugd"})
 _RESERVE_PHRASES = frozenset({"dep fabril", "deportivo fabril", "sevilla atletico"})
 _TOKEN_VARIANTS = {
     "utd": "united",
@@ -178,6 +179,9 @@ def competition_season(text: str) -> tuple[str, tuple[int, int] | None]:
     return text[: match.start()].rstrip(" -–"), (start, end)
 
 
+_DEFINITE_ARTICLES = frozenset({"al", "el"})
+
+
 def _markers_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
     if left == right:
         return True
@@ -185,6 +189,14 @@ def _markers_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
     if "RESERVE" in left and "RESERVE" in right:
         return (left - {"U21", "U23"}) == (right - {"U21", "U23"})
     return False
+
+
+def _strip_leading_article(
+    core: tuple[tuple[str, bool], ...],
+) -> tuple[tuple[str, bool], ...]:
+    if len(core) >= 2 and not core[0][1] and core[0][0] in _DEFINITE_ARTICLES:
+        return core[1:]
+    return core
 
 
 def match_name(source: NameForm, team: NameForm) -> NameRule | None:
@@ -198,6 +210,14 @@ def match_name(source: NameForm, team: NameForm) -> NameRule | None:
     if source.words == team.words or source.canonical == team.canonical:
         return "EXACT"
     if _aligned(source.core, team.core) or _aligned(team.core, source.core):
+        return "VARIANT"
+    stripped_source = _strip_leading_article(source.core)
+    stripped_team = _strip_leading_article(team.core)
+    if (stripped_source != source.core or stripped_team != team.core) and (
+        stripped_source == stripped_team
+        or _aligned(stripped_source, stripped_team)
+        or _aligned(stripped_team, stripped_source)
+    ):
         return "VARIANT"
     return None
 
