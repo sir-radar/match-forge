@@ -72,6 +72,11 @@
       "reason": "Frontend-only cleanup PR #1072 (17 files under web/: removed unused exports and extracted shared poll-wait helper). No backend code, migration, data change or post-deployment operation; PR #1072 omitted its NONE declaration."
     },
     {
+      "sha": "7302146b66372f5edda9d526d77c7be9824025b5",
+      "pull_request": 1123,
+      "reason": "PR #1123's canonical-team-alias migration queues external-context refresh days through its INSERT/UPDATE trigger, so the refresh runs through the existing queue without a separate post-deployment operation. The migration test and previous-build compatibility are declared in #1123; the PR omitted its NONE operation declaration."
+    },
+    {
       "sha": "c03dd81f05522ae5c6377d1796769c80069855b8",
       "pull_request": 1125,
       "reason": "PR #1125 adds only the reviewed applied-migration disposition for 20261211032653. It changes no application code or SQL and requires no post-deployment operation; the PR omitted its NONE declaration."
