@@ -15,7 +15,7 @@ export default async function SoccerVitalPredictionsPage() {
       initialArchive={archive.ok ? archive.data : undefined}
       lockedSource="soccervital"
       pageTitle="SoccerVital predictions"
-      pageSubtitle="Established SoccerVital mathematical predictions (1X2, Double Chance, O/U 2.5, Correct Score) evaluated against MatchForge."
+      pageSubtitle="SoccerVital predictions compared with MatchForge forecasts."
     />
   );
 }

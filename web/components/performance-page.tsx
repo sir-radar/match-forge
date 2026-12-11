@@ -35,7 +35,7 @@ export function PerformancePage() {
   const updatePageSize = (value: 20 | 50 | 100) => { setPage(1); setPageSize(value); };
 
   return <div className="page">
-    <header className="page-heading"><div><small>Model monitoring</small><h1>League-level performance</h1><p>Chronological results from settled, immutable pre-kickoff MatchForge Forecast records. A minimum of 50 settled forecasts is required for a rating.</p></div></header>
+    <header className="page-heading"><div><small>Model monitoring</small><h1>League-level performance</h1><p>Results from settled pre-kickoff forecasts. Ratings require 50 matches.</p></div></header>
     <PerformanceFilters filters={filters} setFilters={updateFilters} competitions={competitions.data ?? []} />
     {performance.data && <p className="fixture-count"><LiveUpdateStatus available={checkpoint !== null} onRefresh={performance.retry} /></p>}
     {competitions.error && <ResourceError message={competitions.error} retry={competitions.retry} />}
@@ -49,7 +49,7 @@ export function PerformancePage() {
       setPage={setPage}
       setPageSize={updatePageSize}
     /> : null}
-    <section className="panel performance-note"><header><h2>Rating contract</h2></header><p>Policy pre-match-revisions-v2 counts each verified regulation-time fixture once. LATEST uses the latest strictly pre-kickoff revision; fixed horizons use the latest revision available by that cutoff. Prior outcomes must be known by each forecast’s knowledge cutoff. Top-3 and Top-5 count score categories, including 5+. Aggregated categories never count as exact scores. UNRATED means fewer than 50 eligible fixtures. WATCH, GOOD, and STRONG use the frozen league-comparison rule. Ratings describe forecast performance, not betting advice.</p></section>
+    <details className="panel performance-note"><summary className="cursor-pointer text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[var(--secondary)]"><h2 className="inline">How ratings work</h2></summary><p className="mt-3">Policy pre-match-revisions-v2 counts each verified regulation-time fixture once. LATEST uses the latest strictly pre-kickoff revision; fixed horizons use the latest revision available by that cutoff. Prior outcomes must be known by each forecast’s knowledge cutoff. Top-3 and Top-5 count score categories, including 5+. Aggregated categories never count as exact scores. UNRATED means fewer than 50 eligible fixtures. WATCH, GOOD, and STRONG use the frozen league-comparison rule. Ratings describe forecast performance, not betting advice.</p></details>
   </div>;
 }
 

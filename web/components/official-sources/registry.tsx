@@ -146,7 +146,7 @@ function ScopeList({ data, query }: { data: OfficialOverview; query: OfficialQue
     {!data.scopes.length ? <EmptyMessage title={filtered ? "No sources match the filters" : "No official sources registered yet"}
       detail={filtered ? undefined : "The scheduler loads the seed catalog shortly after the API starts."}>
       {filtered && <Link prefetch={false} href={OFFICIAL_PATH}>Clear filters</Link>}
-    </EmptyMessage> : <div role="region" aria-label="Official sources table" tabIndex={0} className="overflow-x-auto">
+    </EmptyMessage> : <div role="region" aria-label="Official sources table" tabIndex={0} className="contain-paint overflow-x-auto">
       <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
         <thead><tr>{["Publisher / scope", "Status", "Competition", "Schedule", "Last run", "Next run", ""].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
         <tbody>{data.scopes.map((scope) => <ScopeRow key={`${scope.publisher_code}/${scope.scope_code}`} scope={scope} query={query} />)}</tbody>

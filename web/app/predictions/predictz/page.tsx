@@ -15,7 +15,7 @@ export default async function PredictZPredictionsPage() {
       initialArchive={archive.ok ? archive.data : undefined}
       lockedSource="predictz"
       pageTitle="PredictZ predictions"
-      pageSubtitle="PredictZ daily and full-day (/all-games/) predictions (1X2 and Correct Score) evaluated against MatchForge."
+      pageSubtitle="PredictZ predictions compared with MatchForge forecasts."
     />
   );
 }
