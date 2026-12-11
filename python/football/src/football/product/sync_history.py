@@ -7,7 +7,7 @@ import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 from uuid import UUID
 
@@ -43,11 +43,30 @@ from football.work.storage import WorkLeaseLost
 class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
     """Run, queue and record historical match synchronisation."""
 
+    def _has_fresh_standings_snapshot(self, league_id: int, season: int) -> bool:
+        try:
+            row = self.connection.execute(
+                """SELECT 1
+                     FROM football.source_snapshots s
+                     JOIN football.providers p ON p.id = s.provider_id
+                    WHERE p.code = %s
+                      AND s.source_identity = %s
+                      AND s.status = 'validated'
+                      AND s.acquired_at >= clock_timestamp() - %s
+                    LIMIT 1""",
+                (PROVIDER_CODE, f"standings-{league_id}-{season}", timedelta(hours=12)),
+            ).fetchone()
+            return row is not None
+        except (psycopg.Error, AttributeError):
+            return False
+
     def _sync_history_job(self, league_id: int, season: int) -> tuple[int, int]:
         history_result = self._sync_league_history(league_id, season)
         if history_result is None:
             return 0, 0
         history_snapshot, history_observed_at, stored_history = history_result
+        if self._has_fresh_standings_snapshot(league_id, season):
+            return stored_history, 0
         try:
             standings_response = self.client.standings(league_id, season)
         except ApiFootballError:

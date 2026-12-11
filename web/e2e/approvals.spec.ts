@@ -22,7 +22,7 @@ test("the retired Approvals page points to GitHub merge and never requests appro
   if (test.info().project.name === "mobile") {
     await page.setViewportSize({ width: 320, height: 800 });
     const navigation = page.getByRole("navigation", { name: "Admin navigation" });
-    await expect(navigation.getByRole("link")).toHaveCount(9);
+    await expect(navigation.getByRole("link")).toHaveCount(10);
     const heading = await page.getByRole("heading", { name: "Approvals retired", exact: true }).boundingBox();
     expect(heading?.y).toBeLessThan(350);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

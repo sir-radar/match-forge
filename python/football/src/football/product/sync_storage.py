@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from football.product.competition_identity import normalize_canonical_competitio
 from football.product.derived_standings import calculate_standings
 from football.product.domain import (
     fixture_identity,
+    sha256_json,
     stable_id,
 )
 from football.product.fixture_attribution import fixture_attribution
@@ -31,6 +33,7 @@ from football.product.fixture_kickoff_authority import (
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
+    conflicts_with_official_kickoff,
     fixture_schedule_candidates,
     record_fixture_mapping_decision,
     regular_round,
@@ -65,7 +68,32 @@ _FIXTURE_RESULT_UPDATE_ALLOWED = """(
             OR EXCLUDED.result_score_basis <> 'UNKNOWN'
         )
     )
+) AND NOT EXISTS (
+    SELECT 1 FROM football.official_result_in_force(football.product_fixtures.fixture_id)
+) AND NOT EXISTS (
+    SELECT 1 FROM football.product_team_match_history h
+    WHERE h.fixture_id = football.product_fixtures.fixture_id
+      AND h.source_provider_code <> 'api_football'
+      AND (h.home_goals, h.away_goals) IS DISTINCT FROM (EXCLUDED.home_score, EXCLUDED.away_score)
 )"""
+
+
+@dataclass(slots=True)
+class MappingStats:
+    observations_recorded: int = 0
+    mapped_existing_fixtures: int = 0
+    mapped_new_fixtures: int = 0
+    unmapped_for_review: int = 0
+    contradictory_for_review: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "observations_recorded": self.observations_recorded,
+            "mapped_existing_fixtures": self.mapped_existing_fixtures,
+            "mapped_new_fixtures": self.mapped_new_fixtures,
+            "unmapped_for_review": self.unmapped_for_review,
+            "contradictory_for_review": self.contradictory_for_review,
+        }
 
 
 class ProductStorageMixin(ProductIdentityMixin):
@@ -204,6 +232,351 @@ class ProductStorageMixin(ProductIdentityMixin):
             observed_at,
         )
 
+    def _store_api_football_observation(
+        self,
+        row: Mapping[str, Any],
+        snapshot_id: UUID,
+        observed_at: datetime,
+        canonical_fixture_id: UUID | None,
+        *,
+        kickoff: datetime,
+        status: str,
+        score_basis: str,
+        home_score: int | None,
+        away_score: int | None,
+    ) -> bool:
+        fixture = _mapping(row, "fixture")
+        league = _mapping(row, "league")
+        teams = _mapping(row, "teams")
+        home = _mapping(teams, "home")
+        away = _mapping(teams, "away")
+        provider_fixture_id = str(_integer(fixture, "id"))
+        provider_status = str(_mapping(fixture, "status").get("short") or "")
+        elapsed = _mapping(fixture, "status").get("elapsed")
+        match_minute = (
+            elapsed
+            if isinstance(elapsed, int) and not isinstance(elapsed, bool) and 0 <= elapsed <= 180
+            else None
+        )
+        semantic_sha256 = sha256_json(
+            {
+                "provider": PROVIDER_CODE,
+                "match_id": provider_fixture_id,
+                "canonical_fixture_id": (
+                    str(canonical_fixture_id) if canonical_fixture_id else None
+                ),
+                "status": status,
+                "provider_status": provider_status or None,
+                "scores": [home_score, away_score],
+                "result_score_basis": score_basis,
+                "clock": [match_minute, None, None],
+                "source_updated_at": None,
+                "kickoff_at": kickoff.astimezone(UTC).isoformat(),
+            }
+        )
+        stale_after = observed_at + timedelta(minutes=15)
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO football.product_provider_fixture_observations (
+                    semantic_sha256, provider_code, provider_match_id,
+                    provider_competition_id, provider_competition_name,
+                    provider_home_team_id, provider_home_team_name,
+                    provider_away_team_id, provider_away_team_name,
+                    canonical_fixture_id, source_snapshot_id,
+                    kickoff_at, canonical_status, provider_status, home_score, away_score,
+                    match_minute, added_time, period, source_updated_at, observed_at,
+                    cache_expires_at, stale_after, last_fetched_at, result_score_basis
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                          %s, %s, %s, %s, %s, NULL, NULL, NULL, %s, NULL, %s, %s, %s)
+                ON CONFLICT (semantic_sha256) DO UPDATE SET
+                    canonical_fixture_id = COALESCE(
+                        football.product_provider_fixture_observations.canonical_fixture_id,
+                        EXCLUDED.canonical_fixture_id
+                    ),
+                    provider_competition_name = COALESCE(
+                        football.product_provider_fixture_observations.provider_competition_name,
+                        EXCLUDED.provider_competition_name
+                    ),
+                    provider_home_team_name = COALESCE(
+                        football.product_provider_fixture_observations.provider_home_team_name,
+                        EXCLUDED.provider_home_team_name
+                    ),
+                    provider_away_team_name = COALESCE(
+                        football.product_provider_fixture_observations.provider_away_team_name,
+                        EXCLUDED.provider_away_team_name
+                    ),
+                    last_fetched_at = GREATEST(
+                        football.product_provider_fixture_observations.last_fetched_at,
+                        EXCLUDED.last_fetched_at
+                    )
+                """,
+                (
+                    semantic_sha256,
+                    PROVIDER_CODE,
+                    provider_fixture_id,
+                    str(_integer(league, "id")),
+                    league.get("name"),
+                    str(_integer(home, "id")),
+                    home.get("name"),
+                    str(_integer(away, "id")),
+                    away.get("name"),
+                    canonical_fixture_id,
+                    snapshot_id,
+                    kickoff,
+                    status,
+                    provider_status or None,
+                    home_score,
+                    away_score,
+                    match_minute,
+                    observed_at,
+                    stale_after,
+                    observed_at,
+                    score_basis,
+                ),
+            )
+            return bool(cursor.rowcount)
+
+    def _record_unmapped_observation(
+        self,
+        row: Mapping[str, Any],
+        snapshot_id: UUID,
+        observed_at: datetime,
+        stats: MappingStats,
+        *,
+        kickoff: datetime,
+        status: str,
+        score_basis: str,
+        home_score: int | None,
+        away_score: int | None,
+        reason: str | None = None,
+        evidence: Mapping[str, Any] | None = None,
+    ) -> None:
+        if reason is not None:
+            provider_fixture_id = str(_integer(_mapping(row, "fixture"), "id"))
+            record_fixture_mapping_decision(
+                self.connection,
+                PROVIDER_CODE,
+                provider_fixture_id,
+                observed_at,
+                snapshot_id,
+                None,
+                "REVIEW_REQUIRED",
+                reason,
+                evidence or {},
+            )
+        if self._store_api_football_observation(
+            row,
+            snapshot_id,
+            observed_at,
+            None,
+            kickoff=kickoff,
+            status=status,
+            score_basis=score_basis,
+            home_score=home_score,
+            away_score=away_score,
+        ):
+            stats.observations_recorded += 1
+        stats.unmapped_for_review += 1
+
+    def _resolve_fixture_entities(
+        self,
+        row: Mapping[str, Any],
+        snapshot_id: UUID,
+        observed_at: datetime,
+        *,
+        persist_new_fixtures: bool,
+        stats: MappingStats,
+        obs_kwargs: Mapping[str, Any],
+    ) -> tuple[UUID, UUID, UUID, UUID, int] | None:
+        league = _mapping(row, "league")
+        teams = _mapping(row, "teams")
+        home, away = _mapping(teams, "home"), _mapping(teams, "away")
+        provider_comp_id = str(_integer(league, "id"))
+        competition_id = (
+            self._competition_id(provider_comp_id, snapshot_id)
+            if persist_new_fixtures
+            else self._existing_competition_id(provider_comp_id)
+        )
+        if competition_id is None:
+            self._record_unmapped_observation(
+                row,
+                snapshot_id,
+                observed_at,
+                stats,
+                reason="unmapped competition in mapping-only mode",
+                evidence={"provider_competition_id": str(_integer(league, "id"))},
+                **obs_kwargs,
+            )
+            return None
+        season = int(league["season"])
+        season_id = stable_id("season", competition_id, season)
+        if persist_new_fixtures:
+            self._ensure_season(competition_id, season_id)
+            if not self._competition_exists(competition_id):
+                self._store_fixture_competition(row, competition_id, observed_at)
+        country = str(league.get("country") or "World")
+        home_id = self._team_id(
+            home, country, snapshot_id, observed_at, create_missing=persist_new_fixtures
+        )
+        away_id = self._team_id(
+            away, country, snapshot_id, observed_at, create_missing=persist_new_fixtures
+        )
+        if home_id is None or away_id is None:
+            self._record_unmapped_observation(
+                row,
+                snapshot_id,
+                observed_at,
+                stats,
+                reason="unmapped team in mapping-only mode",
+                evidence={
+                    "provider_home_team_id": str(_integer(home, "id")),
+                    "provider_away_team_id": str(_integer(away, "id")),
+                },
+                **obs_kwargs,
+            )
+            return None
+        return competition_id, season_id, home_id, away_id, season
+
+    def _store_one_fixture(
+        self,
+        row: Mapping[str, Any],
+        snapshot_id: UUID,
+        observed_at: datetime,
+        *,
+        requested_day: date | None,
+        persist_new_fixtures: bool,
+        stats: MappingStats,
+    ) -> UUID | None:
+        fixture = _mapping(row, "fixture")
+        provider_fixture_id = str(_integer(fixture, "id"))
+        provider_status = str(_mapping(fixture, "status")["short"])
+        kickoff = self._validated_kickoff(
+            PROVIDER_CODE,
+            provider_fixture_id,
+            fixture.get("date"),
+            snapshot_id,
+            observed_at,
+            requested_day,
+            provider_status=provider_status,
+            epoch=fixture.get("timestamp"),
+        )
+        if kickoff is None:
+            return None
+        status = fixture_status(provider_status)
+        score_basis = _api_football_score_basis(provider_status)
+        goals = _mapping(row, "goals")
+        scored = status in {"FINISHED", "AWARDED"}
+        home_score = goals.get("home") if scored else None
+        away_score = goals.get("away") if scored else None
+        obs_kwargs: dict[str, Any] = {
+            "kickoff": kickoff,
+            "status": status,
+            "score_basis": score_basis,
+            "home_score": home_score,
+            "away_score": away_score,
+        }
+        entities = self._resolve_fixture_entities(
+            row,
+            snapshot_id,
+            observed_at,
+            persist_new_fixtures=persist_new_fixtures,
+            stats=stats,
+            obs_kwargs=obs_kwargs,
+        )
+        if entities is None:
+            return None
+        competition_id, season_id, home_id, away_id, season = entities
+        league = _mapping(row, "league")
+        match_id = self._product_fixture_id(
+            PROVIDER_CODE,
+            provider_fixture_id,
+            snapshot_id,
+            observed_at,
+            (competition_id, season_id, home_id, away_id),
+            season,
+            kickoff,
+            league.get("round"),
+            persist_new_fixtures=persist_new_fixtures,
+        )
+        if match_id is None:
+            self._record_unmapped_observation(row, snapshot_id, observed_at, stats, **obs_kwargs)
+            return None
+        with (
+            fixture_attribution(self.connection, snapshot_id),
+            self.connection.cursor() as cursor,
+        ):
+            if deleted_fixture(cursor, match_id):
+                return None
+            existed = (
+                cursor.execute(
+                    "SELECT 1 FROM football.product_fixtures WHERE fixture_id = %s",
+                    (match_id,),
+                ).fetchone()
+                is not None
+            )
+            if not existed and not persist_new_fixtures:
+                self._record_unmapped_observation(
+                    row, snapshot_id, observed_at, stats, **obs_kwargs
+                )
+                return None
+            if not existed:
+                self._ensure_season(competition_id, season_id)
+            cursor.execute(
+                """
+                INSERT INTO football.matches (id, competition_id, season_id)
+                VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
+                """,
+                (match_id, competition_id, season_id),
+            )
+            self._ensure_match_mapping(
+                cursor, match_id, provider_fixture_id, snapshot_id, observed_at
+            )
+            cursor.execute(
+                f"""
+                INSERT INTO football.product_fixtures (
+                    fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+                    status, home_score, away_score, venue, round_name,
+                    forecast_availability, updated_at, result_score_basis
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    'NOT_ENOUGH_HISTORY', %s, %s)
+                ON CONFLICT (fixture_id) DO UPDATE SET
+                    competition_id = EXCLUDED.competition_id,
+                    home_team_id = EXCLUDED.home_team_id,
+                    away_team_id = EXCLUDED.away_team_id,
+                    kickoff_at = EXCLUDED.kickoff_at,
+                    status = EXCLUDED.status, home_score = EXCLUDED.home_score,
+                    away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
+                    round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
+                    result_score_basis = EXCLUDED.result_score_basis
+                WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
+                  AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
+                """,
+                (
+                    match_id,
+                    competition_id,
+                    home_id,
+                    away_id,
+                    kickoff,
+                    status,
+                    home_score,
+                    away_score,
+                    _mapping(fixture, "venue").get("name"),
+                    league.get("round"),
+                    observed_at,
+                    score_basis,
+                ),
+            )
+            if self._store_api_football_observation(
+                row, snapshot_id, observed_at, match_id, **obs_kwargs
+            ):
+                stats.observations_recorded += 1
+            if existed:
+                stats.mapped_existing_fixtures += 1
+            else:
+                stats.mapped_new_fixtures += 1
+        return match_id
+
     def _store_fixtures(
         self,
         rows: Sequence[Mapping[str, Any]],
@@ -211,111 +584,25 @@ class ProductStorageMixin(ProductIdentityMixin):
         observed_at: datetime,
         *,
         requested_day: date | None = None,
+        persist_new_fixtures: bool = True,
+        mapping_stats: MappingStats | None = None,
     ) -> list[Mapping[str, Any]]:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         stored: list[Mapping[str, Any]] = []
         fixture_ids: list[UUID] = []
+        stats = mapping_stats if mapping_stats is not None else MappingStats()
         for row in rows:
-            fixture = _mapping(row, "fixture")
-            provider_fixture_id = str(_integer(fixture, "id"))
-            provider_status = str(_mapping(fixture, "status")["short"])
-            kickoff = self._validated_kickoff(
-                PROVIDER_CODE,
-                provider_fixture_id,
-                fixture.get("date"),
+            match_id = self._store_one_fixture(
+                row,
                 snapshot_id,
                 observed_at,
-                requested_day,
-                provider_status=provider_status,
-                epoch=fixture.get("timestamp"),
+                requested_day=requested_day,
+                persist_new_fixtures=persist_new_fixtures,
+                stats=stats,
             )
-            if kickoff is None:
-                continue
-            league = _mapping(row, "league")
-            teams = _mapping(row, "teams")
-            home = _mapping(teams, "home")
-            away = _mapping(teams, "away")
-            competition_id = self._competition_id(str(_integer(league, "id")), snapshot_id)
-            season = int(league["season"])
-            season_id = stable_id("season", competition_id, season)
-            self._ensure_season(competition_id, season_id)
-            if not self._competition_exists(competition_id):
-                self._store_fixture_competition(row, competition_id, observed_at)
-            country = str(league.get("country") or "World")
-            home_id = self._team_id(home, country, snapshot_id, observed_at)
-            away_id = self._team_id(away, country, snapshot_id, observed_at)
-            match_id = self._product_fixture_id(
-                PROVIDER_CODE,
-                provider_fixture_id,
-                snapshot_id,
-                observed_at,
-                (competition_id, season_id, home_id, away_id),
-                season,
-                kickoff,
-                league.get("round"),
-            )
-            if match_id is None:
-                continue
-            status = fixture_status(provider_status)
-            score_basis = _api_football_score_basis(provider_status)
-            goals = _mapping(row, "goals")
-            # An awarded result keeps the awarded score; form marks it as awarded.
-            scored = status in {"FINISHED", "AWARDED"}
-            home_score = goals.get("home") if scored else None
-            away_score = goals.get("away") if scored else None
-            with (
-                fixture_attribution(self.connection, snapshot_id),
-                self.connection.cursor() as cursor,
-            ):
-                if deleted_fixture(cursor, match_id):
-                    continue
-                cursor.execute(
-                    """
-                    INSERT INTO football.matches (id, competition_id, season_id)
-                    VALUES (%s, %s, %s) ON CONFLICT DO NOTHING
-                    """,
-                    (match_id, competition_id, season_id),
-                )
-                self._ensure_match_mapping(
-                    cursor, match_id, provider_fixture_id, snapshot_id, observed_at
-                )
-                cursor.execute(
-                    f"""
-                    INSERT INTO football.product_fixtures (
-                        fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                        status, home_score, away_score, venue, round_name,
-                        forecast_availability, updated_at, result_score_basis
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        'NOT_ENOUGH_HISTORY', %s, %s)
-                    ON CONFLICT (fixture_id) DO UPDATE SET
-                        competition_id = EXCLUDED.competition_id,
-                        home_team_id = EXCLUDED.home_team_id,
-                        away_team_id = EXCLUDED.away_team_id,
-                        kickoff_at = EXCLUDED.kickoff_at,
-                        status = EXCLUDED.status, home_score = EXCLUDED.home_score,
-                        away_score = EXCLUDED.away_score, venue = EXCLUDED.venue,
-                        round_name = EXCLUDED.round_name, updated_at = EXCLUDED.updated_at,
-                        result_score_basis = EXCLUDED.result_score_basis
-                    WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
-                      AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
-                    """,
-                    (
-                        match_id,
-                        competition_id,
-                        home_id,
-                        away_id,
-                        kickoff,
-                        status,
-                        home_score,
-                        away_score,
-                        _mapping(fixture, "venue").get("name"),
-                        league.get("round"),
-                        observed_at,
-                        score_basis,
-                    ),
-                )
-            stored.append(row)
-            fixture_ids.append(match_id)
+            if match_id is not None:
+                stored.append(row)
+                fixture_ids.append(match_id)
         # The caller commits the chunk; duplicates it created are resolved with it.
         resolve_new_fixtures(self.connection, fixture_ids)
         return stored
@@ -500,18 +787,103 @@ class ProductStorageMixin(ProductIdentityMixin):
         season: int,
         kickoff: datetime,
         round_name: str | None,
+        *,
+        persist_new_fixtures: bool = True,
     ) -> UUID | None:
         mapped = self._mapped_match_id(provider, native)
         competition, season_id, home, away = occurrence
         if mapped is not None:
+            if conflicts_with_official_kickoff(self.connection, mapped, kickoff):
+                record_fixture_mapping_decision(
+                    self.connection,
+                    provider,
+                    native,
+                    observed,
+                    snapshot,
+                    mapped,
+                    "REVIEW_REQUIRED",
+                    "native kickoff change conflicts with the accepted official schedule",
+                    {"candidate_kickoff_at": kickoff.isoformat()},
+                )
+                return None
             return self._validate_product_fixture_binding(
                 provider, native, snapshot, observed, occurrence, mapped, kickoff, round_name
             )
+        exact_matches = self.connection.execute(
+            """SELECT f.fixture_id
+               FROM football.product_effective_fixtures f
+               WHERE f.identity_status = 'VERIFIED'
+                 AND football.product_competition_root(f.competition_id)
+                     = football.product_competition_root(%s)
+                 AND football.product_team_merge_at(f.home_team_id, %s)
+                     = football.product_team_merge_at(%s, %s)
+                 AND football.product_team_merge_at(f.away_team_id, %s)
+                     = football.product_team_merge_at(%s, %s)
+                 AND f.kickoff_at = %s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM football.match_provider_mappings mpm
+                     JOIN football.providers p ON p.id = mpm.provider_id
+                     WHERE mpm.match_id = f.fixture_id
+                       AND p.code = %s
+                       AND mpm.provider_match_id <> %s
+                       AND mpm.valid_to IS NULL
+                 )
+               ORDER BY f.fixture_id""",
+            (
+                competition,
+                observed,
+                home,
+                observed,
+                observed,
+                away,
+                observed,
+                kickoff,
+                provider,
+                native,
+            ),
+        ).fetchall()
+        if len(exact_matches) == 1:
+            matched_id = cast(UUID, exact_matches[0][0])
+            record_fixture_mapping_decision(
+                self.connection,
+                provider,
+                native,
+                observed,
+                snapshot,
+                matched_id,
+                "AUTO_ACCEPTED",
+                "exact_occurrence_corroborated_v1",
+                {
+                    "competition_id": str(competition),
+                    "home_team_id": str(home),
+                    "away_team_id": str(away),
+                    "kickoff_at": kickoff.isoformat(),
+                },
+            )
+            return matched_id
+        if len(exact_matches) > 1:
+            record_fixture_mapping_decision(
+                self.connection,
+                provider,
+                native,
+                observed,
+                snapshot,
+                exact_matches[0][0],
+                "REVIEW_REQUIRED",
+                "multiple verified canonical fixtures match exact occurrence",
+                {
+                    "candidate_fixture_ids": [str(row[0]) for row in exact_matches],
+                    "kickoff_at": kickoff.isoformat(),
+                },
+            )
+            return None
         generated = fixture_identity(competition, str(season), kickoff, home, away)
         candidates = fixture_schedule_candidates(
             self.connection, occurrence, kickoff, round_name, native=(provider, native)
         )
-        if not candidates or (len(candidates) == 1 and candidates[0][:2] == (generated, kickoff)):
+        if not candidates:
+            return generated if persist_new_fixtures else None
+        if len(candidates) == 1 and candidates[0][:2] == (generated, kickoff):
             return generated
         if len(candidates) == 1 and candidates[0][1] == kickoff:
             candidate = candidates[0][0]

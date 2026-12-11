@@ -196,6 +196,7 @@ describe("ProviderCoverageCenter", () => {
     const initial = parseProviderCoverage(samplePayload);
     render(<ProviderCoverageCenter initialDate="2026-12-10" initialData={initial} />);
 
+    expect(calls).toHaveLength(0);
     expect(screen.getAllByText("Unknown")).toHaveLength(2);
     expect(screen.getByText(/72 \(90\.0% of 80\)/)).toBeTruthy();
 
