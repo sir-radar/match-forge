@@ -51,7 +51,7 @@ const (
 	providerIntegrityMigration    int64 = 20261205053409
 	soccerwayFixturesMigration    int64 = 20261207043244
 	providerCoverageSyncMigration int64 = 20261210150000
-	soccerVitalSyncMigration      int64 = 20261211032214
+	soccerVitalSyncMigration      int64 = 20261211040000
 )
 
 func gooseMigrationAppliedProbe(versionID int64) string {
