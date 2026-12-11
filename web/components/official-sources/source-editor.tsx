@@ -134,7 +134,7 @@ export function SourceEditor({ publisher, scope, workspace, prefill, tables, clo
             .map((item, position, rest) => link.primary && position === 0 && !rest.some((other) => other.primary) ? { ...item, primary: true } : item) })}>
           Remove<span className="sr-only"> resource {index + 1}</span></button>
       </div>)}
-      {primaryCount !== 1 && <p role="alert" className="text-sm text-[var(--error)]">Mark exactly one primary resource.</p>}
+      {primaryCount !== 1 && <p role="alert" className="text-sm text-mf-error">Mark exactly one primary resource.</p>}
       <div><button type="button" className="mf-button" disabled={form.resources.length >= 10}
         onClick={() => update({ resources: [...form.resources, { url: "", role: "UNSPECIFIED", primary: false }] })}>Add resource</button></div>
     </fieldset>
@@ -178,7 +178,7 @@ export function SourceEditor({ publisher, scope, workspace, prefill, tables, clo
     </section>
     <label className="grid gap-1 text-sm">Why are you changing this? (kept in the history)<Input maxLength={1000} value={note} onChange={(event) => { setNote(event.target.value); setPlan(null); setSaved(false); }} /></label>
 
-    {error && <p role="alert" className="text-sm text-[var(--error)]">{error}</p>}
+    {error && <p role="alert" className="text-sm text-mf-error">{error}</p>}
     {plan && <PlanReview plan={plan} blocking={blocking} warnings={warnings} />}
     <div className="flex flex-wrap items-start gap-2">
       <button type="submit" className={plan ? "mf-button" : "mf-button mf-button-primary"} disabled={pending || primaryCount !== 1}>
@@ -250,7 +250,7 @@ function CompetitionPicker({ value, onChange }: { value: string; onChange: (valu
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (!searching && query.trim().length >= 2) void search(); } }} /></label>
       <button type="button" className="mf-button" disabled={searching || query.trim().length < 2} onClick={() => void search()}>{searching ? "Searching…" : "Search"}</button>
     </div>
-    {error && <span role="alert" className="text-sm text-[var(--error)]">{error}</span>}
+    {error && <span role="alert" className="text-sm text-mf-error">{error}</span>}
     <label className="grid gap-1 text-sm">Mapped competition
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         <option value="">Not mapped</option>

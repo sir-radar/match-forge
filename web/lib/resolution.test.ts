@@ -29,6 +29,13 @@ describe("resolution contract", () => {
 });
 
 describe("browser transport", () => {
+  it("keeps a malformed run ID inside its path segment", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("{}", { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    await resolutionApi.run("../releases").catch(() => undefined);
+    expect(fetch.mock.calls[0][0]).toBe("/admin/api/sync-runs/..%2Freleases");
+  });
+
   it("uses the same-origin bridge with cancellation and no caching", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ case_key: "team:one", status: "VERIFIED", evidence_version: "a".repeat(64), guidance: { problem: "p", owner: "o", recommended: null, actions: [], missing_evidence: [], blockers: [], expected_impact: "i", downstream: "d" } }), { status: 200 }));
     vi.stubGlobal("fetch", fetch);

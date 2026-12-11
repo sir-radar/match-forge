@@ -232,5 +232,5 @@ export const resolutionApi = {
   batchPreview: (decisions: Decision[], signal?: AbortSignal) => request("resolution/batch-preview", (value) => parseBatchPreview(value, decisions), { signal, body: { requests: decisions } }),
   batchApply: (decisions: Decision[], token: string) => request("resolution/batch-apply", (value) => parseBatchResult(value, decisions), { body: { requests: decisions }, token }),
   recoverResult: (fixtureId: string) => request("sync/result-recovery", parseSyncRun, { body: { fixture_id: fixtureId } }),
-  run: (runId: string, signal?: AbortSignal) => request(`sync-runs/${runId}`, parseSyncRun, { signal }),
+  run: (runId: string, signal?: AbortSignal) => request(`sync-runs/${encodeURIComponent(runId)}`, parseSyncRun, { signal }),
 };

@@ -42,9 +42,9 @@ export function ModelAgreementFilter({
     <div
       role="group"
       aria-label="Model Agreement"
-      className="flex flex-wrap items-center gap-1 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 py-1 font-mono text-[10px] tabular-nums"
+      className="flex flex-wrap items-center gap-1 rounded-sm border border-mf-high bg-mf-container px-2 py-1 font-mono text-mf-10 tabular-nums"
     >
-      <span className="mr-1 text-[9px] uppercase tracking-wider text-[#86948a]">
+      <span className="mr-1 text-mf-9 uppercase tracking-wider text-mf-outline">
         Model Agreement:
       </span>
       {THRESHOLDS.map((preset) => {
@@ -55,17 +55,17 @@ export function ModelAgreementFilter({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(preset.value)}
-            className={`rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors ${
+            className={`rounded-sm border px-1.5 py-0.5 text-mf-10 transition-colors ${
               active
-                ? "border-[#4edea3] bg-[#4edea3]/15 font-semibold text-[#4edea3]"
-                : "border-[#262a34] bg-[#141821] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
+                ? "border-mf-primary bg-mf-primary/15 font-semibold text-mf-primary"
+                : "border-mf-high bg-[#141821] text-mf-muted hover:border-mf-line hover:text-mf-ink"
             }`}
           >
             {preset.label}
           </button>
         );
       })}
-      <label className="ml-1 inline-flex items-center gap-1 text-[#86948a]">
+      <label className="ml-1 inline-flex items-center gap-1 text-mf-outline">
         <span className="sr-only">Custom minimum model agreement (%)</span>
         <input
           type="number"
@@ -76,7 +76,7 @@ export function ModelAgreementFilter({
           placeholder="0–100%"
           value={customPct}
           onChange={(event) => handleCustomChange(event.target.value)}
-          className="h-6 w-16 rounded-sm border border-[#262a34] bg-[#0f131c] px-1.5 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]"
+          className="h-6 w-16 rounded-sm border border-mf-high bg-mf-surface px-1.5 text-mf-10 text-mf-ink outline-none focus:border-mf-secondary"
         />
         <span>%</span>
       </label>
@@ -85,7 +85,7 @@ export function ModelAgreementFilter({
           type="button"
           onClick={() => onChange("")}
           aria-label="Clear model agreement filter"
-          className="ml-1 text-[9px] text-[#86948a] underline hover:text-[#dfe2ef]"
+          className="ml-1 text-mf-9 text-mf-outline underline hover:text-mf-ink"
         >
           Clear
         </button>

@@ -9,7 +9,7 @@ import type { ManagedSourceData, SourceReview } from "./source-management";
 
 const controls = "flex flex-wrap items-end gap-3";
 const field = "grid gap-1 text-sm";
-const select = "h-9 rounded-sm border border-[var(--highest)] bg-[var(--lowest)] px-2";
+const select = "h-9 rounded-sm border border-mf-highest bg-mf-lowest px-2";
 const DEFAULT_TIMEZONE = "Africa/Lagos";
 const DEFAULT_HOUR = 9;
 
@@ -44,7 +44,7 @@ export function AddExternalSource({ day }: { day: string }) {
       setBusy(false);
     }
   }
-  return <form className="mb-4 grid gap-2 rounded border border-[var(--line)] p-4" onSubmit={add} aria-labelledby="add-source-heading">
+  return <form className="mb-4 grid gap-2 rounded border border-mf-line p-4" onSubmit={add} aria-labelledby="add-source-heading">
     <h2 id="add-source-heading" className="text-base">Add a prediction source</h2>
     <div className={controls}>
       <label className={`${field} min-w-0 flex-1 basis-64`}>Website address
@@ -132,7 +132,7 @@ export function ManageExternalSource({ source, day, initialRun }: { source: Mana
 
   const sourceHref = safeHttpUrl(source.url);
 
-  return <section id="manage-source" className="space-y-4 rounded border border-[var(--line)] p-4" aria-labelledby="source-management-title">
+  return <section id="manage-source" className="space-y-4 rounded border border-mf-line p-4" aria-labelledby="source-management-title">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 id="source-management-title">{source.name}</h2>
@@ -178,7 +178,7 @@ function ApprovalCard({ source, day, preview }: { source: ManagedSourceData; day
   const perform = () => postSourceAction(source.code, source.activation_ready
     ? { action: "activate", version: source.candidate_version, confirmed: true, note }
     : { action: "approve", version: source.candidate_version, confirmed: true, note, date: day, timezone, schedule_hour: hour === "" ? null : Number(hour) });
-  return <section aria-labelledby="approval-heading" className="space-y-3 rounded border border-[var(--primary)] p-4">
+  return <section aria-labelledby="approval-heading" className="space-y-3 rounded border border-mf-primary p-4">
     <h3 id="approval-heading">Review &amp; activate</h3>
     <dl className="grid gap-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-x-4">
       <dt className="font-semibold">Source</dt><dd>{source.name} · {hostname(source.url)}</dd>
@@ -274,7 +274,7 @@ function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: str
 
   const update = (name: string, value: unknown) => setConfiguration((current) => current && { ...current, [name]: value });
   const fields = (configuration?.fields ?? {}) as Record<string, string>;
-  return <details className="rounded border border-[var(--line)] p-3">
+  return <details className="rounded border border-mf-line p-3">
     <summary className="cursor-pointer font-semibold">Advanced settings</summary>
     <div className="mt-3 space-y-3">
       <p className="mf-muted text-sm">Changing the mapping creates a new revision and previews it. The approved revision keeps collecting until you approve the change.</p>
@@ -316,7 +316,7 @@ function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: str
             <option value="plain">Selection only</option><option value="score_suffix">Selection with score suffix</option><option value="match_cell">Grouped match cell</option>
           </select></label>
         </div>
-        <label className={field}>Market labels (optional)<textarea className="rounded-sm border border-[var(--highest)] bg-[var(--lowest)] p-2" value={aliasText}
+        <label className={field}>Market labels (optional)<textarea className="rounded-sm border border-mf-highest bg-mf-lowest p-2" value={aliasText}
           onChange={(event) => setAliasText(event.target.value)} placeholder="Local label = Home" maxLength={2048} /></label>
       </fieldset>}
       {problem && <p role="alert">{problem}</p>}
@@ -339,7 +339,7 @@ function Window({ shown, total, what }: { shown: number; total?: number; what: s
 function SourceHistory({ source }: { source: ManagedSourceData }) {
   if (!source.versions.length && !source.events.length && !source.reviews.length) return null;
   const activated = new Set(source.events.filter((event) => event.action === "activate").map((event) => event.configuration_version));
-  return <details className="rounded border border-[var(--line)] p-3">
+  return <details className="rounded border border-mf-line p-3">
     <summary className="cursor-pointer font-semibold">History and evidence</summary>
     <div className="mt-3 space-y-3 text-sm">
       {source.versions.length > 0 && <div><h3>Revisions</h3><Window shown={source.versions.length} total={source.version_count} what="revisions" />

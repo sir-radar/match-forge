@@ -56,7 +56,7 @@ export function CorrectType({ id, current }: { id: string; current: string }) {
   const [type, setType] = useState(current);
   return <div className="flex flex-wrap items-center gap-2">
     <label className="sr-only" htmlFor={`type-${id}`}>Rivalry type</label>
-    <select id={`type-${id}`} className="min-h-11 rounded-sm border border-[var(--line)] bg-[var(--low)] px-2" value={type} onChange={(event) => setType(event.target.value)}>
+    <select id={`type-${id}`} className="min-h-11 rounded-sm border border-mf-line bg-mf-low px-2" value={type} onChange={(event) => setType(event.target.value)}>
       {TYPES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
     </select>
     <ActionButton label="Save type" owner disabled={type === current}
@@ -103,7 +103,7 @@ export function FindTeam({ clubKey, clubName }: { clubKey: string; clubName: str
   }
   return <div className="space-y-2">
     <form onSubmit={(event) => void search(event)} className="flex flex-wrap items-end gap-2" aria-label={`Find a team for ${clubName}`}>
-      <label className="grid gap-1">Find the team in MatchForge<input name="team" minLength={2} maxLength={80} className="min-h-11 rounded-sm border border-[var(--line)] bg-[var(--low)] px-2" /></label>
+      <label className="grid gap-1">Find the team in MatchForge<input name="team" minLength={2} maxLength={80} className="min-h-11 rounded-sm border border-mf-line bg-mf-low px-2" /></label>
       <button type="submit" className="mf-button" disabled={searching}>{searching ? "Searching…" : "Search"}</button>
     </form>
     {error && <p role="alert" className="mf-notice mf-notice-error">{error}</p>}

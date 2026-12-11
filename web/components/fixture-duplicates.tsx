@@ -81,7 +81,7 @@ export function MarkDuplicateButton({ candidate }: { candidate: DuplicateCandida
 export function DuplicateWorkbenchLauncher({ inline = false }: { inline?: boolean }) {
   const selection = useDuplicateSelection();
   const open = inline || selection.open;
-  return <section aria-label="Mark as duplicate" className="duplicate-workbench rounded border border-[var(--line)] p-3 my-2">
+  return <section aria-label="Mark as duplicate" className="duplicate-workbench rounded border border-mf-line p-3 my-2">
     <div className="flex flex-wrap items-center gap-2">
       <h2 className="text-base font-semibold">Mark as duplicate</h2>
       <span className="mf-muted text-sm">{selection.items.length} selected · owner only</span>
@@ -340,7 +340,7 @@ function KickoffView({ kickoff }: { kickoff: KickoffDecision }) {
 }
 
 function OutcomeView({ outcome }: { outcome: DuplicateOutcome }) {
-  return <div role="status" className="rounded border border-[var(--line)] p-2 text-sm" data-testid="duplicate-outcome">
+  return <div role="status" className="rounded border border-mf-line p-2 text-sm" data-testid="duplicate-outcome">
     <p><b>{outcome.status === "CONSOLIDATED" ? "Merged" : outcome.status === "BLOCKED" ? "Not merged" : outcome.status === "REVERSED" ? "Reversed" : "Already merged"}</b>
       {outcome.survivor_id && <> · kept <code>{outcome.survivor_id}</code></>}</p>
     {outcome.hidden_fixture_ids && outcome.hidden_fixture_ids.length > 0 && <p>Merged into it: {outcome.hidden_fixture_ids.map((id) => <code key={id} className="mr-1">{id}</code>)}</p>}

@@ -138,7 +138,7 @@ function Attention({ runs, coverage, operations, recovery, now }: AttentionProps
   return <section className="coverage-panel" aria-labelledby="attention-title">
     <header><h2 id="attention-title">Needs attention</h2></header>
     {items.length === 0 ? <p className="p-3">Nothing needs attention right now.</p>
-      : <ul className="grid gap-px">{items.map((item) => <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 bg-[var(--lowest)] p-3">
+      : <ul className="grid gap-px">{items.map((item) => <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 bg-mf-lowest p-3">
         <span>{item.text}</span><a className="font-semibold underline" href={item.href}>{item.action}</a>
       </li>)}</ul>}
   </section>;
@@ -199,5 +199,5 @@ function TechnicalCoverage({ coverage, state, configuration, loading }: Coverage
 }
 
 function Metric({ term, value, detail }: { term: string; value: string; detail?: string }) {
-  return <div><dt>{term}</dt><dd>{value}</dd>{detail && <dd className="text-xs text-[var(--muted)]">{detail}</dd>}</div>;
+  return <div><dt>{term}</dt><dd>{value}</dd>{detail && <dd className="text-xs text-mf-muted">{detail}</dd>}</div>;
 }

@@ -66,7 +66,7 @@ const FILTER_LABELS: Record<keyof FacetFilters, string> = {
 };
 
 const mono = "font-mono tabular-nums";
-const control = "h-8 w-full min-w-0 rounded-sm border border-[#262a34] bg-[#1c1f29] px-2 text-[10px] text-[#dfe2ef] outline-none focus:border-[#7bd0ff]";
+const control = "h-8 w-full min-w-0 rounded-sm border border-mf-high bg-mf-container px-2 text-mf-10 text-mf-ink outline-none focus:border-mf-secondary";
 
 export function PredictionsPage({
   initialDate,
@@ -128,7 +128,7 @@ export function PredictionsPage({
   };
 
   return (
-    <div className="min-h-screen bg-[#0f131c] text-[#dfe2ef] antialiased">
+    <div className="min-h-screen bg-mf-surface text-mf-ink antialiased">
       <PredictionsHeader status={requestState(predictions)} />
       <main id="main" tabIndex={-1} className="min-h-[calc(100vh-3.5rem)] pt-14">
         <Intro
@@ -189,17 +189,17 @@ function PredictionTableResource({ day, predictions, reset }: { day: string; pre
   } else {
     content = <Results predictions={predictions} />;
   }
-  return <section className="w-full bg-[#0f131c] px-4 py-3" aria-label="External prediction records"><div className="mx-auto max-w-[1720px]">{content}</div></section>;
+  return <section className="w-full bg-mf-surface px-4 py-3" aria-label="External prediction records"><div className="mx-auto max-w-[1720px]">{content}</div></section>;
 }
 
 function PredictionsHeader({ status }: { status: string }) {
   return (
-    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-[#262a34] bg-[#0a0e17]">
+    <header className="fixed inset-x-0 top-0 z-50 h-14 border-b border-mf-high bg-mf-lowest">
       <div className="flex h-full w-full items-center justify-between px-4">
         <div className="flex min-w-0 items-center gap-5">
           <div className="flex shrink-0 items-center gap-1.5">
             <Link href="/" aria-label="MatchForge home" className="flex items-center"><Logo /></Link>
-            <span className={`${mono} hidden rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-1 py-0.5 text-[9px] text-[#86948a] sm:inline`}>CORE.v4</span>
+            <span className={`${mono} hidden rounded-sm border border-mf-line bg-mf-container px-1 py-0.5 text-mf-9 text-mf-outline sm:inline`}>CORE.v4</span>
           </div>
           <nav aria-label="Primary navigation" className="hidden h-14 items-stretch md:flex">
             <HeaderLink href="/">Matches</HeaderLink>
@@ -210,10 +210,10 @@ function PredictionsHeader({ status }: { status: string }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          <div className={`hidden items-center gap-2 rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-1 text-[9px] uppercase tracking-wider sm:flex ${mono}`}>Selections: {status}</div>
-          <div className={`hidden items-center gap-1 text-[10px] text-[#bbcabf] lg:flex ${mono}`}><span aria-hidden="true">◷</span> {DISPLAY_TIME_ZONE}</div>
-          <div className="hidden h-4 w-px bg-[#262a34] lg:block" />
-          <span className="grid h-8 w-8 place-items-center rounded-full bg-[#4edea3] text-[#003824]"><Icon name="person" className="h-[18px] w-[18px]" /><span className="sr-only">Operator profile</span></span>
+          <div className={`hidden items-center gap-2 rounded-sm border border-mf-line bg-mf-container px-2 py-1 text-mf-9 uppercase tracking-wider sm:flex ${mono}`}>Selections: {status}</div>
+          <div className={`hidden items-center gap-1 text-mf-10 text-mf-muted lg:flex ${mono}`}><span aria-hidden="true">◷</span> {DISPLAY_TIME_ZONE}</div>
+          <div className="hidden h-4 w-px bg-mf-high lg:block" />
+          <span className="grid h-8 w-8 place-items-center rounded-full bg-mf-primary text-mf-on-primary"><Icon name="person" className="h-[18px] w-[18px]" /><span className="sr-only">Operator profile</span></span>
         </div>
       </div>
     </header>
@@ -225,7 +225,7 @@ function HeaderLink({ href, current = false, children }: { href: string; current
     <Link
       href={href}
       aria-current={current ? "page" : undefined}
-      className={`grid place-items-center border-b-2 px-3 font-['Space_Grotesk',system-ui,sans-serif] text-[13px] font-semibold transition-colors ${current ? "border-[#4edea3] bg-[#262a34] text-[#4edea3]" : "border-transparent text-[#bbcabf] hover:bg-[#1c1f29] hover:text-[#dfe2ef]"}`}
+      className={`grid place-items-center border-b-2 px-3 font-['Space_Grotesk',system-ui,sans-serif] text-mf-13 font-semibold transition-colors ${current ? "border-mf-primary bg-mf-high text-mf-primary" : "border-transparent text-mf-muted hover:bg-mf-container hover:text-mf-ink"}`}
     >
       {children}
     </Link>
@@ -249,11 +249,11 @@ function Intro({
     { href: "/predictions/predictz", label: "PredictZ", active: lockedSource === "predictz" },
   ];
   return (
-    <section className="w-full border-b border-[#262a34] bg-[#0a0e17] px-4 py-3">
+    <section className="w-full border-b border-mf-high bg-mf-lowest px-4 py-3">
       <div className="mx-auto grid max-w-[1720px] gap-3 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-center">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">{title ?? "External predictions"}</h1>
-          <p className="mt-1 max-w-3xl text-[12px] leading-5 text-[#bbcabf]">{subtitle ?? "Public predictions are stored for comparison with MatchForge forecasts."}</p>
+          <p className="mt-1 max-w-3xl text-mf-12 leading-5 text-mf-muted">{subtitle ?? "Public predictions are stored for comparison with MatchForge forecasts."}</p>
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
             <nav aria-label="External prediction sources" className="flex flex-wrap items-center gap-1.5">
               {tabs.map((tab) => (
@@ -261,10 +261,10 @@ function Intro({
                   key={tab.href}
                   href={tab.href}
                   aria-current={tab.active ? "page" : undefined}
-                  className={`rounded-sm border px-2.5 py-1 text-[11px] font-semibold transition-colors ${mono} ${
+                  className={`rounded-sm border px-2.5 py-1 text-mf-11 font-semibold transition-colors ${mono} ${
                     tab.active
-                      ? "border-[#4edea3] bg-[#4edea3]/15 text-[#4edea3]"
-                      : "border-[#262a34] bg-[#181b25] text-[#bbcabf] hover:border-[#3c4a42] hover:text-[#dfe2ef]"
+                      ? "border-mf-primary bg-mf-primary/15 text-mf-primary"
+                      : "border-mf-high bg-mf-low text-mf-muted hover:border-mf-line hover:text-mf-ink"
                   }`}
                 >
                   {tab.label}
@@ -275,11 +275,11 @@ function Intro({
           </div>
         </div>
 
-        <div className="flex items-start gap-2 rounded-sm border border-[#4edea3]/25 bg-[#181b25] px-3 py-2">
-          <Icon name="verified" className="h-5 w-5 shrink-0 text-[#4edea3]" />
+        <div className="flex items-start gap-2 rounded-sm border border-mf-primary/25 bg-mf-low px-3 py-2">
+          <Icon name="verified" className="h-5 w-5 shrink-0 text-mf-primary" />
           <div className="min-w-0">
-            <strong className={`text-[10px] uppercase tracking-wide text-[#4edea3] ${mono}`}>Model influence: 0.00%</strong>
-            <p className="mt-0.5 text-[11px] leading-4 text-[#bbcabf]">External selections never change MatchForge forecast probabilities.</p>
+            <strong className={`text-mf-10 uppercase tracking-wide text-mf-primary ${mono}`}>Model influence: 0.00%</strong>
+            <p className="mt-0.5 text-mf-11 leading-4 text-mf-muted">External selections never change MatchForge forecast probabilities.</p>
           </div>
         </div>
       </div>
@@ -349,12 +349,12 @@ function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string)
         disabled={busy}
         aria-label="Import PredictZ HTML"
         onClick={() => inputRef.current?.click()}
-        className={`rounded-sm border border-[#4edea3]/60 bg-[#4edea3]/15 px-3 py-1 text-[11px] font-semibold text-[#4edea3] transition-colors hover:bg-[#4edea3]/25 disabled:opacity-50 ${mono}`}
+        className={`rounded-sm border border-mf-primary/60 bg-mf-primary/15 px-3 py-1 text-mf-11 font-semibold text-mf-primary transition-colors hover:bg-mf-primary/25 disabled:opacity-50 ${mono}`}
       >
         {busy ? "Importing…" : "Import HTML"}
       </button>
       {status && (
-        <span className={`text-[11px] ${mono} ${status.kind === "error" ? "text-[#ffb4ab]" : "text-[#4edea3]"}`}>
+        <span className={`text-mf-11 ${mono} ${status.kind === "error" ? "text-mf-error" : "text-mf-primary"}`}>
           {status.text}
         </span>
       )}
@@ -364,15 +364,15 @@ function PredictZHtmlImport({ onImported }: { onImported: (importedDate: string)
 
 function MetricStrip({ reviewed, tracked }: { reviewed: number; tracked: number }) {
   return (
-    <section className="w-full border-b border-[#262a34] bg-[#0f131c] px-4 py-3" aria-label="External prediction summary">
+    <section className="w-full border-b border-mf-high bg-mf-surface px-4 py-3" aria-label="External prediction summary">
       <dl className="mx-auto grid max-w-[1720px] grid-cols-2 gap-4">
-        <div className="border-l-2 border-[var(--secondary)] pl-3">
-          <dt className={`text-[10px] uppercase text-[var(--muted)] ${mono}`}>Prediction sources</dt>
-          <dd className={`mt-1 text-2xl font-semibold text-[var(--ink)] ${mono}`}>{fmt(reviewed)}</dd>
+        <div className="border-l-2 border-mf-secondary pl-3">
+          <dt className={`text-mf-10 uppercase text-mf-muted ${mono}`}>Prediction sources</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-mf-ink ${mono}`}>{fmt(reviewed)}</dd>
         </div>
-        <div className="border-l-2 border-[var(--primary)] pl-3">
-          <dt className={`text-[10px] uppercase text-[var(--muted)] ${mono}`}>Stored selections</dt>
-          <dd className={`mt-1 text-2xl font-semibold text-[var(--ink)] ${mono}`}>{fmt(tracked)}</dd>
+        <div className="border-l-2 border-mf-primary pl-3">
+          <dt className={`text-mf-10 uppercase text-mf-muted ${mono}`}>Stored selections</dt>
+          <dd className={`mt-1 text-2xl font-semibold text-mf-ink ${mono}`}>{fmt(tracked)}</dd>
         </div>
       </dl>
     </section>
@@ -399,17 +399,17 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
   );
 
   return (
-    <section className="sticky top-14 z-30 w-full border-b border-[#262a34] bg-[#0a0e17]/95 px-4 py-2 backdrop-blur" aria-label="Prediction filters">
+    <section className="sticky top-14 z-30 w-full border-b border-mf-high bg-mf-lowest/95 px-4 py-2 backdrop-blur" aria-label="Prediction filters">
       <div className="mx-auto flex max-w-[1720px] flex-col gap-1.5">
         <div className="grid grid-cols-2 items-center gap-1.5 sm:grid-cols-4 md:grid-cols-8 lg:grid-cols-9">
-          <div className="col-span-2 flex h-8 min-w-0 items-center rounded-sm border border-[#262a34] bg-[#1c1f29] focus-within:border-[#7bd0ff]">
-            <button type="button" onClick={() => onDayChange(addDays(day, -1))} aria-label="Previous day" className="grid h-full w-8 shrink-0 place-items-center border-r border-[#262a34] text-[#bbcabf] hover:bg-[#262a34] hover:text-[#dfe2ef]"><Icon name="chevron-left" className="h-4 w-4" /></button>
-            <Icon name="calendar" className="ml-2 h-4 w-4 shrink-0 text-[#86948a]" />
+          <div className="col-span-2 flex h-8 min-w-0 items-center rounded-sm border border-mf-high bg-mf-container focus-within:border-mf-secondary">
+            <button type="button" onClick={() => onDayChange(addDays(day, -1))} aria-label="Previous day" className="grid h-full w-8 shrink-0 place-items-center border-r border-mf-high text-mf-muted hover:bg-mf-high hover:text-mf-ink"><Icon name="chevron-left" className="h-4 w-4" /></button>
+            <Icon name="calendar" className="ml-2 h-4 w-4 shrink-0 text-mf-outline" />
             <label className="min-w-0 flex-1">
               <span className="sr-only">Prediction day</span>
-              <input aria-label="Prediction day" type="date" value={day} max={today} onChange={(event) => event.target.value && onDayChange(event.target.value)} className={`h-[30px] w-full min-w-0 border-0 bg-transparent px-2 text-[10px] text-[#dfe2ef] outline-none ${mono}`} />
+              <input aria-label="Prediction day" type="date" value={day} max={today} onChange={(event) => event.target.value && onDayChange(event.target.value)} className={`h-[30px] w-full min-w-0 border-0 bg-transparent px-2 text-mf-10 text-mf-ink outline-none ${mono}`} />
             </label>
-            <button type="button" onClick={() => onDayChange(addDays(day, 1))} aria-label="Next day" disabled={day >= today} className="grid h-full w-8 shrink-0 place-items-center border-l border-[#262a34] text-[#bbcabf] hover:bg-[#262a34] hover:text-[#dfe2ef] disabled:cursor-not-allowed disabled:opacity-35"><Icon name="chevron-right" className="h-4 w-4" /></button>
+            <button type="button" onClick={() => onDayChange(addDays(day, 1))} aria-label="Next day" disabled={day >= today} className="grid h-full w-8 shrink-0 place-items-center border-l border-mf-high text-mf-muted hover:bg-mf-high hover:text-mf-ink disabled:cursor-not-allowed disabled:opacity-35"><Icon name="chevron-right" className="h-4 w-4" /></button>
           </div>
 
           <select aria-label="Source" className={control} disabled={Boolean(lockedSource)} value={filters.source} onChange={(event) => onFilterChange("source", event.target.value)}>
@@ -421,8 +421,8 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           <select aria-label="Market" className={control} value={filters.market} onChange={(event) => onFilterChange("market", event.target.value)}><option value="">All Markets</option><option value="RESULT_1X2">1X2 Match Result</option><option value="TOTAL_GOALS">Total Goals O/U</option><option value="BTTS">Both Teams To Score</option><option value="DOUBLE_CHANCE">Double Chance</option><option value="CORRECT_SCORE">Correct Score</option><option value="UNMAPPED">Unmapped Provider Market</option></select>
           <select aria-label="Agreement" className={control} value={filters.agreement} onChange={(event) => onFilterChange("agreement", event.target.value)}><option value="">All Statuses</option><option value="AGREES">Agrees</option><option value="WEAK_SUPPORT">Weak support</option><option value="DISAGREES">Disagrees</option><option value="UNABLE_TO_EVALUATE">Unable to evaluate</option></select>
           <div className="col-span-2 flex items-center gap-1 sm:col-span-1">
-            <button type="button" aria-label="Reset filters" onClick={onReset} className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-sm bg-[#262a34] px-2 text-[10px] text-[#bbcabf] hover:bg-[#353943] ${mono}`}><span aria-hidden="true">↻</span> Reset</button>
-            <button type="button" aria-label="Refresh filtered data" onClick={onRefresh} className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-[#4edea3] text-[#003824] hover:bg-[#6ffbbe]"><span aria-hidden="true">↻</span></button>
+            <button type="button" aria-label="Reset filters" onClick={onReset} className={`flex h-8 flex-1 items-center justify-center gap-1 rounded-sm bg-mf-high px-2 text-mf-10 text-mf-muted hover:bg-mf-bright ${mono}`}><span aria-hidden="true">↻</span> Reset</button>
+            <button type="button" aria-label="Refresh filtered data" onClick={onRefresh} className="grid h-8 w-8 shrink-0 place-items-center rounded-sm bg-mf-primary text-mf-on-primary hover:bg-mf-primary-fixed"><span aria-hidden="true">↻</span></button>
           </div>
         </div>
 
@@ -432,16 +432,16 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
           <select aria-label="Derbies and rivalries" className={control} value={filters.rivalry} onChange={(event) => onFilterChange("rivalry", event.target.value)}>{RIVALRY_FILTER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
         </div>
         <ModelAgreementFilter value={filters.min_probability} onChange={(value) => onFilterChange("min_probability", value)} />
-        <div className={`flex flex-wrap items-center justify-between gap-1.5 border-t border-[#262a34]/50 pt-1.5 text-[9px] ${mono}`}>
+        <div className={`flex flex-wrap items-center justify-between gap-1.5 border-t border-mf-high/50 pt-1.5 text-mf-9 ${mono}`}>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 uppercase tracking-wider text-[#86948a]">Active filters:</span>
+            <span className="mr-1 uppercase tracking-wider text-mf-outline">Active filters:</span>
             <FilterPill label="Date" value={day} onRemove={null} />
             {active.map(([key, value]) => <FilterPill key={key} label={FILTER_LABELS[key]} value={filterDisplay(key, value)} onRemove={() => onFilterChange(key, "")} />)}
-            {active.length > 0 && <button type="button" onClick={onReset} className="ml-1 text-[#86948a] underline hover:text-[#dfe2ef]">Clear all</button>}
+            {active.length > 0 && <button type="button" onClick={onReset} className="ml-1 text-mf-outline underline hover:text-mf-ink">Clear all</button>}
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <span className="rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-0.5"><strong className="text-[#4edea3]">{fmt(count)}</strong> matching selections</span>
-            <span className="flex items-center gap-1 text-[#86948a]" aria-live="polite"><span className={`h-2 w-2 rounded-full ${refreshing ? "bg-[#7bd0ff]" : "bg-[#4edea3]"}`} />Records: {status}</span>
+            <span className="rounded-sm border border-mf-line bg-mf-container px-2 py-0.5"><strong className="text-mf-primary">{fmt(count)}</strong> matching selections</span>
+            <span className="flex items-center gap-1 text-mf-outline" aria-live="polite"><span className={`h-2 w-2 rounded-full ${refreshing ? "bg-mf-secondary" : "bg-mf-primary"}`} />Records: {status}</span>
           </div>
         </div>
       </div>
@@ -451,35 +451,35 @@ function FiltersBar({ day, today, filters, lockedSource, sources, count, refresh
 
 function FilterPill({ label, value, onRemove }: { label: string; value: string; onRemove: (() => void) | null }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-sm border border-[#3c4a42] bg-[#1c1f29] px-2 py-0.5">
-      <span>{label}:</span><strong className={label === "Date" ? "text-[#dfe2ef]" : "text-[#7bd0ff]"}>{value}</strong>
-      {onRemove && <button type="button" onClick={onRemove} aria-label={`Remove ${label} filter`} className="ml-1 hover:text-[#ffb4ab]">×</button>}
+    <span className="inline-flex items-center gap-1 rounded-sm border border-mf-line bg-mf-container px-2 py-0.5">
+      <span>{label}:</span><strong className={label === "Date" ? "text-mf-ink" : "text-mf-secondary"}>{value}</strong>
+      {onRemove && <button type="button" onClick={onRemove} aria-label={`Remove ${label} filter`} className="ml-1 hover:text-mf-error">×</button>}
     </span>
   );
 }
 
 function Consensus({ rows }: { rows: ExternalConsensus[] }) {
   return (
-    <section className="w-full border-b border-[#262a34] bg-[#0f131c] px-4 py-3" aria-labelledby="consensus-title">
+    <section className="w-full border-b border-mf-high bg-mf-surface px-4 py-3" aria-labelledby="consensus-title">
       <div className="mx-auto max-w-[1720px]">
-        <header className="mb-1.5 flex flex-col justify-between gap-2 border-b border-[#262a34] pb-1 sm:flex-row sm:items-center">
+        <header className="mb-1.5 flex flex-col justify-between gap-2 border-b border-mf-high pb-1 sm:flex-row sm:items-center">
           <div>
-            <div className="flex items-center gap-2"><h2 id="consensus-title" className="text-[15px] font-semibold">Multi-Source External Consensus</h2><span className={`rounded-sm border border-[#353943] bg-[#262a34] px-1.5 py-0.5 text-[9px] uppercase text-[#7bd0ff] ${mono}`}>Cluster Evaluation</span></div>
-            <p className="mt-0.5 text-[11px] text-[#bbcabf]">Informational only · Source concurrence never increments or calibrates MatchForge generative Poisson matrices.</p>
+            <div className="flex items-center gap-2"><h2 id="consensus-title" className="text-mf-15 font-semibold">Multi-Source External Consensus</h2><span className={`rounded-sm border border-mf-bright bg-mf-high px-1.5 py-0.5 text-mf-9 uppercase text-mf-secondary ${mono}`}>Cluster Evaluation</span></div>
+            <p className="mt-0.5 text-mf-11 text-mf-muted">Informational only · Source concurrence never increments or calibrates MatchForge generative Poisson matrices.</p>
           </div>
-          <span className={`text-[9px] text-[#86948a] ${mono}`}>Threshold: 2+ eligible sources · strict majority</span>
+          <span className={`text-mf-9 text-mf-outline ${mono}`}>Threshold: 2+ eligible sources · strict majority</span>
         </header>
 
         <div className="grid grid-cols-1 gap-1.5 lg:grid-cols-3">
           {rows.map((row) => {
             const ratio = Math.round((row.count / row.total) * 100);
             return (
-              <article key={row.id} className="rounded-sm border border-[#262a34] bg-[#181b25] p-1.5 hover:border-[#86948a]/40">
-                <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#262a34]/60 pb-1"><h3 className="text-[15px] font-semibold">{row.fixture}</h3><span className={`text-[9px] text-[#86948a] ${mono}`}>{kickoff(row.kickoff)} {DISPLAY_TIME_ZONE}</span></div>
-                <dl className="space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between gap-2"><dt className="text-[#bbcabf]">{market(row.market)} pick:</dt><dd className={`rounded-sm bg-[#1c1f29] px-1.5 py-0.5 font-semibold text-[#7bd0ff] ${mono}`}>{row.selection}</dd></div>
-                  <div className="flex items-center justify-between gap-2"><dt className="text-[#bbcabf]">Consensus Ratio:</dt><dd className={`flex items-center gap-1.5 ${mono}`}><span className="h-1.5 w-16 overflow-hidden rounded-full bg-[#1c1f29]"><span className={`block h-full ${row.agreement === "AGREES" ? "bg-[#4edea3]" : "bg-amber-400"}`} style={{ width: `${ratio}%` }} /></span>{row.count} of {row.total} sources ({ratio}%){row.conflicting_sources > 0 && ` · ${row.conflicting_sources} excluded for contradictory picks`}</dd></div>
-                  <div className="flex items-center justify-between gap-2 border-t border-[#262a34]/40 pt-1"><dt className="text-[#bbcabf]">MatchForge Audit:</dt><dd><Badge value={row.agreement} /></dd></div>
+              <article key={row.id} className="rounded-sm border border-mf-high bg-mf-low p-1.5 hover:border-mf-outline/40">
+                <div className="mb-2 flex items-center justify-between gap-2 border-b border-mf-high/60 pb-1"><h3 className="text-mf-15 font-semibold">{row.fixture}</h3><span className={`text-mf-9 text-mf-outline ${mono}`}>{kickoff(row.kickoff)} {DISPLAY_TIME_ZONE}</span></div>
+                <dl className="space-y-1.5 text-mf-11">
+                  <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">{market(row.market)} pick:</dt><dd className={`rounded-sm bg-mf-container px-1.5 py-0.5 font-semibold text-mf-secondary ${mono}`}>{row.selection}</dd></div>
+                  <div className="flex items-center justify-between gap-2"><dt className="text-mf-muted">Consensus Ratio:</dt><dd className={`flex items-center gap-1.5 ${mono}`}><span className="h-1.5 w-16 overflow-hidden rounded-full bg-mf-container"><span className={`block h-full ${row.agreement === "AGREES" ? "bg-mf-primary" : "bg-amber-400"}`} style={{ width: `${ratio}%` }} /></span>{row.count} of {row.total} sources ({ratio}%){row.conflicting_sources > 0 && ` · ${row.conflicting_sources} excluded for contradictory picks`}</dd></div>
+                  <div className="flex items-center justify-between gap-2 border-t border-mf-high/40 pt-1"><dt className="text-mf-muted">MatchForge Audit:</dt><dd><Badge value={row.agreement} /></dd></div>
                 </dl>
               </article>
             );
@@ -500,10 +500,10 @@ function Results({ predictions }: { predictions: Predictions }) {
   const rows = useWindowedRows(items.length, body, showAll, nearEnd);
   const count = total ?? items.length;
   return (
-    <div className="overflow-hidden rounded-sm border border-[#262a34] bg-[#0a0e17]" aria-busy={refreshing || loadingMore}>
+    <div className="overflow-hidden rounded-sm border border-mf-high bg-mf-lowest" aria-busy={refreshing || loadingMore}>
       <div className="overflow-x-auto" tabIndex={0} aria-label="External selection records table">
-        <table aria-rowcount={count + 1} className={`w-full min-w-[1180px] border-collapse text-left text-[10px] ${mono}`}>
-          <thead><tr className="h-10 border-b border-[#262a34] bg-[#181b25] text-[9px] font-semibold uppercase tracking-wider text-[#bbcabf]"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH><TH className="text-center">Info</TH></tr></thead>
+        <table aria-rowcount={count + 1} className={`w-full min-w-[1180px] border-collapse text-left text-mf-10 ${mono}`}>
+          <thead><tr className="h-10 border-b border-mf-high bg-mf-low text-mf-9 font-semibold uppercase tracking-wider text-mf-muted"><TH><span className="flex items-center justify-between">First capture ({DISPLAY_TIME_ZONE})<span aria-hidden="true">↓</span></span></TH><TH>Source Provider</TH><TH>Competition</TH><TH>Fixture / Match</TH><TH className="text-center">Kickoff ({DISPLAY_TIME_ZONE})</TH><TH>Target Market</TH><TH>External Pick</TH><TH className="text-center">Result</TH><TH className="text-center">Settlement</TH><TH className="text-right">MF Prob. (%)</TH><TH className="text-center">Consensus Status</TH><TH className="text-center">Info</TH></tr></thead>
           <tbody ref={body}>
             {rows.before > 0 && <tr aria-hidden="true" style={{ height: rows.before }}><td colSpan={12} /></tr>}
             {items.slice(rows.start, rows.end).map((item, offset) => ({ item, index: rows.start + offset })).map(({ item, index }) => {
@@ -511,34 +511,34 @@ function Results({ predictions }: { predictions: Predictions }) {
               const isExpanded = expandedId === item.id;
               return (
               <Fragment key={item.id}>
-              <tr data-row aria-rowindex={index + 2} className={`h-11 border-b border-[#262a34]/50 transition-colors hover:bg-[#262a34]/60 ${index % 2 ? "bg-[#181b25]/40" : "bg-[#0a0e17]"}`}>
-                <TD className="text-[#86948a]">{collected(item.collected_at)}</TD>
+              <tr data-row aria-rowindex={index + 2} className={`h-11 border-b border-mf-high/50 transition-colors hover:bg-mf-high/60 ${index % 2 ? "bg-mf-low/40" : "bg-mf-lowest"}`}>
+                <TD className="text-mf-outline">{collected(item.collected_at)}</TD>
                 <TD>{sourceHref
-                  ? <a href={sourceHref} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-[#7bd0ff]">{item.source}<span aria-hidden="true" className="ml-1 text-[#86948a]">↗</span><span className="sr-only"> (opens in new tab)</span></a>
+                  ? <a href={sourceHref} target="_blank" rel="noreferrer" className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold hover:text-mf-secondary">{item.source}<span aria-hidden="true" className="ml-1 text-mf-outline">↗</span><span className="sr-only"> (opens in new tab)</span></a>
                   : <span className="font-['Space_Grotesk',system-ui,sans-serif] font-semibold">{item.source}</span>}</TD>
-                <TD className="text-[#bbcabf]">{item.competition || "Not provided"}</TD>
-                <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-[15px] font-semibold">{item.home_team} <span className="font-normal text-[#86948a]">vs</span> {item.away_team}</strong>{item.rivalry && <> <RivalryBadge rivalry={item.rivalry} /></>}{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
-                  ? <p className="text-[#bbcabf]">Verified provider fixture</p>
+                <TD className="text-mf-muted">{item.competition || "Not provided"}</TD>
+                <TD><strong className="font-['Space_Grotesk',system-ui,sans-serif] text-mf-15 font-semibold">{item.home_team} <span className="font-normal text-mf-outline">vs</span> {item.away_team}</strong>{item.rivalry && <> <RivalryBadge rivalry={item.rivalry} /></>}{item.source_revision_conflict && <p className="text-amber-300">Conflicting picks at the same capture time</p>}{item.fixture_association === "VERIFIED_PROVIDER_ONLY"
+                  ? <p className="text-mf-muted">Verified provider fixture</p>
                   : <AssociationSummary item={item} />}</TD>
-                <TD className="text-center text-[#86948a]">{kickoffTime(item.kickoff_at)}</TD>
-                <TD className="text-[#bbcabf]">{market(item.market)}</TD>
-                <TD><span className={`rounded-sm border border-[#353943] bg-[#1c1f29] px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span></TD>
+                <TD className="text-center text-mf-outline">{kickoffTime(item.kickoff_at)}</TD>
+                <TD className="text-mf-muted">{market(item.market)}</TD>
+                <TD><span className={`rounded-sm border border-mf-bright bg-mf-container px-2 py-0.5 font-semibold ${tone(item.agreement)}`}>{item.selection}</span></TD>
                 <TD className="text-center"><span title={item.result_score_basis ? `Score basis: ${item.result_score_basis}` : undefined}>{item.actual_home_score === null ? "—" : `${item.actual_home_score}–${item.actual_away_score}`}</span></TD>
                 <TD className="text-center"><SettlementBadge state={item.settlement_state} title={item.result_provider && item.result_updated_at ? `${item.result_provider} · ${item.result_updated_at}` : undefined} />
-                  {item.settlement_verification_reason && <small className="mt-0.5 block text-[#bbcabf]" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
+                  {item.settlement_verification_reason && <small className="mt-0.5 block text-mf-muted" title={item.settlement_verification_reason}>Verification needed</small>}</TD>
                 <TD className={`text-right font-bold ${tone(item.agreement)}`}>{probability(item.matchforge_probability)}</TD>
                 <TD className="text-center"><span title={item.comparison_reason?.replaceAll("_", " ").toLowerCase()}><Badge value={item.comparison_status && item.comparison_status !== "READY" ? item.comparison_status : item.agreement} /></span></TD>
-                <TD className="text-center"><button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : item.id)} className="rounded-sm border border-[#353943] bg-[#1c1f29] px-1.5 py-0.5 text-[9px] text-[#bbcabf] hover:border-[#7bd0ff] hover:text-[#dfe2ef]">{isExpanded ? "Hide" : "Details"}</button></TD>
+                <TD className="text-center"><button type="button" aria-expanded={isExpanded} onClick={() => setExpandedId(isExpanded ? null : item.id)} className="rounded-sm border border-mf-bright bg-mf-container px-1.5 py-0.5 text-mf-9 text-mf-muted hover:border-mf-secondary hover:text-mf-ink">{isExpanded ? "Hide" : "Details"}</button></TD>
               </tr>
               {isExpanded && (
-                <tr data-detail-for={item.id} className="border-b border-[#262a34]/50 bg-[#121622] text-[10px] text-[#bbcabf]">
+                <tr data-detail-for={item.id} className="border-b border-mf-high/50 bg-[#121622] text-mf-10 text-mf-muted">
                   <td colSpan={12} className="px-4 py-2">
                     <div className="flex flex-wrap gap-x-6 gap-y-1">
-                      <span><strong className="text-[#86948a]">Date text:</strong> {item.original_date_text || "—"}</span>
-                      <span><strong className="text-[#86948a]">Match status:</strong> {item.match_status}</span>
-                      <span><strong className="text-[#86948a]">Result provider:</strong> {item.result_provider ?? "—"}</span>
-                      <span><strong className="text-[#86948a]">Score basis:</strong> {item.result_score_basis ?? "—"}</span>
-                      {item.comparison_reason && <span><strong className="text-[#86948a]">Comparison note:</strong> {item.comparison_reason.replaceAll("_", " ")}</span>}
+                      <span><strong className="text-mf-outline">Date text:</strong> {item.original_date_text || "—"}</span>
+                      <span><strong className="text-mf-outline">Match status:</strong> {item.match_status}</span>
+                      <span><strong className="text-mf-outline">Result provider:</strong> {item.result_provider ?? "—"}</span>
+                      <span><strong className="text-mf-outline">Score basis:</strong> {item.result_score_basis ?? "—"}</span>
+                      {item.comparison_reason && <span><strong className="text-mf-outline">Comparison note:</strong> {item.comparison_reason.replaceAll("_", " ")}</span>}
                     </div>
                   </td>
                 </tr>
@@ -550,9 +550,9 @@ function Results({ predictions }: { predictions: Predictions }) {
           </tbody>
         </table>
       </div>
-      <div className={`flex flex-col items-center justify-between gap-2 border-t border-[#262a34] bg-[#181b25] px-4 py-1.5 text-[9px] text-[#86948a] sm:flex-row ${mono}`}>
-        <span role="status"><strong className="text-[#dfe2ef]">{fmt(count)}</strong> matching selections{complete ? "" : ` · ${fmt(items.length)} loaded${loadingMore ? ", loading more…" : ""}`}</span>
-        {error && <span role="alert" className="text-[#ffb4ab]">{predictions.failedOperation === "refresh" ? "Refreshing selections failed" : "Loading more selections failed"}: {error} <button type="button" onClick={predictions.retry} className="underline">Retry</button></span>}
+      <div className={`flex flex-col items-center justify-between gap-2 border-t border-mf-high bg-mf-low px-4 py-1.5 text-mf-9 text-mf-outline sm:flex-row ${mono}`}>
+        <span role="status"><strong className="text-mf-ink">{fmt(count)}</strong> matching selections{complete ? "" : ` · ${fmt(items.length)} loaded${loadingMore ? ", loading more…" : ""}`}</span>
+        {error && <span role="alert" className="text-mf-error">{predictions.failedOperation === "refresh" ? "Refreshing selections failed" : "Loading more selections failed"}: {error} <button type="button" onClick={predictions.retry} className="underline">Retry</button></span>}
         {hasMore && !loadingMore && !error && <button type="button" onClick={() => void predictions.loadMore()} className="underline">Load more now</button>}
         {(rows.windowed || showAll) && <label className="flex items-center gap-1"><input type="checkbox" checked={showAll} onChange={(event) => setShowAll(event.target.checked)} /> Show every loaded row (for screen readers and printing)</label>}
       </div>
@@ -561,32 +561,32 @@ function Results({ predictions }: { predictions: Predictions }) {
 }
 
 function PredictionsFooter() {
-  return <footer className={`flex w-full flex-col items-center justify-between gap-1 border-t border-[#262a34] bg-[#0a0e17] px-4 py-2 text-[9px] text-[#86948a] sm:flex-row ${mono}`}><span>MatchForge Quantitative Football Engine. Institutional Analytical Terminal.</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-[#4edea3]" />External evidence isolated</span></footer>;
+  return <footer className={`flex w-full flex-col items-center justify-between gap-1 border-t border-mf-high bg-mf-lowest px-4 py-2 text-mf-9 text-mf-outline sm:flex-row ${mono}`}><span>MatchForge Quantitative Football Engine. Institutional Analytical Terminal.</span><span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-mf-primary" />External evidence isolated</span></footer>;
 }
 
 function Badge({ value }: { value: ExternalPrediction["agreement"] | NonNullable<ExternalPrediction["comparison_status"]> }) {
-  const classes = value === "AGREES" ? "border-[#4edea3]/35 bg-emerald-950/30 text-[#4edea3]" : value === "WEAK_SUPPORT" ? "border-amber-400/35 bg-amber-950/20 text-amber-300" : value === "DISAGREES" ? "border-[#ffb4ab]/35 bg-rose-950/20 text-[#ffb4ab]" : "border-[#86948a]/40 bg-[#262a34] text-[#bbcabf]";
-  return <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[9px] font-semibold ${classes} ${mono}`}><span aria-hidden="true">●</span>&nbsp;{agreement(value)}</span>;
+  const classes = value === "AGREES" ? "border-mf-primary/35 bg-emerald-950/30 text-mf-primary" : value === "WEAK_SUPPORT" ? "border-amber-400/35 bg-amber-950/20 text-amber-300" : value === "DISAGREES" ? "border-mf-error/35 bg-rose-950/20 text-mf-error" : "border-mf-outline/40 bg-mf-high text-mf-muted";
+  return <span className={`inline-flex whitespace-nowrap rounded-full border px-2.5 py-0.5 text-mf-9 font-semibold ${classes} ${mono}`}><span aria-hidden="true">●</span>&nbsp;{agreement(value)}</span>;
 }
 
 function TH({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <th scope="col" className={`whitespace-nowrap border-r border-[#262a34]/60 px-3 py-2 ${className}`}>{children}</th>;
+  return <th scope="col" className={`whitespace-nowrap border-r border-mf-high/60 px-3 py-2 ${className}`}>{children}</th>;
 }
 
 function TD({ children, className = "", title }: { children: ReactNode; className?: string; title?: string }) {
-  return <td title={title} className={`whitespace-nowrap border-r border-[#262a34]/40 px-3 py-2 ${className}`}>{children}</td>;
+  return <td title={title} className={`whitespace-nowrap border-r border-mf-high/40 px-3 py-2 ${className}`}>{children}</td>;
 }
 
 function ErrorState({ label, message, retry }: { label: string; message: string; retry: () => void }) {
-  return <div role="alert" className="mx-auto flex max-w-[1720px] items-start justify-between gap-3 rounded-sm border border-[#ffb4ab]/30 bg-rose-950/15 p-3"><div><strong className="text-[#ffb4ab]">{label}</strong><p className="text-[#bbcabf]">{message}</p></div><button type="button" onClick={retry} className="rounded-sm bg-[#262a34] px-3 py-1.5">Retry</button></div>;
+  return <div role="alert" className="mx-auto flex max-w-[1720px] items-start justify-between gap-3 rounded-sm border border-mf-error/30 bg-rose-950/15 p-3"><div><strong className="text-mf-error">{label}</strong><p className="text-mf-muted">{message}</p></div><button type="button" onClick={retry} className="rounded-sm bg-mf-high px-3 py-1.5">Retry</button></div>;
 }
 
 function Loading() {
-  return <div role="status" className="space-y-3 overflow-hidden rounded-sm border border-[#262a34] bg-[#0a0e17] p-3"><span className="sr-only">Loading external selections</span><div className="flex justify-between border-b border-[#262a34] pb-2"><span className="h-4 w-48 animate-pulse rounded-sm bg-[#262a34]" /><span className="h-4 w-24 animate-pulse rounded-sm bg-[#262a34]" /></div>{Array.from({ length: 7 }, (_, index) => <div key={index} className="h-8 animate-pulse rounded-sm bg-[#181b25]" />)}</div>;
+  return <div role="status" className="space-y-3 overflow-hidden rounded-sm border border-mf-high bg-mf-lowest p-3"><span className="sr-only">Loading external selections</span><div className="flex justify-between border-b border-mf-high pb-2"><span className="h-4 w-48 animate-pulse rounded-sm bg-mf-high" /><span className="h-4 w-24 animate-pulse rounded-sm bg-mf-high" /></div>{Array.from({ length: 7 }, (_, index) => <div key={index} className="h-8 animate-pulse rounded-sm bg-mf-low" />)}</div>;
 }
 
 function EmptyState({ day, reset }: { day: string; reset: () => void }) {
-  return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-[#262a34] bg-[#0a0e17] p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-[#262a34]"><Icon name="search" className="h-7 w-7 text-[#86948a]" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-[#bbcabf]">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-[#4edea3] px-3 py-1.5 font-semibold text-[#003824]">Reset All Filters</button></div></div>;
+  return <div className="flex min-h-80 flex-col items-center justify-center rounded-sm border border-mf-high bg-mf-lowest p-12 text-center"><span className="grid h-12 w-12 place-items-center rounded-full bg-mf-high"><Icon name="search" className="h-7 w-7 text-mf-outline" /></span><h2 className="mt-3 text-lg font-semibold">No approved external selections</h2><p className="mt-1 max-w-lg text-mf-muted">No external selections match the filters for {day}.</p><div className="mt-4 flex items-center gap-1.5"><button type="button" onClick={reset} className="rounded-sm bg-mf-primary px-3 py-1.5 font-semibold text-mf-on-primary">Reset All Filters</button></div></div>;
 }
 
 function buildPredictionQuery(day: string, filters: FacetFilters, omitSource: boolean) {
@@ -665,10 +665,10 @@ function status(value: string) {
 }
 
 function tone(value: ExternalPrediction["agreement"]) {
-  if (value === "AGREES") return "text-[#4edea3]";
+  if (value === "AGREES") return "text-mf-primary";
   if (value === "WEAK_SUPPORT") return "text-amber-300";
-  if (value === "DISAGREES") return "text-[#ffb4ab]";
-  return "text-[#86948a]";
+  if (value === "DISAGREES") return "text-mf-error";
+  return "text-mf-outline";
 }
 
 function requestState(resource: { loading: boolean; refreshing: boolean; error: string | null; items?: unknown[] }): string {

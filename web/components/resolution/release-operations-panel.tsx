@@ -36,12 +36,12 @@ export async function ReleaseOperationsPanel() {
           {worker.stale ? <p>Its report is stale.</p> : <p>Operation worker is {operationWorkerLabel(worker.worker)}. {worker.reason}</p>}
         </> : <p>No operation worker report is available.</p>}
       </div>
-      {outstanding.length ? <ul aria-label="Outstanding release operations" className="grid gap-px bg-[var(--high)]">
+      {outstanding.length ? <ul aria-label="Outstanding release operations" className="grid gap-px bg-mf-high">
         {outstanding.map((operation) => {
           const progress = operationProgress(operation, date);
           const needsResumeReview = operation.resume_review?.state === "REVIEW_REQUIRED" ||
             operation.resume_review?.state === "STALE_RESUME_RECORD";
-          return <li key={operation.id} className="min-w-0 wrap-break-word bg-[var(--container)] p-3">
+          return <li key={operation.id} className="min-w-0 wrap-break-word bg-mf-container p-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <p className="font-semibold">{operation.purpose}</p>
               <p className="text-sm">{operationLabel(operation.status)}</p>

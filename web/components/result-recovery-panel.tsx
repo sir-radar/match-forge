@@ -31,7 +31,7 @@ export function ResultRecoveryPanel({ date: initialDate, latest, disabled, onSta
       <Metric term="Requiring manual review" value={metric("identity_pending")} />
     </dl>
     <div className="sync-controls flex-wrap">
-      <button type="button" className="min-h-9 bg-[var(--primary)] px-4 font-extrabold text-[#003824] disabled:opacity-40" disabled={disabled} onClick={() => onStart({})}>Retry unresolved results</button>
+      <button type="button" className="min-h-9 bg-mf-primary px-4 font-extrabold text-mf-on-primary disabled:opacity-40" disabled={disabled} onClick={() => onStart({})}>Retry unresolved results</button>
       <label>Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
       <button type="button" className="min-h-9 border px-4 font-semibold disabled:opacity-40" disabled={disabled || !date} onClick={() => onStart({ date })}>Recover results for this date</button>
     </div>
