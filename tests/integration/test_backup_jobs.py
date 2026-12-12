@@ -277,6 +277,9 @@ def test_paused_upload_resumes_from_its_snapshot_and_uploaded_data(lab: Lab) -> 
     ) == [(0,)]
 
     worker = lab.start(job)
+    while worker.poll() is None:
+        assert lab.state(job)["overall_progress"] >= paused["overall_progress"]
+        time.sleep(0.2)
     result = lab.settle(worker)
     assert result["status"] == "VERIFIED", result
     assert result["captured_at"] == captured["captured_at"], "the resumed backup kept its snapshot"

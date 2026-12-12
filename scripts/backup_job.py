@@ -143,7 +143,7 @@ class JobControl(LocalJob):
         super().__init__(staging / self.job_id)
         self.marker = "matchforge-run:" + self.job_id.replace("-", "")
         self.checkpoint = dict(checkpoint)
-        # Checking a saved checkpoint keeps the figure it was saved at.
+        # Work that continues from a checkpoint first passes over data it already handled.
         self._floor = float(overall) if self.checkpoint else 0.0
         self._mutex = threading.RLock()
         self._stop = threading.Event()
@@ -263,7 +263,7 @@ class JobControl(LocalJob):
             self._values = self._blank(name, detail, self._values["uploaded"])
             if name == "UPLOADING":
                 self._upload_base = self._values["uploaded"] = self._values["uploaded"] or 0
-            if name != "PREPARING":
+            if name == "CAPTURING":  # Only a new database copy gives up earlier progress.
                 self._floor = 0.0
             self._rate, self._pace = RateMeter(), RateMeter()
             self._changed = True
