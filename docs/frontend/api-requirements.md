@@ -110,15 +110,25 @@ its own Suspense boundary and keys dismissal on the window ID. Rules:
 
 ### Score refresh
 
-The Fixtures toolbar's "Refresh scores" icon posts `POST /v1/score-refresh` with the
-selected `date` and `DISPLAY_TIME_ZONE`, then follows `GET /v1/score-refresh/{run_id}`
-until it finishes. Scores arrive through the fixture-day events as they commit; the
-finished report (recovered count and per-state counts) is shown only for the day it
-was started on, and the day reloads once at the end. Future days disable the control.
+The Fixtures toolbar's "Refresh all scores" button refreshes every competition of the
+selected day; each competition header's refresh icon ("Refresh <competition> scores")
+refreshes only that competition. Both post `POST /v1/score-refresh` with the selected
+`date`, `DISPLAY_TIME_ZONE` and, for a competition, `competition_id`, then follow
+`GET /v1/score-refresh/{run_id}` with backoff (2, 3, 5, then 8 seconds). Score refresh
+only updates existing fixtures' scores; it never acquires fixtures or competitions, and
+the tooltip says so. While running, the notice shows the scope (competition or all
+competitions, and date), the step, fixtures in scope and providers completed. The
+finished report separates refreshed scores, fixtures with no new score, still missing,
+provider results not matched to a fixture, skipped and temporarily unavailable fixtures,
+and a PARTIAL or FAILED outcome, without provider diagnostics. The run ID is kept per
+scope in local storage, and the toolbar also asks `GET /v1/score-refresh?date=` on load,
+so a reload or a return to the day rejoins a running refresh instead of starting
+another. Future days disable the control. Competition headers show the season by its
+starting year (`2026/2027` as `2026`).
 
 ### Resolve Duplicates
 
-Beside "Refresh scores", "Resolve Duplicates" (owner only, any day) posts
+Beside "Refresh all scores", "Resolve Duplicates" (owner only, any day) posts
 `POST /v1/admin/duplicate-resolution` with the selected `date` and `DISPLAY_TIME_ZONE`
 through the Admin bridge and follows `GET /v1/admin/duplicate-resolution/{run_id}`. The
 run ID is kept per day in session storage, so navigation and reloads rejoin it.

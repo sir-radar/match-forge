@@ -7,7 +7,11 @@ import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
 import { useVisibleFeedbackKeys } from "@/lib/operation-feedback";
-import { type ScoreRefresh, scoreRefreshFinished, scoreRefreshMessage } from "@/lib/score-refresh";
+import {
+  type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, scoreRefreshFinished, scoreRefreshHasWarnings, scoreRefreshMessage,
+  scoreRefreshPollDelay, scoreRefreshProgressMessage,
+} from "@/lib/score-refresh";
+import { scoreRefreshDateLabel } from "@/components/score-refresh-button";
 import {
   type DuplicateResolution, duplicateResolution, duplicateResolutionFinished,
   duplicateResolutionMessage, startDuplicateResolution,
@@ -21,17 +25,18 @@ export type CompetitionActionKind = "scores" | "duplicates" | "dates";
 
 type AnyRun = ScoreRefresh | DuplicateResolution | FixtureDateCorrection;
 
-type ActionWatch =
+type ActionWatch = (
   | { kind: "starting" }
   | { kind: "watching"; run: AnyRun }
   | { kind: "finished"; run: AnyRun }
   | { kind: "watch_timeout"; run: AnyRun }
-  | { kind: "error"; message: string; seq: number };
+  | { kind: "error"; message: string; seq: number }
+) & { competitionName?: string };
 
-type StoredRun = { kind: CompetitionActionKind; date: string; competitionId: string; runId: string };
+type StoredRun = { kind: CompetitionActionKind; date: string; competitionId: string; runId: string; competitionName?: string };
 
-const STORAGE_KEY = "mf-competition-integrity-v1";
-const POLL_MS = 1200;
+// localStorage, so a running action is rejoined after a reload or a new visit.
+const STORAGE_KEY = "mf-competition-integrity-v2";
 const WATCH_MS = 10 * 60_000;
 
 function slotKey(date: string, competitionId: string, kind: CompetitionActionKind): string {
@@ -41,7 +46,7 @@ function slotKey(date: string, competitionId: string, kind: CompetitionActionKin
 function readStoredRuns(): Record<string, StoredRun> {
   if (typeof window === "undefined") return {};
   try {
-    const parsed: unknown = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "{}");
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}");
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, StoredRun>) : {};
   } catch {
     return {};
@@ -54,7 +59,7 @@ function writeStoredRun(key: string, value: StoredRun | null): void {
     const current = readStoredRuns();
     if (value === null) delete current[key];
     else current[key] = value;
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
   } catch {
     /* Storage is optional. */
   }
@@ -66,15 +71,19 @@ function isFinished(kind: CompetitionActionKind, run: AnyRun): boolean {
   return fixtureDateCorrectionFinished(run as FixtureDateCorrection);
 }
 
-function formatRunMessage(kind: CompetitionActionKind, state: ActionWatch): string {
+function formatRunMessage(kind: CompetitionActionKind, state: ActionWatch, date: string): string {
+  const scope = { date, competitionName: state.competitionName ?? "this competition" };
   if (state.kind === "starting") {
-    return kind === "scores" ? "Refreshing scores…" : kind === "duplicates" ? "Resolving duplicates…" : "Correcting fixture dates…";
+    return kind === "scores" ? `${scoreRefreshProgressMessage(null, scope, scoreRefreshDateLabel).replace(" · queued", "")}…` : kind === "duplicates" ? "Resolving duplicates…" : "Correcting fixture dates…";
   }
   if (state.kind === "error") return state.message;
   if (state.kind === "watch_timeout") {
-    return "Operation is still running in the background. Click the icon to check progress.";
+    return "Operation is still running in the background. Return to this day or click the icon to check progress.";
   }
-  if (kind === "scores") return scoreRefreshMessage(state.run as ScoreRefresh);
+  if (kind === "scores") {
+    const run = state.run as ScoreRefresh;
+    return state.kind === "watching" ? scoreRefreshProgressMessage(run, scope, scoreRefreshDateLabel) : scoreRefreshMessage(run);
+  }
   if (kind === "duplicates") return duplicateResolutionMessage(state.run as DuplicateResolution);
   return fixtureDateCorrectionMessage(state.run as FixtureDateCorrection);
 }
@@ -96,16 +105,16 @@ function feedbackMeta(
   }
   const run = state.run;
   if (state.kind === "watching") {
-    return { key: `comp-${kind}:${run.run_id}:${run.status}`, tone: "info" };
+    return { key: `comp-${kind}:${run.run_id}:watching`, tone: "info" };
   }
-  if (run.status !== "SUCCEEDED") {
+  if (run.status !== "SUCCEEDED" || (kind === "scores" && (run as ScoreRefresh).result?.outcome === "FAILED")) {
     return { key: `comp-${kind}:${run.run_id}:${run.status}`, tone: "error" };
   }
   let hasWarnings = false;
   let revision: string = run.status;
   if (kind === "scores") {
     const r = run as ScoreRefresh;
-    hasWarnings = Boolean(r.states?.UNRESOLVED || r.states?.CONFLICTING || r.states?.TEMPORARILY_UNAVAILABLE);
+    hasWarnings = scoreRefreshHasWarnings(r);
     revision = `${r.status}:${r.recovered ?? 0}`;
   } else if (kind === "duplicates") {
     const r = run as DuplicateResolution;
@@ -135,7 +144,7 @@ export type CompetitionActionView = {
 export type CompetitionIntegrityControls = {
   date: string;
   future: boolean;
-  start: (competitionId: string, kind: CompetitionActionKind) => void;
+  start: (competitionId: string, kind: CompetitionActionKind, competitionName?: string) => void;
   isRunning: (competitionId: string, kind: CompetitionActionKind) => boolean;
   feedbackFor: (competitionId: string) => CompetitionActionView[];
   feedbackKeys: string[];
@@ -151,16 +160,18 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
   const follow = useCallback((
     competitionId: string,
     kind: CompetitionActionKind,
-    begin: (signal: AbortSignal) => Promise<AnyRun>,
+    begin: (signal: AbortSignal) => Promise<AnyRun | null>,
     poll: (runId: string, signal: AbortSignal) => Promise<AnyRun>,
     rejoin = false,
+    competitionName?: string,
   ) => {
     const key = slotKey(date, competitionId, kind);
     controllers.current[key]?.abort();
     const controller = new AbortController();
     controllers.current[key] = controller;
-    const setSlot = (next: ActionWatch | null) => {
+    const setSlot = (state: ActionWatch | null) => {
       if (controller.signal.aborted) return;
+      const next = state === null ? null : { ...state, competitionName };
       setWatches((prev) => {
         if (next === null) {
           if (!(key in prev)) return prev;
@@ -175,7 +186,9 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
 
     void (async () => {
       try {
-        let run = await begin(controller.signal);
+        const first = await begin(controller.signal);
+        if (first === null || controller.signal.aborted) return;
+        let run = first;
         if (isFinished(kind, run)) {
           writeStoredRun(key, null);
           if (rejoin) {
@@ -186,11 +199,11 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
           if (!controller.signal.aborted) updatedRef.current();
           return;
         }
-        writeStoredRun(key, { kind, date, competitionId, runId: run.run_id });
+        writeStoredRun(key, { kind, date, competitionId, runId: run.run_id, competitionName });
         setSlot({ kind: "watching", run });
         const deadline = Date.now() + WATCH_MS;
-        while (!isFinished(kind, run) && Date.now() < deadline && !controller.signal.aborted) {
-          await waitForPoll(POLL_MS, controller.signal);
+        for (let attempt = 0; !isFinished(kind, run) && Date.now() < deadline && !controller.signal.aborted; attempt += 1) {
+          await waitForPoll(scoreRefreshPollDelay(attempt), controller.signal);
           if (controller.signal.aborted) return;
           run = await poll(run.run_id, controller.signal);
           if (isFinished(kind, run)) {
@@ -206,6 +219,10 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
         }
       } catch (error) {
         if (controller.signal.aborted) return;
+        if (rejoin) {
+          writeStoredRun(key, null);
+          return;
+        }
         errorSeq.current += 1;
         setSlot({
           kind: "error",
@@ -221,7 +238,7 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
     const active = Object.values(stored).filter((entry) => entry.date === date);
     for (const entry of active) {
       if (entry.kind === "scores") {
-        follow(entry.competitionId, "scores", (s) => api.scoreRefresh(entry.runId, s), (id, s) => api.scoreRefresh(id, s), true);
+        follow(entry.competitionId, "scores", (s) => api.scoreRefresh(entry.runId, s), (id, s) => api.scoreRefresh(id, s), true, entry.competitionName);
       } else if (entry.kind === "duplicates") {
         follow(entry.competitionId, "duplicates", (s) => duplicateResolution(entry.runId, s), (id, s) => duplicateResolution(id, s), true);
       } else {
@@ -235,13 +252,15 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
     };
   }, [date, follow]);
 
-  const start = useCallback((competitionId: string, kind: CompetitionActionKind) => {
+  const start = useCallback((competitionId: string, kind: CompetitionActionKind, competitionName?: string) => {
     if (kind === "scores") {
       follow(
         competitionId,
         "scores",
         (signal) => api.startScoreRefresh(date, signal, competitionId),
         (runId, signal) => api.scoreRefresh(runId, signal),
+        false,
+        competitionName,
       );
     } else if (kind === "duplicates") {
       follow(
@@ -274,7 +293,7 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
       items.push({
         kind,
         running: state.kind === "starting" || state.kind === "watching",
-        message: formatRunMessage(kind, state),
+        message: formatRunMessage(kind, state, date),
         feedbackKey: meta.key,
         tone: meta.tone,
         autoExpireMs: meta.autoExpireMs,
@@ -303,53 +322,59 @@ export function useCompetitionIntegrity(date: string, onUpdated: () => void): Co
 
 export function CompetitionIntegrityButtons({
   competitionId,
+  competitionName,
   controls,
 }: {
   competitionId: string;
+  competitionName: string;
   controls: CompetitionIntegrityControls;
 }) {
   const scoresRunning = controls.isRunning(competitionId, "scores");
   const duplicatesRunning = controls.isRunning(competitionId, "duplicates");
   const datesRunning = controls.isRunning(competitionId, "dates");
+  // Each label names its competition, so no two buttons on the page read alike.
+  const scoresLabel = controls.future ? `No ${competitionName} scores to refresh for a future day` : `Refresh ${competitionName} scores`;
+  const duplicatesLabel = `Resolve ${competitionName} duplicates`;
+  const datesLabel = `Correct ${competitionName} fixture dates`;
 
   return (
-    <div className="competition-integrity-actions" role="group" aria-label="Competition integrity controls">
+    <div className="competition-integrity-actions" role="group" aria-label={`${competitionName} integrity controls`}>
       <button
         type="button"
         className="competition-integrity-btn"
-        aria-label="Refresh scores"
-        title="Refresh scores"
-        data-tooltip="Refresh scores"
+        aria-label={scoresLabel}
+        title={`${scoresLabel}. ${SCORE_REFRESH_DESCRIPTION}`}
+        data-tooltip={scoresLabel}
         data-testid="competition-refresh-scores"
         disabled={controls.future || scoresRunning}
         aria-busy={scoresRunning}
-        onClick={() => controls.start(competitionId, "scores")}
+        onClick={() => controls.start(competitionId, "scores", competitionName)}
       >
         <Icon name="refresh" className={scoresRunning ? "spinning" : ""} />
       </button>
       <button
         type="button"
         className="competition-integrity-btn"
-        aria-label="Resolve duplicates"
-        title="Resolve duplicates"
-        data-tooltip="Resolve duplicates"
+        aria-label={duplicatesLabel}
+        title={duplicatesLabel}
+        data-tooltip={duplicatesLabel}
         data-testid="competition-resolve-duplicates"
         disabled={duplicatesRunning}
         aria-busy={duplicatesRunning}
-        onClick={() => controls.start(competitionId, "duplicates")}
+        onClick={() => controls.start(competitionId, "duplicates", competitionName)}
       >
         <Icon name="git-merge" className={duplicatesRunning ? "spinning" : ""} />
       </button>
       <button
         type="button"
         className="competition-integrity-btn"
-        aria-label="Correct fixture dates"
-        title="Correct fixture dates"
-        data-tooltip="Correct fixture dates"
+        aria-label={datesLabel}
+        title={datesLabel}
+        data-tooltip={datesLabel}
         data-testid="competition-correct-dates"
         disabled={datesRunning}
         aria-busy={datesRunning}
-        onClick={() => controls.start(competitionId, "dates")}
+        onClick={() => controls.start(competitionId, "dates", competitionName)}
       >
         <Icon name="calendar-check" className={datesRunning ? "spinning" : ""} />
       </button>

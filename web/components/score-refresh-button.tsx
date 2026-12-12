@@ -6,11 +6,14 @@ import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
-import { type ScoreRefresh, scoreRefreshFinished, scoreRefreshMessage } from "@/lib/score-refresh";
+import {
+  type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, readStoredScoreRefresh, scoreRefreshFinished, scoreRefreshHasWarnings,
+  scoreRefreshMessage, scoreRefreshPollDelay, scoreRefreshProgressMessage, scoreRefreshScopeKey, writeStoredScoreRefresh,
+} from "@/lib/score-refresh";
 
-const POLL_MS = 1500;
-// The page stops watching after this; the refresh itself continues on the server.
-const WATCH_MS = 120_000;
+// The page stops watching after this; the refresh itself continues on the server,
+// and returning to the day rejoins it.
+const WATCH_MS = 10 * 60_000;
 
 type WatchState =
   | { kind: "starting" }
@@ -32,78 +35,102 @@ export type ScoreRefreshControl = {
   start: () => void;
 };
 
-// Recovers missing scores for the selected matchday. Scores appear as the fixture
-// day's live events arrive; this only starts or joins the refresh and reports how it
-// ended. Changing the day abandons the watch (never the server-side refresh), and a
-// report for another day is never shown.
+export function scoreRefreshDateLabel(date: string): string {
+  const parsed = new Date(`${date}T12:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? date : parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+// Refreshes the scores of existing fixtures of the selected matchday, across all
+// competitions. Scores appear as the day's live events arrive; this starts or joins
+// the server-side refresh and reports how it ended. Changing the day abandons the
+// watch (never the refresh); returning to the day, or reloading, rejoins a refresh
+// still running instead of starting another.
 export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefreshControl {
   const [watch, setWatch] = useState<Watch | null>(null);
   const errorSeq = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const finished = useRef(onFinished);
   useEffect(() => { finished.current = onFinished; }, [onFinished]);
-  useEffect(() => () => controller.current?.abort(), [date]);
 
-  const start = useCallback(() => {
+  const follow = useCallback((begin: (signal: AbortSignal) => Promise<ScoreRefresh | null>, rejoin: boolean) => {
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
+    const key = scoreRefreshScopeKey(date);
     const update = (state: WatchState) => { if (!current.signal.aborted) setWatch({ date, state }); };
-    update({ kind: "starting" });
+    if (!rejoin) update({ kind: "starting" });
     void (async () => {
       try {
-        let refresh = await api.startScoreRefresh(date, current.signal);
-        const deadline = Date.now() + WATCH_MS;
+        let refresh = await begin(current.signal);
+        if (refresh === null || current.signal.aborted) return;
         if (scoreRefreshFinished(refresh)) {
+          writeStoredScoreRefresh(key, null);
+          if (rejoin) return;
           update({ kind: "finished", refresh });
           if (!current.signal.aborted) finished.current();
           return;
         }
+        writeStoredScoreRefresh(key, refresh.run_id);
         update({ kind: "watching", refresh });
-        while (!scoreRefreshFinished(refresh) && Date.now() < deadline && !current.signal.aborted) {
-          await waitForPoll(POLL_MS, current.signal);
+        const deadline = Date.now() + WATCH_MS;
+        for (let attempt = 0; !scoreRefreshFinished(refresh) && Date.now() < deadline && !current.signal.aborted; attempt += 1) {
+          await waitForPoll(scoreRefreshPollDelay(attempt), current.signal);
           if (current.signal.aborted) return;
           refresh = await api.scoreRefresh(refresh.run_id, current.signal);
           if (scoreRefreshFinished(refresh)) {
+            writeStoredScoreRefresh(key, null);
             update({ kind: "finished", refresh });
             if (!current.signal.aborted) finished.current();
             return;
           }
           update({ kind: "watching", refresh });
         }
-        if (!current.signal.aborted && !scoreRefreshFinished(refresh)) {
-          update({ kind: "watch_timeout", refresh });
-        }
+        if (!current.signal.aborted && !scoreRefreshFinished(refresh)) update({ kind: "watch_timeout", refresh });
       } catch (error) {
+        if (current.signal.aborted || rejoin) return;
         errorSeq.current += 1;
         update({ kind: "error", message: error instanceof Error ? error.message : "Score refresh failed.", seq: errorSeq.current });
       }
     })();
   }, [date]);
 
+  // Rejoin this day's running refresh: the one this browser started, else any the server reports.
+  useEffect(() => {
+    if (date > displayDay()) return () => controller.current?.abort();
+    const stored = readStoredScoreRefresh(scoreRefreshScopeKey(date));
+    follow((signal) => stored ? api.scoreRefresh(stored, signal) : api.activeScoreRefresh(date, signal), true);
+    return () => controller.current?.abort();
+  }, [date, follow]);
+
+  const start = useCallback(() => follow((signal) => api.startScoreRefresh(date, signal), false), [date, follow]);
+
   const shown = watch?.date === date ? watch.state : null;
   const running = shown !== null && (shown.kind === "starting" || shown.kind === "watching");
+  const scope = { date };
   const message = shown === null ? ""
-    : shown.kind === "starting" ? "Refreshing scores…"
+    : shown.kind === "starting" ? scoreRefreshProgressMessage(null, scope, scoreRefreshDateLabel).replace(" · queued", "…")
+    : shown.kind === "watching" ? scoreRefreshProgressMessage(shown.refresh, scope, scoreRefreshDateLabel)
     : shown.kind === "error" ? shown.message
-    : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Click Scores to check progress."
+    : shown.kind === "watch_timeout" ? "Score refresh is still running in the background. Return to this day or click Refresh all scores to check progress."
     : scoreRefreshMessage(shown.refresh);
   const feedbackKey = shown === null ? null
     : shown.kind === "starting" ? `score-refresh:${date}:starting`
     : shown.kind === "error" ? `score-refresh:${date}:error:${shown.seq}`
     : shown.kind === "watch_timeout" ? `score-refresh:${shown.refresh.run_id}:timeout`
+    : shown.kind === "watching" ? `score-refresh:${shown.refresh.run_id}:watching`
     : `score-refresh:${shown.refresh.run_id}:${shown.refresh.status}:${shown.refresh.recovered ?? 0}`;
-  const isError = shown?.kind === "error" || (shown?.kind === "finished" && shown.refresh.status !== "SUCCEEDED");
-  const hasUnresolved = shown?.kind === "finished" && Boolean(shown.refresh.states?.UNRESOLVED || shown.refresh.states?.CONFLICTING || shown.refresh.states?.TEMPORARILY_UNAVAILABLE);
-  const tone: FeedbackTone = isError ? "error" : shown?.kind === "finished" ? (hasUnresolved ? "warning" : "success") : "info";
-  const autoExpireMs = shown?.kind === "finished" && shown.refresh.status === "SUCCEEDED" && !hasUnresolved ? CLEAN_SUCCESS_EXPIRE_MS : undefined;
+  const isError = shown?.kind === "error" || (shown?.kind === "finished" && (shown.refresh.status !== "SUCCEEDED" || shown.refresh.result?.outcome === "FAILED"));
+  const hasWarnings = shown?.kind === "finished" && scoreRefreshHasWarnings(shown.refresh);
+  const tone: FeedbackTone = isError ? "error" : shown?.kind === "finished" ? (hasWarnings ? "warning" : "success") : "info";
+  const autoExpireMs = shown?.kind === "finished" && !isError && !hasWarnings ? CLEAN_SUCCESS_EXPIRE_MS : undefined;
   return { date, future: date > displayDay(), running, message, feedbackKey, tone, autoExpireMs, start };
 }
 
 export function ScoreRefreshButton({ control }: { control: ScoreRefreshControl }) {
-  const label = control.future ? "No scores to refresh for a future day" : "Refresh scores";
-  return <button type="button" className="score-refresh" aria-label={label} title={label} disabled={control.future || control.running} aria-busy={control.running} onClick={control.start}>
-    <Icon name="refresh" className={control.running ? "spinning" : ""} /><span>Scores</span>
+  const label = control.future ? "No scores to refresh for a future day" : "Refresh all scores";
+  const title = control.future ? label : `Refresh all scores for every competition on this day. ${SCORE_REFRESH_DESCRIPTION}`;
+  return <button type="button" className="score-refresh" aria-label={label} title={title} disabled={control.future || control.running} aria-busy={control.running} onClick={control.start}>
+    <Icon name="refresh" className={control.running ? "spinning" : ""} /><span>Refresh all scores</span>
   </button>;
 }
 
