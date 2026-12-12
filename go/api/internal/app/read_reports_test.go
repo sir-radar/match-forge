@@ -113,6 +113,9 @@ func TestScheduledPublicReportsDatabase(t *testing.T) {
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	runner := NewCommandSyncRunner(ctx, store.pool, root, logger)
+	// In the darwin background band a busy host spends most of the limit on
+	// starting Python, so the test would measure host load.
+	runner.foreground = true
 	defer runner.Shutdown(context.Background())
 	application := NewWithSyncRunner(Config{}, logger, readinessStub{}, store, runner)
 	go application.runPublicReportSchedule(ctx)
@@ -133,12 +136,16 @@ func waitScheduledPublicReport(t *testing.T, ctx context.Context, runner *Comman
 	t.Helper()
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+	last := "not started"
 	for {
 		select {
 		case <-ctx.Done():
-			t.Fatal("scheduled public report worker did not complete")
+			t.Fatalf("scheduled public report worker did not complete: %s", last)
 		case <-ticker.C:
 			runs, err := runner.List(ctx)
+			if ctx.Err() != nil {
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,6 +153,7 @@ func waitScheduledPublicReport(t *testing.T, ctx context.Context, runner *Comman
 				if run.Type != SyncPublicReports {
 					continue
 				}
+				last = run.Status
 				if run.Status == "SUCCEEDED" || run.Status == "FAILED" || run.Status == "CANCELLED" {
 					return run
 				}

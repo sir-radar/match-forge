@@ -382,6 +382,9 @@ type CommandSyncRunner struct {
 	// A live run that holds its lane longer is stopped as FAILED so the next
 	// scheduled tick can refresh live data instead of waiting behind it.
 	LiveRunDeadline time.Duration
+	// foreground runs workers at the caller's priority. Only tests that bound a
+	// worker's duration set it; the darwin background band has no such bound.
+	foreground bool
 }
 
 type syncRunControl struct {
@@ -1025,7 +1028,11 @@ func (runner *CommandSyncRunner) runCommand(
 	command.Env = append(environment(os.Getenv("DATABASE_URL")), "MATCHFORGE_SYNC_RUN_ID="+runID)
 	command.Env = append(command.Env, "PGOPTIONS="+os.Getenv("PGOPTIONS")+
 		" -c matchforge.sync_run_id="+runID+" -c matchforge.sync_worker_id="+runID)
-	isolateCommand(command)
+	if runner.foreground {
+		isolateProcessGroup(command)
+	} else {
+		isolateCommand(command)
+	}
 	if gracefulCancel {
 		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGTERM) }
 		command.WaitDelay = 2 * time.Minute
@@ -1039,6 +1046,10 @@ func (runner *CommandSyncRunner) runCommand(
 
 func isolateCommand(command *exec.Cmd) {
 	runInBackgroundBand(command)
+	isolateProcessGroup(command)
+}
+
+func isolateProcessGroup(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error {
 		if command.Process == nil {

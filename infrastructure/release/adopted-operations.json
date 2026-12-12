@@ -80,6 +80,22 @@
         "depends_on": [],
         "issues": [812]
       }
+    },
+    {
+      "merge_sha": "fc20d8c3f29de4e270caa0a0212a7c245b3d6f3c",
+      "pull_request": 1132,
+      "reason": "PR #1132 declared this operation with the handler it introduced, which the serving agent could not validate, so the owner exempted the merge from Admin and the operation never ran. The handler is now deployed; the operation is adopted unchanged.",
+      "operation": {
+        "id": "openfootball-kickoff-corrections-v1",
+        "handler": "provider-kickoff-corrections@1",
+        "classification": "AUTOMATIC",
+        "purpose": "Stop serving the one-hour-early 2025-26 OpenFootball kickoff times: move the fixtures with reviewed evidence to their real kickoff and keep only the date of the rest. OpenFootball stays suspended.",
+        "environment": "operating",
+        "database": "football",
+        "migrations": ["20261206120004"],
+        "depends_on": [],
+        "issues": [1128]
+      }
     }
   ]
 }
