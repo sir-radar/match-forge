@@ -261,3 +261,81 @@ def test_a_sweep_consolidation_keeps_external_predictions_and_routes_them(
         "SELECT DISTINCT effective_fixture_id FROM football.external_prediction_effective"
     ).fetchall() == [(final,)]
     assert _served(c, final, copy) == {final}
+
+
+OTHER_LEAGUE, OTHER_SEASON = UUID(int=49790), UUID(int=49791)
+
+
+def _file_under_another_competition(c: Connection[Any], fixture: UUID, name: str) -> None:
+    """A provider's own competition identity for a match already stored elsewhere."""
+    c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (OTHER_LEAGUE,))
+    c.execute("INSERT INTO football.seasons (id,competition_id) VALUES (%s,%s)",
+              (OTHER_SEASON, OTHER_LEAGUE))  # fmt: skip
+    c.execute(
+        """INSERT INTO football.product_competitions (competition_id,name,country,continent,
+               competition_type,season_label,availability_status,source_roles,updated_at)
+           VALUES (%s,%s,'England','Europe','UNKNOWN','2026/2027','NOT_ENOUGH_HISTORY',
+                   '{}'::jsonb,%s)""",
+        (OTHER_LEAGUE, name, SATURDAY),
+    )
+    c.execute(
+        "UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+        (OTHER_LEAGUE, fixture),
+    )
+    c.execute(
+        "UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+        (OTHER_LEAGUE, OTHER_SEASON, fixture),
+    )
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_one_match_filed_under_two_competitions_consolidates(
+    connection: Connection[Any], split: bool
+) -> None:
+    """Lowland League, 9 December 2026: the final under one competition, a stale LIVE copy
+    with a forecast under another; in one case the home club is split as well."""
+    c = connection
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 3), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_B if split else SPURS_A, IPSWICH_A, SATURDAY, score=None,
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    c.execute(
+        """UPDATE football.product_fixtures SET status='LIVE',home_score=1,away_score=2
+           WHERE fixture_id=%s""",
+        (copy,),
+    )
+    _file_under_another_competition(c, copy, "Highland / Lowland")
+    issued = forecast(c, copy, SATURDAY - timedelta(days=1))
+    c.commit()
+
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 1 and result["remaining"] == [], result
+    assert _served(c, final, copy) == {final}
+    assert _result(c, final) == ("FINISHED", 2, 3)
+    assert served_fixture_for(c, copy, SATURDAY) == final
+    assert c.execute(
+        "SELECT fixture_id FROM football.product_forecasts WHERE forecast_id=%s", (issued,)
+    ).fetchone() == (copy,)
+    # Neither the competitions nor the split clubs are joined by the fixture decision.
+    assert not c.execute("SELECT 1 FROM football.competition_identity_redirects").fetchone()
+    assert not c.execute("SELECT 1 FROM football.product_team_aliases").fetchone()
+    again = matchday.resolve_matchday(c, DAY)
+    assert again["resolved"] == 0 and again["remaining"] == [], again
+
+
+def test_contradicting_finals_under_two_competitions_need_the_owner(
+    connection: Connection[Any],
+) -> None:
+    c = connection
+    left = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 3), verified=True,
+                    provider=PROVIDER_A)  # fmt: skip
+    right = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 2), verified=False,
+                     provider=PROVIDER_B)  # fmt: skip
+    _file_under_another_competition(c, right, "Highland / Lowland")
+    c.commit()
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 0
+    [conflict] = result["remaining"]
+    assert conflict["disposition"] == "OWNER_DECISION", conflict
+    assert "SCORE_CONFLICT" in conflict["blockers"]
+    assert _served(c, left, right) == {left, right}
