@@ -383,15 +383,13 @@ class ProductForecastMixin(ProductSyncBase):
                 SELECT fixture_id, kickoff_at, home_team_id, away_team_id,
                        home_goals, away_goals, home_xg, away_xg,
                        source_kickoff_precision
-                FROM football.product_eligible_history_at(%s)
+                FROM football.product_eligible_team_history_at(%s, %s::uuid[])
                 WHERE kickoff_at < %s
                   AND fixture_id <> ALL(%s::uuid[])
-                  AND (home_team_id = ANY(%s::uuid[])
-                       OR away_team_id = ANY(%s::uuid[]))
                   AND known_at <= %s
                 ORDER BY kickoff_at, fixture_id
                 """,
-                (now, latest_kickoff, [fixture for fixture, _, _, _ in targets], teams, teams, now),
+                (now, teams, latest_kickoff, [fixture for fixture, _, _, _ in targets], now),
             )
             rows = cursor.fetchall()
         by_team: dict[UUID, list[tuple[FinishedMatch, str]]] = {}
@@ -430,7 +428,7 @@ class ProductForecastMixin(ProductSyncBase):
                 """
                 SELECT fixture_id, kickoff_at, home_team_id, away_team_id,
                        home_goals, away_goals, home_xg, away_xg
-                FROM football.product_eligible_history_at(%s)
+                FROM football.product_eligible_team_history_at(%s, %s::uuid[])
                 WHERE (
                     (source_kickoff_precision = 'EXACT' AND kickoff_at < %s)
                     OR (
@@ -438,20 +436,14 @@ class ProductForecastMixin(ProductSyncBase):
                         AND kickoff_at::date < %s::date
                     )
                 )
-                AND (
-                    home_team_id IN (%s, %s) OR away_team_id IN (%s, %s)
-                )
                 AND known_at <= %s
                 ORDER BY kickoff_at, fixture_id
                 """,
                 (
                     knowledge_cutoff or cutoff,
+                    [home_team_id, away_team_id],
                     cutoff,
                     cutoff,
-                    home_team_id,
-                    away_team_id,
-                    home_team_id,
-                    away_team_id,
                     knowledge_cutoff or cutoff,
                 ),
             )
