@@ -6,11 +6,11 @@ import argparse
 import hashlib
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -25,6 +25,10 @@ CONTRACT = "ProductTeamMergeV1"
 # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: copies of one match that active resolutions
 # already settle into one representative count as one copy, not a one-to-one failure.
 SETTLED_COPIES = "SETTLED_DUPLICATE_COPIES_V1"
+# EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1 (owner decision, 12 December 2026):
+# a season in which one ID holds only copies without a usable kickoff asks for no exact
+# pairs, and an eligible-history copy represents a match whose representative is not.
+KICKOFF_ERROR = "KICKOFF_ERROR"
 # Quarantines a duplicate team identity can cause, which the merge that removes the
 # duplicate supersedes (APPROVE_TEAM_GROUP_MERGE_QUARANTINE_SCOPE_AND_SURVIVOR_TIEBREAK_V1).
 # AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 (owner directive 6 December 2026): a provisional
@@ -409,8 +413,13 @@ def _classify_pair(
     member: UUID | None
     if settled is not None:
         representative, member = settled
-        member_in_history = member is not None and (
-            pair["absorbed_in_history"] if member == fixture else pair["survivor_in_history"]
+        # A representative that yields to an eligible copy may be a third ID's: it is not
+        # in this pair and not eligible history (``_extra_copy``).
+        member_in_history = bool(
+            {
+                fixture: pair["absorbed_in_history"],
+                pair["survivor_fixture"]: pair["survivor_in_history"],
+            }.get(member, False)
         )
     elif pair["absorbed_in_history"] and not pair["survivor_in_history"]:
         representative, member = fixture, pair["survivor_fixture"]
@@ -432,7 +441,7 @@ def _classify_pair(
     }
     if (
         member is not None
-        and forecasts[member]
+        and forecasts.get(member, False)
         and not _lineage_serves(pair, member, representative)
     ):
         history = {
@@ -476,7 +485,10 @@ def _classify_pair(
 
 
 def _season_report(
-    seasons: list[dict[str, Any]], per_season: Counter[tuple[str, str]], minimum: int
+    seasons: list[dict[str, Any]],
+    per_season: Counter[tuple[str, str]],
+    minimum: int,
+    untimed: Callable[[str, str], bool] = lambda _competition, _season: False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Exact pairs in every competition season where both IDs have fixtures.
 
@@ -485,6 +497,8 @@ def _season_report(
     fixtures inside the stretch of the season both IDs cover can pair, so only those
     count (SEASON_OVERLAP_WINDOW_V1): when one ID's season ends before the other's
     starts, the season asks for no pairs, provided another season shows ``minimum``.
+    A short season whose copies ``untimed`` finds unable to pair on a kickoff asks for
+    none on the same condition.
     """
     failures: list[str] = []
     season_report = []
@@ -496,12 +510,60 @@ def _season_report(
             "overlapping_fixtures", [row["survivor_fixtures"], row["absorbed_fixtures"]]
         )
         required = min(minimum, *overlap)
-        season_report.append({**row, "exact_pairs": exact, "required_pairs": required})
+        excused = exact < required and proven and untimed(*key)
+        if excused:
+            required = 0
+        season_report.append(
+            {**row, "exact_pairs": exact, "required_pairs": required}
+            | ({"unreliable_kickoffs": True} if excused else {})
+        )
         if exact < required:
             failures.append(f"SEASON_BELOW_THRESHOLD:{key[0]}:{key[1]}:{exact}")
         elif required == 0 and not proven:
             failures.append(f"SEASON_WINDOWS_DISJOINT:{key[0]}:{key[1]}")
     return season_report, failures
+
+
+def _untimed_season(
+    connection: Connection[Any], survivor: UUID, absorbed: UUID, competition: str, season: str
+) -> bool:
+    """One ID holds only copies without a usable kickoff where both IDs play, and no
+    copy the two IDs hold on one date disagrees on side or score.
+
+    A copy has no usable kickoff when it is date-only (the end-of-day placeholder) or an
+    open quarantine names a kickoff error.
+    """
+
+    def copies(team: UUID) -> list[tuple[Any, ...]]:
+        return [
+            row
+            for row in team_copies(connection, team)
+            if str(row[1]) == competition and football_season(row[2]) == season
+        ]
+
+    ours, theirs = copies(survivor), copies(absorbed)
+    start = max(min(row[2] for row in ours), min(row[2] for row in theirs)) - timedelta(days=1)
+    end = min(max(row[2] for row in ours), max(row[2] for row in theirs)) + timedelta(days=1)
+    ours, theirs = ([row for row in rows if start <= row[2] <= end] for rows in (ours, theirs))
+    flagged = {
+        row[0]
+        for row in connection.execute(
+            """SELECT fixture_id FROM football.product_result_quarantines
+               WHERE released_at IS NULL AND fixture_id = ANY(%s::uuid[])
+                 AND %s = ANY(string_to_array(evidence->>'categories','+'))""",
+            ([row[0] for row in (*ours, *theirs)], KICKOFF_ERROR),
+        )
+    }
+    if not any(
+        all(row[0] in flagged or row[2].astimezone(UTC).time() == time.max for row in rows)
+        for rows in (ours, theirs)
+    ):
+        return False
+    matches: dict[Any, set[tuple[Any, ...]]] = defaultdict(set)
+    for team, rows in ((survivor, ours), (absorbed, theirs)):
+        for row in rows:
+            matches[row[2].date()].add((row[6] == team, row[4], row[5]))
+    return all(len(found) == 1 for found in matches.values())
 
 
 # Eligible history rows of either ID by competition root and date. After a merge the
@@ -570,7 +632,12 @@ def preview(
     )
 
     terminals = _settled_representatives(connection, pairs)
-    covered = _settled_components(pairs, terminals, _in_history(connection, terminals))
+    covered = _settled_components(
+        pairs,
+        terminals,
+        _in_history(connection, terminals),
+        lambda representative, extra: _yields_to(connection, representative, extra),
+    )
     failures = [
         f"PAIR_NOT_ONE_TO_ONE:{fixture}"
         for fixture, count in Counter(
@@ -606,7 +673,14 @@ def preview(
     if meetings is not None and meetings[0]:
         failures.append(f"TEAMS_MEET:{meetings[0]}")
     failures.extend(f"PROVIDER_ID_CONFLICT:{code}" for code in provider_conflicts)
-    season_report, season_failures = _season_report(seasons, per_season, min_pairs_per_season)
+    season_report, season_failures = _season_report(
+        seasons,
+        per_season,
+        min_pairs_per_season,
+        lambda competition, season: _untimed_season(
+            connection, survivor, absorbed, competition, season
+        ),
+    )
     failures.extend(season_failures)
     failures.extend(_unpaired_same_date(connection, params, pairs))
 
@@ -697,7 +771,10 @@ def _in_history(connection: Connection[Any], terminals: dict[UUID, UUID]) -> set
 
 
 def _settled_components(
-    pairs: list[dict[str, Any]], terminals: dict[UUID, UUID], history: set[UUID]
+    pairs: list[dict[str, Any]],
+    terminals: dict[UUID, UUID],
+    history: set[UUID],
+    yields: Callable[[UUID, UUID], bool] = lambda _representative, _extra: False,
 ) -> dict[UUID, tuple[UUID, UUID | None, tuple[UUID, UUID] | None]]:
     """Copies whose connected pairs can only be one match, with how to settle them.
 
@@ -705,7 +782,8 @@ def _settled_components(
     already served as the same representative: nothing is resolved. It also counts when
     exactly one further copy, which nothing settles into, pairs exactly with that
     representative, or with a copy served as it when a third ID's copy represents:
-    that copy is resolved into the representative, unless only it is eligible history.
+    that copy is resolved into the representative. When only the further copy is
+    eligible history, the representative is resolved into it instead, if it ``yields``.
     Anything else keeps the ordinary rule (PAIR_NOT_ONE_TO_ONE when not one-to-one).
     """
     parent: dict[UUID, UUID] = {}
@@ -734,7 +812,7 @@ def _settled_components(
             continue
         if len(found) != 2:
             continue
-        extra = _extra_copy(pairs, terminals, members, found, history)
+        extra = _extra_copy(pairs, terminals, members, found, history, yields)
         if extra is not None:
             covered.update(dict.fromkeys(members, extra))
     return covered
@@ -746,8 +824,10 @@ def _extra_copy(
     members: set[UUID],
     found: set[UUID | None],
     history: set[UUID],
+    yields: Callable[[UUID, UUID], bool],
 ) -> tuple[UUID, UUID, tuple[UUID, UUID]] | None:
-    """The representative, the one unsettled copy and the exact pair that joins them.
+    """The representative, the one copy to resolve into it and the exact pair that
+    joins them.
 
     The pair joins the copy to the representative itself when that is one of the
     copies, otherwise to a copy already served as it (a third ID's copy represents).
@@ -774,10 +854,51 @@ def _extra_copy(
         )
         if not joining:
             continue
-        pair = joining[0]
+        joined = (joining[0]["absorbed_fixture"], joining[0]["survivor_fixture"])
         if extra not in history or representative in history:
-            return representative, extra, (pair["absorbed_fixture"], pair["survivor_fixture"])
+            return representative, extra, joined
+        if yields(representative, extra):
+            return extra, representative, joined
     return None
+
+
+def _yields_to(connection: Connection[Any], representative: UUID, extra: UUID) -> bool:
+    """Whether ``representative`` and every copy served as it can be served as ``extra``.
+
+    Both are served product fixtures of one match (competition root, date and score),
+    and forecast lineage follows each copy with forecasts to ``extra``
+    (``_lineage_serves``).
+    """
+    row = connection.execute(
+        """WITH RECURSIVE served (id, path) AS (
+               SELECT %(representative)s::uuid, ARRAY[%(representative)s::uuid]
+               UNION ALL
+               SELECT r.member_fixture_id, served.path || r.member_fixture_id
+               FROM served JOIN football.fixture_identity_resolutions r
+                 ON r.representative_fixture_id = served.id AND r.active
+                AND r.resolution_status = 'DUPLICATE_RESOLVED'
+               WHERE NOT r.member_fixture_id = ANY (served.path))
+           SELECT NOT EXISTS (
+               SELECT 1 FROM served
+               JOIN football.product_fixtures f ON f.fixture_id = served.id
+               LEFT JOIN football.matches m ON m.id = served.id
+               WHERE EXISTS (SELECT 1 FROM football.product_forecasts p
+                             WHERE p.fixture_id = served.id)
+                 AND NOT (COALESCE(m.season_id = xm.season_id OR f.kickoff_at = x.kickoff_at,
+                                   false)
+                          AND (x.identity_status = 'VERIFIED'
+                               OR f.identity_status <> 'VERIFIED')))
+           FROM football.product_fixtures x
+           JOIN football.product_fixtures r ON r.fixture_id = %(representative)s
+           LEFT JOIN football.matches xm ON xm.id = x.fixture_id
+           WHERE x.fixture_id = %(extra)s
+             AND (x.home_score,x.away_score) = (r.home_score,r.away_score)
+             AND x.kickoff_at::date = r.kickoff_at::date
+             AND football.product_competition_root(x.competition_id)
+                 = football.product_competition_root(r.competition_id)""",
+        {"representative": representative, "extra": extra},
+    ).fetchone()
+    return row is not None and bool(row[0])
 
 
 def _exact_pair(pair: dict[str, Any]) -> bool:
