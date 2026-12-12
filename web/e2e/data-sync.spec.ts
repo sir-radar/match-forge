@@ -136,7 +136,10 @@ test("the audit log pages through the backend and advanced operations stay colla
   await submit.press("Enter");
   expect((await started).status()).toBe(202);
   expect((await refreshed).ok()).toBe(true);
-  const fullSync = page.getByRole("status").filter({ has: page.getByRole("button", { name: "Stop Full data sync", exact: true }) });
+  // Running operations are controlled on the newest page of the log.
+  await log.getByRole("button", { name: "Newer" }).click();
+  const fullSync = log.getByRole("row").filter({ has: page.getByRole("button", { name: /^Stop Full data sync/ }) });
+  await expect(page.getByRole("button", { name: /^Stop / })).toHaveCount(1);
   await expect(fullSync.getByText("Running", { exact: true })).toBeVisible();
 });
 

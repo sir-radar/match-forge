@@ -6,7 +6,6 @@ import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
-import { FullSyncStages } from "@/components/full-sync-stages";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
@@ -42,11 +41,12 @@ type Props = { initialDate: string; initial?: SyncRunsResponse; initialHistory?:
 
 export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAudit }: Props) {
   const state = useSyncAdminState(initialDate, initial);
-  const { active, clock, coverage, coverageState, error, filters, actionErrors, blockedReason, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, start, stop, submitting, reload } = state;
+  const { clock, coverage, coverageState, error, filters, actionErrors, blockedReason, laneBusy, loading, operations, providerConfiguration, recover, retry, runs, setFilters, start, stop, submitting, reload } = state;
   const now = useMinuteClock(clock);
   const recovery = runs.find((run) => run.sync_type === "RESULT_RECOVERY" && !["QUEUED", "RUNNING"].includes(run.status));
   const revision = runs.filter((run) => run.status === "QUEUED" || run.status === "RUNNING").length + runs.length;
-
+  const failures = Object.entries(actionErrors).filter(([, message]) => message);
+  const runFailures = failures.flatMap(([key, message]) => runs.filter((run) => run.run_id === key).map((run) => ({ run, message })));
 
   return <div className="page sync-admin">
     <header className="page-heading"><div>
@@ -55,18 +55,10 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       {!loading && <LiveUpdateStatus available={state.checkpoint !== null} onRefresh={() => void reload()} />}
     </div></header>
     {error && <div className="sync-error" role="alert"><strong>Sync status unavailable</strong><span>{error}</span><button type="button" onClick={() => void reload()}>Retry status</button></div>}
-    {Object.entries(actionErrors).filter(([key, message]) => message && key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key && run.sync_type === "SOCCERWAY_BACKFILL")).map(([key, message]) => <div key={key} className="sync-error" role="alert">
+    {failures.filter(([key]) => key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key)).map(([key, message]) => <div key={key} className="sync-error" role="alert">
       <strong>{syncTypeLabel(key as SyncType) ?? "Sync"} request failed</strong><span>{message}</span></div>)}
     <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
     <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} now={now} />
-    {active.filter((run) => run.sync_type !== "SOCCERWAY_BACKFILL").map((run) => <div key={run.run_id} className="sync-status" role="status" aria-live="polite">
-      <strong>{run.status === "QUEUED" ? "Queued" : "Running"}</strong><span>{runLabel(run)}</span>
-      {typeof run.summary.current_phase === "string" && <span>{run.summary.current_phase}</span>}
-      <button type="button" onClick={() => void stop(run)} disabled={submitting[run.run_id] !== undefined} aria-label={`Stop ${runLabel(run)}`}>
-        {submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}
-      </button>
-    </div>)}
-    {active.map((run) => run.full_sync && <div key={run.run_id} className="coverage-panel"><FullSyncStages run={run} pipeline={run.full_sync} /></div>)}
     <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
       <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>
@@ -77,13 +69,21 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       <Link className="font-semibold underline" href="/admin/live-sync">View Live Sync</Link>
     </nav>
     <SyncAuditLog title="Recent operations" initial={initialHistory} initialFilters={initialAudit} typeOptions={AUDIT_TYPES} revision={revision}
-      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || state.retryBlocked(run)} />
+      onRetry={async (run) => { await retry(run); }} retryBlocked={(run) => loading || state.retryBlocked(run)}
+      controls={{ runs, canStop: stoppable, stopping: (run) => submitting[run.run_id] !== undefined, onStop: (run) => void stop(run) }}>
+      {runFailures.map(({ run, message }) => <div key={run.run_id} className="sync-error" role="alert"><strong>{runLabel(run)} request failed</strong><span>{message}</span></div>)}
+    </SyncAuditLog>
     <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} coverageState={coverageState} loading={loading}
       busy={(action) => submitting[action.type] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}
       onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs}
-      blockedReason={(action) => blockedReason(action.type)} soccerway={<><SoccerwaySyncOperation sync={state} type="SOCCERWAY_BACKFILL" /><SoccerVitalSyncOperation sync={state} type="SOCCERVITAL_SYNC" /></>} />
+      blockedReason={(action) => blockedReason(action.type)} soccerway={<><SoccerwaySyncOperation sync={state} type="SOCCERWAY_BACKFILL" runControls={false} /><SoccerVitalSyncOperation sync={state} type="SOCCERVITAL_SYNC" runControls={false} /></>} />
   </div>;
+}
+
+// Scheduled Soccerway backfill is turned off in configuration, not stopped here.
+function stoppable(run: SyncRun): boolean {
+  return run.sync_type !== "SOCCERWAY_BACKFILL" || run.parameters.soccerway_manual === true;
 }
 
 // A render-only clock for "minutes ago" text; it never requests data. It is null
