@@ -148,9 +148,15 @@ _WORKER_SOURCE_CONTRACTS = {
     "go/api/internal/app/admin_storage.go": (
         "runner.Start(ctx, request)",
         "SyncStorageLifecycle",
-        "SyncManualBackup",
         "storage.Publish(",
         "storageScheduleID(",
+    ),
+    # Scheduled, retried and resumed backups all start here, and only through the sync
+    # runner, so each attempt opens its work item like any other start.
+    "go/api/internal/app/backup_reconciler.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "runner.Start(ctx, SyncRequest{",
+        "Type: SyncManualBackup,",
     ),
     "go/api/internal/app/app.go": (
         "syncRunner.Start(ctx, SyncRequest{",
@@ -643,7 +649,9 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/schedule_corroboration.py": 1,
     "python/football/src/football/product/season_identity.py": 1,
     "python/football/src/football/product/sync_history.py": 1,
-    "python/football/src/football/product/sync_storage.py": 2,
+    # One is a guard: any other provider's stored result, held rows included, stops a
+    # listing from replacing the fixture's score with a different one.
+    "python/football/src/football/product/sync_storage.py": 3,
     "python/football/src/football/product/team_merge.py": 1,
     # Merge guards: every stored row of both teams decides whether a re-pointed native merges.
     "python/football/src/football/product/team_native_continuity.py": 4,
