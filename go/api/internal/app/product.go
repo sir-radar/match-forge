@@ -771,6 +771,9 @@ type ExternalPredictionPage struct {
 	Consensus   []ExternalConsensus      `json:"consensus"`
 	Sources     []ExternalSourceSummary  `json:"sources,omitempty"`
 	Chunk       *ExternalPredictionChunk `json:"-"`
+	// ConsensusUnavailable reports that the consensus passed its time limit; the
+	// predictions are complete.
+	ConsensusUnavailable bool `json:"-"`
 }
 
 type ExternalConsensus struct {
@@ -1195,6 +1198,9 @@ func (application *App) serveExternalArchive(response http.ResponseWriter, reque
 	page, err := application.product.ExternalPredictions(request.Context(), filters)
 	response.Header().Set("Cache-Control", "no-store")
 	body := map[string]any{"predictions": page.Predictions, "consensus": page.Consensus, "checkpoint": checkpoint}
+	if page.ConsensusUnavailable {
+		body["consensus_unavailable"] = true
+	}
 	if page.Sources != nil {
 		body["sources"] = page.Sources
 	}
@@ -1294,7 +1300,7 @@ func externalFilters(request *http.Request) (ExternalPredictionFilters, error) {
 		Source:         request.URL.Query().Get("source"),
 		ExcludeSources: parseExcludeSources(request.URL.Query().Get("exclude_sources")),
 		Competition:    request.URL.Query().Get("competition"),
-		Continent: request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
+		Continent:      request.URL.Query().Get("continent"), Country: request.URL.Query().Get("country"),
 		Market: request.URL.Query().Get("market"), Agreement: request.URL.Query().Get("agreement"),
 		FixtureID: request.URL.Query().Get("fixture_id"), Rivalry: request.URL.Query().Get("rivalry"),
 	}

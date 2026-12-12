@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const externalAgreementSQL = `COALESCE(convert_from(comparison.record_bytes,'UTF8')::jsonb->>'agreement','UNABLE_TO_EVALUATE')`
@@ -67,6 +70,14 @@ const externalComparisonFromSQL = `
       AND report_work.horizon='LATEST'
 `
 
+// OFFSET 0 reads each prediction's result by key. Joined directly, the view is
+// computed for every stored result revision first.
+const externalResultFromSQL = `
+    LEFT JOIN LATERAL (
+        SELECT * FROM football.external_prediction_current_results current_result
+        WHERE current_result.prediction_id=ep.prediction_id OFFSET 0
+    ) result ON true`
+
 const externalCandidateProjectionFromSQL = `
     LEFT JOIN LATERAL (
         SELECT count(*) AS candidate_count,jsonb_agg(candidate ORDER BY first_ordinal) AS candidates
@@ -95,7 +106,6 @@ const externalPredictionLightFromSQL = `
     LEFT JOIN football.product_competitions pc ON pc.competition_id=pf.competition_id
     LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
     LEFT JOIN football.product_teams away ON away.team_id=pf.away_team_id
-    LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
     WHERE true`
 
 const externalPredictionFromSQL = `
@@ -110,21 +120,26 @@ const externalPredictionFromSQL = `
     LEFT JOIN football.product_teams home ON home.team_id=pf.home_team_id
     LEFT JOIN football.product_teams away ON away.team_id=pf.away_team_id
     LEFT JOIN football.external_prediction_refresh_work validation ON validation.prediction_id=ep.prediction_id
-    ` + externalComparisonFromSQL + `
-    LEFT JOIN football.external_prediction_current_results result ON result.prediction_id=ep.prediction_id
+    ` + externalComparisonFromSQL + externalResultFromSQL + `
     ` + rivalryJoin + `
     WHERE true`
 
+// Only predictions that can share the row's fixture are compared, so the cost does
+// not grow with the source's history.
+const externalFixturePeersSQL = `ANY(ARRAY(SELECT football.external_fixture_prediction_ids(ep.effective_fixture_id)))`
+
 const externalArchiveRevisionConflictSQL = `(ep.effective_fixture_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM football.external_prediction_effective other
-        WHERE other.source_code=ep.source_code
+        WHERE other.prediction_id=` + externalFixturePeersSQL + `
+          AND other.source_code=ep.source_code
           AND other.effective_fixture_id=ep.effective_fixture_id
           AND other.market=ep.market
           AND other.last_observed_at=ep.last_observed_at
           AND other.selection<>ep.selection
     ) AND NOT EXISTS (
         SELECT 1 FROM football.external_prediction_effective newer
-        WHERE newer.source_code=ep.source_code
+        WHERE newer.prediction_id=` + externalFixturePeersSQL + `
+          AND newer.source_code=ep.source_code
           AND newer.effective_fixture_id=ep.effective_fixture_id
           AND newer.market=ep.market
           AND (newer.last_observed_at,newer.prediction_id)>(ep.last_observed_at,ep.prediction_id)
@@ -152,15 +167,59 @@ const externalAssociationColumns = `CASE WHEN ep.effective_match_status='MATCHED
             CASE WHEN (` + externalResultFixtureSQL + `) IS NOT TRUE THEN 'SETTLEMENT_FIXTURE_CHANGED' END
         ) END`
 
+const (
+	externalCurrentFromSQL = "FROM football.external_prediction_current ep"
+	externalArchiveFromSQL = "FROM football.external_prediction_effective ep"
+)
+
+func externalScopedFromSQL(scope string) string {
+	return "FROM football.external_prediction_current_scoped(" + scope + ") ep"
+}
+
+// externalCurrentScope selects the predictions a fixture or date filter can match,
+// so only those are ranked. Without either filter it returns "" and the read covers
+// every prediction.
+func externalCurrentScope(filters ExternalPredictionFilters, args *[]any) string {
+	if canonicalIDPattern.MatchString(filters.FixtureID) {
+		*args = append(*args, filters.FixtureID)
+		return fmt.Sprintf("ARRAY(SELECT football.external_fixture_prediction_ids($%d::uuid))", len(*args))
+	}
+	scope := ""
+	for _, bound := range []struct {
+		operator string
+		day      time.Time
+	}{{"=", filters.Date}, {">=", filters.DateFrom}, {"<=", filters.DateTo}} {
+		if !bound.day.IsZero() {
+			*args = append(*args, bound.day)
+			scope += fmt.Sprintf(" AND dated.prediction_date%s$%d::date", bound.operator, len(*args))
+		}
+	}
+	if scope == "" {
+		return ""
+	}
+	// Revisions are ranked per source, so other sources cannot change the result.
+	if filters.Source != "" {
+		*args = append(*args, filters.Source)
+		scope += fmt.Sprintf(" AND dated.source_code=$%d", len(*args))
+	}
+	if len(filters.ExcludeSources) > 0 {
+		*args = append(*args, filters.ExcludeSources)
+		scope += fmt.Sprintf(" AND NOT (dated.source_code=ANY($%d::text[]))", len(*args))
+	}
+	return "ARRAY(SELECT dated.prediction_id FROM football.external_predictions dated WHERE true" + scope + ")"
+}
+
 func filteredExternalPredictions(filters ExternalPredictionFilters) (string, []any) {
 	return buildFilteredExternalPredictions(externalPredictionFromSQL, filters, true)
 }
 
-// filteredExternalPredictionsLight omits candidate_projection, rivalryJoin (unless
-// rivalry filtering is active), comparison laterals (unless comparison filtering is
-// active), and the full-table external_prediction_current join for archive reads.
+// filteredExternalPredictionsLight omits candidate_projection, and reads the rivalry,
+// comparison and result only when a filter needs them.
 func filteredExternalPredictionsLight(filters ExternalPredictionFilters) (string, []any) {
 	base := externalPredictionLightFromSQL
+	if filters.Settlement != "" {
+		base = strings.Replace(base, "    WHERE true", externalResultFromSQL+"\n    WHERE true", 1)
+	}
 	if filters.Agreement != "" || filters.MinProbability != nil {
 		base = strings.Replace(base, "    WHERE true", externalComparisonFromSQL+"    WHERE true", 1)
 	}
@@ -174,7 +233,7 @@ func filteredExternalPredictionsLight(filters ExternalPredictionFilters) (string
 // consensus and aggregate queries, while omitting unused candidate_projection
 // and (unless filtering by rivalry) rivalryJoin.
 func filteredExternalPredictionsComparison(filters ExternalPredictionFilters) (string, []any) {
-	base := strings.Replace(externalPredictionLightFromSQL, "    WHERE true", externalComparisonFromSQL+"    WHERE true", 1)
+	base := strings.Replace(externalPredictionLightFromSQL, "    WHERE true", externalComparisonFromSQL+externalResultFromSQL+"\n    WHERE true", 1)
 	if filters.Rivalry != "" {
 		base = strings.Replace(base, "    WHERE true", rivalryJoin+"\n    WHERE true", 1)
 	}
@@ -184,7 +243,9 @@ func filteredExternalPredictionsComparison(filters ExternalPredictionFilters) (s
 func buildFilteredExternalPredictions(base string, filters ExternalPredictionFilters, _ bool) (string, []any) {
 	query, args := base, []any{}
 	if filters.Archive {
-		query = strings.Replace(query, "FROM football.external_prediction_current ep", "FROM football.external_prediction_effective ep", 1)
+		query = strings.Replace(query, externalCurrentFromSQL, externalArchiveFromSQL, 1)
+	} else if scope := externalCurrentScope(filters, &args); scope != "" {
+		query = strings.Replace(query, externalCurrentFromSQL, externalScopedFromSQL(scope), 1)
 	}
 	if filters.PublicRegistry {
 		query += ` AND NOT EXISTS (
@@ -335,7 +396,9 @@ func externalPredictionRows(ctx context.Context, tx pgx.Tx, query string, args [
 		}
 		projQuery := externalPredictionFromSQL
 		if archive {
-			projQuery = strings.Replace(projQuery, "FROM football.external_prediction_current ep", "FROM football.external_prediction_effective ep", 1)
+			projQuery = strings.Replace(projQuery, externalCurrentFromSQL, externalArchiveFromSQL, 1)
+		} else {
+			projQuery = strings.Replace(projQuery, externalCurrentFromSQL, externalScopedFromSQL("$1::uuid[]"), 1)
 		}
 		query = projQuery + " AND ep.prediction_id=ANY($1::uuid[])"
 		args = []any{ids}
@@ -413,6 +476,34 @@ func scanExternalPrediction(row pgx.CollectableRow) (ExternalPrediction, error) 
 		item.ComparisonStatus = "QUARANTINED"
 	}
 	return item, nil
+}
+
+const (
+	externalConsensusTimeout = 5 * time.Second
+	queryCanceledCode        = "57014"
+)
+
+// readOptionalConsensus reads the consensus without letting it delay or fail the
+// prediction rows: past its time limit it reports false instead of an error.
+func readOptionalConsensus(ctx context.Context, tx pgx.Tx, filters ExternalPredictionFilters, limit time.Duration) ([]ExternalConsensus, bool, error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	if _, err = savepoint.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout=%d", limit.Milliseconds())); err != nil {
+		return nil, false, err
+	}
+	query, args := filteredExternalPredictionsComparison(filters)
+	consensus, err := externalConsensus(ctx, savepoint, query, args)
+	var databaseError *pgconn.PgError
+	if errors.As(err, &databaseError) && databaseError.Code == queryCanceledCode && ctx.Err() == nil {
+		return []ExternalConsensus{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return consensus, true, savepoint.Commit(ctx)
 }
 
 func externalConsensus(ctx context.Context, tx pgx.Tx, query string, args []any) ([]ExternalConsensus, error) {

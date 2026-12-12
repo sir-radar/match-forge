@@ -33,6 +33,7 @@ type PredictionChunkActivity =
 type InternalState = {
   items: ExternalPrediction[];
   consensus: ExternalConsensus[];
+  consensusUnavailable: boolean;
   sources: ExternalSourceSummary[];
   total: number | null;
   checkpoint: string | null;
@@ -43,6 +44,7 @@ type InternalState = {
 const EMPTY: InternalState = {
   items: [],
   consensus: [],
+  consensusUnavailable: false,
   sources: [],
   total: null,
   checkpoint: null,
@@ -110,6 +112,7 @@ export function usePredictionChunks(
   const [state, setState] = useState<InternalState>(() => initial ? {
     items: initial.predictions,
     consensus: initial.consensus ?? [],
+    consensusUnavailable: initial.consensus_unavailable ?? false,
     sources: initial.sources ?? [],
     total: initial.total,
     checkpoint: initial.checkpoint ?? null,
@@ -120,10 +123,12 @@ export function usePredictionChunks(
   const serverScope = useRef(initial ? initialScope : undefined);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
+  const refreshQueued = useRef(false);
 
   // Starts a request that a newer scope, refresh or unmount cancels.
   const begin = useCallback(() => {
     controller.current?.abort();
+    refreshQueued.current = false;
     const next = new AbortController();
     controller.current = next;
     return { id: ++generation.current, signal: next.signal };
@@ -159,6 +164,7 @@ export function usePredictionChunks(
       setState({
         items,
         consensus: first.consensus ?? [],
+        consensusUnavailable: first.consensus_unavailable ?? false,
         sources: first.sources ?? [],
         total: first.total,
         checkpoint: first.checkpoint ?? null,
@@ -207,7 +213,18 @@ export function usePredictionChunks(
     }
   }, [begin, busy, endpoint, scope]);
 
-  const refresh = useCallback(() => void load(state.items.length), [load, state.items.length]);
+  // A change that arrives during a read is applied once, after that read. Restarting
+  // the read for every change would repeat requests and, while predictions are being
+  // collected, might never finish.
+  const refresh = useCallback(() => {
+    if (busy) refreshQueued.current = true;
+    else void load(state.items.length);
+  }, [busy, load, state.items.length]);
+  useEffect(() => {
+    if (state.activity.kind !== "idle" || !refreshQueued.current) return;
+    refreshQueued.current = false;
+    queueMicrotask(() => void load(state.items.length));
+  }, [load, state.activity.kind, state.items.length]);
   const failedOperation = state.activity.kind === "error" ? state.activity.failedOp : null;
   const retry = useCallback(() => {
     if (failedOperation === "more") void loadMore();
@@ -225,6 +242,7 @@ export function usePredictionChunks(
   return {
     items: state.items,
     consensus: state.consensus,
+    consensusUnavailable: state.consensusUnavailable,
     sources: state.sources,
     total: state.total,
     checkpoint: state.checkpoint,
