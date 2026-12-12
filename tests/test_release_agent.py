@@ -2389,6 +2389,37 @@ def test_docs_only_release_skips_service_restarts_and_records_performance_summar
     assert record["performance_summary"]["backup_wait_seconds"] == 0.0
 
 
+def test_operations_accept_only_the_recorded_version_of_a_kept_service(harness: Harness) -> None:
+    # 12 December 2026: an API-only release kept web, and every operation then waited
+    # for web to report a commit it was never restarted onto.
+    agent = harness.agent()
+    first = harness.merge({"python/football/src/football/product/cli.py": "VALUE = 1\n"})
+    harness.cycle()
+    second = harness.merge({"python/football/src/football/product/cli.py": "VALUE = 2\n"})
+    running = harness.cycle()["running"]
+    assert running["sha"] == second
+    assert harness.record(second)["kept_services"] == ["web"]
+    kept = harness.services.serving["web"]
+    assert kept not in {first, second}
+    assert running["services"]["api"]["sha"] == second
+    assert running["services"]["web"]["sha"] == kept
+
+    assert agent.probe_all(second, running["release_id"]) is None
+    assert agent.probe_running(running) is not None
+
+    harness.services.serving["web"] = first
+    assert agent.probe_running(running) is None
+    harness.services.serving["web"] = None
+    assert agent.probe_running(running) is None
+    # The kept service may restart later, onto the serving release.
+    harness.services.restart("web")
+    assert harness.services.serving["web"] == second
+    assert agent.probe_running(running) is not None
+    # A state written before versions were recorded still needs an exact match.
+    harness.services.serving["web"] = kept
+    assert agent.probe_running({k: v for k, v in running.items() if k != "services"}) is None
+
+
 def test_low_risk_migration_reuses_fresh_routine_point_and_escalates_when_stale(
     harness: Harness,
 ) -> None:

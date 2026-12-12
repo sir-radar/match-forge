@@ -285,7 +285,7 @@ class StubAgent:
     def load(self) -> dict[str, Any]:
         return self.state
 
-    def probe_all(self, sha: str, release_id: str) -> dict[str, Any]:
+    def probe_running(self, running: dict[str, Any]) -> dict[str, Any]:
         return {"api": {}, "web": {}}
 
 

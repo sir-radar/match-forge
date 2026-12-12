@@ -1255,7 +1255,7 @@ class Worker:
         if operation["handler"] == performance.HANDLER:
             return self.validate_performance(operation, progress, running)
         self.check_migrations(running, operation)
-        if self.agent.probe_all(running["sha"], running["release_id"]) is None:
+        if self.agent.probe_running(running) is None:
             raise Prerequisite("Waiting for verified API and frontend readiness.")
         if operations.HANDLERS[operation["handler"]].command:
             return self.run_command(operation, progress, running)
@@ -1625,7 +1625,7 @@ class Worker:
 
     def require_reviewed_target(self, running: dict[str, Any], operation: dict[str, Any]) -> None:
         active = self.agent.load().get("running")
-        if active != running or self.agent.probe_all(running["sha"], running["release_id"]) is None:
+        if active != running or self.agent.probe_running(running) is None:
             raise Prerequisite(
                 "Waiting for the verified serving release after the operation backup."
             )
@@ -2973,7 +2973,7 @@ class Worker:
         self.save(key, progress)
         self.backup(key, identity, progress)
         serving = self.agent.load().get("running") or {}
-        if not serving or self.agent.probe_all(serving["sha"], serving["release_id"]) is None:
+        if not serving or self.agent.probe_running(serving) is None:
             raise Prerequisite("Waiting for verified services after backup.")
         self.require_approval(operation, activation, identity)
         batch = progress.setdefault(
