@@ -1,0 +1,19 @@
+{
+ "decision_id": "EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1",
+ "recorded_at": "2026-12-12T07:30:00Z",
+ "date": "2026-12-12",
+ "decided_by": "repository owner (Claude Code session instruction)",
+ "source": "Owner reply in the Claude Code session, 12 December 2026, to \"Do you approve these three merge-rule changes, for all teams and not only Kasımpaşa?\": \"Yes, approve all three\".",
+ "issue": "https://github.com/sir-radar/match-forge/issues/1133",
+ "depends_on": [
+  "CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1"
+ ],
+ "approved": {
+  "duplicate_copy_kickoff_errors": "An OPERATOR_HOLD quarantine that names a duplicate-copy category (DUPLICATE_OF_ELIGIBLE_TWIN, DUPLICATE_OF_INELIGIBLE_TWIN, INTERNAL_DUPLICATE_FULL_FILE) and otherwise only KICKOFF_ERROR no longer excludes the pair. KICKOFF_ERROR alone still does.",
+  "seasons_without_usable_kickoffs": "A season in which one ID holds only copies with a known-wrong (open KICKOFF_ERROR quarantine) or date-only kickoff asks for no exact pairs, provided another season shows the full minimum and no copy the two IDs hold on one date disagrees on side or score.",
+  "usable_representative": "When copies are already served as a representative that is not eligible history, and the one further copy that pairs exactly is, the representative is resolved into that copy."
+ },
+ "integrity": "Every other gate, exclusion, survivor check, backup, after-merge check and automatic reversal is unchanged. Nothing merges on names alone; eligible history is never moved onto a copy that is not history.",
+ "not_covered": "Resuming operation v3-r08-id-team-reconciliation, which the owner paused from Admin on 11 December 2026.",
+ "standing": "Recorded in the R08_ID policy and config/v3-programme.json authorities; applies to every existing and future team identity conflict without per-merge approval."
+}

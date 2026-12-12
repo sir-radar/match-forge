@@ -413,7 +413,8 @@ corrected without loosening identity accuracy
   chains, are one match rather than `PAIR_NOT_ONE_TO_ONE`; nothing is resolved
   and retired copies need no score. One further unresolved copy that pairs
   exactly with that representative (or with a copy served as a third ID's copy)
-  is resolved into it, unless only that copy is eligible history.
+  is resolved into it, unless only that copy is eligible history (see the
+  12 December extension below).
 - **Season window (`SEASON_OVERLAP_WINDOW_V1`).** A season's threshold counts
   only fixtures in the stretch both IDs cover. A season without overlap asks for
   no pairs if another season shows the full minimum, else
@@ -426,6 +427,20 @@ corrected without loosening identity accuracy
   is `GROUP_MEMBER_PENDING`; the passing members merge into the same survivor as
   their own group. A conflict, meeting or category or survivor disagreement
   still holds the whole group.
+
+On 12 December 2026 the owner extended three of these rules after they held
+Kasımpaşa, one club under three IDs whose shared matches all agree
+([decision](../evidence/owner-decision-extend-team-merge-gates-2026-12-12.json),
+`EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1`):
+
+- **Exclusions.** A duplicate-copy quarantine may also carry `KICKOFF_ERROR`.
+  `KICKOFF_ERROR` alone still excludes the pair.
+- **Season threshold.** A season in which one ID holds only copies with a
+  flagged or date-only kickoff asks for no exact pairs, if another season shows
+  the full minimum and no copies on one date disagree on side or score.
+- **Settled copies.** When the further copy is eligible history and the
+  representative is not, the representative is resolved into that copy, if
+  forecast lineage follows every copy it served.
 
 ### Owner decisions
 
