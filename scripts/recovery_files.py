@@ -7,7 +7,7 @@ import json
 import os
 import shutil
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -111,7 +111,11 @@ def unique_references(references: Iterable[FileReference]) -> list[FileReference
 
 
 def capture_files(
-    references: Iterable[FileReference], roots: Mapping[str, Path], archive: Path
+    references: Iterable[FileReference],
+    roots: Mapping[str, Path],
+    archive: Path,
+    *,
+    on_file: Callable[[int], None] = lambda _: None,
 ) -> dict[str, Any]:
     refs = unique_references(references)
     archive.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -151,6 +155,7 @@ def capture_files(
                     "registered_checksum": _physical_checksum_registered(ref),
                 }
             )
+            on_file(target.stat().st_size)
         except (OSError, ValueError) as error:
             report["failures"].append({**asdict(ref), "error": type(error).__name__})
     report["status"] = "INCOMPLETE" if report["failures"] else "COMPLETE"

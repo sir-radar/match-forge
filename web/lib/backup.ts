@@ -1,19 +1,77 @@
-import { parseSyncRun, type SyncRun } from "@/lib/contracts";
+import { ContractError } from "@/lib/admin-errors";
+import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
+
+// The Backup & Recovery contract (schemas/contracts/backup-status.schema.json), its labels
+// and the calls the page makes. Progress always comes from the API: nothing here estimates it.
 
 export type BackupScope = "FULL_RECOVERY" | "GOVERNED_SCOPE" | "RECOVERABLE_ONLY";
-const SCOPE_LABELS: Record<BackupScope, string> = {
-  FULL_RECOVERY: "Full recovery",
-  GOVERNED_SCOPE: "Governed scope (approved exclusions)",
-  RECOVERABLE_ONLY: "Recoverable only",
-};
-export const backupScopeLabel = (scope: unknown) =>
-  typeof scope === "string" && scope in SCOPE_LABELS ? SCOPE_LABELS[scope as BackupScope] : "Scope unrecorded";
-export const restoreLabel = (scope: unknown, fullRecovery: unknown) =>
-  fullRecovery === true ? "Full recovery verified" : scope === "GOVERNED_SCOPE" ? "Every original verified; approved exclusions absent" : "Recoverable data verified";
+export type BackupState = "QUEUED" | "RUNNING" | "PAUSING" | "PAUSED" | "CANCELLING" | "CANCELLED" | "FAILED" | "COMPLETED";
+export type BackupStage = "PREPARING" | "CAPTURING" | "UPLOADING" | "VERIFYING" | "RESTORING" | "FINALISING";
 
-type BackupPoint = { scope: BackupScope; snapshot_id: string; captured_at: string; verified_at: string; full_recovery: boolean; unavailable_dependencies: number; logical_bytes: number; data_added_packed_bytes: number; repository_file_bytes: number; volume_free_space_change_bytes?: number };
-type BackupDrive = { volume_uuid: string; filesystem: string; filesystem_encrypted: boolean; free_bytes: number; capacity_bytes: number };
-export type BackupAvailability = { scope?: BackupScope; known_unavailable_dependencies: number | null; prior_verified: BackupPoint | null; unavailable_sha256: string | null; governed_sha256: string | null; excluded_dependencies: number | null; state: string; message: string; drive?: BackupDrive; repository_unlocked: boolean; referenced_files: number; referenced_bytes: number; estimated_staging_bytes: number; impact: string };
+export type BackupJob = {
+  id: string; state: BackupState; stage: BackupStage; trigger: "MANUAL" | "SCHEDULED"; scope: BackupScope;
+  sequence: number; overall_progress: number; stage_progress: number | null; progress_is_estimated: boolean;
+  detail: string | null; bytes_processed: number | null; bytes_total: number | null; bytes_uploaded: number | null;
+  bytes_per_second: number | null; remaining_seconds: number | null; waiting_reason: string | null;
+  next_attempt_at: string | null; attempts: number; error_code: string | null; error_stage: string | null;
+  error_message: string | null; requested_at: string; started_at: string | null; updated_at: string;
+  heartbeat_at: string | null; paused_at: string | null; finished_at: string | null; stale: boolean;
+  can_pause: boolean; can_resume: boolean; can_cancel: boolean; can_retry: boolean; pause_effect?: string;
+};
+export type BackupRecord = {
+  id: string; source: "JOB" | "LEGACY"; trigger: "MANUAL" | "SCHEDULED"; state: BackupState; scope: BackupScope | null;
+  requested_at: string; started_at: string | null; finished_at: string | null; snapshot_id: string | null;
+  protected: boolean; expired_at: string | null; error_code: string | null; error_message: string | null;
+  captured_at: string | null; verified_at: string | null; original_bytes: number | null; added_bytes: number | null;
+  can_retry: boolean;
+};
+export type BackupEvent = { id: number; recorded_at: string; kind: string; stage: BackupStage | null; actor: string; detail: Record<string, unknown> };
+export type BackupSchedule = {
+  enabled: boolean; frequency: "DAILY" | "WEEKLY" | "CUSTOM"; time: string; weekdays?: number[];
+  interval_days?: number; anchor?: string; timezone: string;
+};
+export type BackupRetention = { enabled: boolean; keep_last: number; keep_daily: number; keep_weekly: number; keep_monthly: number };
+type BackupLocation = { kind?: string; bucket?: string; prefix?: string; region?: string; endpoint?: string; volume_uuid?: string };
+export type DestinationCheck = {
+  state?: string; message?: string; checked_at?: string; encryption?: string; destination?: BackupLocation;
+  drive?: { free_bytes: number; capacity_bytes: number; filesystem: string } | null;
+};
+type ReleaseDecision = keyof typeof RELEASE_DECISIONS;
+export type BackupView = {
+  ready: boolean; generated_at: string; health: "HEALTHY" | "ATTENTION" | "FAILED"; reasons: string[];
+  active: BackupJob | null; latest: BackupRecord | null; last_finished: BackupRecord | null;
+  stored: { backups: number; repository_bytes: number | null };
+  schedule: {
+    source: "SETTINGS" | "POLICY" | "NONE"; settings: BackupSchedule | null; interval_days: number | null;
+    next_run_at: string | null; last_run: BackupRecord | null; skipped: BackupEvent[];
+  };
+  retention: BackupRetention | null; last_cleanup: { at?: string; removed?: number } | null;
+  destination: { configured: BackupLocation | null; check: DestinationCheck | null; last_upload_at: string | null };
+  reminder_due: boolean; drive_in_use: boolean;
+  release_copies: { destinations: { name: string; available: boolean; points: number; latest_point?: { captured_at: string } | null }[] } | null;
+  wal?: { observed_at: string; active_bytes: number; archive_status: string };
+  release_readiness?: { decision: ReleaseDecision; risk: string; observed_at: string; reason: string; pitr: string };
+};
+export type BackupAttempt = {
+  run_id: string; attempt: number; kind: "START" | "RESUME" | "RECOVER" | "RETRY"; from_stage: BackupStage; started_at: string;
+  finished_at: string | null; outcome: "COMPLETED" | "PAUSED" | "CANCELLED" | "INTERRUPTED" | "FAILED" | null;
+  error_code: string | null; error_stage: string | null; error_message: string | null;
+};
+export type BackupDetail = BackupRecord & {
+  job: BackupJob | null; attempts: BackupAttempt[]; events: BackupEvent[]; destination: BackupLocation | null;
+  verification: Record<string, unknown> | null; retention_reason: string | null;
+};
+export type BackupPreflight = {
+  state: string; message: string; scope?: BackupScope; known_unavailable_dependencies: number | null;
+  unavailable_sha256: string | null; governed_sha256: string | null; excluded_dependencies: number | null;
+  referenced_files: number; referenced_bytes: number; capture_bytes: number; working_bytes: number;
+};
+export type BackupHistoryPage = { backups: BackupRecord[]; total: number; page: number; page_size: number };
+export type BackupFilter = "" | "successful" | "failed" | "in_progress";
+export type RetentionItem = { id: string; captured_at: string | null; keep: boolean; reason: string };
+
+// Labels --------------------------------------------------------------------------------
+
 const RELEASE_DECISIONS = {
   READY_NO_NEW_BACKUP: "Existing recovery point eligible",
   READY_WITH_WARNINGS: "Eligible with warnings",
@@ -21,190 +79,220 @@ const RELEASE_DECISIONS = {
   OWNER_APPROVAL_REQUIRED: "Owner approval required",
   BLOCKED: "Blocked",
 } as const;
-export type ReleaseReadiness = {
-  decision: keyof typeof RELEASE_DECISIONS;
-  risk: "LOW" | "MODERATE" | "HIGH" | "UNKNOWN";
-  observed_at: string;
-  reason: string;
-  pitr: "DISABLED" | "UNVERIFIED";
+export const releaseDecisionLabel = (decision: ReleaseDecision) => RELEASE_DECISIONS[decision] ?? decision;
+const SCOPE_LABELS: Record<BackupScope, string> = {
+  FULL_RECOVERY: "Everything",
+  GOVERNED_SCOPE: "Everything except approved exclusions",
+  RECOVERABLE_ONLY: "Everything that can be recovered",
 };
-export const releaseDecisionLabel = (decision: ReleaseReadiness["decision"]) => RELEASE_DECISIONS[decision];
-const WAL_ARCHIVE_LABELS = {
-  DISABLED: "Disabled", NOT_CONFIGURED: "Archive destination missing", FAILING: "Archiving failed",
-  PENDING: "Waiting to archive", NOT_OBSERVED: "No successful archive observed",
-  ARCHIVING_OBSERVED: "Successful archiving observed",
-} as const;
-type WALObservation = {
-  observed_at: string;
-  active_bytes: number;
-  max_wal_bytes_soft_limit: number;
-  generated_bytes_per_day?: number;
-  archive_status: keyof typeof WAL_ARCHIVE_LABELS;
-  archive_backlog: number;
-  archive_failures: number;
-  inactive_retaining_slots: number;
-  last_archive_at: string | null;
+export const backupScopeLabel = (scope: BackupScope | null | undefined) => scope ? SCOPE_LABELS[scope] : "Not recorded";
+export const STATE_LABELS: Record<BackupState, string> = {
+  QUEUED: "Preparing", RUNNING: "Running", PAUSING: "Pausing", PAUSED: "Paused", CANCELLING: "Cancelling",
+  CANCELLED: "Cancelled", FAILED: "Failed", COMPLETED: "Completed",
 };
-export const walArchiveLabel = (status: WALObservation["archive_status"]) => WAL_ARCHIVE_LABELS[status];
-export type BackupView = { release_readiness?: ReleaseReadiness; wal?: WALObservation; availability: BackupAvailability; runs: SyncRun[]; last_verified: SyncRun | null; last_full_recovery: SyncRun | null; next_due_at: string | null; backup_age_seconds: number | null; reminder_due: boolean; safe_to_eject: boolean };
+export const STAGE_LABELS: Record<BackupStage, string> = {
+  PREPARING: "Checking files and space", CAPTURING: "Copying the database", UPLOADING: "Encrypting and storing",
+  VERIFYING: "Reading the backup back", RESTORING: "Test restore", FINALISING: "Recording the result",
+};
+export const STAGES = Object.keys(STAGE_LABELS) as BackupStage[];
+export const stageLabel = (stage: string | null | undefined) => stage && stage in STAGE_LABELS ? STAGE_LABELS[stage as BackupStage] : "Not recorded";
 
-function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid backup response");
-  return value as Record<string, unknown>;
-}
-function text(value: unknown): string { if (typeof value !== "string") throw new Error("Invalid backup text"); return value; }
-function flag(value: unknown): boolean { if (typeof value !== "boolean") throw new Error("Invalid backup flag"); return value; }
-function count(value: unknown): number { if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error("Invalid backup measurement"); return value; }
-function backupRun(value: unknown): SyncRun {
-  const run = parseSyncRun(value);
-  if (run.sync_type !== "MANUAL_BACKUP") throw new Error("Invalid backup run type");
-  return run;
+/** The status an operator reads: a running job is named after what it is doing. */
+export function jobStatusLabel(job: BackupJob): string {
+  if (job.state !== "RUNNING") return STATE_LABELS[job.state];
+  if (job.stage === "UPLOADING") return "Uploading";
+  return job.stage === "VERIFYING" || job.stage === "RESTORING" ? "Verifying" : job.stage === "PREPARING" ? "Preparing" : "Running";
 }
 
-function parseDrive(value: unknown): BackupDrive {
-  const drive = object(value);
-  const result = { volume_uuid: text(drive.volume_uuid), filesystem: text(drive.filesystem), filesystem_encrypted: flag(drive.filesystem_encrypted), free_bytes: count(drive.free_bytes), capacity_bytes: count(drive.capacity_bytes) };
-  if (result.free_bytes > result.capacity_bytes) throw new Error("Invalid drive capacity");
-  return result;
+const EVENT_LABELS: Record<string, string> = {
+  REQUESTED: "Backup requested", STAGE_STARTED: "Started", STAGE_FINISHED: "Finished",
+  PAUSE_REQUESTED: "Pause requested", PAUSED: "Paused", RESUME_REQUESTED: "Resumed", CANCEL_REQUESTED: "Cancellation requested",
+  CANCELLED: "Cancelled", RETRY_REQUESTED: "Retry requested", RETRY_SCHEDULED: "Failed; trying again automatically",
+  INTERRUPTED: "Interrupted by a restart; continuing", FAILED: "Failed", COMPLETED: "Verified and recorded",
+  CHECKPOINT_REUSED: "Continued from saved progress", CHECKPOINT_REJECTED: "Saved progress was not usable; started again",
+  CLEANED_UP: "Temporary files removed", CLEANUP_INCOMPLETE: "Some temporary files remain; the next backup removes them",
+  PROTECTED: "Protected from deletion", PROTECTION_REMOVED: "Protection removed",
+  RETENTION_EXPIRED: "Deleted by the retention policy", RETENTION_FAILED: "Retention cleanup failed; the next backup tries again",
+};
+export function eventLabel(event: BackupEvent): string {
+  const label = EVENT_LABELS[event.kind] ?? event.kind.toLowerCase().replaceAll("_", " ");
+  const stage = typeof event.detail.stage === "string" ? event.detail.stage : event.stage;
+  return event.kind.startsWith("STAGE_") ? `${label}: ${stageLabel(stage).toLowerCase()}` : label;
 }
 
-function parseScope(value: unknown): BackupScope | undefined {
-  if (value === undefined || value === "FULL_RECOVERY" || value === "GOVERNED_SCOPE" || value === "RECOVERABLE_ONLY") return value;
-  throw new Error("Unknown backup scope");
+const RETENTION_REASONS: Record<string, string> = {
+  PROTECTED: "Kept: protected", LAST_VERIFIED: "Kept: newest verified backup", LATEST: "Kept: one of the latest",
+  DAILY: "Kept: daily backup", WEEKLY: "Kept: weekly backup", MONTHLY: "Kept: monthly backup", EXPIRED: "Deleted at the next cleanup",
+};
+export const retentionReasonLabel = (reason: string) => RETENTION_REASONS[reason] ?? reason;
+
+// What the operator can do about a failure. Codes without an entry need the log.
+const NEXT_ACTIONS: Record<string, string> = {
+  DISCONNECTED: "Connect the backup drive, then retry.", WRONG_DRIVE: "Connect the enrolled backup drive, then retry.",
+  READ_ONLY: "Make the drive writable, then retry.", LOW_SPACE: "Free some space, then retry.",
+  CREDENTIALS: "Check the stored recovery password or storage access key, then retry.",
+  STORAGE_ACCESS_DENIED: "Allow the access key to list, read, write and delete in the bucket, then retry.",
+  BUCKET_MISSING: "Check the bucket name and region, then retry.",
+  STORAGE_UNREACHABLE: "Check the connection, then retry.", DATABASE_UNAVAILABLE: "Check that PostgreSQL is running, then retry.",
+  REPOSITORY_LOCKED: "Wait for other backup work to finish, then retry.",
+  SCOPE_CHANGED: "Start a new backup and confirm what it covers.", CHECKPOINT_EXPIRED: "Retry to start this backup from the beginning.",
+  VERIFICATION_FAILED: "Retry. If it fails again, check the drive for errors.", MISSING_FILES: "Restore or review the missing files first.",
+};
+export const nextAction = (code: string | null) => (code && NEXT_ACTIONS[code]) ?? "Open the log for the cause, then retry.";
+
+// Formatting ----------------------------------------------------------------------------
+
+export function formatBytes(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "Not measured";
+  const units = ["B", "kB", "MB", "GB", "TB"];
+  const power = value < 1000 ? 0 : Math.min(units.length - 1, Math.floor(Math.log10(value) / 3));
+  return `${(value / 1000 ** power).toLocaleString("en-GB", { maximumFractionDigits: power > 2 ? 1 : 0 })} ${units[power]}`;
 }
 
-function parsePrior(value: unknown): BackupPoint | null {
-  if (value === null) return null;
-  const point = object(value);
-  const scope = parseScope(point.scope);
-  if (!scope) throw new Error("Missing receipt scope");
-  const snapshot = text(point.snapshot_id);
-  if (!/^[0-9a-f]{64}$/.test(snapshot) || !validRecoveryTimes(point) || point.verified !== true ||
-      point.full_recovery !== (scope === "FULL_RECOVERY")) throw new Error("Invalid prior recovery receipt");
-  return {
-    scope, snapshot_id: snapshot, captured_at: text(point.captured_at), verified_at: text(point.verified_at),
-    full_recovery: flag(point.full_recovery), unavailable_dependencies: count(point.unavailable_dependencies),
-    logical_bytes: count(point.logical_bytes), data_added_packed_bytes: count(point.data_added_packed_bytes),
-    repository_file_bytes: count(point.repository_file_bytes),
-    volume_free_space_change_bytes: typeof point.volume_free_space_change_bytes === "number" ? point.volume_free_space_change_bytes : undefined,
-  };
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total} s`;
+  const minutes = Math.floor(total / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-const SHA256 = /^[0-9a-f]{64}$/;
-function optionalDigest(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  const digest = text(value);
-  if (!SHA256.test(digest)) throw new Error("Invalid recovery binding");
-  return digest;
+const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE });
+export const formatDate = (value: string | null | undefined) =>
+  value && Number.isFinite(Date.parse(value)) ? dateTime.format(new Date(value)) : "Not recorded";
+
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+export const WEEKDAYS = DAYS.map((name, index) => ({ value: index + 1, name }));
+
+export function scheduleLabel({ source, settings, interval_days }: BackupView["schedule"]): string {
+  if (source === "POLICY") return `Every ${Math.round(interval_days ?? 0)} days`;
+  if (!settings?.enabled) return "Off";
+  if (settings.frequency === "DAILY") return `Daily at ${settings.time}`;
+  if (settings.frequency === "CUSTOM") return `Every ${settings.interval_days} days at ${settings.time}`;
+  return `${(settings.weekdays ?? []).toSorted((a, b) => a - b).map((day) => DAYS[day - 1]?.slice(0, 3)).join(", ")} at ${settings.time}`;
 }
 
-function parseCoverage(item: Record<string, unknown>, state: string): Pick<BackupAvailability, "scope" | "known_unavailable_dependencies" | "unavailable_sha256" | "governed_sha256" | "excluded_dependencies"> {
-  const scope = parseScope(item.scope);
-  const unavailable = item.known_unavailable_dependencies === null ? null : count(item.known_unavailable_dependencies);
-  const digest = optionalDigest(item.unavailable_sha256);
-  const governed = optionalDigest(item.governed_sha256);
-  const excluded = item.excluded_dependencies === null || item.excluded_dependencies === undefined ? null : count(item.excluded_dependencies);
-  const scoped = scope === "RECOVERABLE_ONLY" || scope === "GOVERNED_SCOPE";
-  if ((digest === null) !== (unavailable === null) || (scoped && state === "READY" && digest === null)) throw new Error("Missing recovery inventory");
-  // A governed scope has no unexplained gap and binds at least one approved exclusion.
-  if (scope === "GOVERNED_SCOPE" && state === "READY" && (governed === null || unavailable !== 0 || !excluded)) throw new Error("Missing governed recovery approvals");
-  if (scope !== "GOVERNED_SCOPE" && governed !== null) throw new Error("Unexpected governed recovery binding");
-  return { scope, known_unavailable_dependencies: unavailable, unavailable_sha256: digest, governed_sha256: governed, excluded_dependencies: excluded };
+export function destinationLabel(location: BackupLocation | null | undefined): string {
+  if (!location?.kind) return "Not checked yet";
+  return location.kind === "S3" ? `S3 · ${location.bucket ?? "bucket"}` : "External drive";
 }
 
-function parseAvailability(value: unknown): BackupAvailability {
-  const item = object(value), state = text(item.state);
-  if (!["READY", "DISABLED", "UNCONFIGURED", "DISCONNECTED", "WRONG_DRIVE", "READ_ONLY", "FILESYSTEM_UNKNOWN", "CREDENTIALS", "REPOSITORY_MISSING", "WRONG_REPOSITORY", "REPOSITORY_VERSION", "TOOL_VERSION", "INTERRUPTED", "VERIFICATION_FAILED", "LOW_SPACE", "MISSING_FILES", "SNAPSHOT_FAILED", "INCOMPLETE", "IN_PROGRESS", "MIGRATION_PENDING"].includes(state)) throw new Error("Unknown backup state");
-  const coverage = parseCoverage(item, state);
-  const result: BackupAvailability = { ...coverage, prior_verified: parsePrior(item.prior_verified), state, message: text(item.message), repository_unlocked: flag(item.repository_unlocked), referenced_files: count(item.referenced_files), referenced_bytes: count(item.referenced_bytes), estimated_staging_bytes: count(item.estimated_staging_bytes), impact: text(item.impact) };
-  if (item.drive !== undefined) result.drive = parseDrive(item.drive);
-  return result;
+// Reading -------------------------------------------------------------------------------
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function requireObject(value: unknown): Record<string, unknown> {
+  if (!isObject(value)) throw new ContractError("Invalid backup response");
+  return value;
 }
 
-function parseRuns(value: unknown): SyncRun[] {
-  if (!Array.isArray(value)) throw new Error("Invalid backup history");
-  const runs = value.map(backupRun);
-  if (runs.length > 20 || new Set(runs.map((run) => run.run_id)).size !== runs.length) throw new Error("Invalid backup history identity");
-  return runs;
+/** Checks what the page computes with: identity, state, progress bounds and the 100% rule. */
+export function parseBackupJob(value: unknown): BackupJob {
+  const job = requireObject(value);
+  const progress = job.overall_progress;
+  if (typeof job.id !== "string" || typeof job.state !== "string" || !(job.state in STATE_LABELS) ||
+      typeof job.stage !== "string" || !(job.stage in STAGE_LABELS) || typeof job.sequence !== "number" ||
+      typeof progress !== "number" || progress < 0 || progress > 1) throw new ContractError("Invalid backup progress");
+  if ((progress === 1) !== (job.state === "COMPLETED")) throw new ContractError("A backup is complete only after verification");
+  return job as unknown as BackupJob;
 }
 
-function parseVerified(value: unknown, scope: BackupScope | undefined): SyncRun | null {
-  if (value === null) return null;
-  const last = backupRun(value);
-  if (!scope || last.status !== "SUCCEEDED" || last.summary.verified !== true ||
-      last.summary.scope !== scope || last.parameters.scope !== scope ||
-      last.summary.full_recovery !== (scope === "FULL_RECOVERY") || !validRecoveryTimes(last.summary)) {
-    throw new Error("Invalid verified recovery point");
-  }
-  return last;
+function parseBackupRecord(value: unknown): BackupRecord {
+  const record = requireObject(value);
+  if (typeof record.id !== "string" || typeof record.state !== "string" || !(record.state in STATE_LABELS) ||
+      typeof record.requested_at !== "string") throw new ContractError("Invalid backup record");
+  return record as unknown as BackupRecord;
 }
 
-function validRecoveryTimes(summary: Record<string, unknown>): boolean {
-  if (typeof summary.verified_at !== "string" || typeof summary.captured_at !== "string") return false;
-  const verified = Date.parse(summary.verified_at), captured = Date.parse(summary.captured_at);
-  return Number.isFinite(verified) && Number.isFinite(captured) && captured <= verified;
-}
-
-function parseDueDate(value: unknown): string | null {
-  if (value === null) return null;
-  const next = text(value);
-  if (!Number.isFinite(Date.parse(next))) throw new Error("Invalid backup due date");
-  return next;
-}
-
-function validateEject(view: BackupView): void {
-  if (view.safe_to_eject && (view.availability.state !== "READY" || !view.availability.repository_unlocked || view.runs.some((run) => ["RUNNING", "QUEUED"].includes(run.status)))) throw new Error("Inconsistent safe-to-eject status");
-}
-
-function parseReleaseReadiness(value: unknown): ReleaseReadiness | undefined {
-  if (value === undefined) return undefined;
-  const item = object(value);
-  const decision = text(item.decision), risk = text(item.risk), pitr = text(item.pitr);
-  const observedAt = parseDueDate(item.observed_at), reason = text(item.reason);
-  if (!Object.hasOwn(RELEASE_DECISIONS, decision) ||
-      (risk !== "LOW" && risk !== "MODERATE" && risk !== "HIGH" && risk !== "UNKNOWN") ||
-      (pitr !== "DISABLED" && pitr !== "UNVERIFIED") ||
-      !observedAt || !reason || reason.length > 180) throw new Error("Invalid release assessment");
-  return { decision: decision as ReleaseReadiness["decision"], risk, pitr, reason, observed_at: observedAt };
-}
-
-function parseWALObservation(value: unknown): WALObservation | undefined {
-  if (value === undefined) return undefined;
-  const item = object(value);
-  const observedAt = parseDueDate(item.observed_at), archive = text(item.archive_status);
-  if (!observedAt || !Object.hasOwn(WAL_ARCHIVE_LABELS, archive)) throw new Error("Invalid WAL observation");
-  return {
-    observed_at: observedAt,
-    active_bytes: count(item.active_bytes),
-    max_wal_bytes_soft_limit: count(item.max_wal_bytes_soft_limit),
-    generated_bytes_per_day: item.generated_bytes_per_day === undefined ? undefined : count(item.generated_bytes_per_day),
-    archive_status: archive as WALObservation["archive_status"],
-    archive_backlog: count(item.archive_backlog),
-    archive_failures: count(item.archive_failures),
-    inactive_retaining_slots: count(item.inactive_retaining_slots),
-    last_archive_at: parseDueDate(item.last_archive_at),
-  };
-}
+const optional = <T,>(value: unknown, parse: (value: unknown) => T) => value === null ? null : parse(value);
 
 export function parseBackupView(value: unknown): BackupView {
-  const root = object(value);
-  const availability = parseAvailability(root.availability);
-  const result = { availability, release_readiness: parseReleaseReadiness(root.release_readiness), wal: parseWALObservation(root.wal), runs: parseRuns(root.runs), last_verified: parseVerified(root.last_verified, availability.scope), last_full_recovery: parseVerified(root.last_full_recovery, "FULL_RECOVERY"), next_due_at: parseDueDate(root.next_due_at), backup_age_seconds: root.backup_age_seconds === null ? null : count(root.backup_age_seconds), reminder_due: flag(root.reminder_due), safe_to_eject: flag(root.safe_to_eject) };
-  validateEject(result);
-  const hasPoint = !!result.last_verified || availability.prior_verified?.scope === availability.scope && !!availability.prior_verified;
-  if (hasPoint !== (result.backup_age_seconds !== null) || hasPoint !== (result.next_due_at !== null)) throw new Error("Inconsistent recovery point age");
-  return result;
+  const view = requireObject(value), schedule = requireObject(view.schedule);
+  requireObject(view.stored);
+  requireObject(view.destination);
+  if (typeof view.ready !== "boolean" || !["HEALTHY", "ATTENTION", "FAILED"].includes(view.health as string) ||
+      !Array.isArray(view.reasons) || typeof view.generated_at !== "string" || !Array.isArray(schedule.skipped)) throw new ContractError("Invalid backup overview");
+  // A problem is never shown as healthy.
+  if (view.health === "HEALTHY" && view.reasons.length > 0) throw new ContractError("Inconsistent backup health");
+  return {
+    ...view as unknown as BackupView,
+    active: optional(view.active, parseBackupJob), latest: optional(view.latest, parseBackupRecord),
+    last_finished: optional(view.last_finished, parseBackupRecord),
+  };
 }
 
-const REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
-export type BackupReminder = { dueAt: string | null; overdue: boolean; driveConnected: boolean; dismissKey: string };
+export function parseBackupDetail(value: unknown): BackupDetail {
+  const detail = requireObject(value);
+  if (!Array.isArray(detail.attempts) || !Array.isArray(detail.events)) throw new ContractError("Invalid backup detail");
+  return { ...detail as unknown as BackupDetail, ...parseBackupRecord(detail), job: optional(detail.job, parseBackupJob) };
+}
 
-// Remind a day before the next backup is due, and every day while it is overdue.
+function parseHistory(value: unknown): BackupHistoryPage {
+  const page = requireObject(value);
+  if (!Array.isArray(page.backups) || typeof page.total !== "number") throw new ContractError("Invalid backup history");
+  return { ...page as unknown as BackupHistoryPage, backups: page.backups.map(parseBackupRecord) };
+}
+
+// Calls ---------------------------------------------------------------------------------
+
+/** A refusal in the API's own words. `ownerLocked` asks for the owner credential. */
+export class BackupRequestError extends Error {
+  constructor(message: string, readonly ownerLocked = false) { super(message); }
+}
+
+async function call<T>(path: string, parse: (value: unknown) => T, body?: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/admin/api/backup${path}`, {
+      method: body ? "POST" : "GET", cache: "no-store", signal: AbortSignal.timeout(32_000),
+      ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    });
+  } catch {
+    throw new BackupRequestError("The local API could not be reached. Check that it is running.");
+  }
+  const result: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = isObject(result) && typeof result.error === "string" ? result.error : `The request failed (HTTP ${response.status}).`;
+    throw new BackupRequestError(message.charAt(0).toUpperCase() + message.slice(1), response.status === 403);
+  }
+  return parse(result);
+}
+
+const asIs = <T,>(value: unknown) => requireObject(value) as T;
+
+export const backupApi = {
+  preview: () => call("/preview", asIs<BackupPreflight>, {}),
+  /** `id` identifies the request, so sending it twice cannot start two backups. */
+  start: (id: string, reviewed: BackupPreflight) => call("", asIs<{ id: string }>, {
+    request_id: id, confirmed: true, scope: reviewed.scope,
+    ...(reviewed.scope !== "FULL_RECOVERY" && reviewed.unavailable_sha256 ? { unavailable_sha256: reviewed.unavailable_sha256 } : {}),
+    ...(reviewed.scope === "GOVERNED_SCOPE" && reviewed.governed_sha256 ? { governed_sha256: reviewed.governed_sha256 } : {}),
+  }),
+  control: (id: string, action: "pause" | "resume" | "cancel" | "retry") => call(`/jobs/${id}/${action}`, parseBackupDetail, {}),
+  protect: (id: string, protect: boolean) => call(`/jobs/${id}/protection`, parseBackupDetail, { protected: protect }),
+  history: (filter: BackupFilter, search: string, page: number) =>
+    call(`/jobs?${new URLSearchParams({ filter, search, page: String(page) })}`, parseHistory),
+  detail: (id: string) => call(`/jobs/${id}`, parseBackupDetail),
+  log: (id: string) => call(`/jobs/${id}/log`, asIs<{ lines: { attempt: number; text: string }[] }>),
+  checkDestination: () => call("/destination/check", asIs<DestinationCheck>, {}),
+  saveSchedule: (schedule: BackupSchedule) => call("/schedule", parseBackupView, schedule),
+  previewRetention: (retention: BackupRetention) => call("/retention/preview", asIs<{ backups: RetentionItem[] | null }>, retention),
+  saveRetention: (retention: BackupRetention) => call("/retention", parseBackupView, retention),
+};
+
+// Landing-page reminder -----------------------------------------------------------------
+
+export type BackupReminder = { message: string; dismissKey: string };
+const REMINDER_LEAD_MS = 24 * 60 * 60 * 1000;
+
+/** Reminds daily while a backup is overdue, and a day ahead when the drive is still missing. */
 export function backupReminder(view: BackupView, now: Date): BackupReminder | null {
-  const due = view.next_due_at === null ? null : Date.parse(view.next_due_at);
-  const overdue = view.reminder_due || (due !== null && now.getTime() >= due);
-  if (!overdue && (due === null || now.getTime() < due - REMINDER_LEAD_MS)) return null;
-  const driveConnected = view.availability.drive !== undefined && view.availability.state !== "DISCONNECTED";
-  const cycle = view.next_due_at ?? "first-backup";
-  return { dueAt: view.next_due_at, overdue, driveConnected, dismissKey: overdue ? `${cycle}|${now.toISOString().slice(0, 10)}` : cycle };
+  if (!view.ready || view.active) return null;
+  const next = view.schedule.next_run_at, disconnected = view.destination.check?.state === "DISCONNECTED";
+  const dismissKey = `${view.latest?.finished_at ?? "first-backup"}|${now.toISOString().slice(0, 10)}`;
+  if (view.reminder_due) {
+    const last = view.latest ? `The last verified backup is from ${formatDate(view.latest.finished_at)}.` : "No verified backup exists yet.";
+    return { message: disconnected ? `${last} Connect the backup drive.` : last, dismissKey };
+  }
+  if (!next || !disconnected || Date.parse(next) - now.getTime() > REMINDER_LEAD_MS) return null;
+  return { message: `A backup is scheduled for ${formatDate(next)}. Connect the backup drive.`, dismissKey };
 }

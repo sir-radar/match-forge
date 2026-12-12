@@ -57,7 +57,9 @@ After the matching release and migrations are deployed, set
 An empty setting disables scheduled submission. Verify a completed dry-run
 review and the existing backup preflight. Scheduled backup attempts use the
 same preview, encrypted capture, readback and isolated restore as manual backups.
-The configured interval and existing shared work exclusion control dispatch.
+The configured interval and existing shared work exclusion control dispatch until a
+schedule is saved in Admin, which then replaces the interval
+([schedule and retention](../recovery.md#schedule-and-retention)).
 
 ## Archive and fixture commands
 

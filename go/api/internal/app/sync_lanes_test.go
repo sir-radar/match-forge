@@ -62,7 +62,7 @@ func (fixture *laneClaimsFixture) enqueueRequest(request SyncRequest) (string, e
 	if err != nil {
 		fixture.t.Fatal(err)
 	}
-	_, err = fixture.runner.enqueueOrJoin(context.Background(), request, id, "/private/example.log", nil, params)
+	err = fixture.runner.enqueueOrExplain(context.Background(), request, id, "/private/example.log", nil, params)
 	if err == nil {
 		fixture.started = append(fixture.started, id)
 	}
@@ -166,7 +166,7 @@ func raceExternalSourceClaims(ctx context.Context, runner *CommandSyncRunner) <-
 			params, _ := json.Marshal(syncParameters(req))
 			id, err := newUUID()
 			if err == nil {
-				_, err = runner.enqueueOrJoin(ctx, req, id, "/private/example.log", nil, params)
+				err = runner.enqueueOrExplain(ctx, req, id, "/private/example.log", nil, params)
 			}
 			results <- sourceClaimAttempt{id: id, err: err}
 		})

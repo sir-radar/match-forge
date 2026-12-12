@@ -20,7 +20,6 @@ import {
   parseSyncRuns,
 } from "@/lib/contracts";
 import type { MarketScope, SettlementScope, SyncRun } from "@/lib/contracts";
-import { parseBackupView, type BackupScope, type BackupView } from "@/lib/backup";
 import { parseInterpretationResponse, parseMarketReliability } from "@/lib/interpretation";
 import { parseInternationalBreak } from "@/lib/international-break";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
@@ -38,7 +37,7 @@ function fetchResponse(path: string, options: RequestOptions, signal?: AbortSign
   return fetch(`${API_BASE}${path}`, {
     method: options.method ?? "GET", signal,
     headers: { Accept: "application/json", ...(options.origin ? { Origin: options.origin } : {}), ...(options.method === "POST" ? { "Content-Type": "application/json" } : {}) },
-    cache: path.startsWith("/v1/admin/backup") || path.startsWith("/v1/international-break") ? "no-store" : undefined,
+    cache: path.startsWith("/v1/international-break") ? "no-store" : undefined,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
 }
@@ -71,57 +70,7 @@ async function responseError(response: Response): Promise<ApiError> {
   return new ApiError(message, response.status);
 }
 
-type BackupStatusResult = { view: BackupView; error: null } | { view: null; error: string };
-
-const backupTimeoutMessage = "The backup status check timed out. Check the local API and external drive, then retry.";
-
-function backupStatusHTTPError(status: number): string {
-  switch (status) {
-    case 404:
-      return "The running API does not support Backup & Recovery (HTTP 404). Check the API address and start a compatible MatchForge release.";
-    case 401:
-    case 403:
-      return "The API denied access to backup status. Open MatchForge at the configured Admin origin.";
-    case 408:
-    case 504:
-      return backupTimeoutMessage;
-    default:
-      return `The API could not check backup status (HTTP ${status}). Check the local API and retry.`;
-  }
-}
-
-async function requestBackupStatus(path: string, options: RequestOptions): Promise<BackupStatusResult> {
-  const deadline = AbortSignal.timeout(15_000);
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-  let response: Response;
-  try {
-    response = await fetchResponse(path, { ...options, signal }, signal);
-  } catch {
-    const error = options.origin
-      ? "The web server could not reach the backup API. Check the local API address and retry."
-      : "The browser could not reach the backup API. Check the local API and its cross-origin settings for this Admin page, then retry.";
-    return { view: null, error: deadline.aborted ? backupTimeoutMessage : error };
-  }
-  if (!response.ok) return { view: null, error: backupStatusHTTPError(response.status) };
-  try {
-    return { view: parseBackupView(await response.json()), error: null };
-  } catch {
-    return {
-      view: null,
-      error: deadline.aborted ? backupTimeoutMessage : "The API returned incompatible backup status. Run matching MatchForge web and API releases, then retry.",
-    };
-  }
-}
-
 export const api = {
-  backup: (signal?: AbortSignal, origin?: string) => requestBackupStatus("/v1/admin/backup", { signal, origin }),
-  previewBackup: (signal?: AbortSignal) => requestBackupStatus("/v1/admin/backup/preview", { method: "POST", body: {}, signal }),
-  startBackup: (requestId: string, scope: BackupScope, digest: string | null, signal?: AbortSignal, governed: string | null = null) => request("/v1/admin/backup", (value) => {
-    const run = parseSyncRun(value);
-    if (run.sync_type !== "MANUAL_BACKUP" || run.run_id !== requestId || run.parameters.scope !== scope ||
-        (run.parameters.unavailable_sha256 ?? null) !== digest || (run.parameters.governed_sha256 ?? null) !== governed) throw new Error("Backup request identity or scope mismatch");
-    return run;
-  }, { method: "POST", body: { request_id: requestId, confirmed: true, scope, ...(digest ? { unavailable_sha256: digest } : {}), ...(governed ? { governed_sha256: governed } : {}) }, signal }),
   marketCapabilities: (scope: MarketScope, signal?: AbortSignal) => request(`/v1/admin/market-capabilities?${new URLSearchParams(scope)}`, (value) => {
     const report = parseMarketCapabilitySummary(value);
     if (report.competition_id !== scope.competition_id || report.season_id !== scope.season_id || Date.parse(report.knowledge_cutoff) !== Date.parse(scope.knowledge_cutoff)) throw new Error("market report scope mismatch");

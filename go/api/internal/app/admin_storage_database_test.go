@@ -88,7 +88,7 @@ func storageDatabaseSetup(t *testing.T) (*CommandSyncRunner, string, storage.Pol
 func TestStorageDatabaseSchedulesUsePersistentAttemptsAndStableIDs(t *testing.T) {
 	runner, _, policy := storageDatabaseSetup(t)
 	ctx := context.Background()
-	request, due, err := runner.storageScheduledRequest(ctx, SyncStorageLifecycle, policy)
+	request, due, err := runner.storageScheduledRequest(ctx, policy)
 	if err != nil || due || request.Type != SyncStorageLifecycle {
 		t.Fatalf("duplicate scheduling %v %v", due, err)
 	}

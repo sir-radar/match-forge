@@ -193,6 +193,38 @@
       "kind": "scientific",
       "writer": "matchforge_worker"
     },
+    "backup_attempts": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "backup_events": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "backup_jobs": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
+    "backup_settings": {
+      "domain": "operations",
+      "kind": "operational",
+      "legacy_removal_phase": "R06",
+      "legacy_writers": [
+        "matchforge_worker"
+      ],
+      "writer": "matchforge_api"
+    },
     "baseline_forecasts": {
       "domain": "science",
       "kind": "scientific",

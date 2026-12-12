@@ -243,7 +243,7 @@ func (a storageApproval) valid() bool {
 }
 
 // Scheduling uses the existing runner/BULK exclusion and shared work leases. It only
-// submits scans or the existing fully verified backup command; never filesystem actions.
+// submits scans; never filesystem actions.
 func (application *App) runStorageSchedule(ctx context.Context) {
 	path := os.Getenv("MATCHFORGE_STORAGE_POLICY")
 	if path == "" {
@@ -277,44 +277,22 @@ func (application *App) storageScheduleTick(ctx context.Context, policy storage.
 	application.runAutomaticStorageCleanup(ctx)
 	application.runLifecycleCleanup(ctx)
 	application.runStorageMaintenance(ctx)
-	for _, kind := range []SyncType{SyncStorageLifecycle, SyncManualBackup} {
-		request, due, err := runner.storageScheduledRequest(ctx, kind, policy)
-		if err == nil && due {
-			_, err = runner.Start(ctx, request)
-		}
-		if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-			application.logger.Warn("storage schedule blocked", "sync_type", kind, "error", err)
-		}
+	request, due, err := runner.storageScheduledRequest(ctx, policy)
+	if err == nil && due {
+		_, err = runner.Start(ctx, request)
+	}
+	if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
+		application.logger.Warn("storage schedule blocked", "sync_type", request.Type, "error", err)
 	}
 }
-func (runner *CommandSyncRunner) storageScheduledRequest(ctx context.Context, kind SyncType, policy storage.Policy) (SyncRequest, bool, error) {
-	request := SyncRequest{Type: kind}
-	interval := policy.IntervalSeconds
-	if kind == SyncManualBackup {
-		interval = policy.BackupIntervalSeconds
-	}
+
+// Scheduled backups belong to runBackupReconciler.
+func (runner *CommandSyncRunner) storageScheduledRequest(ctx context.Context, policy storage.Policy) (SyncRequest, bool, error) {
+	request := SyncRequest{Type: SyncStorageLifecycle}
 	var due bool
-	// Failed attempts are also rate-limited. Successful snapshots still require real restore evidence.
-	err := runner.pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM football.product_sync_runs WHERE sync_type=$1 AND requested_at>clock_timestamp()-make_interval(secs=>$2::integer)), floor(extract(epoch FROM clock_timestamp())/($2::integer))::bigint::text`, kind, interval).Scan(&due, &request.StorageScheduleSlot)
-	if err != nil || !due || kind != SyncManualBackup {
-		return request, due, err
-	}
-	view, err := runner.BackupView(ctx, true)
-	if err != nil {
-		return request, false, err
-	}
-	if view.Availability.State != "READY" {
-		return request, false, errors.New("scheduled backup preflight blocked: " + view.Availability.State)
-	}
-	request.ManualRequestID = storageScheduleID(kind, request.StorageScheduleSlot)
-	request.BackupScope = view.Availability.Scope
-	if view.Availability.UnavailableSHA256 != nil {
-		request.BackupUnavailableSHA256 = *view.Availability.UnavailableSHA256
-	}
-	if view.Availability.GovernedSHA256 != nil {
-		request.BackupGovernedSHA256 = *view.Availability.GovernedSHA256
-	}
-	return request, true, err
+	// Failed attempts are also rate-limited.
+	err := runner.pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM football.product_sync_runs WHERE sync_type=$1 AND requested_at>clock_timestamp()-make_interval(secs=>$2::integer)), floor(extract(epoch FROM clock_timestamp())/($2::integer))::bigint::text`, request.Type, policy.IntervalSeconds).Scan(&due, &request.StorageScheduleSlot)
+	return request, due, err
 }
 
 func (a storageApproval) validIdentity() bool {

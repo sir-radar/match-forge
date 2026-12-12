@@ -186,24 +186,68 @@ verified before claiming complete operating recovery.
 
 ## Manual encrypted external backups
 
-Admin → **Backup & Recovery** is server-rendered through the existing private
-local Admin boundary. **Back Up Now** performs read-only preflight, then presents
-resource estimates, the configured recovery policy, and an explicit confirmation.
-The confirmed request binds a UUID idempotency key to the policy and, for
-recoverable-only, the reviewed gap manifest digest. It uses existing sync-run and
-shared-work leases, cancellation, and publication checks. Backup work shares the existing bulk exclusion lane; provider
-live lanes remain independent. Older sync-list clients do not receive the new
-backup enum; backup history has its own read endpoint over the same records.
-No second work queue, backup registry or domain scheduler is introduced.
+Admin → **Backup & Recovery** starts, follows, pauses and cancels backups, and manages
+their schedule and retention. The external drive is the default destination. **Back up
+now** runs a read-only preflight and shows the recovery policy, size and exclusions
+before anything starts. The confirmed request binds a UUID to that reviewed scope, so
+sending it twice starts one backup.
 
-Activation defaults to disabled. Migration `202611100300` is additive and must
-be rehearsed in disposable databases; applying it to the operating database
-requires separate approval. It does not apply earlier pending migrations itself.
-Migration 300 waits for existing sync-run transactions before locking shared work.
-If shared work is busy (`SQLSTATE 55P03`), the migration rolls back. Let the
-existing transactions finish and retry from the corrected checkout.
-Deploy compatible Go/Python/web readers before separately enabling the action.
-Normal ingestion, forecasting and browsing do not depend on the external drive.
+### How a backup job works
+
+`football.backup_jobs` owns one backup from request to result; `backup_attempts` and
+`backup_events` keep its history. Each attempt is an ordinary `MANUAL_BACKUP` sync run
+in the existing bulk lane, so a backup and other bulk work never run together and
+provider live lanes stay independent. The database allows one unfinished job.
+
+| Stage | Work | After a pause, crash or restart |
+| ----- | ---- | ------------------------------- |
+| Preparing | Destination, files and space | Runs again |
+| Copying the database | One consistent snapshot, its files and checksums | Starts again: `pg_dump` cannot continue half-way |
+| Encrypting and storing | Restic upload | Continues from the saved copy. Stored data is reused; up to about 80 MB in transit is sent again |
+| Reading back | Full read and checksum of every file in the backup | Runs again from its start; nothing is uploaded again |
+| Test restore | Isolated restore with row, cutoff, globals and ownership checks | Runs again from its start |
+
+The API completes a job only after the worker's verified receipt is stored; until then
+the page shows at most 99%. The overall percentage is an estimate weighted by stage.
+Processed bytes, stored bytes and speed are measured.
+
+- **Pause** stops the worker and keeps its checkpoint for three days. A paused job
+  still blocks another backup. **Cancel** removes its temporary files and unfinished data.
+- A worker that sends no heartbeat loses its lease, and the job continues from its checkpoint.
+  Passing failures such as a lost network connection are retried after 1, 5 and 15 minutes.
+  A cause that needs a person, such as a disconnected drive, fails the job at once.
+  **Retry** continues a failed job from any valid checkpoint.
+- Progress reaches the page over one event stream (`/v1/admin/backup/events`). A status
+  read never starts Restic or inspects the drive.
+
+### Schedule and retention
+
+The API starts scheduled backups, so it must be running. Until a schedule is saved in
+Admin, the storage policy's `backup_interval_seconds` applies. A start that is not
+possible, for example without the drive, is recorded with its reason and tried again
+every hour.
+
+Retention is off until the owner approves a policy on the page, which first shows what it
+would delete. Cleanup runs at the end of each verified backup and counts only backups
+already recorded as complete, so one more than the policy can remain until the next run. It never deletes the newest
+verified backup, a protected backup, or anything that has no job: backups from before
+migration `20261212115817`, operator backups and release points. Removing protection also
+needs the owner.
+
+### S3 destination (optional, off)
+
+`MATCHFORGE_BACKUP_DESTINATION=S3` stores the same encrypted repository in an existing
+AWS S3 or compatible bucket. It is tested only against a local S3 server, never AWS.
+To enable it, set the `MATCHFORGE_BACKUP_S3_*` values from `.env.example`, keep the access
+keys in an owner-only file, run `python -m scripts.backup_destination --s3
+--recovery-key-retained` with the password option, and record the returned repository ID.
+Bucket encryption, versioning and lifecycle rules are not inspected; an expiry rule on the
+prefix would destroy backups.
+
+### Activation
+
+Activation defaults to disabled. Deploy the migrations before enabling it. Normal
+ingestion, forecasting and browsing do not depend on the drive.
 
 Install tested Restic 0.19.1 with `uv run --locked python scripts/install_restic.py`
 (also called by bootstrap and CI). Its Homebrew bottles are checksum-pinned for
@@ -254,7 +298,7 @@ and [restoration](https://restic.readthedocs.io/en/stable/050_restore.html).
 Repository writes use open directory descriptors and `fchdir` in an exec child,
 not a mount-path fallback. Device identity is rechecked. Initialization creates
 only the dedicated child directory through the verified volume descriptor. No
-format, rename, erase, prune, retention deletion or automatic unlock is performed.
+format, rename or erase is performed.
 The [Python descriptor APIs](https://docs.python.org/3.13/library/os.html#os.fchdir)
 and [subprocess descriptor inheritance](https://docs.python.org/3.13/library/subprocess.html#subprocess.Popen)
 support this; substitution tests exercise the actual Restic executable.
@@ -270,19 +314,10 @@ replays globals and ownership in a network-isolated PostgreSQL cluster. Only the
 newly verified point receives the scope-specific Restic tag. Restic tagging replaces
 metadata for that snapshot. Prior verified snapshots stay in the repository.
 
-Status shows repository file bytes, new packed bytes, observed volume free-space
-change, history, progress and eject state. Unrelated drive use can affect the
-free-space measurement. Backup age starts at capture. The 30-day reminder starts
-at verification of the latest successful point for the configured policy, including
-a matching independently verified operator receipt when configured. Failed or
-cancelled attempts do not reset it. Full verification and declared unavailable
-dependencies remain visible when the selected policy is recoverable-only. Reminders and
-completion announcements appear in the application; no macOS background
-notification agent or automatic backup is enabled. Connecting the drive only
-makes the manual action available. Safe-to-eject status is a timed observation;
-always use macOS Eject. Interrupted work may leave an unverified snapshot/stale
-Restic lock. Inspect the exact run/process before any manual unlock; the workflow
-does not silently clear locks or remove partial recovery evidence.
+Backup age starts at capture. The reminder starts at verification of the latest
+successful backup of the configured policy; failed or cancelled attempts do not reset it.
+Reminders appear only in the application. The page shows when the drive is in use; always
+use macOS Eject. Only Restic locks whose process has ended are cleared.
 
 ### Restore after losing the original Mac
 
@@ -320,10 +355,8 @@ or guarantee an RTO.
 
 Retain the latest verified point and at least one earlier independently verified
 point when capacity permits. Measure actual initial and incremental repository
-growth before choosing additional monthly retention. Automatic pruning stays
-disabled; capacity pressure never permits dropping required files or deleting the
-only complete point. The confirmed manual backup includes its restore drill. Reminder and status
-requests are read-only.
+growth before choosing additional monthly retention. Capacity pressure never permits
+dropping required files or deleting the only complete point.
 
 ## Provider fixture recovery
 
@@ -701,15 +734,6 @@ records `VERIFIED_RECOVERABLE` and tags the snapshot
 database and file drill pass. Its manifest contains the exact unavailable entries
 and the receipt records their count and digest. Complete historical and model
 artifact recovery remains unavailable while required originals are missing.
-
-The optional `MATCHFORGE_BACKUP_PRIOR_RECEIPT` points to a protected JSON file
-inside the checkout for an independently verified point taken before Admin
-activation. The file contains `repository_id`, `volume_uuid`, and a
-`verification` object with the verified backup receipt. The receipt must bind
-the exact snapshot ID, policy, gap digest and isolated restore evidence to the
-enrolled repository. Use the archived verification evidence. A tag alone is
-insufficient. Admin can use this receipt when the drive is disconnected. It appears
-as an operator receipt and creates no synthetic work history.
 
 Current operating gaps, exact identifiers, search limits and capacity evidence are in
 `docs/evidence/operating-recovery-scope.json`. Recovery of those missing originals

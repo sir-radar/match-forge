@@ -170,7 +170,7 @@ def test_failed_restic_command_records_private_cause(
     runner.binary = str(binary)
     with pytest.raises(BackupError) as error:
         runner.run("backup", "--json")
-    assert error.value.code == "VERIFICATION_FAILED"
+    assert error.value.code == "REPOSITORY_LOCKED"
     diagnostic = json.loads(capsys.readouterr().err)
     assert diagnostic["status"] == "RECOVERY_DIAGNOSTIC"
     assert diagnostic["private_restic_command"] == "backup"

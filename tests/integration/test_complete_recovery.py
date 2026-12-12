@@ -6,8 +6,10 @@ import os
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import psycopg
@@ -16,8 +18,20 @@ from psycopg.conninfo import make_conninfo
 
 from scripts import backup_destination, manual_backup
 from scripts.backup_destination import BackupConfig, Restic, credential_environment
+from scripts.backup_job import LocalJob
 from scripts.backup_recovery import capture_recovery, verify_capture, verify_restore
 from scripts.capture_architecture_v2_baseline import ROOT, compose_command
+
+
+def verified_backup(
+    config: BackupConfig,
+    tmp_path: Path,
+    plan: dict[str, Any] | None = None,
+    *,
+    governed: bool = False,
+) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(dir=tmp_path) as staged:
+        return manual_backup.run_pipeline(config, plan, LocalJob(Path(staged)), governed=governed)
 
 
 def test_complete_snapshot_file_restore_isolated_from_original(
@@ -117,10 +131,9 @@ def test_complete_snapshot_file_restore_isolated_from_original(
                 "device_id": tmp_path.stat().st_dev,
             },
         )
-        monkeypatch.setattr(manual_backup, "inspect_volume", backup_destination.inspect_volume)
         monkeypatch.setenv("FOOTBALL_DATA_ROOT", str(restored / "data"))
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
-        backup = manual_backup.backup(enrolled, admin=True)
+        backup = verified_backup(enrolled, tmp_path)
         assert backup["scope"] == "FULL_RECOVERY"
         assert backup["full_operating_restore_drill"]["global_role_restore"]["status"] == "PASS"
         assert backup["full_operating_restore_drill"]["full_recovery"] is True
@@ -373,9 +386,8 @@ def test_declared_missing_sources_restore_without_claiming_full_recovery(
             }
 
         monkeypatch.setattr(backup_destination, "inspect_volume", volume)
-        monkeypatch.setattr(manual_backup, "inspect_volume", volume)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
-        backed_up = manual_backup.backup(config, plan, admin=True)
+        backed_up = verified_backup(config, tmp_path, plan)
         assert backed_up["scope"] == "RECOVERABLE_ONLY"
         assert backed_up["unavailable_sha256"] == plan["unavailable_sha256"]
         assert backed_up["status"] == "VERIFIED_RECOVERABLE"
@@ -386,9 +398,6 @@ def test_declared_missing_sources_restore_without_claiming_full_recovery(
             restic.run("snapshots", "--json", "--tag", "matchforge-recoverable-verified")
         )
         assert points[0]["id"] == backed_up["snapshot_id"]
-        monkeypatch.setenv("MATCHFORGE_SYNC_RUN_ID", str(uuid4()))
-        with pytest.raises(backup_destination.BackupError, match="confirmed policy"):
-            manual_backup.backup(config, plan, tmp_path / "rejected-admin")
         changed = {**plan, "unavailable_sha256": "0" * 64}
         with pytest.raises(ValueError, match="changed"):
             capture_recovery(tmp_path / "changed-capture", restored / "data", changed)
@@ -535,9 +544,8 @@ def test_governed_scope_restores_every_original_and_only_skips_approved_exclusio
             }
 
         monkeypatch.setattr(backup_destination, "inspect_volume", volume)
-        monkeypatch.setattr(manual_backup, "inspect_volume", volume)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
-        backed_up = manual_backup.backup(config, plan, admin=True, governed=True)
+        backed_up = verified_backup(config, tmp_path, plan, governed=True)
         assert backed_up["scope"] == GOVERNED_SCOPE
         assert backed_up["status"] == "VERIFIED_GOVERNED_SCOPE"
         assert backed_up["full_recovery"] is False
