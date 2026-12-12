@@ -260,6 +260,8 @@ def test_backup_reports_measured_progress_and_verifies_before_it_finishes(lab: L
     [snapshot] = json.loads(repository().run("snapshots", "--json"))
     assert snapshot["id"] == result["snapshot_id"]
     assert {"matchforge-verified"} <= set(snapshot["tags"])
+    left = [path.name for path in (STAGING / str(job)).iterdir()]
+    assert left == ["recovery.json"], "no copy of the database stays on this Mac"
     events = lab.query("SELECT detail FROM football.backup_events WHERE job_id = %s", job)
     public = json.dumps([lab.state(job), events])
     for secret in (lab.server.key, lab.server.secret, lab.environment["TEST_RECOVERY_PASSWORD"]):

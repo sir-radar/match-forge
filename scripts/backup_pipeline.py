@@ -301,6 +301,8 @@ class Pipeline:
 
     def finish(self, captured: dict[str, Any], restoration: dict[str, Any]) -> dict[str, Any]:
         self.job.stage("FINALISING", "Recording the verified backup")
+        # The restore result is saved, so this unencrypted copy has no further use.
+        remove_staged(self.read_back)
         restic, _ = destination(self.config)
         _, status, tag = VERIFIED[self.scope]
         snapshots = self.snapshots()
