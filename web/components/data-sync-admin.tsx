@@ -24,7 +24,7 @@ type Action = {
 
 // Bulk and maintenance operations stay available but collapsed.
 const ADVANCED_ACTIONS: Action[] = [
-  { type: "ALL_DATA", title: "Full data sync", description: "API-Football first, then the other providers, external predictions, MatchForge predictions and finally FotMob. Refresh predictions again afterwards to use fixtures only FotMob had.", button: "Run full sync", start: api.startAllDataSync },
+  { type: "ALL_DATA", title: "Full data sync", description: "API-Football fixtures first, then the other providers at once, predictions as soon as their inputs are in, and finally FotMob. Refresh predictions again afterwards to use fixtures only FotMob had.", button: "Run full sync", start: api.startAllDataSync },
   { type: "MVP_SYNC", title: "API-Football fixtures", description: "Backfill the selected fixture range, update scores, then refresh history and standings.", button: "Sync API-Football", start: api.startMvpSync },
   { type: "FORECAST_REFRESH", title: "Forecast refresh", description: "Generate missing forecasts from stored history.", button: "Refresh forecasts", start: api.startForecastRefresh },
   { type: "EXTERNAL_PREDICTIONS", title: "External prediction collection", description: "Collect predictions from enabled public sources.", button: "Collect predictions", start: api.startExternalPredictionsSync },

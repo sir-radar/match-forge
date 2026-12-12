@@ -14,12 +14,6 @@ import (
 
 const soccerwayFixturesScheduleInitiator = "scheduled-soccerway-fixtures"
 
-// fullSyncReadingSoccerway matches a Full Sync whose Soccerway step is running.
-const fullSyncReadingSoccerway = `EXISTS (
-	SELECT 1 FROM football.product_sync_runs
-	WHERE sync_type='ALL_DATA' AND status='RUNNING'
-	  AND summary @> '{"pipeline":{"stages":[{"steps":[{"name":"soccerway","status":"RUNNING"}]}]}}')`
-
 func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
 	if _, durable := application.syncRunner.(*CommandSyncRunner); !durable {
 		return

@@ -447,6 +447,9 @@ export type FullSyncStep = {
   duration_seconds: number | null;
   detail: string | null;
   reused: boolean;
+  attempts: number;
+  next_retry_at: string | null;
+  last_succeeded_at: string | null;
 };
 export type FullSyncPipeline = {
   outcome: string;
@@ -1121,6 +1124,9 @@ function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
               duration_seconds: step.duration_seconds == null ? null : numeric(step.duration_seconds, "step.duration_seconds"),
               detail: step.detail == null ? null : text(step.detail, "step.detail"),
               reused: step.reused === true,
+              attempts: step.attempts == null ? 0 : numeric(step.attempts, "step.attempts"),
+              next_retry_at: step.next_retry_at == null ? null : text(step.next_retry_at, "step.next_retry_at"),
+              last_succeeded_at: step.last_succeeded_at == null ? null : text(step.last_succeeded_at, "step.last_succeeded_at"),
             };
           }),
         };

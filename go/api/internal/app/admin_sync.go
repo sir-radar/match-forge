@@ -587,6 +587,9 @@ func (runner *CommandSyncRunner) enqueue(
 			return err
 		}
 	}
+	if err = refuseWhileFullSyncReads(ctx, transaction, request.Type); err != nil {
+		return err
+	}
 	_, err = transaction.Exec(ctx, `
 		INSERT INTO football.product_sync_runs (
 			run_id, sync_type, status, requested_date, parameters, log_path,
@@ -1029,6 +1032,9 @@ func (runner *CommandSyncRunner) runCommand(
 	command.Env = append(environment(os.Getenv("DATABASE_URL")), "MATCHFORGE_SYNC_RUN_ID="+runID)
 	command.Env = append(command.Env, "PGOPTIONS="+os.Getenv("PGOPTIONS")+
 		" -c matchforge.sync_run_id="+runID+" -c matchforge.sync_worker_id="+runID)
+	if slices.Contains(args, "sync-all") {
+		command.Env = append(command.Env, runner.fullSyncEnvironment(ctx)...)
+	}
 	if runner.foreground {
 		isolateProcessGroup(command)
 	} else {

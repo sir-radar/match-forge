@@ -1,5 +1,5 @@
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
-import type { ExternalCollectionSummary, SyncRun, SyncType } from "@/lib/contracts";
+import type { ExternalCollectionSummary, FullSyncPipeline, SyncRun, SyncType } from "@/lib/contracts";
 
 // Readable names shared by Data Sync and Live Sync. Raw identifiers stay in the
 // expandable technical details.
@@ -120,16 +120,24 @@ export function externalCollectionLabel(collection: ExternalCollectionSummary): 
 
 /** Full Sync stage, provider and overall outcomes, in operator words. */
 export const FULL_SYNC_STATUS_LABELS: Record<string, string> = {
-  PENDING: "Not started", RUNNING: "Running", SUCCEEDED: "Completed", PARTIAL: "Partially completed", FAILED: "Failed",
-  TIMED_OUT: "Timed out", SKIPPED: "Skipped", DEFERRED: "Left to the scheduled sync",
+  PENDING: "Queued", WAITING: "Waiting", RETRYING: "Retrying", RUNNING: "Running", SUCCEEDED: "Completed", PARTIAL: "Partially completed", FAILED: "Failed",
+  TIMED_OUT: "Timed out", SKIPPED: "Skipped", DEFERRED: "Deferred",
 };
+
+const FULL_SYNC_UNFINISHED = new Set(["PENDING", "RUNNING", "WAITING", "RETRYING"]);
+
+/** How many of a Full Sync's steps have ended, whatever their outcome. */
+export function fullSyncProgress(pipeline: FullSyncPipeline): { ended: number; total: number } {
+  const steps = pipeline.stages.flatMap((stage) => stage.steps);
+  return { ended: steps.filter((step) => !FULL_SYNC_UNFINISHED.has(step.status)).length, total: steps.length };
+}
 
 /** The run's own one-line outcome, from its summary or error. */
 export function runSummary(run: SyncRun): string {
   if (run.sync_type === "EXTERNAL_PREDICTIONS" && run.external_collection) return externalCollectionLabel(run.external_collection);
   if (run.full_sync) {
-    const current = run.full_sync.stages.find((stage) => stage.status === "RUNNING");
-    if (run.status === "RUNNING") return current ? `Running: ${current.label}` : "In progress";
+    const { ended, total } = fullSyncProgress(run.full_sync);
+    if (run.status === "RUNNING") return `${ended} of ${total} steps done`;
     if (run.full_sync.outcome !== "RUNNING") return FULL_SYNC_STATUS_LABELS[run.full_sync.outcome] ?? run.full_sync.outcome;
   }
   if (run.error_message) return run.error_message;

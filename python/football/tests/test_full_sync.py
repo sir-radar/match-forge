@@ -1,17 +1,22 @@
 """Full Sync order: API-Football, the other providers, predictions, then FotMob."""
 
 import argparse
+import json
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any, Self, cast
+from urllib.error import HTTPError
 
+import psycopg
 import pytest
 from football.product import cli, full_sync
 from football.product.api_football import ApiFootballError
 from football.product.history_requests import HistoryDeferred
 from football.product.provider_admission import ProviderSuspendedError
+from football.product.result_recovery import RECOVERY_PROVIDERS
 
 FAST = {"openfootball", "football_data_uk", "soccerway", "pitchapi", "soccervital"}
 FROM, TO = date(2026, 10, 8), date(2026, 10, 9)
@@ -63,7 +68,15 @@ class FullSync:
         monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
         monkeypatch.delenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", raising=False)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
+        monkeypatch.delenv("MATCHFORGE_PROVIDER_HOLDS", raising=False)
         monkeypatch.setattr("psycopg.connect", lambda *_a, **_k: Connection())
+        monkeypatch.setattr(cli, "_full_sync_pressure", lambda _url: None)
+        # As in operation: SoccerVital is admitted for staging only.
+        monkeypatch.setattr(
+            cli, "_feeds_forecasts", lambda _connection, code: code != "soccervital"
+        )
+        monkeypatch.setattr(full_sync, "POLL_SECONDS", 0.01)
+        monkeypatch.setattr(full_sync, "BACKOFF_INITIAL_SECONDS", 0.01)
 
     def _replace_sync_classes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         harness = self
@@ -75,8 +88,11 @@ class FullSync:
                 pass
 
             def run(self, _day: date, **kwargs: object) -> Any:
-                assert kwargs["refresh"] is False
+                assert kwargs["refresh"] is False and kwargs["process_history"] is False
                 return harness.call("mvp", {"fixtures_from_history": 1})
+
+            def process_history(self, _concurrency: int) -> Any:
+                return harness.call("api_football_history", {"history_queue_total": 7})
 
             def backfill_fixtures_from_history(self, *_args: object) -> Any:
                 return harness.call("fixture_history", 2)
@@ -180,37 +196,31 @@ def fail(error: Exception) -> Callable[[], Any]:
     return operation
 
 
-def test_full_sync_runs_its_stages_in_order_and_fast_providers_at_once(sync: FullSync) -> None:
-    # Every independent provider must be inside its step at the same moment to pass.
+def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) -> None:
+    # Every one of these must be inside its step at the same moment to pass.
     together = threading.Barrier(4, timeout=10)
 
     def concurrent() -> dict[str, int]:
         together.wait()
         return {"attempted_requests": 1, "successful_requests": 1}
 
-    for name in ("openfootball", "soccerway", "pitchapi", "soccervital"):
+    for name in ("api_football_history", "openfootball", "soccerway", "pitchapi"):
         sync.behaviour[name] = concurrent
 
     result = sync.run()
 
     assert sync.started()[0] == "mvp"
-    fast_start = min(sync.position("start", name) for name in FAST)
-    fast_end = max(sync.position("end", name) for name in FAST)
-    assert sync.position("end", "mvp") < fast_start
+    assert sync.position("end", "mvp") < min(sync.position("start", name) for name in FAST)
     # The two archives share one sync lane, so they never overlap.
     assert sync.position("end", "openfootball") < sync.position("start", "football_data_uk")
-    assert fast_end < sync.position("start", "fixture_history")
+    for name in FAST - {"soccervital"}:
+        assert sync.position("end", name) < sync.position("start", "forecasts")
+    # SoccerVital's fixtures and predictions come from one site, read one at a time.
+    assert sync.position("end", "soccervital") < sync.position("start", "external_predictions")
     # Nothing follows FotMob except its own mapping work; no prediction runs twice.
-    assert sync.started()[len(FAST) + 1 :] == [
-        "fixture_history",
-        "external_predictions",
-        "forecasts",
-        "repair",
-        "fotmob",
-        "converge",
-    ]
-    assert sync.position("end", "external_predictions") < sync.position("start", "forecasts")
-    assert sync.position("end", "forecasts") < sync.position("start", "repair")
+    assert sync.started()[-3:] == ["repair", "fotmob", "converge"]
+    assert sync.position("end", "external_predictions") < sync.position("start", "repair")
+    assert sync.started().count("forecasts") == 1
 
     assert result["status"] == "COMPLETED"
     assert result["pipeline"]["outcome"] == "SUCCEEDED"
@@ -221,7 +231,7 @@ def test_full_sync_runs_its_stages_in_order_and_fast_providers_at_once(sync: Ful
         "INTERNAL_PREDICTIONS",
         "FOTMOB",
     ]
-    assert all(step["duration_seconds"] is not None for step in steps(result).values())
+    assert steps(result)["late_forecasts"]["status"] == "SKIPPED"
     assert result["mvp"]["fixtures_from_history"] == 3
     assert result["forecasts_created"] == 3
     assert sync.windows == {
@@ -233,14 +243,21 @@ def test_full_sync_runs_its_stages_in_order_and_fast_providers_at_once(sync: Ful
     assert sync.soccerway_options == {"incremental": True}
 
 
-def test_disabled_providers_are_left_out(sync: FullSync, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("FOTMOB", "PITCHAPI", "SOCCERWAY", "SOCCERVITAL"):
-        monkeypatch.setenv(f"MATCHFORGE_{name}_ENABLED", "false")
+def test_every_provider_with_recovery_support_has_a_full_sync_step() -> None:
+    codes = {provider.code for provider in cli.full_sync_providers()} | {"api_football"}
+    assert {*RECOVERY_PROVIDERS, "openfootball", "football_data_uk"} == codes
+
+
+def test_disabled_providers_are_not_read(sync: FullSync, monkeypatch: pytest.MonkeyPatch) -> None:
+    disabled = {"fotmob", "pitchapi", "soccerway", "soccervital"}
+    for name in disabled:
+        monkeypatch.setenv(f"MATCHFORGE_{name.upper()}_ENABLED", "false")
 
     result = sync.run()
 
     assert result["operational_providers"] == {}
-    assert result["pipeline"]["stages"][-1]["status"] == "SKIPPED"
+    assert not disabled & set(sync.started())
+    assert {steps(result)[name]["status"] for name in disabled} == {"SKIPPED"}
     assert result["pipeline"]["outcome"] == "SUCCEEDED"
 
 
@@ -256,11 +273,11 @@ def test_provider_failures_are_reported_and_do_not_stop_the_rest(sync: FullSync)
 
     result = sync.run()
 
-    assert {"pitchapi", "external_predictions", "forecasts", "fotmob"} <= set(sync.started())
     assert result["status"] == "COMPLETED_WITH_ERRORS"
     assert result["pipeline"]["outcome"] == "PARTIAL"
     assert {name: step["status"] for name, step in steps(result).items()} == {
         "mvp": "FAILED",
+        "api_football_history": "SUCCEEDED",
         "openfootball": "SKIPPED",
         "football_data_uk": "SUCCEEDED",
         "soccerway": "FAILED",
@@ -269,11 +286,29 @@ def test_provider_failures_are_reported_and_do_not_stop_the_rest(sync: FullSync)
         "fixture_history": "SUCCEEDED",
         "external_predictions": "SUCCEEDED",
         "forecasts": "SUCCEEDED",
+        "late_forecasts": "SKIPPED",
         "fotmob": "FAILED",
     }
     assert set(result["errors"]) == {"mvp", "soccerway", "soccervital", "fotmob"}
-    # FotMob failing last leaves the refreshed predictions as they were reported.
+    # A refusal or a defect is never repeated.
+    assert sync.started().count("fotmob") == 1
+    # The refreshed predictions stand, and say what they were made without.
     assert result["forecasts_created"] == 3
+    assert (
+        steps(result)["forecasts"]["detail"] == "started without: API-Football fixtures, Soccerway"
+    )
+
+
+def test_forecasts_are_deferred_when_no_input_could_be_refreshed(sync: FullSync) -> None:
+    for name in ("mvp", "openfootball", "football_data_uk", "soccerway", "pitchapi"):
+        sync.behaviour[name] = fail(ValueError("refused"))
+
+    result = sync.run()
+
+    assert "forecasts" not in sync.started()
+    assert steps(result)["forecasts"]["status"] == "DEFERRED"
+    assert "API-Football fixtures" in steps(result)["forecasts"]["detail"]
+    assert "fotmob" in sync.started()
 
 
 def test_failed_prediction_refresh_fails_the_pipeline(sync: FullSync) -> None:
@@ -285,15 +320,135 @@ def test_failed_prediction_refresh_fails_the_pipeline(sync: FullSync) -> None:
     assert "fotmob" in sync.started()
 
 
-def test_live_sync_priority_is_reported_as_deferred(sync: FullSync) -> None:
-    until = datetime(2026, 10, 9, 12, tzinfo=UTC)
-    sync.behaviour["fotmob"] = fail(HistoryDeferred("LIVE_SYNC_HAS_PRIORITY", until))
+def test_predictions_do_not_wait_for_a_slow_input_and_run_again_when_it_arrives(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_FULL_SYNC_INPUT_WAIT", timedelta(seconds=0.2))
+    predicted = threading.Event()
+
+    def forecasts() -> int:
+        predicted.set()
+        return 3
+
+    def history() -> dict[str, int]:
+        # The queue ends only after the first forecasts, so waiting for it would hang.
+        assert predicted.wait(10)
+        return {"history_queue_total": 7}
+
+    sync.behaviour |= {"forecasts": forecasts, "api_football_history": history}
 
     result = sync.run()
 
-    assert steps(result)["fotmob"]["status"] == "DEFERRED"
+    assert steps(result)["forecasts"]["detail"] == (
+        "started without: API-Football history queue, Fixtures from history"
+    )
+    assert steps(result)["late_forecasts"]["status"] == "SUCCEEDED"
+    assert sync.started().count("forecasts") == 2
+    assert sync.started()[-2:] == ["fotmob", "converge"]
+    assert result["mvp"]["history_queue_total"] == 7
+
+
+def test_forecasts_do_not_wait_for_a_provider_they_cannot_read(sync: FullSync) -> None:
+    predicted = threading.Event()
+
+    def forecasts() -> int:
+        predicted.set()
+        return 3
+
+    def soccervital() -> dict[str, int]:
+        assert predicted.wait(10)
+        return {"attempted_requests": 2, "successful_requests": 2}
+
+    sync.behaviour |= {"forecasts": forecasts, "soccervital": soccervital}
+
+    result = sync.run()
+
+    assert steps(result)["soccervital"]["status"] == "SUCCEEDED"
+    assert steps(result)["forecasts"]["detail"] is None
+
+
+def test_lock_timeouts_are_retried_with_backoff(sync: FullSync) -> None:
+    answers = iter([psycopg.errors.QueryCanceled("statement timeout"), None])
+
+    def fotmob() -> dict[str, int]:
+        if (error := next(answers)) is not None:
+            raise error
+        return {"canonical_fixtures_created": 4}
+
+    sync.behaviour["fotmob"] = fotmob
+
+    result = sync.run()
+
+    assert steps(result)["fotmob"]["status"] == "SUCCEEDED"
+    assert steps(result)["fotmob"]["attempts"] == 2
+    assert result["errors"] == {}
+
+
+def test_retries_are_bounded(sync: FullSync) -> None:
+    sync.behaviour["pitchapi"] = fail(psycopg.errors.LockNotAvailable("lock timeout"))
+
+    result = sync.run()
+
+    assert sync.started().count("pitchapi") == full_sync.MAX_ATTEMPTS
+    assert steps(result)["pitchapi"]["status"] == "FAILED"
+
+
+@pytest.mark.parametrize(("code", "again"), [(401, False), (403, False), (429, False), (503, True)])
+def test_refusals_are_not_transient(code: int, again: bool) -> None:
+    error = RuntimeError("provider HTTP error")
+    error.__cause__ = HTTPError("https://provider.test", code, "", Message(), None)
+    assert full_sync.transient(error) is again
+
+
+def test_retry_delay_grows_within_its_bounds() -> None:
+    for attempts, ceiling in ((1, 30), (2, 60), (3, 120), (9, 300)):
+        assert ceiling / 2 <= full_sync.retry_delay(attempts) <= ceiling
+
+
+def test_a_provider_hold_is_respected_and_reported(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    until = datetime.now(UTC) + timedelta(hours=3)
+    monkeypatch.setenv("MATCHFORGE_PROVIDER_HOLDS", json.dumps({"fotmob": until.isoformat()}))
+    sync.behaviour["pitchapi"] = fail(HistoryDeferred("PROVIDER_RETRY_AFTER", until))
+
+    result = sync.run()
+
+    assert "fotmob" not in sync.started()
+    for name in ("fotmob", "pitchapi"):
+        assert steps(result)[name]["status"] == "DEFERRED"
+        assert steps(result)[name]["next_retry_at"] == until.isoformat()
     assert result["pipeline"]["outcome"] == "PARTIAL"
     assert result["errors"] == {}
+
+
+def test_a_step_displaced_by_its_schedule_goes_back_to_the_queue(sync: FullSync) -> None:
+    until = datetime.now(UTC) + timedelta(hours=1)
+    answers = iter([HistoryDeferred("LIVE_SYNC_HAS_PRIORITY", until), None])
+
+    def fotmob() -> dict[str, int]:
+        if (error := next(answers)) is not None:
+            raise error
+        return {"canonical_fixtures_created": 4}
+
+    sync.behaviour["fotmob"] = fotmob
+
+    assert steps(sync.run())["fotmob"]["status"] == "SUCCEEDED"
+
+
+def test_fewer_steps_run_at_once_under_pressure(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_full_sync_pressure", lambda _url: "sessions wait for locks")
+
+    result = sync.run()
+
+    running = peak = 0
+    for event, _name in sync.events:
+        running += 1 if event == "start" else -1
+        peak = max(peak, running)
+    assert peak <= full_sync.PRESSURED_CONCURRENCY
+    assert result["pipeline"]["outcome"] == "SUCCEEDED"
 
 
 def _retry(
@@ -326,7 +481,9 @@ def test_retry_refreshes_predictions_again_after_new_data(
 
     _retry(sync, monkeypatch, first["pipeline"])
 
-    assert sync.started() == ["pitchapi", "fixture_history", "external_predictions", "forecasts"]
+    assert sync.started()[0] == "pitchapi"
+    assert {"external_predictions", "forecasts"} <= set(sync.started())
+    assert not {"mvp", "soccerway", "soccervital"} & set(sync.started())
 
 
 @pytest.mark.parametrize("stale", ["window", "age"])
@@ -351,46 +508,87 @@ RUN = "10000000-0000-4000-8000-000000000001"
 
 
 @pytest.mark.parametrize(
-    ("status", "parameters", "outcome"),
+    ("status", "parameters", "joined"),
     [
-        ("SUCCEEDED", {"from_date": "2026-10-08"}, "JOINED"),
-        ("SUCCEEDED", {"from_date": "2026-10-09"}, "ACQUIRED"),
-        ("SUCCEEDED", {"from_date": "2026-10-08", "competition": "47"}, "ACQUIRED"),
-        ("FAILED", {"from_date": "2026-10-08"}, "ACQUIRED"),
+        ("SUCCEEDED", {"from_date": "2026-10-08"}, True),
+        ("SUCCEEDED", {"from_date": "2026-10-09"}, False),
+        ("SUCCEEDED", {"from_date": "2026-10-08", "competition": "47"}, False),
+        ("FAILED", {"from_date": "2026-10-08"}, False),
     ],
 )
 def test_a_busy_lane_is_joined_only_when_it_did_the_same_work(
-    monkeypatch: pytest.MonkeyPatch, status: str, parameters: dict[str, str], outcome: str
+    status: str, parameters: dict[str, str], joined: bool
 ) -> None:
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
-    connection = Connection([(RUN, date(2026, 10, 10), parameters), ("RUNNING",), (status,)])
-
-    result = full_sync.acquire_or_join(
-        cast(Any, connection),
-        "FOTMOB_SYNC",
-        (FROM, TO),
-        lambda: {"status": "ACQUIRED"},
-        wait=timedelta(minutes=1),
-        report=lambda _phase: None,
+    until = date(2026, 10, 10)
+    connection = Connection(
+        [(RUN,), ("RUNNING", until, parameters), (status, until, parameters), None]
     )
+    gate = full_sync.LaneGate(lambda: cast(Any, connection), "FOTMOB_SYNC", (FROM, TO))
 
-    assert result["status"] == outcome
+    assert isinstance(gate(), full_sync.Hold)
+    assert isinstance(gate(), full_sync.Hold)
+    assert gate() == ({"status": "JOINED", "run_id": RUN} if joined else None)
+
+
+def _one_step(gate: full_sync.Gate, patience: timedelta) -> dict[str, Any]:
+    pipeline = full_sync.FullSyncPipeline(
+        [("S", "Stage")],
+        [
+            full_sync.FullSyncStep(
+                "pitchapi",
+                "PitchAPI",
+                "S",
+                lambda: pytest.fail("a busy lane must not be duplicated"),
+                gate=gate,
+                patience=patience,
+            )
+        ],
+        window=(FROM, TO),
+        publish=lambda _record: None,
+    )
+    pipeline.run()
+    return cast(dict[str, Any], pipeline.record()["stages"][0]["steps"][0])
 
 
 def test_a_lane_that_never_ends_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = iter(range(0, 1000, 40))
-    monkeypatch.setattr("time.monotonic", lambda: next(clock))
-    monkeypatch.setattr("time.sleep", lambda _seconds: None)
-    connection = Connection([(RUN, TO, {}), *[("RUNNING",)] * 10])
+    monkeypatch.setattr(full_sync, "POLL_SECONDS", 0.01)
 
-    result = full_sync.acquire_or_join(
-        cast(Any, connection),
-        "PITCHAPI_SYNC",
-        (FROM, TO),
-        lambda: pytest.fail("a busy lane must not be duplicated"),
-        wait=timedelta(minutes=1),
-        report=lambda _phase: None,
+    step = _one_step(lambda: full_sync.Hold("its lane is busy"), timedelta(seconds=0.05))
+
+    assert (step["status"], step["detail"]) == ("TIMED_OUT", "gave up waiting: its lane is busy")
+
+
+def test_waiting_for_a_slot_does_not_use_up_patience(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One slot, held for longer than the next step may wait for its busy lane.
+    monkeypatch.setattr(full_sync, "MAX_CONCURRENCY", 1)
+    monkeypatch.setattr(full_sync, "PRESSURED_CONCURRENCY", 1)
+    lane = iter([full_sync.Hold("its lane is busy"), None])
+    blocker = threading.Event()
+
+    def step(name: str, operation: Callable[[], Any], **options: Any) -> full_sync.FullSyncStep:
+        return full_sync.FullSyncStep(
+            name, name, "S", lambda: full_sync.StepResult(operation()), **options
+        )
+
+    pipeline = full_sync.FullSyncPipeline(
+        [("S", "Stage")],
+        [
+            step("slow", lambda: blocker.wait(0.4)),
+            step("quick", dict, gate=lambda: next(lane), patience=timedelta(seconds=0.2)),
+        ],
+        window=(FROM, TO),
+        publish=lambda _record: None,
     )
+    pipeline.run()
 
-    assert result["status"] == "TIMED_OUT"
-    assert cli._structured_failures(result) == ["its own sync was still running after 1 minutes"]
+    assert pipeline.record()["outcome"] == "SUCCEEDED"
+
+
+def test_steps_may_only_need_earlier_steps() -> None:
+    step = full_sync.FullSyncStep("a", "A", "S", lambda: full_sync.StepResult(None), after=("b",))
+    with pytest.raises(ValueError, match="not declared before it"):
+        full_sync.FullSyncPipeline(
+            [("S", "Stage")], [step], window=(FROM, TO), publish=lambda _record: None
+        )

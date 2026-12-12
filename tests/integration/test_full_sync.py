@@ -1,6 +1,7 @@
 """Full Sync on a real database: live stage record, retry from it, and lane joining."""
 
 import argparse
+import contextlib
 import os
 import threading
 import time
@@ -80,6 +81,11 @@ def providers(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Callable[[]
     for name in ("PITCHAPI", "SOCCERWAY"):
         monkeypatch.setenv(f"MATCHFORGE_{name}_ENABLED", "false")
     monkeypatch.setattr(cli, "_full_sync_mvp", provider("mvp", {"fixtures_from_history": 0}))
+    monkeypatch.setattr(
+        cli, "_full_sync_api_football_history", provider("history", {"history_queue_total": 0})
+    )
+    monkeypatch.setattr(cli, "_full_sync_pressure", lambda _url: None)
+    monkeypatch.setattr(full_sync, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(cli, "_openfootball", provider("openfootball", {}))
     monkeypatch.setattr(cli, "_football_data_uk", provider("football_data_uk", {}))
     monkeypatch.setattr(cli, "_soccervital_sync", lambda *_a: (object(), object()))
@@ -147,23 +153,27 @@ def test_stages_are_visible_while_running_and_a_retry_resumes_at_fotmob(
     first = _run(run_id, monkeypatch)
     _finish(run_id, "FAILED", first)
 
-    acquired = {
+    ended = {
         "mvp": "SUCCEEDED",
+        "api_football_history": "SUCCEEDED",
         "openfootball": "SUCCEEDED",
         "football_data_uk": "SUCCEEDED",
+        "soccerway": "SKIPPED",
+        "pitchapi": "SKIPPED",
         "soccervital": "SUCCEEDED",
         "fixture_history": "SUCCEEDED",
-    }
-    assert seen["external"] == acquired | {"external_predictions": "RUNNING"}
-    assert seen["fotmob"] == acquired | {
         "external_predictions": "SUCCEEDED",
         "forecasts": "SUCCEEDED",
-        "fotmob": "RUNNING",
+        "late_forecasts": "SKIPPED",
     }
+    assert seen["external"]["external_predictions"] == "RUNNING"
+    assert seen["external"]["soccervital"] == "SUCCEEDED"
+    assert seen["external"]["fotmob"] == "PENDING"
+    assert seen["fotmob"] == ended | {"fotmob": "RUNNING"}
     assert first["pipeline"]["outcome"] == "PARTIAL"
 
     calls: list[str] = []
-    for name in ("mvp", "soccervital", "external", "forecasts"):
+    for name in ("mvp", "history", "soccervital", "external", "forecasts"):
         providers[name] = lambda name=name: calls.append(name)
     providers["fotmob"] = lambda: {"canonical_fixtures_created": 1}
     retried = _start({"retry_of_run_id": str(run_id)})
@@ -187,36 +197,40 @@ def test_a_second_full_sync_cannot_start_while_one_runs(
 def test_fotmob_joins_its_running_lane_instead_of_duplicating_it(
     providers: dict[str, Callable[[], Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(full_sync, "LANE_POLL_SECONDS", 0.05)
     providers["fotmob"] = lambda: pytest.fail("the running lane already reads FotMob")
     lane = _start({"from_date": (TODAY - timedelta(days=1)).isoformat()}, "FOTMOB_SYNC")
     run_id = _start({})
 
     def end_lane() -> None:
-        # Only once Full Sync is inside its FotMob step, waiting.
+        # Only once Full Sync has queued its FotMob step behind the running lane.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            with _owner() as reader:
-                row = reader.execute(
-                    "SELECT summary::text FROM football.product_sync_runs WHERE run_id=%s",
-                    (run_id,),
-                ).fetchone()
-            if row and row[0] and "FotMob: Waiting for its sync" in row[0]:
-                break
+            with contextlib.suppress(AssertionError):
+                if _pipeline(run_id)["fotmob"] == "WAITING":
+                    break
             time.sleep(0.05)
         _finish(lane, "SUCCEEDED", {})
 
     owner = threading.Thread(target=end_lane)
-    monkeypatch.setattr(cli, "_refresh", lambda *_a: 5)
-    original = cli._full_sync_fotmob
-
-    def fotmob(*args: Any) -> dict[str, object]:
-        owner.start()
-        return original(*args)
-
-    monkeypatch.setattr(cli, "_full_sync_fotmob", fotmob)
+    owner.start()
     result = _run(run_id, monkeypatch)
     owner.join()
 
     assert result["operational_providers"]["fotmob"] == {"status": "JOINED", "run_id": str(lane)}
     assert result["pipeline"]["outcome"] == "SUCCEEDED"
+
+
+def test_pressure_and_last_successes_read_the_live_database() -> None:
+    finished = _start({}, "PITCHAPI_SYNC")
+    _finish(finished, "SUCCEEDED", {})
+    with _owner() as connection:
+        assert full_sync.last_successes(connection)["PITCHAPI_SYNC"]
+        reason = full_sync.resource_pressure(connection)
+    # The host running the tests may be loaded; the database itself is idle.
+    assert reason is None or reason.startswith("host load")
+
+
+def test_only_providers_admitted_to_canonical_data_hold_back_forecasts() -> None:
+    with psycopg.connect(DATABASE_URL) as connection:
+        assert cli._feeds_forecasts(connection, "soccervital") is False
+        assert cli._feeds_forecasts(connection, "api_football") is True

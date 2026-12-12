@@ -1277,33 +1277,50 @@ verified availability is kept apart from untested assumptions.
 
 ### Full Sync order
 
-Full Sync (`ALL_DATA`, `sync-all`) runs five stages in order. A stage starts once every
-step of the one before has ended, whatever its outcome:
+Full Sync (`ALL_DATA`, `sync-all`) schedules steps by what each one needs
+(`football.product.full_sync`). A step starts once its needs have ended, whatever their
+outcome:
 
-1. **API-Football**, with its history queue.
-2. **Every other enabled provider at once**: Soccerway, PitchAPI, SoccerVital and the
-   archives (OpenFootball, then Football-Data.co.uk, which share a sync lane). Fixtures are
-   then filled from the history they stored.
-3. **External predictions.**
-4. **MatchForge predictions.**
-5. **FotMob**: retained mapping repair, acquisition, then mapping convergence.
+1. **API-Football fixtures** first; every other step needs them.
+2. **Every other provider at once**: Soccerway, PitchAPI, SoccerVital and the archives
+   (OpenFootball, then Football-Data.co.uk, which share a sync lane), beside API-Football's
+   history queue. Fixtures are then filled from the history they stored.
+3. **External predictions**, after the providers whose fixtures they are matched to, and
+   after SoccerVital, whose site serves both.
+4. **MatchForge predictions**, after the providers admitted to `CANONICAL` data. They do not
+   wait for SoccerVital (staging only) or external predictions.
+5. **FotMob**, after everything else: retained mapping repair, acquisition, then mapping
+   convergence.
 
-Full Sync refreshes no predictions after FotMob; an operator refreshes them to use
-fixtures only FotMob had. The scheduled pending-forecast refresh is separate and still
+Predictions wait at most 20 minutes for their inputs after step 1. They then start, record
+which inputs were missing, and run once more if one arrives before FotMob. When every
+provider they read from failed, they are deferred instead. Full Sync refreshes no
+predictions after FotMob; the scheduled pending-forecast refresh is separate and still
 picks up changed fixtures once Full Sync releases the `FORECASTS` lane.
 
-A provider whose own lane is already running is not read twice. Full Sync waits for that
-run (20 minutes for stage 2, 60 for FotMob) and uses its result when it succeeded and
-covered the same days; otherwise it acquires the data itself. FotMob and PitchAPI still
-yield to a scheduled run that starts meanwhile. The Soccerway fixture schedule waits while
-Full Sync reads Soccerway.
+**Eligibility.** `full_sync_providers()` lists the adapters; a new provider needs an entry
+there. The installation setting and the provider control ledger decide whether one runs. A
+disabled or suspended provider is `SKIPPED` with its reason, and Full Sync never changes
+its controls. Access cooldowns, retry-after times and exhausted budgets defer the step
+and record when it may run again. External sources come from their own registry.
 
-`summary.pipeline` records the stages, each step's status, times and reason, and the
-overall outcome (`SUCCEEDED`, `PARTIAL` or `FAILED`), and is updated while the run is
-active. The run itself is `FAILED` whenever a step failed or timed out. A retry, or a resume
-after an API restart, keeps the steps that succeeded for the same dates in the last six
-hours, and repeats the prediction stages only when an earlier step brought new data
-(`football.product.full_sync`).
+**Busy providers.** A provider whose own lane is running is not read twice: its step waits
+in the queue, without using a slot, for up to 20 minutes (FotMob 60) and uses that run's
+result when it succeeded and covered the same days. FotMob and PitchAPI yield again to a
+scheduled run that starts meanwhile. The Soccerway and SoccerVital fixture schedules wait
+while Full Sync reads them.
+
+**Retries.** Lock and statement timeouts, lost connections and server errors are tried up to
+three times, with exponential backoff and jitter. Refusals (401, 403, 429) and defects are
+not. At most four steps run at once, or two while at least six database sessions wait for
+locks, 75% of connections are used or the host load reaches four per CPU.
+
+`summary.pipeline` records every step's status, times, attempts, reason and next retry, and
+the overall outcome (`SUCCEEDED`, `PARTIAL` or `FAILED`), and is updated while the run is
+active. The run itself is `FAILED` whenever a step failed or timed out. A retry, or the
+automatic resume after an API restart or a lost worker, keeps the steps that succeeded for
+the same dates in the last six hours, and repeats predictions only when one of their
+inputs brought new data.
 
 ### Operational provider transport
 

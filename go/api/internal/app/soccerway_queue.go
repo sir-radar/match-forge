@@ -217,7 +217,7 @@ func allowSoccerwaySchedule(ctx context.Context, tx pgx.Tx, kind SyncType) error
 	var busy bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM football.product_sync_runs WHERE sync_type=$1 AND `+manualSoccerwayWaiting+`
-	) OR ($1='SOCCERWAY_FIXTURES' AND `+fullSyncReadingSoccerway+`)`, kind).Scan(&busy)
+	) OR ($1='SOCCERWAY_FIXTURES' AND `+fullSyncReading("soccerway")+`)`, kind).Scan(&busy)
 	if err != nil {
 		return err
 	}
