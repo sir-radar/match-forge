@@ -538,3 +538,32 @@ def test_cli_entry_points_print_and_return_status(
         == 3
     )
     assert '"status": "APPLIED"' in capsys.readouterr().out
+
+
+def test_a_finished_copy_may_be_served_by_an_awarded_one_but_not_by_an_unfinished_one() -> None:
+    """#1163, 30 April 2023: a FINISHED 3-0 (not eligible history) and the served
+    AWARDED 3-0 state the same result. The merge goes ahead and keeps both claims; a
+    served copy that states no final would hide the result, so that pair is held."""
+    finished_into_awarded = _classify_pair(
+        _pair(
+            absorbed_in_history=False,
+            survivor_status="AWARDED",
+            absorbed_home=3,
+            absorbed_away=0,
+            survivor_home=3,
+            survivor_away=0,
+        )  # fmt: skip
+    )
+    assert finished_into_awarded.record["representative_fixture_id"] == str(UUID(int=200))
+    assert finished_into_awarded.failures == ()
+    awarded_into_finished = _classify_pair(
+        _pair(survivor_in_history=False, survivor_status="AWARDED")
+    )
+    assert awarded_into_finished.record["representative_fixture_id"] == str(UUID(int=100))
+    assert awarded_into_finished.failures == ()
+    unserved = _classify_pair(_pair(absorbed_in_history=False, survivor_status="ABANDONED"))
+    assert unserved.failures == (f"FINAL_RESULT_UNSERVED:{UUID(int=100)}",)
+    # A status difference never excuses a score conflict.
+    scores = _classify_pair(_pair(absorbed_in_history=False, survivor_status="AWARDED",
+                                  survivor_home=0))  # fmt: skip
+    assert scores.failures == (f"SCORE_CONFLICT:{UUID(int=100)}",)

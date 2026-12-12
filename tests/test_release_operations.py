@@ -391,6 +391,10 @@ class StubAgent:
             },
         )()
         self.clock = lambda: NOW
+        self.events: list[tuple[str, str]] = []
+
+    def event(self, record: object, kind: str, detail: str, **_: Any) -> None:
+        self.events.append((kind, detail))
 
     def release_dir(self, sha: str) -> Path:
         return Path(self.config.releases_root / sha).resolve()
@@ -559,7 +563,7 @@ def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
         def rollback(self) -> None:
             return None
 
-    def plan(db: object, step: Any, checkpoint: Any = None) -> dict[str, Any]:
+    def plan(db: object, step: Any, checkpoint: Any = None, **_: Any) -> dict[str, Any]:
         assert released.wait(5)
         raise psycopg.errors.QueryCanceled("canceling statement due to user request")
 
@@ -574,7 +578,7 @@ def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
         assert progress["plan_yields"] == attempt
 
     # Past the limit with no saved plan, the next plan is not cancelled: it completes.
-    def uncancelled(*_: object) -> dict[str, Any]:
+    def uncancelled(*_: object, **__: object) -> dict[str, Any]:
         assert not released.wait(0.1)
         raise RuntimeError("ran to completion")
 
@@ -588,7 +592,7 @@ def test_a_waiting_cutover_cancels_the_read_only_plan_and_keeps_preparation(
     monkeypatch.setattr(
         module.team_identity,
         "plan",
-        lambda *_: (_ for _ in ()).throw(psycopg.errors.QueryCanceled()),
+        lambda *_, **__: (_ for _ in ()).throw(psycopg.errors.QueryCanceled()),
     )
     with pytest.raises(psycopg.errors.QueryCanceled):
         worker.plan_prepared_team_identities("r08", tmp_path, progress, {})
@@ -1017,7 +1021,7 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
 
     admission_stages: list[str] = []
 
-    def planned(db: object, *_: Any) -> dict[str, Any]:
+    def planned(db: object, *_: Any, **__: Any) -> dict[str, Any]:
         admission_stages.append("plan")
         return {
             "planned_at": NOW.isoformat(),
@@ -1087,18 +1091,44 @@ def test_team_identity_reconciliation_batches_after_backups_and_stops_on_failure
     assert progress["merged"] == 12 and progress["status"] == "RUNNING"
     assert [batch["backup"] for batch in progress["batches"]] == ["s1", "s2"]
 
+    # #1163: an isolated reversal is quarantined and ledgered; R08 keeps running.
+    reversal = {"reason": "G after-merge check failed: RESULTS_HIDDEN:1",
+                "reversal_decision_ids": ["d1", "d2"]}  # fmt: skip
     monkeypatch.setattr(
         team_identity,
         "run_batch",
         lambda db, eligible, limit, budget, *_, **__: {
             "applied": [],
-            "stopped": "after-merge check failed",
-        },
+            "stopped": None,
+            "reversals": [reversal],
+        },  # fmt: skip
     )
-    for _ in range(3):  # prepare, plan, backup
+    for _ in range(4):  # prepare, plan, backup, batch
         worker.reconcile_team_identities(operation, progress, state["running"])
-    with pytest.raises(Block, match="after-merge check failed"):
-        worker.reconcile_team_identities(operation, progress, state["running"])
+    assert progress["status"] == "RUNNING"
+    quarantined = [d for kind, d in worker.agent.events if kind == "TEAM_MERGE_QUARANTINED"]  # type: ignore[attr-defined]
+    assert len(quarantined) == 2 and "RESULTS_HIDDEN:1" in quarantined[0]
+    assert "reversed by decision d1" in quarantined[0] and "team-identity-batch-" in quarantined[0]
+    assert progress["quarantine_logged"] == ["d1", "d2"]
+    # Failures past the limit in one batch are a wider fault: the owner must review.
+    monkeypatch.setattr(
+        team_identity,
+        "run_batch",
+        lambda db, eligible, limit, budget, *_, **__: {
+            "applied": [],
+            "stopped": "3 merge units failed",
+            "review_required": True,
+            "reversals": [reversal] * 3,
+        },  # fmt: skip
+    )
+    with pytest.raises(module.ReviewRequired, match="3 merge units failed"):  # noqa: PT012
+        for _ in range(4):  # the kept plan's backup, then its batch
+            worker.reconcile_team_identities(operation, progress, state["running"])
+    monkeypatch.setattr(
+        team_identity,
+        "run_batch",
+        lambda db, eligible, limit, budget, *_, **__: {"applied": [], "stopped": None},
+    )
 
     pairs.clear()
     assert not worker.reconcile_team_identities(operation, progress, state["running"])  # prepare
@@ -2032,3 +2062,61 @@ def test_resolve_mother_pr_operations_filters_deduplicates_and_preserves_safegua
     )
     assert bad_accepted == []
     assert bad_summary["blockers"][0]["code"] == "MALFORMED_DECLARATION"
+
+
+def test_a_review_stop_is_not_rerun_restarted_or_replanned_until_the_owner_retries(
+    tmp_path: Path,
+) -> None:
+    """#1163: a recorded "stays stopped until reviewed" was BLOCKED, which each run
+    executes again, so the worker replanned the same failed work without review."""
+    from scripts.release_operation_worker import ReviewRequired
+
+    operation = ledger_operation(id="r08", handler=operations.TEAM_IDENTITY_HANDLER)
+    worker = stub_worker(tmp_path, serving_state(operation, releases=[]))
+    progress: dict[str, Any] = {"status": "RUNNING", "following_sha": "a" * 40}
+    worker.record_failure("r08", progress, ReviewRequired("3 merge units failed"), standing=True)
+    token = progress["retry_token"]
+    assert progress["status"] == "FAILED" and progress["review_required"]
+    assert progress["reason"].startswith("Review required: 3 merge units failed")
+    assert {"FAILED"} <= operations.TERMINAL  # no run executes it again
+    # No new release restarts it by itself.
+    worker.auto_recover(operation, progress, {"sha": "b" * 40})
+    assert progress["status"] == "FAILED" and progress["retry_token"] == token
+    # Only the owner's Retry ends the review, and the ledger records it.
+    requests = worker.directory / "requests"
+    requests.mkdir(parents=True, mode=0o700)
+    path = requests / f"operation-retry-{token}.json"
+    path.write_text(json.dumps({"request_id": token, "operation_id": "r08"}))
+    path.chmod(0o600)
+    worker.accept_retry("r08", progress)
+    assert progress["status"] == "PENDING" and "review_required" not in progress
+    kinds = [kind for kind, _ in worker.agent.events]  # type: ignore[attr-defined]
+    assert kinds == ["OPERATION_REVIEW_REQUIRED", "OPERATION_REVIEWED"]
+
+
+def test_owner_releases_a_quarantined_merge_only_with_a_named_review(tmp_path: Path) -> None:
+    """#1163: a release is a reviewed file per reversal decision; anything else holds."""
+    from scripts.release_operation_worker import TEAM_MERGE_REVIEWS, release_team_merge
+
+    worker = stub_worker(tmp_path, serving_state(releases=[]))
+    assert worker.released_team_merges() == frozenset()
+    decision = UUID(int=7)
+    path = release_team_merge(worker.directory, decision, "  reviewed: AWARDED copy fixed  ")
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert json.loads(path.read_text())["reference"] == "reviewed: AWARDED copy fixed"
+    # A file naming another decision, or with no reference, releases nothing.
+    reviews = worker.directory / TEAM_MERGE_REVIEWS
+    for name, body in ((UUID(int=8), {"reversal_decision_id": str(UUID(int=9))}),
+                       (UUID(int=9), {"reversal_decision_id": str(UUID(int=9)),
+                                      "outcome": "RELEASE", "reference": " "})):  # fmt: skip
+        (reviews / f"{name}.json").write_text(json.dumps(body | {"outcome": "RELEASE"}))
+        (reviews / f"{name}.json").chmod(0o600)
+    assert worker.released_team_merges() == frozenset({decision})
+    progress: dict[str, Any] = {}
+    held = {"reversal_decision_id": "r1", "reason": "x after-merge check failed: Y",
+            "reversed_at": NOW.isoformat()}  # fmt: skip
+    worker.sync_quarantine("r08", progress, [held])
+    worker.sync_quarantine("r08", progress, [held])  # each event once
+    kinds = [kind for kind, _ in worker.agent.events]  # type: ignore[attr-defined]
+    assert kinds == ["TEAM_MERGE_QUARANTINED", "TEAM_MERGE_RELEASED"]
+    assert progress["quarantine"]["held"] == 1 and progress["quarantine"]["released"] == 1

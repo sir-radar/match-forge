@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -136,6 +136,16 @@ LOCK_HOLDER_SQL = """
 
 class Prerequisite(Block):
     """A recoverable gate outside the operation's control."""
+
+
+class ReviewRequired(Block):
+    """A stop only the owner may end. The operation becomes FAILED with a retry token:
+    no worker run, automatic restart or new release resumes it until the owner selects
+    Retry. A BLOCKED status, by contrast, is a condition each run checks again."""
+
+
+# Owner reviews of quarantined R08 merges, one file per reversal decision.
+TEAM_MERGE_REVIEWS = "team-merge-reviews"
 
 
 # Statuses a step can return without an exception that are not yet progress.
@@ -976,6 +986,7 @@ class Worker:
         ).startswith(RELEASE_HEALED_BLOCKS)
         if (
             (progress["status"] != "FAILED" and not healed)
+            or progress.get("review_required")
             or handler is None
             or not handler.follows_release
             or not failed_sha
@@ -1024,6 +1035,8 @@ class Worker:
             return
         if form.get("request_id") == token and form.get("operation_id") == key:
             progress.pop("retry_token")
+            if reviewed := progress.pop("review_required", None):
+                self.ledger("OPERATION_REVIEWED", f"{key}: retried by the owner after {reviewed}")
             progress.update(
                 status="PENDING",
                 reason=None,
@@ -1118,6 +1131,15 @@ class Worker:
             reason += f" ({error.sqlstate})"
         if isinstance(error, Prerequisite):
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
+        elif isinstance(error, ReviewRequired):
+            progress.update(
+                status="FAILED",
+                reason=f"Review required: {reason}",
+                review_required={"at": iso(self.now()), "reason": reason},
+                retry_token=secrets.token_hex(16),
+                next_attempt_at=None,
+            )
+            self.ledger("OPERATION_REVIEW_REQUIRED", f"{key}: {reason}")
         elif isinstance(error, Block):
             progress.update(status="BLOCKED", reason=reason)
         elif (
@@ -1904,7 +1926,13 @@ class Worker:
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
             result = team_identity.run_batch(
-                db, eligible, limit, budget, merged, stop=self.cutover_waiting
+                db,
+                eligible,
+                limit,
+                budget,
+                merged,
+                stop=self.cutover_waiting,
+                released=self.released_team_merges(),
             )
             db.commit()
         applied = [row for row in result["applied"] if row["apply"].get("applied")]
@@ -1944,15 +1972,15 @@ class Worker:
             }
         )
         left_over = self.close_team_batch(progress, cycle, result, eligible=eligible)
+        self.record_quarantine(key, progress, result.get("reversals") or [], len(batches))
         # The bookkeeping is saved before the day lookup: a failure there is retried
         # from the saved days, never from a batch whose counts are already recorded.
         self.save(key, progress)
         self.queue_merged_days(key, progress)
-        if result["stopped"]:
-            raise Block(
-                f"{result['stopped']}. The merge was reversed; the worker stays stopped "
-                "until the recorded failure is reviewed."
-            )
+        if result.get("review_required"):
+            # Several independent failures in one batch point to a wider fault: stop for
+            # the owner rather than quarantine group after group.
+            raise ReviewRequired(f"{result['stopped']}. Every failed merge was reversed.")
         self.finish_team_stages(progress)
         progress.update(
             status="RUNNING",
@@ -2272,7 +2300,9 @@ class Worker:
                 partial, started, done, lambda: self.start_early_backup(key, identity, progress)
             )
             try:
-                planned = team_identity.plan(db, step, checkpoint)
+                planned = team_identity.plan(
+                    db, step, checkpoint, released=self.released_team_merges()
+                )
             except (psycopg.errors.QueryCanceled, team_identity.PlanCancelled) as error:
                 if isinstance(error, psycopg.Error):
                     if not cancelled.is_set():
@@ -2290,6 +2320,7 @@ class Worker:
             planned | {"evaluations": [item.record() for item in evaluations]},
         )
         progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        self.sync_quarantine(key, progress, planned.get("quarantine") or [])
         progress["plan"]["run"] = {
             "started_at": started,
             "last_run_seconds": round(time.monotonic() - begun, 1),
@@ -2322,6 +2353,81 @@ class Worker:
         )
         self.save(key, progress)
         return False
+
+    def ledger(self, kind: str, detail: str) -> None:
+        """An event in the release ledger, which Admin and the owner audit."""
+        self.agent.event(None, kind, detail)
+
+    def released_team_merges(self) -> frozenset[UUID]:
+        """Quarantined reversals the owner has reviewed and released (``--release-team-merge``).
+
+        Releasing only lets the next plan judge the pair afresh: every gate and the
+        after-merge check apply again, and a new failure quarantines it again under a
+        new reversal decision."""
+        released: set[UUID] = set()
+        for path in sorted((self.directory / TEAM_MERGE_REVIEWS).glob("*.json")):
+            try:
+                review = json.loads(owner_only(path).read_text())
+                decision = UUID(path.stem)
+            except (OSError, ValueError):
+                continue
+            if (
+                isinstance(review, dict)
+                and review.get("reversal_decision_id") == str(decision)
+                and review.get("outcome") == "RELEASE"
+                and str(review.get("reference") or "").strip()
+            ):
+                released.add(decision)
+        return frozenset(released)
+
+    def record_quarantine(
+        self, key: str, progress: dict[str, Any], reversals: list[dict[str, Any]], batch: int
+    ) -> None:
+        """Ledger each merge a batch reversed, with its reason and rollback evidence."""
+        for reversal in reversals:
+            for decision in reversal["reversal_decision_ids"]:
+                self.ledger(
+                    "TEAM_MERGE_QUARANTINED",
+                    f"{key}: {reversal['reason']}; reversed by decision {decision}; "
+                    f"receipt team-identity-batch-{batch}.json. Held from every plan "
+                    "until reviewed.",
+                )
+        logged = set(progress.get("quarantine_logged") or [])
+        logged |= {d for reversal in reversals for d in reversal["reversal_decision_ids"]}
+        progress["quarantine_logged"] = sorted(logged)
+
+    def sync_quarantine(
+        self, key: str, progress: dict[str, Any], quarantine: list[dict[str, Any]]
+    ) -> None:
+        """Show the quarantine in force; ledger reversals and releases not yet recorded
+        (reversals from before #1163 included)."""
+        logged = set(progress.get("quarantine_logged") or [])
+        for held in quarantine:
+            if held["reversal_decision_id"] not in logged:
+                self.ledger(
+                    "TEAM_MERGE_QUARANTINED",
+                    f"{key}: {held['reason']}; reversed by decision "
+                    f"{held['reversal_decision_id']} at {held['reversed_at']}. Held from "
+                    "every plan until reviewed.",
+                )
+                logged.add(held["reversal_decision_id"])
+        released = {str(decision) for decision in self.released_team_merges()}
+        announced = set(progress.get("quarantine_released") or [])
+        for decision in sorted(released - announced):
+            self.ledger(
+                "TEAM_MERGE_RELEASED",
+                f"{key}: reversal {decision} reviewed and released; the pair is judged "
+                "afresh by the next plan and checked again after any merge.",
+            )
+        progress.update(
+            quarantine_logged=sorted(logged),
+            quarantine_released=sorted(released),
+            quarantine={
+                "held": len(quarantine),
+                "released": len(released),
+                "merges": quarantine[:100],
+            },
+        )
 
     def pause_plan(
         self,
@@ -3304,8 +3410,14 @@ def main() -> None:
     parser.add_argument("--operation-backup", metavar="OPERATION")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--captured-after", metavar="TIME", type=parse_time)
+    parser.add_argument("--release-team-merge", metavar="REVERSAL_DECISION_ID", type=UUID)
     args = parser.parse_args()
     config = Config.load(args.config)
+    if args.release_team_merge:
+        if not (args.reason or "").strip():
+            parser.error("--release-team-merge requires --reason naming the owner's review")
+        release_team_merge(config.state_dir, args.release_team_merge, args.reason)
+        return
     if args.operation_backup:
         if args.receipt is None:
             parser.error("--operation-backup requires --receipt")
@@ -3338,6 +3450,24 @@ def _release_is_active(state_dir: Path) -> bool:
         r.get("kind") == "MERGE" and r.get("state") not in idle_states
         for r in state.get("releases", [])
     )
+
+
+def release_team_merge(state_dir: Path, decision: UUID, reference: str) -> Path:
+    """Record the owner's review of one quarantined R08 reversal. The worker validates
+    it against the database before the pair is planned again."""
+    directory = state_dir / TEAM_MERGE_REVIEWS
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / f"{decision}.json"
+    write_private(
+        path,
+        {
+            "reversal_decision_id": str(decision),
+            "outcome": "RELEASE",
+            "reference": reference.strip(),
+            "reviewed_at": iso(datetime.now(UTC)),
+        },
+    )
+    return path
 
 
 def operation_backup(

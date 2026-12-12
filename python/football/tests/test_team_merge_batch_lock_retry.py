@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 import pytest
 from football.product import team_identity_reconciliation as reconciliation
+from football.product import team_merge
 from psycopg.errors import LockNotAvailable
+
+NOW = datetime(2026, 12, 12, tzinfo=UTC)
 
 
 class _Connection:
@@ -53,6 +56,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, busy: Callable[[], bool]) -> list[An
     monkeypatch.setattr(
         reconciliation, "close_resolved_contradictions", lambda _connection, _decision: 0
     )
+    monkeypatch.setattr(reconciliation, "_read_quarantine", lambda *_args: [])
     return applied
 
 
@@ -208,3 +212,94 @@ def test_a_busy_database_slows_the_plan_to_one_lane(monkeypatch: pytest.MonkeyPa
     reconciliation._evaluate_components(None, pairs, {}, checkpoint)  # type: ignore[arg-type]
     assert most["value"] == 1
     assert lanes.throttled_seconds > 0
+
+
+def _connection() -> Any:
+    return _Connection()
+
+
+def _failing(monkeypatch: pytest.MonkeyPatch, failing: set[Any]) -> list[Any]:
+    """Merges of ``failing`` absorbed teams fail their after-merge check (#1163)."""
+    _patch(monkeypatch, lambda: False)
+    reversed_: list[Any] = []
+    monkeypatch.setattr(
+        reconciliation,
+        "_unit_failures",
+        lambda _c, unit, *_: ["RESULTS_HIDDEN:1"] if unit[0].absorbed in failing else [],
+    )
+
+    def reverse(_c: Any, absorbed: Any, reason: str, **_: Any) -> dict[str, Any]:
+        reversed_.append(absorbed)
+        return {"status": "REVERSED", "decision_id": f"rev-{absorbed}"}
+
+    monkeypatch.setattr(team_merge, "reverse_merge", reverse)
+    monkeypatch.setattr(reconciliation, "reopen", lambda *_args: None)
+    monkeypatch.setattr(reconciliation, "_commit_unit", lambda *_args: [])
+    return reversed_
+
+
+def test_a_failed_unit_is_reversed_and_the_batch_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1163: one failed group reversed the merge and stopped the whole batch."""
+    pairs = [_pair(), _pair(), _pair()]
+    _failing(monkeypatch, {pairs[0].absorbed})
+    reread: list[int] = []
+
+    def read(*_args: Any) -> list[Any]:
+        reread.append(1)
+        return []
+
+    monkeypatch.setattr(reconciliation, "_read_quarantine", read)
+    result = reconciliation.run_batch(_connection(), pairs, 10, timedelta(minutes=5))
+    assert result["stopped"] is None and not result["review_required"]
+    first, *rest = result["applied"]
+    assert first["reversed"] and first["reversal_decision_id"] == f"rev-{pairs[0].absorbed}"
+    assert first["failures"] == ["RESULTS_HIDDEN:1"]
+    assert all(row["apply"]["applied"] and not row.get("reversed") for row in rest)
+    assert result["reversals"] == [
+        {
+            "reason": "ProductTeamMergeAutomationPolicyV1.1 after-merge check failed: "
+            "RESULTS_HIDDEN:1",
+            "reversal_decision_ids": [f"rev-{pairs[0].absorbed}"],
+        }
+    ]
+    # The quarantine is reread after the reversal, so later units are held against it.
+    assert len(reread) == 2
+
+
+def test_repeated_failures_in_one_batch_stop_it_for_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pairs = [_pair() for _ in range(5)]
+    _failing(monkeypatch, {pair.absorbed for pair in pairs[:4]})
+    result = reconciliation.run_batch(_connection(), pairs, 10, timedelta(minutes=5))
+    assert result["review_required"] and "3 merge units failed" in result["stopped"]
+    assert len(result["reversals"]) == reconciliation.QUARANTINE_REVIEW_LIMIT
+    # Nothing after the third failure is attempted.
+    assert len(result["applied"]) == 3
+
+
+def test_a_unit_joining_a_quarantined_pair_is_held_not_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stale plan, or another worker's, cannot apply a quarantined merge."""
+    pairs = [_pair(), _pair()]
+    applied = _patch(monkeypatch, lambda: False)
+    assert pairs[0].survivor and pairs[0].absorbed
+    held = reconciliation.QuarantinedMerge(
+        uuid4(), pairs[0].survivor, pairs[0].absorbed, "x after-merge check failed: Y", NOW
+    )
+    monkeypatch.setattr(reconciliation, "_read_quarantine", lambda *_a: [held])
+    monkeypatch.setattr(
+        reconciliation,
+        "_unit_quarantine",
+        lambda _c, unit, quarantine: quarantine[0] if unit[0] is pairs[0] else None,
+    )
+    monkeypatch.setattr(reconciliation, "_commit_unit", lambda *_args: [])
+    result = reconciliation.run_batch(_connection(), pairs, 10, timedelta(minutes=5))
+    first, second = result["applied"]
+    assert first["apply"] == {
+        "applied": False,
+        "status": "HELD_QUARANTINED",
+        "reversal_decision_id": str(held.reversal),
+    }
+    assert second["apply"]["applied"] and applied == [pairs[1].absorbed]

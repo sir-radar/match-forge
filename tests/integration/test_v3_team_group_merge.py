@@ -178,6 +178,8 @@ def test_one_failing_member_holds_the_whole_group(connection: psycopg.Connection
     assert reconciliation.run_batch(connection, members, 10) == {
         "applied": [],
         "stopped": None,
+        "review_required": False,
+        "reversals": [],
         "lock_waits": 0,
         "longest_unit_seconds": 0.0,
     }
