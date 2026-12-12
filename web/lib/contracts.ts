@@ -2068,7 +2068,7 @@ function parseExternalSourceSummary(value: unknown): ExternalSourceSummary {
 // at as_of; next_cursor continues it. Only the first chunk carries consensus.
 export type ExternalPredictionChunk = {
   predictions: ExternalPrediction[]; consensus: ExternalConsensus[] | null; checkpoint?: string;
-  sources?: ExternalSourceSummary[];
+  consensus_unavailable?: boolean; sources?: ExternalSourceSummary[];
   total: number; next_cursor: string | null; as_of: string;
 };
 
@@ -2084,6 +2084,7 @@ export function parsePredictionChunk(value: unknown): ExternalPredictionChunk {
   return {
     predictions: archive.predictions, consensus: first ? archive.consensus : null,
     ...(archive.checkpoint ? { checkpoint: archive.checkpoint } : {}),
+    ...(envelope.consensus_unavailable === undefined ? {} : { consensus_unavailable: boolean(envelope.consensus_unavailable, "consensus_unavailable") }),
     ...(sources ? { sources } : {}),
     total, next_cursor: nullableText(envelope.next_cursor, "next_cursor"), as_of: timestamp(envelope.as_of, "as_of"),
   };
