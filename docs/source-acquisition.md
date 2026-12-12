@@ -1364,6 +1364,14 @@ PitchAPI sends its server-side token and requests
 API-Football reads daily and minute quota from distinct response headers,
 defers on `Retry-After` and keeps missing header values unknown.
 
+API-Football suspends accounts that call it through a VPN. Before every request,
+`ApiFootballClient` asks Cloudflare's trace endpoint whether the host's traffic
+leaves through WARP (`require_vpn_off`). If WARP is on, or its state cannot be
+confirmed, the request is refused with `ApiFootballVpnBlocked` before it uses
+quota or reaches the provider, and the work is deferred for at least five minutes.
+Other providers are not checked and continue. The check detects Cloudflare WARP
+only, not other VPN products.
+
 #### PitchAPI live snapshots (gate 4)
 
 Owner decision `AUTHORIZE_UNIFIED_P05_RELEASE_AND_FOLLOW_UP_GATES_V1` approves

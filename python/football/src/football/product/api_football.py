@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -19,6 +20,10 @@ from football.product.kickoff_time import valid_timezone
 from football.providers.base import HttpResponseV1, ProviderFetchError, open_bounded, read_bounded
 
 API_BASE_URL = "https://v3.football.api-sports.io"
+# Cloudflare reports here whether this host's traffic leaves through WARP. It is never
+# the provider's own host, so the check itself cannot reach API-Football over the VPN.
+VPN_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
+VPN_RETRY_DELAY = timedelta(minutes=5)
 Transport = Callable[[str, Mapping[str, str]], bytes | HttpResponseV1]
 
 
@@ -292,6 +297,16 @@ class ApiFootballError(RuntimeError):
         self.retry_after = retry_after
 
 
+class ApiFootballVpnBlocked(ApiFootballError):
+    """The request was withheld because Cloudflare WARP is on or could not be ruled out."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"API-Football request blocked: {reason}; turn Cloudflare WARP off to resume",
+            retry_after=datetime.now(UTC) + VPN_RETRY_DELAY,
+        )
+
+
 class CapabilityStatus(StrEnum):
     SUPPORTED = "SUPPORTED"
     UNSUPPORTED_BY_COMPETITION = "UNSUPPORTED_BY_COMPETITION"
@@ -325,6 +340,8 @@ class ApiFootballClient:
             raise ApiFootballError("API_FOOTBALL_API_KEY is required")
         self._api_key = api_key
         self._transport = transport or _http_get
+        # An injected transport owns its own network path; the real one is always guarded.
+        self._guarded = transport is None
         self._request_budget = request_budget
 
     def competitions(self) -> ApiResponse:
@@ -400,8 +417,14 @@ class ApiFootballClient:
     def fixture_players(self, fixture_id: int) -> ApiResponse:
         return self._get("/fixtures/players", {"fixture": str(fixture_id)})
 
+    def _admit_request(self) -> RequestReservation | None:
+        """Check the VPN first, so a withheld request never consumes quota."""
+        if self._guarded:
+            require_vpn_off()
+        return self._request_budget.before_request() if self._request_budget else None
+
     def _get(self, path: str, query: Mapping[str, str]) -> ApiResponse:
-        reservation = self._request_budget.before_request() if self._request_budget else None
+        reservation = self._admit_request()
         url = f"{API_BASE_URL}{path}?{urllib.parse.urlencode(sorted(query.items()))}"
         try:
             result = self._transport(url, {"x-apisports-key": self._api_key})
@@ -616,6 +639,29 @@ def context_capability(competition: Mapping[str, Any], resource: str) -> Capabil
     if value is False:
         return CapabilityStatus.UNSUPPORTED_BY_COMPETITION
     return CapabilityStatus.UNKNOWN
+
+
+def require_vpn_off() -> None:
+    """Refuse to continue unless Cloudflare confirms that WARP is off.
+
+    API-Football suspends accounts that call it through a VPN, so an unreachable or
+    unrecognized answer blocks too. The result is never cached: WARP can be switched
+    on between two requests.
+    """
+    request = urllib.request.Request(VPN_TRACE_URL, headers={"Cache-Control": "no-cache"})
+    try:
+        with open_bounded(request, timeout=5) as response:
+            body = read_bounded(response, max_bytes=4096, timeout_seconds=5)
+    except (OSError, http.client.HTTPException, ProviderFetchError) as error:
+        raise ApiFootballVpnBlocked("Cloudflare WARP state could not be checked") from error
+    fields = dict(
+        line.split("=", 1) for line in body.decode("utf-8", "replace").splitlines() if "=" in line
+    )
+    warp, gateway = fields.get("warp"), fields.get("gateway")
+    if warp in {"on", "plus"} or gateway == "on":
+        raise ApiFootballVpnBlocked("Cloudflare WARP is on")
+    if warp != "off" or gateway != "off":
+        raise ApiFootballVpnBlocked("Cloudflare WARP state is unknown")
 
 
 def _http_get(url: str, headers: Mapping[str, str]) -> HttpResponseV1:
