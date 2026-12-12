@@ -118,6 +118,14 @@ export const api = {
   predictzPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/predictz?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   sources: (query = new URLSearchParams(), signal?: AbortSignal) => request(`/v1/external-prediction-sources?${query}`, parseSources, { signal }),
   startScoreRefresh: (date: string, signal?: AbortSignal, competitionId?: string) => request("/v1/score-refresh", parseScoreRefresh, { method: "POST", body: { date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) }, signal }),
+  activeScoreRefresh: async (date: string, signal?: AbortSignal, competitionId?: string) => {
+    // The running refresh covering this scope, or null: lets a reopened page rejoin it.
+    const query = new URLSearchParams({ date, timezone: DISPLAY_TIME_ZONE, ...(competitionId ? { competition_id: competitionId } : {}) });
+    const response = await fetchResponse(`/v1/score-refresh?${query}`, {}, signal);
+    if (response.status === 204) return null;
+    if (!response.ok) throw await responseError(response);
+    return parseScoreRefresh(await response.json());
+  },
   scoreRefresh: (runId: string, signal?: AbortSignal) => request(`/v1/score-refresh/${encodeURIComponent(runId)}`, parseScoreRefresh, { signal }),
   startMvpSync: (body: Record<string, string>) => startSync("mvp", body),
   startOpenFootballSync: (body: Record<string, string>) => startSync("openfootball", body),

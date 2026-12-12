@@ -586,6 +586,7 @@ class ProductStorageMixin(ProductIdentityMixin):
         requested_day: date | None = None,
         persist_new_fixtures: bool = True,
         mapping_stats: MappingStats | None = None,
+        resolve_duplicates: bool = True,
     ) -> list[Mapping[str, Any]]:
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
         stored: list[Mapping[str, Any]] = []
@@ -603,8 +604,10 @@ class ProductStorageMixin(ProductIdentityMixin):
             if match_id is not None:
                 stored.append(row)
                 fixture_ids.append(match_id)
-        # The caller commits the chunk; duplicates it created are resolved with it.
-        resolve_new_fixtures(self.connection, fixture_ids)
+        # The caller commits the chunk; duplicates it created are resolved with it. A
+        # score-only writer (score refresh) creates none and leaves identity alone.
+        if resolve_duplicates:
+            resolve_new_fixtures(self.connection, fixture_ids)
         return stored
 
     def _store_fallback_fixtures(

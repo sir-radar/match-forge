@@ -21,6 +21,7 @@ import { DuplicateSelectionProvider, DuplicateWorkbenchLauncher, MarkDuplicateBu
 import { DuplicateResolutionButton, DuplicateResolutionStatus, type DuplicateResolutionControl, useDuplicateResolution } from "@/components/duplicate-resolution";
 import { CorrectFixtureDatesButton, CorrectFixtureDatesStatus, type FixtureDateCorrectionControl, useFixtureDateCorrection } from "@/components/fixture-date-correction";
 import { ScoreRefreshButton, ScoreRefreshStatus, type ScoreRefreshControl, useScoreRefresh } from "@/components/score-refresh-button";
+import { formatSeasonStartYear } from "@/lib/score-refresh";
 import {
   CompetitionIntegrityButtons,
   CompetitionIntegrityFeedback,
@@ -195,10 +196,10 @@ function FixtureGroupView({ group, groupIndex, possibleDuplicates, expanded, set
   const occurrences = new Map<string, number>();
   return <section className="fixture-group" aria-labelledby={headingId}>
     <header>
-      <div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{formatCompetitionDisplayName(group.competition.country, group.competition.name)}</h2><small>{group.competition.season}</small></div>
+      <div><span className="competition-mark" aria-hidden="true" /><h2 id={headingId}>{formatCompetitionDisplayName(group.competition.country, group.competition.name)}</h2><small>{formatSeasonStartYear(group.competition.season)}</small></div>
       <div className="fixture-group-meta">
         <span>{group.fixtures.length} {group.fixtures.length === 1 ? "match" : "matches"}</span>
-        <CompetitionIntegrityButtons competitionId={group.competition.id} controls={competitionIntegrity} />
+        <CompetitionIntegrityButtons competitionId={group.competition.id} competitionName={group.competition.name} controls={competitionIntegrity} />
       </div>
     </header>
     <CompetitionIntegrityFeedback competitionId={group.competition.id} controls={competitionIntegrity} />

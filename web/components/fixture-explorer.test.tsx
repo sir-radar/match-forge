@@ -884,14 +884,17 @@ describe("FixtureExplorer", () => {
     const dupBtn = screen.getByTestId("competition-resolve-duplicates");
     const dateBtn = screen.getByTestId("competition-correct-dates");
 
-    expect(scoresBtn).toHaveAttribute("aria-label", "Refresh scores");
-    expect(scoresBtn).toHaveAttribute("data-tooltip", "Refresh scores");
+    // Each competition button names its competition; the toolbar names its all-competition scope.
+    expect(scoresBtn).toHaveAttribute("aria-label", "Refresh Premier League scores");
+    expect(scoresBtn).toHaveAttribute("data-tooltip", "Refresh Premier League scores");
+    expect(scoresBtn.getAttribute("title")).toMatch(/Does not acquire new fixtures or competitions/);
     expect(scoresBtn.textContent).toBe("");
-    expect(dupBtn).toHaveAttribute("aria-label", "Resolve duplicates");
-    expect(dupBtn).toHaveAttribute("data-tooltip", "Resolve duplicates");
+    expect(screen.getByRole("button", { name: "Refresh all scores" })).toBeInTheDocument();
+    expect(dupBtn).toHaveAttribute("aria-label", "Resolve Premier League duplicates");
+    expect(dupBtn).toHaveAttribute("data-tooltip", "Resolve Premier League duplicates");
     expect(dupBtn.textContent).toBe("");
-    expect(dateBtn).toHaveAttribute("aria-label", "Correct fixture dates");
-    expect(dateBtn).toHaveAttribute("data-tooltip", "Correct fixture dates");
+    expect(dateBtn).toHaveAttribute("aria-label", "Correct Premier League fixture dates");
+    expect(dateBtn).toHaveAttribute("data-tooltip", "Correct Premier League fixture dates");
     expect(dateBtn.textContent).toBe("");
 
     // Start competition-scoped score refresh (stays running), then resolve duplicates & date correction.
