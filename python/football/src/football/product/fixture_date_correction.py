@@ -424,7 +424,7 @@ def _refresh_missing_evidence(
     data_root: Path | None,
     summary: _Summary,
 ) -> bool:
-    """Bounded, freshness-checked Soccerway refresh for ``day`` and adjacent dates."""
+    """Bounded, freshness-checked Soccerway evidence read for ``day`` and adjacent dates."""
     budget_s = _can_refresh_soccerway(connection, data_root, summary)
     if budget_s <= 0:
         return False
@@ -433,7 +433,7 @@ def _refresh_missing_evidence(
     refreshed = False
     try:
         from football.product.cli import _soccerway_sync
-        from football.product.soccerway_recovery import acquire_soccerway_fixtures
+        from football.product.soccerway_recovery import read_soccerway_listing_evidence
 
         sync, client = _soccerway_sync(connection, data_root)
         for target_day in (day, day - timedelta(days=1), day + timedelta(days=1)):
@@ -444,9 +444,8 @@ def _refresh_missing_evidence(
             with connection.transaction():
                 if _soccerway_recently_fetched(connection, target_day):
                     continue
-            result = acquire_soccerway_fixtures(
-                sync, client, dates=(target_day, target_day), forced=False
-            )
+            # Evidence only: date correction never admits a competition or fixture.
+            result = read_soccerway_listing_evidence(sync, client, target_day)
             refreshed = True
             errors = result.get("errors")
             if isinstance(errors, dict):

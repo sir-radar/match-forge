@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -1471,8 +1473,15 @@ def _recovery_steps(
     args: argparse.Namespace,
     window: tuple[datetime, datetime] | None,
     competition_root: UUID | None = None,
+    *,
+    score_only: bool = False,
 ) -> list[tuple[str, RecoveryStep]]:
-    """Each enabled provider's recovery pass, in preference order, on a given connection."""
+    """Each enabled provider's recovery pass, in preference order, on a given connection.
+
+    ``score_only`` (score refresh) keeps every pass to existing fixtures: Soccerway
+    reads no competition pages and aligns no competition, and API-Football resolves
+    no entity it does not already map.
+    """
     steps: list[tuple[str, RecoveryStep]] = []
     for provider, make_client, normalize in (
         ("fotmob", _live_fotmob_client, normalize_daily_matches),
@@ -1526,6 +1535,7 @@ def _recovery_steps(
                 routes=tuple(getattr(args, "soccerway_route", ()) or ()),
                 window=window,
                 competition_root=competition_root,
+                score_only=score_only,
             )
 
         steps.append(("soccerway", run_soccerway))
@@ -1569,6 +1579,7 @@ def _recovery_steps(
                 reserve=_api_football_recovery_reserve(),
                 window=window,
                 competition_root=competition_root,
+                score_only=score_only,
             )
 
         steps.append(("api_football", run_api_football))
@@ -1580,9 +1591,12 @@ def _refresh_scores(
 ) -> dict[str, object]:
     """Score refresh for one local matchday (see ``football.product.score_refresh``).
 
-    FotMob, PitchAPI and Soccerway run at once, each on its own connection, so a slow
-    or failing provider delays nobody. API-Football runs after them and so spends its
-    quota only on fixtures the others left unresolved.
+    Scores only: every session runs under the ``score_only`` write scope, and no
+    identity reconciliation, duplicate consolidation, kickoff relocation, fixture
+    discovery or competition alignment runs. Retained provider evidence is applied
+    first; FotMob, PitchAPI, Soccerway and SoccerVital then run at once, each on its
+    own connection, and API-Football runs last so its daily quota is spent only on
+    fixtures the others left unresolved.
     """
     if args.date is not None or args.fixture_id is not None:
         raise ValueError("--matchday cannot be combined with --date or --fixture-id")
@@ -1590,51 +1604,81 @@ def _refresh_scores(
         window = matchday_window(args.matchday, args.timezone)
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
-    errors: dict[str, str] = {}
-    from football.product.fixture_requalification import reconcile_urgent_identities
-    from football.product.score_refresh import prepare_matchday_scores, resolve_competition_root
+    from football.product.score_refresh import (
+        SCORE_ONLY,
+        bind_write_scope,
+        matchday_fixtures,
+        recover_from_retained_evidence,
+        resolve_competition_root,
+    )
 
+    started = time.monotonic()
+    timings: dict[str, float] = {}
+    run_id = _sync_run_id()
+    errors: dict[str, str] = {}
+
+    def report(patch: dict[str, object]) -> None:
+        if run_id is not None:
+            merge_run_summary(args.database_url, run_id, {"progress": patch})
+
+    def timed(name: str, since: float) -> float:
+        now = time.monotonic()
+        timings[name] = round(now - since, 3)
+        return now
+
+    mark = time.monotonic()
+    bind_write_scope(connection, SCORE_ONLY)
     competition_root = resolve_competition_root(connection, getattr(args, "competition_id", None))
-    identity_reconciliation: dict[str, object]
-    try:
-        identity_reconciliation = dict(
-            reconcile_urgent_identities(
-                connection,
-                window=window,
-                competition_root=competition_root,
-                budget=timedelta(seconds=10),
-                max_fixtures=64,
-                max_merges=8,
-            )
-        )
-    except Exception as error:
-        connection.rollback()
-        identity_reconciliation = {"error": f"{type(error).__name__}: {error}"[:200]}
+    fixtures = matchday_fixtures(connection, window, competition_root=competition_root)
+    mark = timed("fixture_selection", mark)
+    steps = _recovery_steps(args, window, competition_root=competition_root, score_only=True)
+    progress: dict[str, object] = {
+        "phase": "EVIDENCE",
+        "fixtures_in_scope": len(fixtures),
+        "providers_total": len(steps),
+        "providers_completed": 0,
+    }
+    report(progress)
+    prepass = recover_from_retained_evidence(connection, fixtures)
+    mark = timed("retained_evidence", mark)
+    completed = 0
+    lock = threading.Lock()
 
     def isolated(name: str, step: RecoveryStep) -> Callable[[], dict[str, object] | None]:
         def run() -> dict[str, object] | None:
+            nonlocal completed
+            begun = time.monotonic()
             with psycopg.connect(
                 args.database_url, application_name=f"matchforge-score-refresh-{name}"
             ) as own:
-                return _run_sync_step(own, name, partial(step, own), errors)
+                bind_write_scope(own, SCORE_ONLY)
+                result = _run_sync_step(own, name, partial(step, own), errors)
+            with lock:
+                timings[f"provider:{name}"] = round(time.monotonic() - begun, 3)
+                completed += 1
+                report({**progress, "phase": "PROVIDERS", "providers_completed": completed})
+            return result
 
         return run
 
-    prepass = prepare_matchday_scores(connection, window, competition_root=competition_root)
-    steps = [
-        (name, isolated(name, step))
-        for name, step in _recovery_steps(args, window, competition_root=competition_root)
-    ]
-    if any(name == "api_football" for name, _ in steps):
+    progress["phase"] = "PROVIDERS"
+    report(progress)
+    scheduled = [(name, isolated(name, step)) for name, step in steps]
+    if any(name == "api_football" for name, _ in scheduled):
         # Load API-Football's forecasting dependencies while the others fetch.
-        steps.append(("api_football_import", lambda: {"loaded": _product_sync() is not None}))
-    results: dict[str, object] = run_concurrently([s for s in steps if s[0] != "api_football"])
+        scheduled.append(("api_football_import", lambda: {"loaded": _product_sync() is not None}))
+    results: dict[str, object] = run_concurrently([s for s in scheduled if s[0] != "api_football"])
     results.pop("api_football_import", None)
-    results.update(run_concurrently([s for s in steps if s[0] == "api_football"]))
+    results.update(run_concurrently([s for s in scheduled if s[0] == "api_football"]))
+    mark = timed("providers", mark)
+    report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
         connection, window, results, errors, prepass=prepass, competition_root=competition_root
     )
-    summary["identity_reconciliation"] = identity_reconciliation
+    timed("summary", mark)
+    timings["total"] = round(time.monotonic() - started, 3)
+    summary["fixtures_in_scope"] = len(fixtures)
+    summary["timings"] = timings
     return summary
 
 
@@ -1649,6 +1693,13 @@ def _resolve_duplicates(
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
     competition_id = getattr(args, "competition_id", None)
+    minutes = getattr(args, "governed_deletion_minutes", None)
+    if not minutes and getattr(args, "to_date", None) is None:
+        # The fixture-page action consolidates existing fixtures only. The nightly
+        # sweep (with governed deletion) is administrative and keeps its own scope.
+        from football.product.score_refresh import NO_NEW_IDENTITY, bind_write_scope
+
+        bind_write_scope(connection, NO_NEW_IDENTITY)
     if getattr(args, "to_date", None) is not None:
         from football.product.fixture_matchday_duplicates import resolve_range
 
@@ -1657,7 +1708,6 @@ def _resolve_duplicates(
         result = resolve_matchday(
             connection, args.matchday, args.timezone, competition_id=competition_id
         )
-    minutes = getattr(args, "governed_deletion_minutes", None)
     connection.commit()
     result = {
         **result,
@@ -1863,13 +1913,17 @@ def _reassess_kickoffs(
 def _correct_fixture_dates(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
-    """Correct Fixture Dates for one local matchday (``fixture_date_correction``)."""
+    """Correct Fixture Dates for one local matchday (``fixture_date_correction``).
+
+    It may move and consolidate existing fixtures but never creates an identity."""
     from football.product.fixture_date_correction import correct_matchday_dates
+    from football.product.score_refresh import NO_NEW_IDENTITY, bind_write_scope
 
     try:
         ZoneInfo(args.timezone)
     except (ValueError, LookupError) as error:
         raise ValueError(f"invalid time zone {args.timezone!r}") from error
+    bind_write_scope(connection, NO_NEW_IDENTITY)
     return correct_matchday_dates(
         connection,
         args.matchday,

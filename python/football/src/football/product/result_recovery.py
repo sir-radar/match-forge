@@ -1288,7 +1288,12 @@ def _api_football_returned(rows: Sequence[Mapping[str, Any]]) -> dict[str, Retur
 
 
 def _replay_api_football(
-    sync: ProductSync, day: date, requested: frozenset[str], counts: SyncCounts
+    sync: ProductSync,
+    day: date,
+    requested: frozenset[str],
+    counts: SyncCounts,
+    *,
+    score_only: bool = False,
 ) -> None:
     """Re-offer retained, checksum-verified responses for this date before a request.
 
@@ -1315,7 +1320,10 @@ def _replay_api_football(
             with sync.connection.transaction():
                 acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
                 eligible = _api_football_terminal_rows(sync, rows, requested, acquired_at)
-                stored = sync._store_fixtures(eligible, snapshot, acquired_at, requested_day=day)
+                stored = sync._store_fixtures(
+                    eligible, snapshot, acquired_at, requested_day=day,
+                    persist_new_fixtures=not score_only, resolve_duplicates=not score_only,
+                )  # fmt: skip
                 counts.stored_observations_reconciled += len(stored)
                 counts.history_inserted += sync._qualify_finished_history(
                     stored, snapshot, acquired_at
@@ -1383,8 +1391,13 @@ def api_football_route(
     refresh: OperationalProviderSync,
     window_days: int | None = None,
     reserve: int | None = None,
+    *,
+    score_only: bool = False,
 ) -> RecoveryRoute:
     """API-Football through the MVP fixture owner and its request budget.
+
+    ``score_only`` (score refresh) stores results only on entities API-Football
+    already maps and resolves no new duplicates: the score writer, not the importer.
 
     ``window_days`` bounds requests to UTC dates no older than that many days before
     today; ``None`` requests any date. ``reserve`` keeps that many of the provider's
@@ -1422,7 +1435,10 @@ def api_football_route(
         with sync.connection.transaction():
             acquire_locks(sync.connection, (IDENTITY_ADMISSION_LOCK,))
             eligible = _api_football_terminal_rows(sync, response.rows, requested, original[0])
-            stored = sync._store_fixtures(eligible, snapshot, original[0], requested_day=day)
+            stored = sync._store_fixtures(
+                eligible, snapshot, original[0], requested_day=day,
+                persist_new_fixtures=not score_only, resolve_duplicates=not score_only,
+            )  # fmt: skip
             counts.matched += len(stored)
             counts.updated += len(stored)
             counts.history_inserted += sync._qualify_finished_history(stored, snapshot, original[0])
@@ -1432,7 +1448,7 @@ def api_football_route(
         return _api_football_returned(requested_rows), snapshot
 
     def replay(day: date, requested: frozenset[str], counts: SyncCounts) -> None:
-        _replay_api_football(sync, day, requested, counts)
+        _replay_api_football(sync, day, requested, counts, score_only=score_only)
 
     return RecoveryRoute(
         "api_football",
@@ -1456,9 +1472,10 @@ def recover_api_football_results(
     reserve: int | None = None,
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
+    score_only: bool = False,
 ) -> dict[str, object]:
     return run_recovery(
-        api_football_route(sync, refresh, window_days, reserve),
+        api_football_route(sync, refresh, window_days, reserve, score_only=score_only),
         RecoveryRequest(limit, day, fixture_id, window, competition_root),
     )
 

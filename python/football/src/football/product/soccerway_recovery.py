@@ -179,6 +179,10 @@ class _Run:
     # Independent acquisition: every listed match goes through governed admission,
     # whether or not MatchForge already holds the fixture or its mapping.
     admit: bool = False
+    # Score refresh: a listing is retained as evidence and only the recovery route's
+    # requested, already-mapped matches are read from it. No route is registered, no
+    # other match is observed and no competition is aligned.
+    score_only: bool = False
     # True HTTP fetch duration for the latest competition request (excludes DB work).
     last_fetch_seconds: float | None = None
     fetch_seconds: float = 0.0
@@ -252,15 +256,20 @@ def recover_soccerway_results(
     routes: Sequence[str] = (),
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
+    score_only: bool = False,
 ) -> dict[str, object]:
     """One bounded Soccerway acquisition, alignment and recovery pass.
+
+    ``score_only`` (score refresh) is the recovery pass alone: the window's daily
+    listings are read and retained, and only results of existing mapped fixtures
+    are applied. Nothing is acquired, aligned or admitted.
 
     ``routes`` names competition result pages to read now (for example an
     archived season, ``england/premier-league-2015-2016``) instead of the
     automatically targeted ones. A score refresh ``window`` reads only the daily
     listings of the UTC dates it spans and no competition pages.
     """
-    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
+    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {}, score_only=score_only)
     competitions: dict[str, str] = {}
     window_days = _window_days(window)
     try:
@@ -279,7 +288,7 @@ def recover_soccerway_results(
                     competitions[season] = read
     except HistoryDeferred as deferral:
         run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
-    corroborated = _corroborate(run, competitions)
+    corroborated = {} if score_only else _corroborate(run, competitions)
     recovery = run_recovery(
         replace(
             operational_route(sync, lambda listed: _listing(run, listed), _normalize(run)),
@@ -843,7 +852,12 @@ def _listing(run: _Run, listed: date) -> SoccerwayResponse:
         run.fetch_seconds += time.monotonic() - t0
         run.counts.successful_requests += 1
         run.listings[listed] = response
-        _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
+        if run.score_only:
+            # Evidence only; the recovery route applies the requested matches.
+            run.sync._record_response(f"fixtures-{listed.isoformat()}", response)
+            run.sync.connection.commit()
+        else:
+            _retain(run, f"fixtures-{listed.isoformat()}", response, requested_day=listed)
     return run.listings[listed]
 
 
@@ -1240,6 +1254,24 @@ def _admit_mapped_season_fallback(
     run.counts.unmatched = max(0, run.counts.unmatched - 1)
     run.counts.updated += updated
     return fixture_id
+
+
+def read_soccerway_listing_evidence(
+    sync: OperationalProviderSync, client: SoccerwayClient, day: date
+) -> dict[str, object]:
+    """Read and retain one day's listing as evidence, admitting nothing.
+
+    For fixture-page integrity actions (Correct Fixture Dates): matches that already
+    resolve to one fixture are refreshed, every other match is only observed and waits
+    for admin acquisition. Unlike ``acquire_soccerway_fixtures`` it never creates a
+    competition, team or fixture.
+    """
+    run = _Run(sync, client, SyncCounts(), {}, set(), {}, {})
+    try:
+        _listing(run, day)
+    except HistoryDeferred as deferral:
+        run.errors["provider"] = f"{deferral} until {deferral.until.isoformat()}"
+    return {"acquisition": run.counts.to_dict(), "errors": run.errors}
 
 
 def acquisition_days(today: date, dates: tuple[date, date] | None = None) -> list[date]:

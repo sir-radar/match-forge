@@ -469,9 +469,9 @@ def test_reassigned_mapping_orphan_consolidated_and_inconclusive_never_confirmed
     ).fetchone()
     assert resolved == (real_twin, "ReassignedMappingOrphanV1")
 
-    # Score refresh prepass is idempotent on already-resolved matchdays.
-    prep = score_refresh.prepare_matchday_scores(
-        c, score_refresh.matchday_window(SATURDAY.date(), "UTC")
+    # Score refresh's evidence pass is score-only and finds nothing left to apply.
+    window = score_refresh.matchday_window(SATURDAY.date(), "UTC")
+    prep = score_refresh.recover_from_retained_evidence(
+        c, score_refresh.matchday_fixtures(c, window)
     )
-    assert prep["awaiting_results_examined"] == 0
-    assert prep["duplicates_consolidated"] == 0
+    assert prep["db_recovered"] == 0 and prep["statuses_corrected"] == 0
