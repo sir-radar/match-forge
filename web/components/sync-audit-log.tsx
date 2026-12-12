@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { ExternalCollectionSummary, ExternalSourceCollection, SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
+import type { ExternalCollectionSummary, ExternalSourceCollection, SyncRun, SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
 import { issueCategory } from "@/lib/external-source-actions";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
 import { FullSyncStages } from "@/components/full-sync-stages";
@@ -25,6 +25,32 @@ function auditQuery(filters: AuditFilters, defaults: Record<string, string> = {}
   return query;
 }
 
+/** The page's own run state and stop action, for a log that controls operations. */
+type RunControls = {
+  runs: SyncRun[];
+  canStop: (run: SyncRun) => boolean;
+  stopping: (run: SyncRun) => boolean;
+  onStop: (run: SyncRun) => void;
+};
+
+function runActive(run: SyncRun): boolean { return run.status === "QUEUED" || run.status === "RUNNING"; }
+
+// A run the page already knows has ended replaces its older active row. With
+// pin, every active run leads the list: frequent live runs would otherwise push
+// a long one, and its Stop button, off the first page.
+function currentRows(items: SyncRunHistoryItem[], runs: SyncRun[], pin: boolean): SyncRunHistoryItem[] {
+  const known = new Map(runs.map((run) => [run.run_id, run]));
+  const rows = items.map((item) => {
+    const latest = known.get(item.run_id);
+    return latest && runActive(item) && !runActive(latest) ? { ...latest, retryable: false } : item;
+  });
+  if (!pin) return rows;
+  const listed = new Set(items.map((item) => item.run_id));
+  const unlisted = runs.filter((run) => runActive(run) && !listed.has(run.run_id)).map((run) => ({ ...run, retryable: false }));
+  const active = [...unlisted, ...rows.filter(runActive)].sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at));
+  return [...active, ...rows.filter((run) => !runActive(run))];
+}
+
 type Props = {
   title: string;
   initial?: SyncRunHistory;
@@ -37,9 +63,12 @@ type Props = {
   retryBlocked?: (run: SyncRunHistoryItem) => boolean;
   /** Changes when the page knows a run started or finished, to reload page one. */
   revision?: number;
+  controls?: RunControls;
+  /** Messages about the listed operations, such as a failed stop. */
+  children?: ReactNode;
 };
 
-export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FILTERS, defaults = {}, typeOptions = [], onRetry, retryBlocked, revision = 0 }: Props) {
+export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FILTERS, defaults = {}, typeOptions = [], onRetry, retryBlocked, revision = 0, controls, children }: Props) {
   const [filters, setFilters] = useState<AuditFilters>(initialFilters);
   const [history, setHistory] = useState<SyncRunHistory | null>(initial ?? null);
   const [cursors, setCursors] = useState<string[]>([]);
@@ -107,19 +136,23 @@ export function SyncAuditLog({ title, initial, initialFilters = DEFAULT_AUDIT_FI
   const start = history ? cursors.length * history.page_size + (items.length ? 1 : 0) : 0;
   const end = history ? cursors.length * history.page_size + items.length : 0;
   const filtered = Boolean(filters.status || filters.window || filters.q || filters.type);
+  const rows = currentRows(items, controls?.runs ?? [], controls !== undefined && cursors.length === 0 && !filtered);
+  const activeCount = controls?.runs.filter(runActive).length ?? 0;
 
   return <section className="run-history" aria-labelledby="audit-log-title" aria-busy={loading}>
-    <header><div><small>Audit log</small><h2 id="audit-log-title">{title}</h2></div>{history && <span role="status">{plural(history.total, "operation")}</span>}</header>
+    <header><div><small>Audit log</small><h2 id="audit-log-title">{title}</h2></div>{history && <span role="status">{activeCount > 0 && `${activeCount.toLocaleString("en-GB")} active · `}{plural(history.total, "operation")}</span>}</header>
     <AuditFilterBar filters={filters} typeOptions={typeOptions} update={update} resetCount={resetCount} />
+    {children}
     {newer && <p className="sync-status" role="status">New operations have arrived. <button type="button" className="ml-2 underline" onClick={() => { setNewer(false); if (cursors.length > 0) setCursors([]); else void load(filters); }}>Show newest</button></p>}
     {error && <div className="sync-error" role="alert"><strong>Audit log unavailable</strong><span>{error}</span><button type="button" onClick={() => void load(filters, cursor)}>Retry</button></div>}
     {!history && loading ? <p>Loading operations…</p>
-      : items.length === 0 ? <p>{filtered ? "No operations match these filters." : "No operations recorded yet."}{filtered && <button type="button" className="ml-2 underline" onClick={() => { setResetCount((count) => count + 1); update({ status: "", window: "", q: "", type: "" }); }}>Clear filters</button>}</p>
+      : rows.length === 0 ? <p>{filtered ? "No operations match these filters." : "No operations recorded yet."}{filtered && <button type="button" className="ml-2 underline" onClick={() => { setResetCount((count) => count + 1); update({ status: "", window: "", q: "", type: "" }); }}>Clear filters</button>}</p>
       : <TableScroll label={`${title} table`}><table className="w-full text-sm">
-        <caption className="sr-only">{title}, newest first</caption>
+        <caption className="sr-only">{title}, {controls ? "active operations first, then newest first" : "newest first"}</caption>
         <thead><tr><th scope="col">Time</th><th scope="col">Operation</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Summary</th><th scope="col">Action</th></tr></thead>
-        <tbody>{items.map((run) => <AuditRow key={run.run_id} run={run} now={now} busy={retrying === run.run_id}
-          canRetry={Boolean(onRetry) && run.retryable && !(retryBlocked?.(run) ?? false)} onRetry={() => void retry(run)} />)}</tbody>
+        <tbody>{rows.map((run) => <AuditRow key={run.run_id} run={run} now={now} busy={retrying === run.run_id}
+          canRetry={Boolean(onRetry) && run.retryable && !(retryBlocked?.(run) ?? false)} onRetry={() => void retry(run)}
+          stopping={controls?.stopping(run) ?? false} onStop={controls && runActive(run) && controls.canStop(run) ? () => controls.onStop(run) : undefined} />)}</tbody>
       </table></TableScroll>}
     {history && <nav className="table-pagination px-3 pb-3" aria-label="Audit log pages">
       <p>{items.length ? `${start.toLocaleString("en-GB")}–${end.toLocaleString("en-GB")} of ${history.total.toLocaleString("en-GB")}` : "0 operations"}</p>
@@ -175,7 +208,14 @@ function AuditFilterBar({ filters, typeOptions, update, resetCount }: { filters:
   </div>;
 }
 
-function AuditRow({ run, now, busy, canRetry, onRetry }: { run: SyncRunHistoryItem; now: number; busy: boolean; canRetry: boolean; onRetry: () => void }) {
+type AuditRowProps = {
+  run: SyncRunHistoryItem; now: number; busy: boolean; canRetry: boolean; onRetry: () => void;
+  stopping: boolean;
+  /** Absent when the run cannot be stopped from this log. */
+  onStop?: () => void;
+};
+
+function AuditRow({ run, now, busy, canRetry, onRetry, stopping, onStop }: AuditRowProps) {
   return <tr>
     <td><time dateTime={run.started_at ?? run.requested_at}>{formatTime(run.started_at ?? run.requested_at)}</time></td>
     <th scope="row">{runLabel(run)}</th>
@@ -192,7 +232,8 @@ function AuditRow({ run, now, busy, canRetry, onRetry }: { run: SyncRunHistoryIt
         <div><dt className="font-semibold">Technical summary</dt><dd><pre tabIndex={0} role="region" aria-label="Technical summary">{JSON.stringify(run.summary, null, 2)}</pre></dd></div>
       </dl>
     </details></td>
-    <td>{canRetry ? <button type="button" onClick={onRetry} disabled={busy} aria-label={`Retry ${runLabel(run)} from ${formatTime(run.requested_at)}`}>{busy ? "Retrying…" : "Retry"}</button> : null}</td>
+    <td>{onStop && <button type="button" className="stop" onClick={onStop} disabled={stopping} aria-label={`Stop ${runLabel(run)} from ${formatTime(run.requested_at)}`}>{stopping ? "Stopping…" : "Stop"}</button>}
+      {canRetry && <button type="button" onClick={onRetry} disabled={busy} aria-label={`Retry ${runLabel(run)} from ${formatTime(run.requested_at)}`}>{busy ? "Retrying…" : "Retry"}</button>}</td>
   </tr>;
 }
 

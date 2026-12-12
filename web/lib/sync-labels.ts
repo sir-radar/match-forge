@@ -142,6 +142,7 @@ export function runSummary(run: SyncRun): string {
   }
   if (run.error_message) return run.error_message;
   const summary = run.summary;
+  if ((run.status === "RUNNING" || run.status === "QUEUED") && typeof summary.current_phase === "string") return summary.current_phase;
   const pick = (key: string) => typeof summary[key] === "number" ? summary[key] as number : null;
   const settlement = summary.settlement && typeof summary.settlement === "object" ? summary.settlement as Record<string, unknown> : null;
   if (settlement && typeof settlement.examined === "number") return `${settlement.examined.toLocaleString("en-GB")} predictions checked`;
@@ -149,6 +150,6 @@ export function runSummary(run: SyncRun): string {
   if (recovered !== null) return `${recovered.toLocaleString("en-GB")} results recovered`;
   const updated = pick("updated");
   if (updated !== null) return `${updated.toLocaleString("en-GB")} fixtures updated`;
-  if (run.status === "RUNNING" || run.status === "QUEUED") return "In progress";
+  if (run.status === "RUNNING" || run.status === "QUEUED") return run.status === "QUEUED" ? "Waiting to start" : "In progress";
   return run.status === "SUCCEEDED" ? "Completed" : "—";
 }
