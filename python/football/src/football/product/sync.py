@@ -57,6 +57,13 @@ FIXTURE_COMMIT_CHUNK = 25
 logger = logging.getLogger(__name__)
 
 
+def _history_summary(queue: dict[str, int]) -> dict[str, int]:
+    return {
+        key if key in {"history_matches", "standings_rows"} else f"history_queue_{key}": value
+        for key, value in queue.items()
+    }
+
+
 class ProductSync(ProductHistoryMixin, ProductForecastMixin):
     def run(
         self,
@@ -65,6 +72,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         fixture_from_date: date | None = None,
         history_concurrency: int = 3,
         refresh: bool = True,
+        process_history: bool = True,
         persist_new_fixtures: bool = True,
         force_refresh: bool = False,
         plan_window_days: int | None = None,
@@ -100,8 +108,10 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         self.connection.commit()
         self._enqueue_history_jobs(league_seasons)
         self.connection.commit()
-        self.progress(f"Processing history queue ({len(league_seasons)} league seasons)")
-        queue_result = self._process_history_queue(history_concurrency)
+        queue_result = {}
+        if process_history:
+            self.progress(f"Processing history queue ({len(league_seasons)} league seasons)")
+            queue_result = _history_summary(self._process_history_queue(history_concurrency))
         self.progress("Admitting provider mappings")
         for provider in (PROVIDER_CODE, FALLBACK_PROVIDER_CODE):
             admit_provider_mappings(self.connection, self.data_root, provider, commit_each=True)
@@ -128,16 +138,9 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             "fixtures": fixture_count,
             "context_observations": context_observations,
             "fixtures_from_history": history_fixture_count,
-            "history_matches": queue_result["history_matches"],
-            "standings_rows": queue_result["standings_rows"],
             "forecasts": forecast_count,
             "settled_external_predictions": settled_count,
-            "history_queue_total": queue_result["total"],
-            "history_queue_processed": queue_result["processed"],
-            "history_queue_succeeded": queue_result["succeeded"],
-            "history_queue_failed": queue_result["failed"],
-            "history_queue_pending_retry": queue_result["pending_retry"],
-            "history_queue_peak_concurrency": queue_result["peak_concurrency"],
+            **queue_result,
             "budget": {
                 "requests_used_before": budget_before.requests_used,
                 "requests_used_after": budget_after.requests_used,
@@ -160,6 +163,17 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         if discovery_error is not None:
             result["competition_discovery_error"] = discovery_error
         return result
+
+    def process_history(self, concurrency: int) -> dict[str, int]:
+        """Work off the history queue that ``run(process_history=False)`` filled."""
+        require_provider_permission(self.connection, PROVIDER_CODE)
+        self.connection.commit()
+        self.progress("Processing history queue")
+        summary = _history_summary(self._process_history_queue(concurrency))
+        self.progress("Admitting provider mappings")
+        for provider in (PROVIDER_CODE, FALLBACK_PROVIDER_CODE):
+            admit_provider_mappings(self.connection, self.data_root, provider, commit_each=True)
+        return summary
 
     def _read_budget_state(self, *, daily_reserve: int = 0) -> BudgetState:
         try:
