@@ -7,16 +7,17 @@ competitions, using the rules that already govern duplicates rather than a new e
    (ProductFixtureSameDayV1, kickoff settled through ``fixture_kickoff_authority``).
 2. ``fixture_duplicate_reports.resolve_cross_kickoff``: copies of one pairing,
    competition root and season listed at different kickoffs across midnight.
-3. Discovery of the remaining candidates the two rules cannot key on: the same
-   competition root (or the same canonical pairing in another competition identity)
-   where a side differs by identifier or alias, found by canonical team identity,
-   stored aliases and normalized names. Every candidate is assessed exactly as Mark as
-   Duplicate assesses an owner selection. One that is QUALIFIED, has no reversed
-   decision and whose split team sides are all schedule-corroborated is consolidated
-   automatically, its kickoff corrected and its corroborated names recorded as aliases;
-   name similarity alone never merges anything. Occurrence evidence that does not rest
-   on the team IDs (a provider moving the match, one team on one day) consolidates a
-   candidate whose split side is not yet corroborated; the alias is not written.
+3. Discovery of the remaining candidates the two rules cannot key on: the same competition
+   root (or, in another competition identity, the same canonical pairing or one shared
+   team at the same exact kickoff) where a side differs by identifier or alias, found by
+   canonical team identity, stored aliases and normalized names. Every candidate is
+   assessed exactly as Mark as Duplicate assesses an owner selection. One that is
+   QUALIFIED, has no reversed decision and whose split team sides are all
+   schedule-corroborated is consolidated automatically, its kickoff corrected and its
+   corroborated names recorded as aliases; name similarity alone never merges anything.
+   Occurrence evidence that does not rest on the team IDs (a provider moving the match,
+   one team on one day) consolidates a candidate whose split side is not yet corroborated;
+   the alias is not written.
 4. Prerequisites (AUTONOMOUS_DUPLICATE_PREREQUISITES_V1): the split team identities
    behind the remaining clusters go to R08 (``team_identity_reconciliation.targeted_plan``
    and ``run_batch``: its gates, joint closures and after-merge checks), and every
@@ -150,16 +151,19 @@ def _side(left: dict[str, Any], right: dict[str, Any], side: str) -> str:
 def candidate_pairs(rows: Sequence[dict[str, Any]], anchors: set[UUID]) -> list[tuple[UUID, UUID]]:
     """Pairs that may record one match: at least one copy on the selected day, kickoffs
     within the window, and either both sides the same or similar team, or one side the
-    same team and the other similar, in one competition root; or the same canonical
-    pairing in another competition identity. Reversed orientations are separate legs.
+    same team and the other similar, in one competition root; or, in another competition
+    identity, the same canonical pairing or, at one exact kickoff, one side the same team
+    and the other similar (a team plays one match at a time). Reversed orientations are
+    separate legs.
 
-    Only rows sharing a competition root or a canonical home team are compared, so the
-    work grows with the busiest competition, not with the whole window.
+    Only rows sharing a competition root or a canonical team on one side are compared, so
+    the work grows with the busiest competition, not with the whole window.
     """
     buckets: dict[tuple[str, Any], list[dict[str, Any]]] = {}
     for row in rows:
         buckets.setdefault(("root", row["root"]), []).append(row)
         buckets.setdefault(("home", row["home"]), []).append(row)
+        buckets.setdefault(("away", row["away"]), []).append(row)
     found: set[tuple[UUID, UUID]] = set()
     for bucket in buckets.values():
         for left, right in combinations(sorted(bucket, key=lambda r: str(r["fixture_id"])), 2):
@@ -171,7 +175,11 @@ def candidate_pairs(rows: Sequence[dict[str, Any]], anchors: set[UUID]) -> list[
             sides = (_side(left, right, "home"), _side(left, right, "away"))
             if "DIFFERENT" in sides:
                 continue
-            if left["root"] == right["root"] or sides == ("SAME", "SAME"):
+            if (
+                left["root"] == right["root"]
+                or sides == ("SAME", "SAME")
+                or ("SAME" in sides and left["kickoff_at"] == right["kickoff_at"])
+            ):
                 found.add(key)
     return sorted(found, key=str)
 
@@ -187,6 +195,10 @@ def disposition(record: dict[str, Any]) -> str:
     if codes & DISTINCT:
         return "DISMISSED"
     if codes & OWNER or refusal.split(":")[0] in OWNER:
+        return "OWNER_DECISION"
+    # A qualified cluster held only by a warning the owner may accept in Mark as Duplicate.
+    # An uncorroborated alias instead waits for team identity reconciliation.
+    if refusal.startswith("NEEDS_OWNER:") and refusal != "NEEDS_OWNER:UNCORROBORATED_TEAM_ALIAS":
         return "OWNER_DECISION"
     return "AWAITING_EVIDENCE"
 

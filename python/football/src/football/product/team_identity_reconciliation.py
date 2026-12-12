@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
@@ -47,6 +47,7 @@ from football.product.domain import (
     similar_names,
     stable_id,
 )
+from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -1183,12 +1184,50 @@ def _shares_stored_matches(connection: Connection[Any], teams: tuple[UUID, UUID]
     return bool(_copy_days(connection, teams[0]) & _copy_days(connection, teams[1]))
 
 
+# A slot that was not played does not place its club anywhere that day.
+_NOT_PLAYED = frozenset({"POSTPONED", "CANCELLED"})
+
+
 def _same_day(connection: Connection[Any], teams: tuple[UUID, UUID]) -> bool:
-    left, right = _copy_days(connection, teams[0]), _copy_days(connection, teams[1])
-    days: dict[Any, set[Any]] = {}
-    for competition, day in right:
-        days.setdefault(day, set()).add(competition)
-    return any(days.get(day, set()) - {competition} for competition, day in left)
+    """Whether the two IDs played different matches of different competitions on one day.
+
+    CROSS_COMPETITION_COPIES_V1: two rows are copies of one match, not a contradiction,
+    when both list the club on the same side, at the same exact kickoff, against the same
+    opponent (after merges), with no differing final score: the opponent cannot play two
+    matches at once, so only the provider's competition differs. Without this a match
+    split over two competition identities holds the team merge that would settle it.
+    """
+    days: dict[Any, list[tuple[Any, ...]]] = defaultdict(list)
+    for row in team_merge.team_copies(connection, teams[1]):
+        if row[3] not in _NOT_PLAYED:
+            days[row[2].date()].append(row)
+    crossed = [
+        (left, right)
+        for left in team_merge.team_copies(connection, teams[0])
+        if left[3] not in _NOT_PLAYED
+        for right in days.get(left[2].date(), ())
+        if left[1] != right[1]
+    ]
+    if not crossed:
+        return False
+    roots = _roots(connection, {team for pair in crossed for row in pair for team in row[6:8]})
+    return any(not _one_match(left, right, teams, roots) for left, right in crossed)
+
+
+def _one_match(
+    left: tuple[Any, ...],
+    right: tuple[Any, ...],
+    teams: tuple[UUID, UUID],
+    roots: dict[UUID, UUID],
+) -> bool:
+    left_home, right_home = left[6] == teams[0], right[6] == teams[1]
+    finals = {row[4:6] for row in (left, right) if row[3] in FINAL_STATUSES}
+    return (
+        left_home == right_home
+        and left[2] == right[2]
+        and roots[left[7 if left_home else 6]] == roots[right[7 if right_home else 6]]
+        and len(finals) < 2
+    )
 
 
 def _components(

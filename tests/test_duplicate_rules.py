@@ -103,6 +103,12 @@ def test_dispositions_name_what_each_remaining_conflict_waits_for() -> None:
         matchday.disposition({"refusal": "AWAITING_EVIDENCE:NO_VERIFIED_MEMBER"})
         == "AWAITING_EVIDENCE"
     )
+    # A warning the owner may accept needs the owner; a split team waits for R08.
+    assert matchday.disposition({"refusal": "NEEDS_OWNER:EXISTING_QUARANTINE"}) == "OWNER_DECISION"
+    assert (
+        matchday.disposition({"refusal": "NEEDS_OWNER:UNCORROBORATED_TEAM_ALIAS"})
+        == "AWAITING_EVIDENCE"
+    )
     assert matchday._bucket({"refusal": "UNCORROBORATED_TEAM_ALIAS:x"}) == (
         "UNCORROBORATED_TEAM_ALIAS"
     )
@@ -178,6 +184,50 @@ def test_parallel_season_rows_are_one_season_only_at_one_kickoff() -> None:
     moved = _evidence(left, later, season=OTHER_SEASON)
     assert not reports._one_season(moved, left, later, KICKOFF, later.kickoff_at)
     assert not same_day(moved, left, later)
+
+
+def _elsewhere(evidence: reports.Evidence, member: Member) -> reports.Evidence:
+    """``member`` is filed under another competition root and its season."""
+    filed = {"competition_root": UUID(int=9), "season_id": OTHER_SEASON}
+    support = {
+        **evidence.support,
+        member.fixture_id: {**evidence.support[member.fixture_id], **filed},
+    }
+    return replace(evidence, support=support)
+
+
+def test_one_pairing_on_one_day_is_one_match_under_two_competitions() -> None:
+    """Cumnock v Dalbeattie Star, 9 December 2026: API-Football files it under the Lowland
+    League, FotMob under "Highland / Lowland" (CROSS_COMPETITION_COPIES_V1)."""
+    left = _member(1, AWAY, "Dalbeattie Star", providers=("api_football",))
+    right = _member(2, AWAY, "Dalbeattie Star", competition_id=UUID(int=9),
+                    competition="Highland / Lowland")  # fmt: skip
+    assert reports._blockers(_elsewhere(_evidence(left, right), right)) == []
+    women = replace(right, competition="Women's League")
+    assert "TEAM_CATEGORY_MARKERS_DISAGREE" in reports._blockers(
+        _elsewhere(_evidence(left, women), women)
+    )
+    next_day = replace(right, kickoff_at=KICKOFF + timedelta(days=1))
+    assert {"DIFFERENT_COMPETITION_ROOTS", "DIFFERENT_SEASONS"} <= set(
+        reports._blockers(_elsewhere(_evidence(left, next_day), next_day))
+    )
+
+
+def test_a_split_opponent_crosses_competitions_only_at_one_exact_kickoff() -> None:
+    """Johnstone Burgh v Cumbernauld Colts, 9 December 2026: one side's club is split too."""
+    left = _member(1, AWAY, "Johnstone Burgh", providers=("api_football",))
+    right = _member(2, AWAY_COPY, "Johnstone Burgh", competition_id=UUID(int=9))
+    evidence = _elsewhere(_evidence(left, right), right)
+    assert reports._blockers(evidence) == []
+    assert "SHARED_TEAM_SAME_DAY" in reports._kickoff_proof(evidence)[1]
+    later = replace(right, kickoff_at=KICKOFF + timedelta(hours=1))
+    assert "DIFFERENT_COMPETITION_ROOTS" in reports._blockers(
+        _elsewhere(_evidence(left, later), later)
+    )
+    stranger = _member(3, STRANGER, "Pollok", competition_id=UUID(int=9))
+    assert "OCCURRENCE_UNPROVEN" in reports._blockers(
+        _elsewhere(_evidence(left, stranger), stranger)
+    )
 
 
 def test_an_international_spelling_of_the_opponent_proves_one_occurrence() -> None:

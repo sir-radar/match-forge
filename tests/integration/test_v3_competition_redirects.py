@@ -25,6 +25,7 @@ from tests.integration.test_team_merge import (
     COMPETITION,
     HIST_PROVIDER,
     HISTORICAL,
+    HISTORICAL_OPPONENTS,
     KICKOFF,
     OPERATIONAL,
     SNAPSHOT,
@@ -115,7 +116,33 @@ def test_the_merge_gate_pairs_a_match_stored_under_a_copy_and_its_root(
     _copy(connection)
     before = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
     assert len(before["pairs"]) == 3
+    # The opponents are still two clubs, so the two rows may be two matches.
     assert reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL))
+    # CROSS_COMPETITION_COPIES_V1: with one opponent the rows are copies of one match,
+    # unless the kickoff, the side or the final score says otherwise.
+    for change, conflict in (
+        ("away_team_id=away_team_id", False),
+        ("kickoff_at=kickoff_at+interval '1 hour'", True),
+        ("home_team_id=away_team_id,away_team_id=home_team_id", True),
+        ("home_score=home_score+1", True),
+        (
+            "kickoff_at=kickoff_at+interval '1 hour',status='POSTPONED',"
+            "home_score=NULL,away_score=NULL",
+            False,
+        ),
+    ):
+        with connection.transaction(force_rollback=True):
+            for assignment, values in (
+                ("away_team_id=%s", (HISTORICAL_OPPONENTS[0],)),
+                (change, ()),
+            ):
+                connection.execute(
+                    f"UPDATE football.product_fixtures SET {assignment} WHERE fixture_id=%s",
+                    (*values, _fixture_id("operational", 0)),
+                )
+            assert reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL)) is conflict, (
+                change
+            )
     competition_redirects.record(connection, competition_redirects.plan(connection))
     connection.commit()
     after = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
