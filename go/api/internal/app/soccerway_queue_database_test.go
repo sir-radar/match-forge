@@ -75,6 +75,41 @@ func TestDatabaseSoccerwaySharedCooldownDefersBothLanes(t *testing.T) {
 	waitForSoccerwayTestRun(t, runner, manual.ID)
 }
 
+// The fixture schedule must not read the listings Full Sync is reading itself, and
+// starts again once that step ends although Full Sync goes on.
+func TestDatabaseSoccerwayFixtureScheduleWaitsForFullSync(t *testing.T) {
+	pool := servingDatabasePool(t)
+	runner := soccerwayTestRunner(t, pool)
+	fullSync := insertTestSyncRun(t, pool, string(SyncAllData), "RUNNING", "")
+	t.Cleanup(func() { runner.cancelled(fullSync) })
+	setStep := func(status string) {
+		mustExec(t, pool, `UPDATE football.product_sync_runs SET summary=jsonb_build_object('pipeline',
+			jsonb_build_object('stages',jsonb_build_array(
+				jsonb_build_object('steps',jsonb_build_array(jsonb_build_object('name','mvp','status','SUCCEEDED'))),
+				jsonb_build_object('steps',jsonb_build_array(jsonb_build_object('name','soccerway','status',$2::text))))))
+			WHERE run_id=$1`, fullSync, status)
+	}
+	allowed := func(kind SyncType) error {
+		tx, err := pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+		return allowSoccerwaySchedule(t.Context(), tx, kind)
+	}
+	setStep("RUNNING")
+	if err := allowed(SyncSoccerwayFixtures); !errors.Is(err, errSyncAlreadyRunning) {
+		t.Fatalf("fixture schedule during Full Sync's Soccerway step = %v", err)
+	}
+	if err := allowed(SyncSoccerwayLive); err != nil {
+		t.Fatalf("live schedule must not wait for Full Sync: %v", err)
+	}
+	setStep("SUCCEEDED")
+	if err := allowed(SyncSoccerwayFixtures); err != nil {
+		t.Fatalf("fixture schedule after the Soccerway step = %v", err)
+	}
+}
+
 // requireSoccerwayCooldownDefers: both lanes queue while the provider cools down;
 // automatic live waits for cooldown while automatic backfill is always refused.
 func requireSoccerwayCooldownDefers(t *testing.T, runner *CommandSyncRunner) {

@@ -214,14 +214,14 @@ func allowSoccerwaySchedule(ctx context.Context, tx pgx.Tx, kind SyncType) error
 	if err := lockSoccerwayDispatch(ctx, tx, kind); err != nil {
 		return err
 	}
-	var manualPriority bool
+	var busy bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM football.product_sync_runs WHERE sync_type=$1 AND `+manualSoccerwayWaiting+`
-	)`, kind).Scan(&manualPriority)
+	) OR ($1='SOCCERWAY_FIXTURES' AND `+fullSyncReadingSoccerway+`)`, kind).Scan(&busy)
 	if err != nil {
 		return err
 	}
-	if manualPriority {
+	if busy {
 		return errSyncAlreadyRunning
 	}
 	return soccerwayCoolingDown(ctx, tx, kind)

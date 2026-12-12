@@ -118,9 +118,20 @@ export function externalCollectionLabel(collection: ExternalCollectionSummary): 
   }
 }
 
+/** Full Sync stage, provider and overall outcomes, in operator words. */
+export const FULL_SYNC_STATUS_LABELS: Record<string, string> = {
+  PENDING: "Not started", RUNNING: "Running", SUCCEEDED: "Completed", PARTIAL: "Partially completed", FAILED: "Failed",
+  TIMED_OUT: "Timed out", SKIPPED: "Skipped", DEFERRED: "Left to the scheduled sync",
+};
+
 /** The run's own one-line outcome, from its summary or error. */
 export function runSummary(run: SyncRun): string {
   if (run.sync_type === "EXTERNAL_PREDICTIONS" && run.external_collection) return externalCollectionLabel(run.external_collection);
+  if (run.full_sync) {
+    const current = run.full_sync.stages.find((stage) => stage.status === "RUNNING");
+    if (run.status === "RUNNING") return current ? `Running: ${current.label}` : "In progress";
+    if (run.full_sync.outcome !== "RUNNING") return FULL_SYNC_STATUS_LABELS[run.full_sync.outcome] ?? run.full_sync.outcome;
+  }
   if (run.error_message) return run.error_message;
   const summary = run.summary;
   const pick = (key: string) => typeof summary[key] === "number" ? summary[key] as number : null;

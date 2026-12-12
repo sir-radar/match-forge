@@ -8,13 +8,17 @@ import (
 
 // Soccerway Fixture Sync (#910): current, upcoming and selected-date fixtures on
 // their own SOCCERWAY_FIXTURES lane. Historical backfill and identity reconciliation
-// never run on it, so they cannot delay the fixture pages, and Full Sync dispatches
-// here instead of acquiring inline. A start while a run holds the lane joins it.
+// never run on it, so they cannot delay the fixture pages. Full Sync reads Soccerway
+// after API-Football: it waits for a run already on this lane, or acquires inline
+// while the schedule holds off. A start while a run holds the lane joins it.
 
-const (
-	soccerwayFixturesScheduleInitiator = "scheduled-soccerway-fixtures"
-	soccerwayFixturesFullSyncInitiator = "full-sync"
-)
+const soccerwayFixturesScheduleInitiator = "scheduled-soccerway-fixtures"
+
+// fullSyncReadingSoccerway matches a Full Sync whose Soccerway step is running.
+const fullSyncReadingSoccerway = `EXISTS (
+	SELECT 1 FROM football.product_sync_runs
+	WHERE sync_type='ALL_DATA' AND status='RUNNING'
+	  AND summary @> '{"pipeline":{"stages":[{"steps":[{"name":"soccerway","status":"RUNNING"}]}]}}')`
 
 func (application *App) runSoccerwayFixtureSchedule(ctx context.Context) {
 	if _, durable := application.syncRunner.(*CommandSyncRunner); !durable {

@@ -41,6 +41,12 @@ from football.product.external_source_collection import attempted as _collection
 from football.product.fixture_same_event import add_same_event_arguments, run_same_event
 from football.product.football_data_org import FootballDataOrgClient, FootballDataOrgError
 from football.product.football_data_uk import run_backfill as run_football_data_uk_backfill
+from football.product.full_sync import (
+    FullSyncPipeline,
+    FullSyncStep,
+    acquire_or_join,
+    previous_pipeline,
+)
 from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.identity_admission import RetainedEvidenceChanged
@@ -89,7 +95,11 @@ from football.product.soccerway_recovery import (
     recover_soccerway_results,
     refresh_soccerway_catalog,
 )
-from football.product.sync_progress import sync_run_progress
+from football.product.sync_progress import (
+    ProgressReporter,
+    merge_run_summary,
+    sync_run_progress,
+)
 from football.product.team_merge import (
     add_apply_arguments,
     add_census_arguments,
@@ -2185,8 +2195,9 @@ def _soccerway_fixtures(
 
 def _soccerway_fixture_lane() -> bool:
     """Whether SOCCERWAY_FIXTURES runs on its own schedule (the API's
-    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes); Full Sync and
-    the backfills then leave current and upcoming fixtures to it."""
+    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes). The
+    backfills then leave current and upcoming fixtures to it, and Full Sync leaves it the
+    days after tomorrow."""
     interval = os.environ.get("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "15m").strip()
     return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
 
@@ -2276,6 +2287,21 @@ def _converge_mappings(connection: psycopg.Connection[Any], data_root: Path) -> 
         return {"error": f"{type(error).__name__}: {error}"[:500]}
 
 
+def _repair_mappings(
+    connection: psycopg.Connection[Any], data_root: Path, provider: str
+) -> dict[str, object]:
+    """Reassess held natives from retained evidence before any request, so a provider
+    refusing access does not stop identity repair (V3 R08_ID)."""
+    try:
+        return repair_retained_mappings(
+            OperationalProviderSync(connection, data_root, provider_code=provider)
+        )
+    except Exception as error:
+        # Reassessment never blocks acquisition; the run summary keeps the error.
+        connection.rollback()
+        return {"error": f"{type(error).__name__}: {error}"[:500]}
+
+
 def _run_operational_provider_sync(args: argparse.Namespace) -> int:
     from_date = args.from_date or args.date
     try:
@@ -2285,17 +2311,7 @@ def _run_operational_provider_sync(args: argparse.Namespace) -> int:
                 os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
             )
             provider = "fotmob" if args.command == "fotmob-sync" else "pitchapi"
-            # Held natives are reassessed from retained evidence before any request,
-            # so a provider refusing access does not stop identity repair (V3 R08_ID).
-            repair: dict[str, object]
-            try:
-                repair = repair_retained_mappings(
-                    OperationalProviderSync(connection, args.data_root, provider_code=provider)
-                )
-            except Exception as error:
-                # Reassessment never blocks acquisition; the run summary keeps the error.
-                connection.rollback()
-                repair = {"error": f"{type(error).__name__}: {error}"[:500]}
+            repair = _repair_mappings(connection, args.data_root, provider)
             if args.command == "fotmob-sync":
                 result = _with_progress(
                     OperationalProviderSync(
@@ -2522,161 +2538,310 @@ def _history_limits(args: argparse.Namespace, provider: str) -> tuple[int, int]:
     return scopes, discovery
 
 
+FullSyncOperation = Callable[[psycopg.Connection[Any], ProgressReporter], object]
+
+# How long a Full Sync provider waits for its own scheduled sync that is already running.
+# Predictions wait for the fast providers, so their limit is short; FotMob runs last.
+_FULL_SYNC_FAST_WAIT = timedelta(minutes=20)
+_FULL_SYNC_FOTMOB_WAIT = timedelta(minutes=60)
+
+_FULL_SYNC_STAGES = (
+    ("API_FOOTBALL", "API-Football"),
+    ("FAST_PROVIDERS", "Other providers"),
+    ("EXTERNAL_PREDICTIONS", "External predictions"),
+    ("INTERNAL_PREDICTIONS", "MatchForge predictions"),
+    ("FOTMOB", "FotMob"),
+)
+
+
 def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> dict[str, object]:
-    api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
-    fallback_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "")
+    """Full Sync: API-Football, the other providers at once, external predictions,
+    MatchForge predictions, then FotMob. Nothing refreshes predictions after FotMob."""
     sync_run_id = _sync_run_id()
     progress = sync_run_progress(args.database_url, sync_run_id)
     errors: dict[str, str] = {}
+    start = args.from_date or args.date - timedelta(days=1)
 
-    def mvp_sync() -> dict[str, int | str]:
-        fallback = FootballDataOrgClient(fallback_token) if fallback_token else None
-        return _with_progress(
-            _product_sync()(
-                connection,
-                ApiFootballClient(
-                    api_key, request_budget=PostgresApiFootballBudget(args.database_url)
-                ),
-                args.data_root,
-                MODEL_ARTIFACT_PATH,
-                fallback,
-                history_worker_factory=_history_worker_factory(
-                    args.database_url,
-                    api_key,
-                    fallback_token,
-                    args.data_root,
-                    sync_run_id,
-                ),
-                sync_run_id=sync_run_id,
-            ),
-            args.database_url,
-        ).run(
-            args.date,
-            fixture_from_date=args.from_date,
-            history_concurrency=args.history_concurrency,
-            refresh=False,
-        )
+    def publish(record: dict[str, Any]) -> None:
+        if sync_run_id is not None:
+            merge_run_summary(args.database_url, sync_run_id, {"pipeline": record})
 
-    soccerway: dict[str, object] | None = None
-    if _soccerway_fixture_lane():
-        # The API started SOCCERWAY_FIXTURES with this run (#910); acquiring here too
-        # would read the same listings twice.
-        soccerway = {"status": "DISPATCHED", "lane": "SOCCERWAY_FIXTURES"}
-    elif _soccerway_enabled():
-        # Soccerway populates current and upcoming fixtures first and on its own,
-        # so another provider failing (FotMob 401, API-Football quota) cannot
-        # leave the fixture pages empty.
-        progress("Acquiring Soccerway daily fixtures")
-        soccerway = _run_sync_step(
-            connection,
-            "soccerway",
-            lambda: acquire_soccerway_fixtures(*_soccerway_sync(connection, args.data_root)),
-            errors,
-        )
-    mvp = _run_sync_step(connection, "mvp", mvp_sync, errors)
-    selectors = argparse.Namespace(
-        data_root=args.data_root,
-        season=None,
-        competition=None,
-        country=None,
-        refresh=False,
+    pipeline = FullSyncPipeline(
+        _FULL_SYNC_STAGES,
+        window=(start, args.date),
+        errors=errors,
+        publish=publish,
+        previous=previous_pipeline(connection, sync_run_id),
     )
-    progress("Importing historical archives")
-    history = {
-        "openfootball": _run_sync_step(
-            connection,
-            "openfootball",
-            lambda: _openfootball(connection, selectors),
-            errors,
-        ),
-        "football_data_uk": _run_sync_step(
-            connection,
-            "football_data_uk",
-            lambda: _football_data_uk(connection, selectors),
-            errors,
-        ),
-    }
-    fixture_start = args.from_date or args.date - timedelta(days=1)
-    fixtures_from_history = _run_sync_step(
-        connection,
-        "fixture_history",
-        lambda: _product_sync()(
-            connection,
-            ApiFootballClient("stored-data-only"),
-            args.data_root,
-            MODEL_ARTIFACT_PATH,
-        ).backfill_fixtures_from_history(fixture_start, args.date, datetime.now(UTC)),
-        errors,
-    )
-    if mvp is not None and fixtures_from_history is not None:
-        mvp["fixtures_from_history"] = (
-            cast(int, mvp["fixtures_from_history"]) + fixtures_from_history
+
+    def step(
+        name: str, label: str, operation: FullSyncOperation, *, derived: bool = False
+    ) -> FullSyncStep:
+        def run() -> object:
+            # Each step owns its connection: the fast providers run at once.
+            with psycopg.connect(
+                args.database_url, application_name=f"matchforge-full-sync-{name}"
+            ) as own:
+                return _run_sync_step(
+                    own,
+                    name,
+                    lambda: operation(own, lambda phase: progress(f"{label}: {phase}")),
+                    errors,
+                )
+
+        return FullSyncStep(name, label, run, derived)
+
+    results: dict[str, object] = {}
+    with pipeline.stage("API_FOOTBALL"):
+        results |= pipeline.run([step("mvp", "API-Football", partial(_full_sync_mvp, args))])
+    with pipeline.stage("FAST_PROVIDERS"):
+        results |= pipeline.run(
+            *(
+                [step(name, label, operation) for name, label, operation in chain]
+                for chain in _fast_provider_chains(args, start)
+            )
         )
-    operational: dict[str, object | None] = {}
-    if _soccerway_enabled():
-        operational["soccerway"] = soccerway
-    if os.environ.get("MATCHFORGE_PITCHAPI_ENABLED", "false") == "true":
-        operational["pitchapi"] = _run_sync_step(
-            connection,
-            "pitchapi",
-            lambda: _with_live_priority_deferral(
-                connection,
-                lambda: _with_progress(
-                    OperationalProviderSync(connection, args.data_root, provider_code="pitchapi"),
-                    args.database_url,
-                ).sync_pitchapi(
-                    _live_pitchapi_client(connection, yield_to_live=True),
-                    fixture_start,
-                    args.date,
-                ),
-            ),
-            errors,
+        results |= pipeline.run(
+            [
+                step(
+                    "fixture_history",
+                    "Fixtures from history",
+                    lambda own, _report: _product_sync()(
+                        own,
+                        ApiFootballClient("stored-data-only"),
+                        args.data_root,
+                        MODEL_ARTIFACT_PATH,
+                    ).backfill_fixtures_from_history(start, args.date, datetime.now(UTC)),
+                    derived=True,
+                )
+            ]
         )
-    if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
-        operational["fotmob"] = _run_sync_step(
-            connection,
-            "fotmob",
-            lambda: _with_live_priority_deferral(
-                connection,
-                lambda: _with_progress(
-                    OperationalProviderSync(connection, args.data_root, provider_code="fotmob"),
-                    args.database_url,
-                ).sync_fotmob(
-                    _live_fotmob_client(connection, yield_to_live=True),
-                    fixture_start,
-                    args.date,
-                ),
-            ),
-            errors,
+    with pipeline.stage("EXTERNAL_PREDICTIONS"):
+        progress("Collecting external predictions")
+        results |= pipeline.run(
+            [
+                FullSyncStep(
+                    "external_predictions",
+                    "External predictions",
+                    lambda: _full_sync_external(args, errors),
+                    derived=True,
+                )
+            ]
         )
-    progress("Refreshing forecasts")
-    forecasts = _run_sync_step(
-        connection,
-        "forecasts",
-        lambda: _refresh(connection, args.data_root),
-        errors,
-    )
-    external_args = argparse.Namespace(
-        database_url=args.database_url,
-        date=args.date,
-        from_date=args.from_date,
-        source=None,
-    )
-    progress("Collecting external predictions")
-    external, external_status = _external_collection_summary(external_args)
-    if external_status:
-        errors["external_predictions"] = str(external["issue"])
+    with pipeline.stage("INTERNAL_PREDICTIONS"):
+        progress("Refreshing forecasts")
+        results |= pipeline.run(
+            [
+                step(
+                    "forecasts",
+                    "MatchForge predictions",
+                    lambda own, _report: _refresh(own, args.data_root),
+                    derived=True,
+                )
+            ]
+        )
+    with pipeline.stage("FOTMOB"):
+        if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
+            results |= pipeline.run(
+                [step("fotmob", "FotMob", partial(_full_sync_fotmob, args, start))]
+            )
+
+    mvp, from_history = results.get("mvp"), results.get("fixture_history")
+    if isinstance(mvp, dict) and isinstance(from_history, int):
+        mvp["fixtures_from_history"] = cast(int, mvp["fixtures_from_history"]) + from_history
     return {
         "status": "COMPLETED_WITH_ERRORS" if errors else "COMPLETED",
         "errors": errors,
+        "pipeline": pipeline.finish(),
         "mvp": mvp,
-        "history": history,
-        "fixtures_from_history": fixtures_from_history,
-        "forecasts_created": forecasts,
-        "external_predictions_exit_code": external_status,
-        "external_predictions": external,
-        "operational_providers": operational,
+        "history": {name: results.get(name) for name in ("openfootball", "football_data_uk")},
+        "fixtures_from_history": from_history,
+        "forecasts_created": results.get("forecasts"),
+        # Absent when a retry kept the earlier collection.
+        **(
+            {"external_predictions": results["external_predictions"]}
+            if results.get("external_predictions") is not None
+            else {}
+        ),
+        "operational_providers": {
+            name: results[name]
+            for name in ("soccerway", "pitchapi", "soccervital", "fotmob")
+            if name in results
+        },
     }
+
+
+def _full_sync_mvp(
+    args: argparse.Namespace, connection: psycopg.Connection[Any], report: ProgressReporter
+) -> dict[str, Any]:
+    api_key = os.environ.get("API_FOOTBALL_API_KEY", "")
+    fallback_token = os.environ.get("FOOTBALL_DATA_DOT_ORG_API_TOKEN", "")
+    sync_run_id = _sync_run_id()
+    sync = _product_sync()(
+        connection,
+        ApiFootballClient(api_key, request_budget=PostgresApiFootballBudget(args.database_url)),
+        args.data_root,
+        MODEL_ARTIFACT_PATH,
+        FootballDataOrgClient(fallback_token) if fallback_token else None,
+        history_worker_factory=_history_worker_factory(
+            args.database_url, api_key, fallback_token, args.data_root, sync_run_id
+        ),
+        sync_run_id=sync_run_id,
+    )
+    sync.progress = report
+    return sync.run(
+        args.date,
+        fixture_from_date=args.from_date,
+        history_concurrency=args.history_concurrency,
+        refresh=False,
+    )
+
+
+def _fast_provider_chains(
+    args: argparse.Namespace, start: date
+) -> list[list[tuple[str, str, FullSyncOperation]]]:
+    """Every enabled provider except API-Football and FotMob. Chains run at once, as
+    their own sync lanes already do; the two archives share a lane, so they stay in order."""
+    selectors = argparse.Namespace(
+        data_root=args.data_root, season=None, competition=None, country=None, refresh=False
+    )
+    chains: list[list[tuple[str, str, FullSyncOperation]]] = [
+        [
+            (
+                "openfootball",
+                "OpenFootball",
+                lambda own, _report: _openfootball(own, selectors),
+            ),
+            (
+                "football_data_uk",
+                "Football-Data.co.uk",
+                lambda own, _report: _football_data_uk(own, selectors),
+            ),
+        ]
+    ]
+    if _soccerway_enabled():
+        chains.append([("soccerway", "Soccerway", partial(_full_sync_soccerway, args, start))])
+    if os.environ.get("MATCHFORGE_PITCHAPI_ENABLED", "false") == "true":
+        chains.append([("pitchapi", "PitchAPI", partial(_full_sync_pitchapi, args, start))])
+    if _soccervital_enabled():
+        chains.append(
+            [("soccervital", "SoccerVital", partial(_full_sync_soccervital, args, start))]
+        )
+    return chains
+
+
+def _full_sync_soccerway(
+    args: argparse.Namespace,
+    start: date,
+    connection: psycopg.Connection[Any],
+    report: ProgressReporter,
+) -> dict[str, object]:
+    def acquire() -> dict[str, object]:
+        sync, client = _soccerway_sync(connection, args.data_root)
+        sync.progress = report
+        # The fixture lane reads the full lookahead on its own schedule; without it
+        # Full Sync is the only reader and takes the whole window.
+        return acquire_soccerway_fixtures(sync, client, incremental=_soccerway_fixture_lane())
+
+    return acquire_or_join(
+        connection,
+        "SOCCERWAY_FIXTURES",
+        (start, args.date),
+        acquire,
+        wait=_FULL_SYNC_FAST_WAIT,
+        report=report,
+    )
+
+
+def _full_sync_pitchapi(
+    args: argparse.Namespace,
+    start: date,
+    connection: psycopg.Connection[Any],
+    report: ProgressReporter,
+) -> dict[str, object]:
+    def acquire() -> dict[str, object]:
+        sync = OperationalProviderSync(connection, args.data_root, provider_code="pitchapi")
+        sync.progress = report
+        return sync.sync_pitchapi(
+            _live_pitchapi_client(connection, yield_to_live=True), start, args.date
+        )
+
+    return acquire_or_join(
+        connection,
+        "PITCHAPI_SYNC",
+        (start, args.date),
+        lambda: _with_live_priority_deferral(connection, acquire),
+        wait=_FULL_SYNC_FAST_WAIT,
+        report=report,
+    )
+
+
+def _full_sync_soccervital(
+    args: argparse.Namespace,
+    start: date,
+    connection: psycopg.Connection[Any],
+    report: ProgressReporter,
+) -> dict[str, object]:
+    # A current Full Sync also reads tomorrow, as SoccerVital's own sync does.
+    through = args.date + timedelta(days=1) if args.date == _lagos_today() else args.date
+
+    def acquire() -> dict[str, object]:
+        sync, client = _soccervital_sync(connection, args.data_root)
+        report("Fetching fixtures, results and events")
+        result = sync_soccervital(sync, client, start, through)
+        # A day that cannot be read is only counted, so say when none could.
+        if result["attempted_requests"] and not result["successful_requests"]:
+            return {**result, "status": "FAILED", "error": "no SoccerVital request succeeded"}
+        return result
+
+    return acquire_or_join(
+        connection,
+        "SOCCERVITAL_SYNC",
+        (start, args.date),
+        acquire,
+        wait=_FULL_SYNC_FAST_WAIT,
+        report=report,
+    )
+
+
+def _full_sync_fotmob(
+    args: argparse.Namespace,
+    start: date,
+    connection: psycopg.Connection[Any],
+    report: ProgressReporter,
+) -> dict[str, object]:
+    """Acquire FotMob coverage and reassess its mappings, as ``fotmob-sync`` does."""
+
+    def acquire() -> dict[str, object]:
+        repair = _repair_mappings(connection, args.data_root, "fotmob")
+        sync = OperationalProviderSync(connection, args.data_root, provider_code="fotmob")
+        sync.progress = report
+        result = sync.sync_fotmob(
+            _live_fotmob_client(connection, yield_to_live=True), start, args.date
+        )
+        result["mapping_repair"] = repair
+        result["mapping_convergence"] = _converge_mappings(connection, args.data_root)
+        return result
+
+    return acquire_or_join(
+        connection,
+        "FOTMOB_SYNC",
+        (start, args.date),
+        lambda: _with_live_priority_deferral(connection, acquire),
+        wait=_FULL_SYNC_FOTMOB_WAIT,
+        report=report,
+    )
+
+
+def _full_sync_external(args: argparse.Namespace, errors: dict[str, str]) -> dict[str, object]:
+    external, failed = _external_collection_summary(
+        argparse.Namespace(
+            database_url=args.database_url, date=args.date, from_date=args.from_date, source=None
+        )
+    )
+    if failed:
+        errors["external_predictions"] = str(external["issue"])
+    return external
 
 
 def _run_sync_step[T](
@@ -2723,7 +2888,7 @@ def _with_live_priority_deferral(
 def _structured_failures(value: object) -> list[str]:
     if isinstance(value, dict):
         failures = []
-        if value.get("status") in ("FAILED", "CANCELLED", "COMPLETED_WITH_ERRORS"):
+        if value.get("status") in ("FAILED", "TIMED_OUT", "CANCELLED", "COMPLETED_WITH_ERRORS"):
             failures.append(str(value.get("error") or value["status"]))
         if value.get("errors"):
             failures.append(str(value["errors"]))

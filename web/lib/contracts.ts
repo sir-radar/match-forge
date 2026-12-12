@@ -440,6 +440,19 @@ type SoccerwayRichDetails = {
   errors: Record<string, number>;
 };
 
+export type FullSyncStep = {
+  name: string;
+  label: string;
+  status: string;
+  duration_seconds: number | null;
+  detail: string | null;
+  reused: boolean;
+};
+export type FullSyncPipeline = {
+  outcome: string;
+  stages: { name: string; label: string; status: string; started_at: string | null; finished_at: string | null; steps: FullSyncStep[] }[];
+};
+
 export type SyncRun = {
   lanes?: string[];
   queue_position?: number;
@@ -462,6 +475,7 @@ export type SyncRun = {
   history_queue?: HistoryQueueProgress;
   external_collection?: ExternalCollectionSummary;
   soccerway_rich_details?: SoccerwayRichDetails | null;
+  full_sync?: FullSyncPipeline;
 };
 export type HistoricalCoverage = {
   provider_history?: ProviderHistoryProgress[];
@@ -1089,6 +1103,35 @@ function parseSoccerwayRichDetails(value: unknown): SoccerwayRichDetails | undef
   }
 }
 
+function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
+  if (value === undefined) return undefined;
+  try {
+    const pipeline = object(value, "pipeline");
+    return {
+      outcome: text(pipeline.outcome, "pipeline.outcome"),
+      stages: array(pipeline.stages, "pipeline.stages").map((entry) => {
+        const stage = object(entry, "pipeline stage");
+        return {
+          name: text(stage.name, "stage.name"), label: text(stage.label, "stage.label"), status: text(stage.status, "stage.status"),
+          started_at: nullableText(stage.started_at, "stage.started_at"), finished_at: nullableText(stage.finished_at, "stage.finished_at"),
+          steps: array(stage.steps, "stage.steps").map((item) => {
+            const step = object(item, "pipeline step");
+            return {
+              name: text(step.name, "step.name"), label: text(step.label, "step.label"), status: text(step.status, "step.status"),
+              duration_seconds: step.duration_seconds == null ? null : numeric(step.duration_seconds, "step.duration_seconds"),
+              detail: step.detail == null ? null : text(step.detail, "step.detail"),
+              reused: step.reused === true,
+            };
+          }),
+        };
+      }),
+    };
+  } catch {
+    // Keep the run, controls and other operations usable if this summary drifts.
+    return undefined;
+  }
+}
+
 export function parseSyncRun(value: unknown): SyncRun {
   const item = object(value, "sync run");
   const syncType = text(item.sync_type, "sync_type") as SyncType;
@@ -1116,6 +1159,7 @@ export function parseSyncRun(value: unknown): SyncRun {
     parameters: object(item.parameters, "parameters"), summary,
     external_collection: collection && parseExternalCollectionSummary(collection, requestedDate),
     soccerway_rich_details: syncType === "SOCCERWAY_BACKFILL" ? parseSoccerwayRichDetails(summary.rich_details) : undefined,
+    full_sync: syncType === "ALL_DATA" ? parseFullSyncPipeline(summary.pipeline) : undefined,
     error_message: nullableText(item.error_message, "error_message"),
     log_path: nullableText(item.log_path, "log_path"),
     history_queue: historyQueue ? {

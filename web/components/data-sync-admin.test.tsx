@@ -139,6 +139,30 @@ describe("DataSyncAdmin", () => {
     }
   });
 
+  it("shows a full sync's stages, provider outcomes and overall result", async () => {
+    const step = (name: string, label: string, status: string, extra: object = {}) => ({ name, label, status, duration_seconds: 90, ...extra });
+    const stage = (label: string, status: string, steps: object[] = []) => ({
+      name: label, label, status, steps,
+      started_at: status === "PENDING" ? null : "2026-09-30T10:00:01Z", finished_at: ["PENDING", "RUNNING"].includes(status) ? null : "2026-09-30T10:05:00Z",
+    });
+    const providers = stage("Other providers", "PARTIAL", [
+      step("soccervital", "SoccerVital", "SUCCEEDED"), step("pitchapi", "PitchAPI", "FAILED", { detail: "PitchAPI 503" }),
+    ]);
+    serve({
+      runs: [run("now", "ALL_DATA", "RUNNING", { summary: { pipeline: { outcome: "RUNNING", stages: [
+        providers, stage("External predictions", "RUNNING", [step("external", "External predictions", "RUNNING", { duration_seconds: null })]), stage("FotMob", "PENDING"),
+      ] } } })],
+      history: [run("before", "ALL_DATA", "FAILED", { error_message: "one or more operations failed", summary: { pipeline: { outcome: "PARTIAL", stages: [providers] } } })],
+    });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const [active, finished] = await screen.findAllByRole("list", { name: "Full sync stages", hidden: true });
+    expect(active.querySelector("[aria-current=step]")).toHaveTextContent("External predictions · Running");
+    expect(active).toHaveTextContent("FotMob · Not started");
+    expect(active).toHaveTextContent("SoccerVital · Completed · 90s");
+    expect(finished).toHaveTextContent("PitchAPI · Failed · 90s · PitchAPI 503");
+    expect(screen.getByText("Partially completed", { selector: "summary" })).toBeInTheDocument();
+  });
+
   it("shows the latest scheduled Soccerway enrichment alongside a manual run", async () => {
     serve({
       status: json({

@@ -822,11 +822,11 @@ total: fetched, admitted, updated, mapped, held, failed, skipped and requests.
 
 It runs on its own `SOCCERWAY_FIXTURES` lane (scheduled: the rolling window;
 manual: the selected UTC days, up to seven days ahead, read even when fresh).
-Full Sync (`sync-all`) dispatches a `SOCCERWAY_FIXTURES` run instead of reading
-inline, and the general history backfill dispatches Soccerway history to
-`SOCCERWAY_BACKFILL`, so neither duplicates a lane's work or waits on it. With
-`MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL=0` the fixture lane is off and
-`SOCCERWAY_BACKFILL` and Full Sync acquire fixtures inline as before.
+The general history backfill dispatches Soccerway history to `SOCCERWAY_BACKFILL`,
+so it neither duplicates a lane's work nor waits on it. [Full Sync](#full-sync-order)
+reads yesterday through tomorrow and leaves later days to this lane. With
+`MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL=0` the fixture lane is off,
+`SOCCERWAY_BACKFILL` acquires fixtures inline and Full Sync reads the whole window.
 
 #### Soccerway post-match details
 
@@ -1274,6 +1274,36 @@ verified availability is kept apart from untested assumptions.
 | Soccerway | Corners and cards for every sampled 2019-2021 match and one competition through 2026; three sampled competitions summary only | Before 2019; unsampled competitions |
 | FotMob | Premier League corners 2010-2024 samples, statistics-block yellow cards from 2018; three sampled competitions without statistics | Unsampled competitions and seasons |
 | API-Football, official sources | Nothing measured | All depth (no statistics capability port; budget owned by R12) |
+
+### Full Sync order
+
+Full Sync (`ALL_DATA`, `sync-all`) runs five stages in order. A stage starts once every
+step of the one before has ended, whatever its outcome:
+
+1. **API-Football**, with its history queue.
+2. **Every other enabled provider at once**: Soccerway, PitchAPI, SoccerVital and the
+   archives (OpenFootball, then Football-Data.co.uk, which share a sync lane). Fixtures are
+   then filled from the history they stored.
+3. **External predictions.**
+4. **MatchForge predictions.**
+5. **FotMob**: retained mapping repair, acquisition, then mapping convergence.
+
+Full Sync refreshes no predictions after FotMob; an operator refreshes them to use
+fixtures only FotMob had. The scheduled pending-forecast refresh is separate and still
+picks up changed fixtures once Full Sync releases the `FORECASTS` lane.
+
+A provider whose own lane is already running is not read twice. Full Sync waits for that
+run (20 minutes for stage 2, 60 for FotMob) and uses its result when it succeeded and
+covered the same days; otherwise it acquires the data itself. FotMob and PitchAPI still
+yield to a scheduled run that starts meanwhile. The Soccerway fixture schedule waits while
+Full Sync reads Soccerway.
+
+`summary.pipeline` records the stages, each step's status, times and reason, and the
+overall outcome (`SUCCEEDED`, `PARTIAL` or `FAILED`), and is updated while the run is
+active. The run itself is `FAILED` whenever a step failed or timed out. A retry, or a resume
+after an API restart, keeps the steps that succeeded for the same dates in the last six
+hours, and repeats the prediction stages only when an earlier step brought new data
+(`football.product.full_sync`).
 
 ### Operational provider transport
 

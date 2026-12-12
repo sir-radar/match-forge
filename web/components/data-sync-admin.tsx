@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
+import { FullSyncStages } from "@/components/full-sync-stages";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
@@ -23,7 +24,7 @@ type Action = {
 
 // Bulk and maintenance operations stay available but collapsed.
 const ADVANCED_ACTIONS: Action[] = [
-  { type: "ALL_DATA", title: "Full data sync", description: "Fixtures and scores, configured providers, historical sources, forecast refresh and external predictions.", button: "Run full sync", start: api.startAllDataSync },
+  { type: "ALL_DATA", title: "Full data sync", description: "API-Football first, then the other providers, external predictions, MatchForge predictions and finally FotMob. Refresh predictions again afterwards to use fixtures only FotMob had.", button: "Run full sync", start: api.startAllDataSync },
   { type: "MVP_SYNC", title: "API-Football fixtures", description: "Backfill the selected fixture range, update scores, then refresh history and standings.", button: "Sync API-Football", start: api.startMvpSync },
   { type: "FORECAST_REFRESH", title: "Forecast refresh", description: "Generate missing forecasts from stored history.", button: "Refresh forecasts", start: api.startForecastRefresh },
   { type: "EXTERNAL_PREDICTIONS", title: "External prediction collection", description: "Collect predictions from enabled public sources.", button: "Collect predictions", start: api.startExternalPredictionsSync },
@@ -65,6 +66,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
         {submitting[run.run_id] === "STOP" ? "Stopping…" : "Stop"}
       </button>
     </div>)}
+    {active.map((run) => run.full_sync && <div key={run.run_id} className="coverage-panel"><FullSyncStages run={run} pipeline={run.full_sync} /></div>)}
     <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
       <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>

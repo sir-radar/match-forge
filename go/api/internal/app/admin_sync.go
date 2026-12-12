@@ -108,8 +108,9 @@ const (
 	SyncSoccerwayLive     SyncType = "SOCCERWAY_LIVE"
 	SyncSoccerwayBackfill SyncType = "SOCCERWAY_BACKFILL"
 	// SyncSoccerwayFixtures acquires current, upcoming and selected-date Soccerway
-	// fixtures on its own SOCCERWAY_FIXTURES lane (#910), so historical backfill,
-	// identity reconciliation and Full Sync can neither delay nor duplicate it.
+	// fixtures on its own SOCCERWAY_FIXTURES lane (#910), so historical backfill and
+	// identity reconciliation can neither delay nor duplicate it. Full Sync joins a
+	// running one, and the schedule waits while Full Sync reads Soccerway itself.
 	SyncSoccerwayFixtures SyncType = "SOCCERWAY_FIXTURES"
 	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
 	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
@@ -2658,11 +2659,6 @@ func (application *App) startSync(syncType SyncType) http.HandlerFunc {
 		if err != nil {
 			application.writeSyncError(response, err)
 			return
-		}
-		// Full Sync dispatches Soccerway fixtures to their own lane (#910); the
-		// Python run no longer acquires them inline.
-		if syncType == SyncAllData && application.config.SoccerwayFixturesInterval > 0 {
-			application.startSoccerwayFixtures(request.Context(), soccerwayFixturesFullSyncInitiator, false)
 		}
 		application.writeJSON(response, http.StatusAccepted, run)
 	}
