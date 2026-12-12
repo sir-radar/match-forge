@@ -127,19 +127,9 @@ func parseExternalChunkPosition(asOf, cursor string, chunk *ExternalPredictionCh
 func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPredictionFilters) (ExternalPredictionPage, error) {
 	chunk := *filters.Chunk
 	query, args := filteredExternalPredictionsLight(filters)
-	if chunk.AsOf.IsZero() {
-		// The snapshot covers every row in scope now, including one stamped
-		// later than this read, so the same scan also gives the total.
-		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at)),count(*)"+query, args...).Scan(&chunk.AsOf, &chunk.Total)
-		if err != nil {
-			return ExternalPredictionPage{}, err
-		}
-	} else {
-		args = append(args, chunk.AsOf)
-		query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
-		if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total); err != nil {
-			return ExternalPredictionPage{}, err
-		}
+	query, args, err := readExternalSnapshot(ctx, tx, &chunk, query, args)
+	if err != nil {
+		return ExternalPredictionPage{}, err
 	}
 	if chunk.After != nil {
 		args = append(args, chunk.After.PredictionDate, chunk.After.CollectedAt, chunk.After.PredictionID)
@@ -157,20 +147,46 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 	}
 	page := ExternalPredictionPage{Predictions: items, Chunk: &chunk}
 	if chunk.After == nil {
-		if filters.IncludeSources {
-			if page.Sources, err = readExternalSourceSummaries(ctx, tx, filters); err != nil {
-				return ExternalPredictionPage{}, err
-			}
-		}
-		page.Consensus = []ExternalConsensus{}
-		if !filters.SkipConsensus && filters.Source == "" {
-			filters.Archive = false
-			available := false
-			if page.Consensus, available, err = readOptionalConsensus(ctx, tx, filters, externalConsensusTimeout); err != nil {
-				return ExternalPredictionPage{}, err
-			}
-			page.ConsensusUnavailable = !available
+		if err := readExternalScopeSummary(ctx, tx, filters, &page); err != nil {
+			return ExternalPredictionPage{}, err
 		}
 	}
 	return page, tx.Commit(ctx)
+}
+
+// readExternalSnapshot sets the chunk's snapshot time and total, and limits the
+// query to that snapshot.
+func readExternalSnapshot(ctx context.Context, tx pgx.Tx, chunk *ExternalPredictionChunk, query string, args []any) (string, []any, error) {
+	if chunk.AsOf.IsZero() {
+		// The snapshot covers every row in scope now, including one stamped
+		// later than this read, so the same scan also gives the total.
+		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at)),count(*)"+query, args...).Scan(&chunk.AsOf, &chunk.Total)
+		return query, args, err
+	}
+	args = append(args, chunk.AsOf)
+	query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
+	err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total)
+	return query, args, err
+}
+
+// readExternalScopeSummary adds the first chunk's source counts and consensus. The
+// consensus is last because its time limit lasts until the transaction ends.
+func readExternalScopeSummary(ctx context.Context, tx pgx.Tx, filters ExternalPredictionFilters, page *ExternalPredictionPage) error {
+	var err error
+	if filters.IncludeSources {
+		if page.Sources, err = readExternalSourceSummaries(ctx, tx, filters); err != nil {
+			return err
+		}
+	}
+	page.Consensus = []ExternalConsensus{}
+	if filters.SkipConsensus || filters.Source != "" {
+		return nil
+	}
+	filters.Archive = false
+	consensus, available, err := readOptionalConsensus(ctx, tx, filters, externalConsensusTimeout)
+	if err != nil {
+		return err
+	}
+	page.Consensus, page.ConsensusUnavailable = consensus, !available
+	return nil
 }
