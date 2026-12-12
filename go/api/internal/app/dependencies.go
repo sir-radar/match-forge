@@ -175,5 +175,8 @@ func NewDatabasePool(ctx context.Context, config Config) (*pgxpool.Pool, error) 
 	if config.DatabaseMaxConns > 0 {
 		poolConfig.MaxConns = config.DatabaseMaxConns
 	}
+	// Serving queries read few rows through wide plans whose estimated cost triggers
+	// JIT; compiling them took longer than running them and timed out fixture days.
+	poolConfig.ConnConfig.RuntimeParams["jit"] = "off"
 	return pgxpool.NewWithConfig(ctx, poolConfig)
 }
