@@ -480,6 +480,9 @@ func publicLogLine(line, home string) string {
 // publicLogEntry keeps a structured line's state and message. Everything else stays in
 // the protected file.
 func publicLogEntry(entry map[string]any) string {
+	if entry["state"] != nil {
+		delete(entry, "status") // A paused worker reports FAILED to its runner; the state says why.
+	}
 	var parts []string
 	for _, key := range []string{"status", "state", "stage", "message"} {
 		if value, ok := entry[key].(string); ok && value != "" {
