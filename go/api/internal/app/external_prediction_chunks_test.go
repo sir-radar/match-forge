@@ -112,7 +112,7 @@ func (store *externalPredictionsCaptureStore) ExternalPredictions(_ context.Cont
 	return store.page, nil
 }
 
-func TestDedicatedExternalPredictionEndpointsScopeAndPagination(t *testing.T) {
+func dedicatedPredictionsApp() (*App, *externalPredictionsCaptureStore) {
 	store := &externalPredictionsCaptureStore{
 		page: ExternalPredictionPage{
 			Predictions: []ExternalPrediction{},
@@ -121,64 +121,71 @@ func TestDedicatedExternalPredictionEndpointsScopeAndPagination(t *testing.T) {
 			Chunk:       &ExternalPredictionChunk{Size: 100, Total: 0, AsOf: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)},
 		},
 	}
-	application := New(Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 5 * time.Second}, nil, readinessStub{}, store)
+	return New(Config{AllowedOrigin: "http://127.0.0.1:3000", HandlerTimeout: 5 * time.Second}, nil, readinessStub{}, store), store
+}
 
-	// Overview enforces exclusion of soccervital & predictz, bounded chunking, and includes sources.
-	overviewResp := httptest.NewRecorder()
-	application.Handler().ServeHTTP(overviewResp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/overview?date=2026-12-10", nil))
-	if overviewResp.Code != http.StatusOK {
-		t.Fatalf("overview status = %d %s", overviewResp.Code, overviewResp.Body.String())
+func getExternalPredictions(t *testing.T, application *App, path string, want int) []byte {
+	t.Helper()
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/"+path, nil))
+	if response.Code != want {
+		t.Fatalf("%s status = %d %s, want %d", path, response.Code, response.Body.String(), want)
 	}
+	return response.Body.Bytes()
+}
+
+// Overview excludes soccervital and predictz, bounds its chunk and includes sources.
+func TestExternalPredictionOverviewScopeAndPagination(t *testing.T) {
+	application, store := dedicatedPredictionsApp()
+	body := getExternalPredictions(t, application, "overview?date=2026-12-10", http.StatusOK)
 	if len(store.captured) != 1 {
 		t.Fatalf("captured = %d, want 1", len(store.captured))
 	}
-	gotOverview := store.captured[0]
-	if !gotOverview.Archive || !gotOverview.PublicRegistry || !gotOverview.IncludeSources || gotOverview.SkipConsensus {
-		t.Fatalf("unexpected overview flags: %+v", gotOverview)
+	got := store.captured[0]
+	if !got.Archive || !got.PublicRegistry || !got.IncludeSources || got.SkipConsensus {
+		t.Fatalf("unexpected overview flags: %+v", got)
 	}
-	if gotOverview.Chunk == nil || gotOverview.Chunk.Size != defaultDedicatedChunkSize {
-		t.Fatalf("overview chunk = %+v, want size %d", gotOverview.Chunk, defaultDedicatedChunkSize)
+	if got.Chunk == nil || got.Chunk.Size != defaultDedicatedChunkSize {
+		t.Fatalf("overview chunk = %+v, want size %d", got.Chunk, defaultDedicatedChunkSize)
 	}
-	if !slices.Contains(gotOverview.ExcludeSources, "soccervital") || !slices.Contains(gotOverview.ExcludeSources, "predictz") {
-		t.Fatalf("overview ExcludeSources = %v, want soccervital & predictz", gotOverview.ExcludeSources)
+	for _, code := range []string{"soccervital", "predictz"} {
+		if !slices.Contains(got.ExcludeSources, code) {
+			t.Fatalf("overview ExcludeSources = %v, want %s", got.ExcludeSources, code)
+		}
 	}
+	requireFirstChunkSources(t, body)
+}
+
+func requireFirstChunkSources(t *testing.T, body []byte) {
+	t.Helper()
 	var payload map[string]any
-	if err := json.Unmarshal(overviewResp.Body.Bytes(), &payload); err != nil {
+	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatalf("decode overview response: %v", err)
 	}
 	if _, ok := payload["sources"]; !ok {
 		t.Fatalf("expected sources in first chunk overview response")
 	}
+}
 
-	// Overview rejects soccervital or predictz as explicit source.
-	for _, blocked := range []string{"soccervital", "predictz"} {
-		badResp := httptest.NewRecorder()
-		application.Handler().ServeHTTP(badResp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/overview?source="+blocked, nil))
-		if badResp.Code != http.StatusBadRequest {
-			t.Fatalf("overview?source=%s status = %d, want 400", blocked, badResp.Code)
-		}
-	}
-
-	// Provider endpoints force their own source, skip consensus, and reject other sources.
+// Provider endpoints force their own source and skip consensus.
+func TestExternalPredictionProviderEndpointsScopeAndPagination(t *testing.T) {
+	application, store := dedicatedPredictionsApp()
 	for _, code := range []string{"soccervital", "predictz"} {
-		resp := httptest.NewRecorder()
-		application.Handler().ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/"+code+"?date=2026-12-10&limit=50", nil))
-		if resp.Code != http.StatusOK {
-			t.Fatalf("%s status = %d %s", code, resp.Code, resp.Body.String())
-		}
+		getExternalPredictions(t, application, code+"?date=2026-12-10&limit=50", http.StatusOK)
 		got := store.captured[len(store.captured)-1]
 		if got.Source != code || !got.SkipConsensus || !got.IncludeSources || got.Chunk == nil || got.Chunk.Size != 50 {
 			t.Fatalf("%s filters = %+v", code, got)
 		}
-		other := "predictz"
-		if code == "predictz" {
-			other = "soccervital"
-		}
-		mismatch := httptest.NewRecorder()
-		application.Handler().ServeHTTP(mismatch, httptest.NewRequest(http.MethodGet, "/v1/external-predictions/"+code+"?source="+other, nil))
-		if mismatch.Code != http.StatusBadRequest {
-			t.Fatalf("%s?source=%s status = %d, want 400", code, other, mismatch.Code)
-		}
+	}
+}
+
+func TestExternalPredictionEndpointsRejectOtherSources(t *testing.T) {
+	application, _ := dedicatedPredictionsApp()
+	for _, path := range []string{
+		"overview?source=soccervital", "overview?source=predictz",
+		"soccervital?source=predictz", "predictz?source=soccervital",
+	} {
+		getExternalPredictions(t, application, path, http.StatusBadRequest)
 	}
 }
 

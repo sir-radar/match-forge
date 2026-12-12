@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -149,17 +150,25 @@ func waitScheduledPublicReport(t *testing.T, ctx context.Context, runner *Comman
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, run := range runs {
-				if run.Type != SyncPublicReports {
-					continue
-				}
-				last = run.Status
-				if run.Status == "SUCCEEDED" || run.Status == "FAILED" || run.Status == "CANCELLED" {
-					return run
-				}
+			run, finished := finishedPublicReport(runs, &last)
+			if finished {
+				return run
 			}
 		}
 	}
+}
+
+func finishedPublicReport(runs []SyncRun, last *string) (SyncRun, bool) {
+	for _, run := range runs {
+		if run.Type != SyncPublicReports {
+			continue
+		}
+		*last = run.Status
+		if slices.Contains([]string{"SUCCEEDED", "FAILED", "CANCELLED"}, run.Status) {
+			return run, true
+		}
+	}
+	return SyncRun{}, false
 }
 
 func TestPublicReadReportsDatabase(t *testing.T) {

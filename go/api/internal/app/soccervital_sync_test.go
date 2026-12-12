@@ -11,50 +11,43 @@ func TestSoccerVitalConfigFromEnv(t *testing.T) {
 	t.Setenv("POSTGRES_ADDR", "127.0.0.1:5432")
 	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
 
-	// Safe defaults: provider enabled for manual triggers, no unintended background polling.
-	defaults, err := ConfigFromEnv("test")
-	if err != nil {
-		t.Fatalf("ConfigFromEnv defaults: %v", err)
+	type settings struct {
+		enabled, live bool
+		interval      time.Duration
+		details       int
 	}
-	if !defaults.SoccerVitalEnabled || defaults.SoccerVitalLiveEnabled || defaults.SoccerVitalSyncInterval != 0 {
-		t.Fatalf("expected safe manual-only defaults, got %+v", defaults)
+	read := func() settings {
+		t.Helper()
+		config, err := ConfigFromEnv("test")
+		if err != nil {
+			t.Fatalf("ConfigFromEnv: %v", err)
+		}
+		return settings{config.SoccerVitalEnabled, config.SoccerVitalLiveEnabled, config.SoccerVitalSyncInterval, config.SoccerVitalDetailsLimit}
+	}
+	// Safe defaults: provider enabled for manual triggers, no unintended background polling.
+	if got := read(); !got.enabled || got.live || got.interval != 0 {
+		t.Fatalf("expected safe manual-only defaults, got %+v", got)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "true")
 	t.Setenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED", "true")
 	t.Setenv("MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL", "10m")
 	t.Setenv("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT", "25")
-
-	cfg, err := ConfigFromEnv("test")
-	if err != nil {
-		t.Fatalf("ConfigFromEnv: %v", err)
-	}
-	if !cfg.SoccerVitalEnabled || !cfg.SoccerVitalLiveEnabled {
-		t.Fatalf("expected SoccerVital enabled and live enabled, got %+v", cfg)
-	}
-	if cfg.SoccerVitalSyncInterval != 10*time.Minute {
-		t.Fatalf("expected 10m sync interval, got %v", cfg.SoccerVitalSyncInterval)
-	}
-	if cfg.SoccerVitalDetailsLimit != 25 {
-		t.Fatalf("expected details limit 25, got %d", cfg.SoccerVitalDetailsLimit)
+	if got, want := read(), (settings{true, true, 10 * time.Minute, 25}); got != want {
+		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "false")
-	disabled, err := ConfigFromEnv("test")
-	if err != nil {
-		t.Fatalf("ConfigFromEnv disabled: %v", err)
-	}
-	if disabled.SoccerVitalEnabled || disabled.SoccerVitalLiveEnabled || disabled.SoccerVitalSyncInterval != 0 {
-		t.Fatalf("expected SoccerVital completely disabled, got %+v", disabled)
+	if got := read(); got.enabled || got.live || got.interval != 0 {
+		t.Fatalf("expected SoccerVital completely disabled, got %+v", got)
 	}
 }
 
-func TestSoccerVitalProviderPermissionAndSyncArgs(t *testing.T) {
-	if got := syncProvider(SyncRequest{Type: SyncSoccerVital}); got != "soccervital" {
-		t.Fatalf("expected soccervital, got %q", got)
-	}
-	if got := syncProvider(SyncRequest{Type: SyncSoccerVitalLive}); got != "soccervital" {
-		t.Fatalf("expected soccervital, got %q", got)
+func TestSoccerVitalProviderPermission(t *testing.T) {
+	for _, kind := range []SyncType{SyncSoccerVital, SyncSoccerVitalLive} {
+		if got := syncProvider(SyncRequest{Type: kind}); got != "soccervital" {
+			t.Fatalf("expected soccervital, got %q", got)
+		}
 	}
 	if !liveSyncLane(SyncSoccerVitalLive) || liveSyncLane(SyncSoccerVital) {
 		t.Fatalf("unexpected liveSyncLane classification")
@@ -62,29 +55,28 @@ func TestSoccerVitalProviderPermissionAndSyncArgs(t *testing.T) {
 	if !slices.Contains(operationalProviderTypes(Config{SoccerVitalLiveEnabled: true}), SyncSoccerVitalLive) {
 		t.Fatalf("expected SOCCERVITAL_LIVE in operationalProviderTypes")
 	}
+}
 
-	args, err := syncCommandArgs(SyncRequest{
-		Type:            SyncSoccerVital,
-		FromDate:        "2026-12-10",
-		Date:            "2026-12-11",
-		SoccerVitalMode: "events",
-		DetailsLimit:    15,
-	})
-	if err != nil {
-		t.Fatalf("syncCommandArgs: %v", err)
-	}
-	for _, expected := range []string{"soccervital-sync", "--date", "2026-12-11", "--from-date", "2026-12-10", "--mode", "events", "--details-limit", "15"} {
-		if !slices.Contains(args, expected) {
-			t.Fatalf("expected %q in %v", expected, args)
+func TestSoccerVitalSyncArgs(t *testing.T) {
+	for _, test := range []struct {
+		request SyncRequest
+		want    []string
+	}{
+		{
+			SyncRequest{Type: SyncSoccerVital, FromDate: "2026-12-10", Date: "2026-12-11", SoccerVitalMode: "events", DetailsLimit: 15},
+			[]string{"soccervital-sync", "--date", "2026-12-11", "--from-date", "2026-12-10", "--mode", "events", "--details-limit", "15"},
+		},
+		{SyncRequest{Type: SyncSoccerVitalLive, DetailsLimit: 5}, []string{"soccervital-live", "--live-details-limit"}},
+	} {
+		args, err := syncCommandArgs(test.request)
+		if err != nil {
+			t.Fatalf("syncCommandArgs: %v", err)
 		}
-	}
-
-	liveArgs, err := syncCommandArgs(SyncRequest{Type: SyncSoccerVitalLive, DetailsLimit: 5})
-	if err != nil {
-		t.Fatalf("syncCommandArgs live: %v", err)
-	}
-	if !slices.Contains(liveArgs, "soccervital-live") || !slices.Contains(liveArgs, "--live-details-limit") {
-		t.Fatalf("unexpected live args %v", liveArgs)
+		for _, expected := range test.want {
+			if !slices.Contains(args, expected) {
+				t.Fatalf("expected %q in %v", expected, args)
+			}
+		}
 	}
 }
 

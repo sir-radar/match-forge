@@ -32,30 +32,32 @@ func providerFetchLevels(param string) string {
 // syncProviders are the providers a single-provider sync type can fetch from.
 var syncProviders = []string{"openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway", "soccervital"}
 
-// syncProvider names the one provider a sync type fetches from, or "" for
-// composite and provider-neutral types.
+// syncTypeProviders names the provider of each sync type tied to exactly one.
+var syncTypeProviders = map[SyncType]string{
+	SyncOpenFootball:      "openfootball",
+	SyncFootballDataUK:    "football_data_uk",
+	SyncFotMob:            "fotmob",
+	SyncPitchAPI:          "pitchapi",
+	SyncSoccerwayLive:     "soccerway",
+	SyncSoccerwayBackfill: "soccerway",
+	SyncSoccerwayFixtures: "soccerway",
+	SyncSoccerVital:       "soccervital",
+	SyncSoccerVitalLive:   "soccervital",
+}
+
+// syncProvider names the one provider a sync fetches from, or "" for composite
+// and provider-neutral types.
 func syncProvider(request SyncRequest) string {
 	switch request.Type {
-	case SyncOpenFootball:
-		return "openfootball"
-	case SyncFootballDataUK:
-		return "football_data_uk"
-	case SyncFotMob:
-		return "fotmob"
-	case SyncPitchAPI:
-		return "pitchapi"
-	case SyncSoccerwayLive, SyncSoccerwayBackfill, SyncSoccerwayFixtures:
-		return "soccerway"
-	case SyncSoccerVital, SyncSoccerVitalLive:
-		return "soccervital"
 	case SyncHistoryBackfill:
 		return request.HistoryProvider
 	case SyncProviderCoverageAudit, SyncCoverageGapRepair, SyncRetryRecoverableMappings:
-		if request.HistoryProvider != "" && request.HistoryProvider != "all" {
-			return request.HistoryProvider
+		if request.HistoryProvider == "all" {
+			return ""
 		}
+		return request.HistoryProvider
 	}
-	return ""
+	return syncTypeProviders[request.Type]
 }
 
 // fetchPermitted matches ProviderPermission.allows("STAGING_ONLY"): only NONE refuses.

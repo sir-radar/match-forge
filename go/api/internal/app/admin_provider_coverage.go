@@ -112,9 +112,9 @@ type ProviderCoverageKnowledgeItem struct {
 }
 
 type ProviderCoverageResponse struct {
-	Checkpoint string                          `json:"checkpoint,omitempty"`
-	Scope      map[string]any                  `json:"scope"`
-	Providers  []ProviderCapabilitySummary     `json:"providers"`
+	Checkpoint string                      `json:"checkpoint,omitempty"`
+	Scope      map[string]any              `json:"scope"`
+	Providers  []ProviderCapabilitySummary `json:"providers"`
 	Overview   struct {
 		AllProviders AllProvidersCoverageSummary   `json:"all_providers"`
 		Providers    []ProviderCoverageOverviewRow `json:"providers"`
@@ -236,7 +236,30 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	pRows, err := tx.Query(ctx, `
+	for _, read := range []func(context.Context, pgx.Tx, ProviderCoverageFilter, *ProviderCoverageResponse) error{
+		readCoverageProviders, readCoverageTotals, readCoverageOverview, readCoverageGaps,
+		readCoverageGapStatuses, readCoverageRecentRuns, readCoverageImprovements,
+	} {
+		if err := read(ctx, tx, filter, &out); err != nil {
+			return out, err
+		}
+	}
+	return out, tx.Commit(ctx)
+}
+
+// percentOf returns part as a percentage of whole, or nil when there is no whole.
+func percentOf(part, whole int) *float64 {
+	if whole <= 0 {
+		return nil
+	}
+	pct := float64(part) * 100.0 / float64(whole)
+	return &pct
+}
+
+func readCoverageProviders(
+	ctx context.Context, tx pgx.Tx, _ ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
+	rows, err := tx.Query(ctx, `
 		SELECT p.code, p.name, p.source_type,
 		       fp.level AS fetch_level, cp.level AS canonical_level
 		FROM football.providers p
@@ -245,13 +268,13 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		WHERE p.code !~ '^provider_(sprint2_)?[0-9a-f]{32}$'
 		ORDER BY (p.code = 'soccerway') DESC, p.code`)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for pRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var item ProviderCapabilitySummary
-		if err := pRows.Scan(&item.Code, &item.Name, &item.SourceType, &item.FetchPermission, &item.CanonicalPermission); err != nil {
-			pRows.Close()
-			return out, err
+		if err := rows.Scan(&item.Code, &item.Name, &item.SourceType, &item.FetchPermission, &item.CanonicalPermission); err != nil {
+			return err
 		}
 		item.Permitted = fetchPermitted(item.FetchPermission) && item.CanonicalPermission == "FULL"
 		item.Capabilities = map[string]bool{
@@ -261,11 +284,12 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		}
 		out.Providers = append(out.Providers, item)
 	}
-	pRows.Close()
-	if err := pRows.Err(); err != nil {
-		return out, err
-	}
+	return rows.Err()
+}
 
+func readCoverageTotals(
+	ctx context.Context, tx pgx.Tx, filter ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
 	if err := tx.QueryRow(ctx, `
 		SELECT count(DISTINCT f.fixture_id),
 		       count(DISTINCT f.fixture_id) FILTER (WHERE EXISTS (
@@ -276,18 +300,22 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		WHERE (f.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN $1::date AND $2::date`,
 		filter.FromDate, filter.ToDate,
 	).Scan(&out.Overview.AllProviders.ReferenceCanonicalCount, &out.Overview.AllProviders.AnyProviderMappedCount); err != nil {
-		return out, err
+		return err
 	}
 	out.Overview.AllProviders.ProvidersCount = len(out.Providers)
 	out.Overview.AllProviders.UnmappedCanonicalCount = max(
 		0, out.Overview.AllProviders.ReferenceCanonicalCount-out.Overview.AllProviders.AnyProviderMappedCount,
 	)
-	if out.Overview.AllProviders.ReferenceCanonicalCount > 0 {
-		pct := float64(out.Overview.AllProviders.AnyProviderMappedCount) * 100.0 / float64(out.Overview.AllProviders.ReferenceCanonicalCount)
-		out.Overview.AllProviders.ReferenceCoveragePct = &pct
-	}
+	out.Overview.AllProviders.ReferenceCoveragePct = percentOf(
+		out.Overview.AllProviders.AnyProviderMappedCount, out.Overview.AllProviders.ReferenceCanonicalCount,
+	)
+	return nil
+}
 
-	oRows, err := tx.Query(ctx, `
+func readCoverageOverview(
+	ctx context.Context, tx pgx.Tx, filter ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
+	rows, err := tx.Query(ctx, `
 		WITH prov AS (
 			SELECT p.id, p.code, p.name,
 			       fp.level AS fetch_level, cp.level AS canonical_level
@@ -361,11 +389,12 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		filter.FromDate, filter.ToDate, filter.Provider,
 	)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for oRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var row ProviderCoverageOverviewRow
-		if err := oRows.Scan(
+		if err := rows.Scan(
 			&row.Provider, &row.Name, &row.FetchPermission, &row.CanonicalPermission,
 			&row.AcquiredCount, &row.MappedCount, &row.IncorrectMappingCount,
 			&row.ReferenceCanonicalCount, &row.CanonicalMappedCount,
@@ -374,28 +403,22 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 			&row.UnknownCount, &row.UnsupportedCount, &row.RecoveredCount,
 			&row.LastAuditAt, &row.LastDurationSeconds,
 		); err != nil {
-			oRows.Close()
-			return out, err
+			return err
 		}
 		row.Permitted = fetchPermitted(row.FetchPermission) && row.CanonicalPermission == "FULL"
 		row.CanonicalMissingCount = max(0, row.ReferenceCanonicalCount-row.CanonicalMappedCount)
-		if row.AcquiredCount > 0 {
-			pct := float64(row.MappedCount) * 100.0 / float64(row.AcquiredCount)
-			row.MappingPct = &pct
-		}
-		if row.ReferenceCanonicalCount > 0 {
-			pct := float64(row.CanonicalMappedCount) * 100.0 / float64(row.ReferenceCanonicalCount)
-			row.ReferenceCoveragePct = &pct
-		}
+		row.MappingPct = percentOf(row.MappedCount, row.AcquiredCount)
+		row.ReferenceCoveragePct = percentOf(row.CanonicalMappedCount, row.ReferenceCanonicalCount)
 		out.Overview.AllProviders.OpenGapsCount += row.RecoverableGaps + row.BlockedCount + row.UnknownCount
 		out.Overview.AllProviders.RecoveredCount += row.RecoveredCount
 		out.Overview.Providers = append(out.Overview.Providers, row)
 	}
-	oRows.Close()
-	if err := oRows.Err(); err != nil {
-		return out, err
-	}
+	return rows.Err()
+}
 
+func readCoverageGaps(
+	ctx context.Context, tx pgx.Tx, filter ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
 	offset := (filter.Page - 1) * filter.PageSize
 	orderBy := "last_seen_at DESC, gap_id"
 	if filter.Sort == "matchday_asc" {
@@ -403,7 +426,7 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 	} else if filter.Sort == "attempts_desc" {
 		orderBy = "attempt_count DESC, last_seen_at DESC"
 	}
-	gRows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT gap_id::text, provider_code, gap_key, entity_kind, gap_type,
 		       matchday::text, country, competition_name, fixture_status,
 		       canonical_fixture_id::text, provider_match_id, provider_competition_id,
@@ -424,12 +447,13 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		filter.PageSize, offset,
 	)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for gRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var item ProviderCoverageGapItem
 		var total int
-		if err := gRows.Scan(
+		if err := rows.Scan(
 			&item.GapID, &item.ProviderCode, &item.GapKey, &item.EntityKind, &item.GapType,
 			&item.Matchday, &item.Country, &item.CompetitionName, &item.FixtureStatus,
 			&item.CanonicalFixtureID, &item.ProviderMatchID, &item.ProviderCompetitionID,
@@ -437,18 +461,18 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 			&item.AttemptCount, &item.RetryEligible, &item.NextAttemptAt,
 			&item.FirstSeenAt, &item.LastSeenAt, &item.ResolvedAt, &total,
 		); err != nil {
-			gRows.Close()
-			return out, err
+			return err
 		}
 		out.Gaps.Total = total
 		out.Gaps.Items = append(out.Gaps.Items, item)
 	}
-	gRows.Close()
-	if err := gRows.Err(); err != nil {
-		return out, err
-	}
+	return rows.Err()
+}
 
-	sRows, err := tx.Query(ctx, `
+func readCoverageGapStatuses(
+	ctx context.Context, tx pgx.Tx, filter ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
+	rows, err := tx.Query(ctx, `
 		SELECT status, count(*)
 		FROM football.product_provider_coverage_gaps
 		WHERE ($1 = 'all' OR provider_code = $1)
@@ -456,43 +480,45 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		GROUP BY status`, filter.Provider, filter.FromDate, filter.ToDate,
 	)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for sRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var st string
 		var cnt int
-		if err := sRows.Scan(&st, &cnt); err != nil {
-			sRows.Close()
-			return out, err
+		if err := rows.Scan(&st, &cnt); err != nil {
+			return err
 		}
 		out.Activity.StatusCounts[st] = cnt
 	}
-	sRows.Close()
-	if err := sRows.Err(); err != nil {
-		return out, err
-	}
+	return rows.Err()
+}
 
-	rRows, err := tx.Query(ctx, syncRunSelect+`
+func readCoverageRecentRuns(
+	ctx context.Context, tx pgx.Tx, _ ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
+	rows, err := tx.Query(ctx, syncRunSelect+`
 		WHERE sync_type IN ('PROVIDER_COVERAGE_AUDIT','COVERAGE_GAP_REPAIR','RETRY_RECOVERABLE_MAPPINGS','SOCCERWAY_FIXTURES')
 		ORDER BY requested_at DESC, run_id DESC
 		LIMIT 15`)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for rRows.Next() {
-		run, err := scanSyncRun(rRows)
+	defer rows.Close()
+	for rows.Next() {
+		run, err := scanSyncRun(rows)
 		if err != nil {
-			rRows.Close()
-			return out, err
+			return err
 		}
 		out.Activity.RecentRuns = append(out.Activity.RecentRuns, run)
 	}
-	rRows.Close()
-	if err := rRows.Err(); err != nil {
-		return out, err
-	}
+	return rows.Err()
+}
 
-	kRows, err := tx.Query(ctx, `
+func readCoverageImprovements(
+	ctx context.Context, tx pgx.Tx, filter ProviderCoverageFilter, out *ProviderCoverageResponse,
+) error {
+	rows, err := tx.Query(ctx, `
 		SELECT knowledge_id::text, provider_code, kind, scope_key, scope_kind,
 		       payload, evidence, status, requalified_count, recovered_count, updated_at
 		FROM football.product_provider_discovery_knowledge
@@ -501,23 +527,18 @@ func (runner *CommandSyncRunner) ProviderCoverage(
 		LIMIT 50`, filter.Provider,
 	)
 	if err != nil {
-		return out, err
+		return err
 	}
-	for kRows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var item ProviderCoverageKnowledgeItem
-		if err := kRows.Scan(
+		if err := rows.Scan(
 			&item.KnowledgeID, &item.ProviderCode, &item.Kind, &item.ScopeKey, &item.ScopeKind,
 			&item.Payload, &item.Evidence, &item.Status, &item.RequalifiedCount, &item.RecoveredCount, &item.UpdatedAt,
 		); err != nil {
-			kRows.Close()
-			return out, err
+			return err
 		}
 		out.Improvements = append(out.Improvements, item)
 	}
-	kRows.Close()
-	if err := kRows.Err(); err != nil {
-		return out, err
-	}
-
-	return out, tx.Commit(ctx)
+	return rows.Err()
 }

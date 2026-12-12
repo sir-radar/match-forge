@@ -1995,27 +1995,17 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 
 func populateProviderMatchdayDerived(item *ProviderMatchdayCoverage) {
 	item.RecoverableGaps = item.MissingCount + item.CanonicalMissingCount
-	if item.SourceCount != nil && *item.SourceCount > 0 {
-		pct := float64(item.AcquiredCount) * 100.0 / float64(*item.SourceCount)
-		item.AcquisitionPct = &pct
+	if item.SourceCount != nil {
+		item.AcquisitionPct = percentOf(item.AcquiredCount, *item.SourceCount)
 	}
-	if item.AcquiredCount > 0 {
-		pct := float64(item.MappedCount) * 100.0 / float64(item.AcquiredCount)
-		item.CoveragePct = pct
-		item.MappingPct = &pct
+	item.MappingPct = percentOf(item.MappedCount, item.AcquiredCount)
+	if item.MappingPct != nil {
+		item.CoveragePct = *item.MappingPct
 	}
-	if item.MappedCount > 0 {
-		pct := float64(item.EnrichedCount) * 100.0 / float64(item.MappedCount)
-		item.StatsCoveragePct = &pct
-	}
-	if item.ReferenceCanonicalCount > 0 {
-		refMapped := item.ReferenceCanonicalCount - item.CanonicalMissingCount
-		if refMapped < 0 {
-			refMapped = 0
-		}
-		pct := float64(refMapped) * 100.0 / float64(item.ReferenceCanonicalCount)
-		item.ReferenceCoveragePct = &pct
-	}
+	item.StatsCoveragePct = percentOf(item.EnrichedCount, item.MappedCount)
+	item.ReferenceCoveragePct = percentOf(
+		max(0, item.ReferenceCanonicalCount-item.CanonicalMissingCount), item.ReferenceCanonicalCount,
+	)
 	if item.PermissionLevel == "NONE" {
 		item.BlockedCount = item.MissingCount + item.CanonicalMissingCount
 		item.RecoverableGaps = 0
@@ -2600,7 +2590,7 @@ func (input *syncInput) validateSoccerVital(syncType SyncType) error {
 		if syncType != SyncSoccerVital {
 			return errors.New("mode is only supported for SoccerVital sync")
 		}
-		if input.Mode != "all" && input.Mode != "fixtures" && input.Mode != "results" && input.Mode != "events" {
+		if !slices.Contains([]string{"all", "fixtures", "results", "events"}, input.Mode) {
 			return errors.New("mode must be all, fixtures, results, or events")
 		}
 	}
