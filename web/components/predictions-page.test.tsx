@@ -275,6 +275,40 @@ describe("PredictionsPage", () => {
     expect(screen.queryByLabelText("All dates")).toBeNull();
   });
 
+  it("finishes a slow read once and applies changes that arrived during it in one later read", async () => {
+    const pending: Array<() => void> = [];
+    vi.mocked(fetch).mockImplementation((input: RequestInfo | URL) => new Promise((resolve) => {
+      pending.push(() => resolve(new Response(JSON.stringify({ ...predictionPage([prediction], String(input)), checkpoint: "v1;predictions=3" }), { status: 200 })));
+    }));
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]();
+    await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });
+    await waitFor(() => expect(FakeEventSource.latest()?.url).toContain("scopes=predictions"), { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    for (const sequence of [4, 5]) {
+      FakeEventSource.latest().emit("change", committedChange("predictions", sequence, { entity_type: "prediction", changes: ["settlement"], invalidates: ["predictions"], payload: { settlement_state: "WON" } }));
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    }
+    expect(pending).toHaveLength(2);
+    expect(vi.mocked(fetch).mock.calls[1][1]?.signal?.aborted).toBe(false);
+    pending[1]();
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2]();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(pending).toHaveLength(3);
+  }, 20_000);
+
+  it("keeps the selections and says so when only the consensus is unavailable", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => new Response(JSON.stringify({
+      ...predictionPage([prediction], String(input)), consensus: [], consensus_unavailable: true,
+    }), { status: 200 }));
+    render(<PredictionsPage initialDate="2026-09-28" />);
+    expect(await screen.findByRole("cell", { name: "Arsenal vs Chelsea" })).toBeInTheDocument();
+    expect(screen.getByText(/Consensus is temporarily unavailable/)).toBeInTheDocument();
+  });
+
   it("moves one day at a time and keeps the table scoped to that day", async () => {
     render(<PredictionsPage initialDate="2026-09-28" />);
     await screen.findByRole("cell", { name: "Arsenal vs Chelsea" });

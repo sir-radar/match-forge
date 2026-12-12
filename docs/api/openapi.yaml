@@ -270,6 +270,7 @@ paths:
                     properties:
                       predictions: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/ExternalPrediction' } }
                       consensus: { type: array, description: First chunk only., items: { $ref: '#/components/schemas/ExternalConsensus' } }
+                      consensus_unavailable: { type: boolean, description: Present and true when the consensus passed its time limit; the predictions are complete and `consensus` is empty. }
                       checkpoint: { type: string }
                       total: { type: integer, minimum: 0, description: Rows in the whole scope at `as_of`. }
                       next_cursor: { type: [string, 'null'] }

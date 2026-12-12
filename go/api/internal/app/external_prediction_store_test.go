@@ -15,6 +15,8 @@ func TestExternalPredictionReadersDatabase(t *testing.T) {
 	first, second := verifyExternalPages(t, store)
 	verifyExternalPageIdentities(t, first, second)
 	verifyExternalConsensus(t, first)
+	verifyExternalDayMatchesWholeRead(t, store, first, second)
+	verifyExternalConsensusTimeLimit(t, store)
 	verifyExternalSourceMetrics(t, store, counter)
 	verifyExternalRegistry(t, store)
 	verifyExternalCollectionActivity(t, store)
@@ -60,6 +62,54 @@ func verifyExternalConsensus(t *testing.T, page ExternalPredictionPage) {
 	item := page.Consensus[0]
 	if item.Count != 2 || item.Total != 2 || item.Market != "RESULT_1X2" || item.Conflicting != 0 {
 		t.Fatalf("invalid independent-source consensus: %+v", item)
+	}
+}
+
+// A dated read ranks only that day's predictions; its rows must not differ from
+// the read that ranks every prediction.
+func verifyExternalDayMatchesWholeRead(t *testing.T, store *PostgresProductStore, pages ...ExternalPredictionPage) {
+	t.Helper()
+	byDay := map[string][]ExternalPrediction{}
+	for _, page := range pages {
+		for _, row := range page.Predictions {
+			byDay[row.PredictionDate] = append(byDay[row.PredictionDate], row)
+		}
+	}
+	for day, want := range byDay {
+		date, err := time.Parse(time.DateOnly, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.ExternalPredictions(context.Background(), ExternalPredictionFilters{Date: date, Page: 1, PageSize: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotJSON, _ := json.Marshal(got.Predictions)
+		wantJSON, _ := json.Marshal(want)
+		if string(gotJSON) != string(wantJSON) {
+			t.Fatalf("%s: dated read differs from the whole read:\n%s\n%s", day, gotJSON, wantJSON)
+		}
+	}
+}
+
+func verifyExternalConsensusTimeLimit(t *testing.T, store *PostgresProductStore) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := store.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, available, err := readOptionalConsensus(ctx, tx, ExternalPredictionFilters{}, time.Millisecond)
+	if err != nil || available || rows == nil || len(rows) != 0 {
+		t.Fatalf("slow consensus must be reported, not returned or failed: %v %v %v", rows, available, err)
+	}
+	// The prediction read continues in the same transaction without the limit.
+	if _, err := tx.Exec(ctx, "SELECT pg_sleep(0.01)"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, available, err = readOptionalConsensus(ctx, tx, ExternalPredictionFilters{}, externalConsensusTimeout); err != nil || !available || len(rows) != 1 {
+		t.Fatalf("consensus must recover: %v %v %v", rows, available, err)
 	}
 }
 

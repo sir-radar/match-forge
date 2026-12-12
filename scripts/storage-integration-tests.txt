@@ -225,3 +225,4 @@ critical tests/integration/test_migration_20261209174737.py
 critical tests/integration/test_migration_20261210004706.py
 storage tests/integration/test_migration_20261211032653.py
 critical tests/integration/test_migration_20261211040000.py
+storage tests/integration/test_migration_20261212072926.py
