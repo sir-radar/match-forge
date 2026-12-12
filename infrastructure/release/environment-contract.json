@@ -227,14 +227,6 @@
       ],
       "secret": false
     },
-    "MATCHFORGE_BACKUP_PRIOR_RECEIPT": {
-      "scope": "runtime",
-      "requirement": "optional",
-      "services": [
-        "api",
-        "workers"
-      ]
-    },
     "MATCHFORGE_BACKUP_RECOVERABLE_INVENTORY": {
       "scope": "runtime",
       "requirement": "optional",
@@ -893,6 +885,80 @@
         "pool_max_conns"
       ],
       "description": "matchforge_migrate URL with options=-c role=matchforge_owner, used by the release agent for goose. Empty keeps DATABASE_URL."
+    },
+    "MATCHFORGE_BACKUP_DESTINATION": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "format": "enum",
+      "values": [
+        "DRIVE",
+        "S3"
+      ]
+    },
+    "MATCHFORGE_BACKUP_S3_ENDPOINT": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_DESTINATION": "S3"
+      }
+    },
+    "MATCHFORGE_BACKUP_S3_BUCKET": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_DESTINATION": "S3"
+      }
+    },
+    "MATCHFORGE_BACKUP_S3_CREDENTIALS_FILE": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_DESTINATION": "S3"
+      },
+      "secret": false
+    },
+    "MATCHFORGE_BACKUP_S3_REPOSITORY_ID": {
+      "scope": "runtime",
+      "requirement": "conditional",
+      "services": [
+        "api",
+        "workers"
+      ],
+      "required_when": {
+        "MATCHFORGE_BACKUP_DESTINATION": "S3"
+      }
+    },
+    "MATCHFORGE_BACKUP_S3_PREFIX": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
+    },
+    "MATCHFORGE_BACKUP_S3_REGION": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api",
+        "workers"
+      ]
     }
   },
   "provided_by_release": [

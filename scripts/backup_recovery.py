@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -13,10 +14,11 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from uuid import uuid4
 
 import psycopg
@@ -62,6 +64,40 @@ CAPTURE_SCOPES: dict[str, str | None] = {
 }
 # Only registrations retired as synthetic lineage may fail their reader in a governed restore.
 READER_TABLES = {"DATASET": "dataset_versions", "MODEL_ARTIFACT": "model_artifacts"}
+
+
+class WorkMeter:
+    """Receives measured progress. This one ignores it; an Admin job records it."""
+
+    def detail(self, text: str) -> None:
+        del text
+
+    def measure(
+        self,
+        done: int,
+        total: int | None,
+        *,
+        estimated: bool = False,
+        uploaded: int | None = None,
+    ) -> None:
+        del done, total, estimated, uploaded
+
+    def sample(self, sampler: Callable[[], None]) -> contextlib.AbstractContextManager[None]:
+        """Call ``sampler`` about once a second while the block runs."""
+        del sampler
+        return contextlib.nullcontext()
+
+
+UNMEASURED = WorkMeter()
+
+
+def stop_backends(application_name: str) -> None:
+    """End a dump inside the database container; stopping its client leaves it running."""
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as control:
+        control.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name=%s",
+            (application_name,),
+        )
 
 
 def global_fingerprint() -> str:
@@ -145,6 +181,8 @@ def capture_recovery(
     recovery_plan: dict[str, Any] | None = None,
     *,
     governed: bool = False,
+    meter: WorkMeter = UNMEASURED,
+    expected_bytes: int | None = None,
 ) -> dict[str, Any]:
     if governed and recovery_plan is None:
         raise ValueError("a governed capture needs the owner-reviewed inventory")
@@ -213,7 +251,13 @@ def capture_recovery(
                 check=True,
                 timeout=60,
             )
-        with (output / "database.dump").open("xb") as dump:
+        dump_client = "matchforge-backup-dump-" + uuid4().hex
+        dump_path, copied = output / "database.dump", [0]
+
+        def measure_capture() -> None:
+            meter.measure(dump_path.stat().st_size + sum(copied), expected_bytes, estimated=True)
+
+        with dump_path.open("xb") as dump, meter.sample(measure_capture):
             process = subprocess.Popen(
                 compose_command(
                     "pg_dump",
@@ -223,8 +267,10 @@ def capture_recovery(
                     "--compress=0",
                     "--snapshot",
                     snapshot,
+                    forward_env=("PGAPPNAME",),
                 ),
                 cwd=ROOT,
+                env={**os.environ, "PGAPPNAME": dump_client},
                 stdout=dump,
                 stderr=subprocess.DEVNULL,
             )
@@ -262,7 +308,10 @@ def capture_recovery(
                     if governed:
                         report["recovery_scope"]["governed_sha256"] = selected["governed_sha256"]
                 report["files"] = capture_files(
-                    refs, {"data": data_root, "repository": source_root}, output
+                    refs,
+                    {"data": data_root, "repository": source_root},
+                    output,
+                    on_file=copied.append,
                 )
                 if recovery_plan is not None:
                     report["artifact_reader_results"] = artifact_reader_results(
@@ -277,10 +326,12 @@ def capture_recovery(
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=30)
+                    stop_backends(dump_client)
         connection.rollback()
     if global_fingerprint() != globals_before:
         raise ValueError("global database metadata changed during capture; retry manually")
     report["global_metadata_fingerprint"] = globals_before
+    meter.detail("Calculating checksums of the captured files")
     # The repository archive supplies exact code, migrations, schemas, locks and
     # example configuration. Local credentials must be recovered separately.
     with (output / "application.tar").open("xb") as application:
@@ -493,13 +544,28 @@ def register_restore_database(control: psycopg.Connection[Any], database: str) -
     return True
 
 
+def measured_restore(
+    dump: IO[bytes], meter: WorkMeter, part: int, parts: int
+) -> contextlib.AbstractContextManager[None]:
+    """Measure pg_restore by how far it has read the dump it shares with this process."""
+    size = os.fstat(dump.fileno()).st_size
+
+    def measure() -> None:
+        meter.measure(part * size + os.lseek(dump.fileno(), 0, os.SEEK_CUR), parts * size)
+
+    return meter.sample(measure)
+
+
 def verify_restore(
     root: Path,
     destination: Path,
     *,
     allow_recoverable: bool = False,
     allow_governed: bool = False,
+    meter: WorkMeter = UNMEASURED,
+    restores: int = 1,
 ) -> dict[str, Any]:
+    meter.detail("Checking the files read back from the destination")
     report = verify_capture(
         root, allow_recoverable=allow_recoverable, allow_governed=allow_governed
     )
@@ -523,7 +589,11 @@ def verify_restore(
                     "killed run needs owner disposition",
                     file=sys.stderr,
                 )
-            with (root / "database.dump").open("rb") as dump:
+            meter.detail("Loading the backup into an isolated test database")
+            with (
+                (root / "database.dump").open("rb") as dump,
+                measured_restore(dump, meter, 0, restores),
+            ):
                 subprocess.run(
                     compose_command(
                         "pg_restore",
@@ -540,6 +610,7 @@ def verify_restore(
                     check=True,
                     timeout=3600,
                 )
+            meter.detail("Comparing every restored row and file with the original")
             params = psycopg.conninfo.make_conninfo(os.environ["DATABASE_URL"], dbname=database)
             with psycopg.connect(params) as restored:
                 restored.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -589,8 +660,11 @@ def verify_restore(
     return result
 
 
-def verify_cluster_restore(root: Path, report: dict[str, Any]) -> dict[str, Any]:
+def verify_cluster_restore(
+    root: Path, report: dict[str, Any], meter: WorkMeter = UNMEASURED
+) -> dict[str, Any]:
     """Replay global roles and original ownership outside the source cluster."""
+    meter.detail("Restoring roles and ownership in a separate database server")
     source = subprocess.check_output(
         [str(ROOT / "scripts/compose.sh"), "ps", "-q", "postgres"], cwd=ROOT, text=True, timeout=15
     ).strip()
@@ -647,7 +721,10 @@ def verify_cluster_restore(root: Path, report: dict[str, Any]) -> dict[str, Any]
                 check=True,
                 timeout=120,
             )
-        with (root / "database.dump").open("rb") as dump:
+        with (
+            (root / "database.dump").open("rb") as dump,
+            measured_restore(dump, meter, 1, 2),
+        ):
             subprocess.run(
                 [
                     "docker",
