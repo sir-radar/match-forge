@@ -220,7 +220,7 @@ def test_a_worker_restarts_soon_after_its_limit_and_backs_off_when_limits_repeat
 ) -> None:
     """12 December 2026: one normal one-hour limit idled R08 for the 30-minute cap."""
     supervisor.start(
-        FAKE_WORKER_SECONDS="30",
+        FAKE_WORKER_SECONDS="10",
         MATCHFORGE_WORKER_TIMEOUT="1",
         MATCHFORGE_WORKER_TIMEOUT_RESTART="2",
         MATCHFORGE_WORKER_BACKOFF_LIMIT="60",
@@ -245,7 +245,7 @@ def test_a_worker_restarts_soon_after_its_limit_and_backs_off_when_limits_repeat
 
 def test_repeated_limits_are_escalated_in_the_heartbeat(supervisor: Supervisor) -> None:
     supervisor.start(
-        FAKE_WORKER_SECONDS="30",
+        FAKE_WORKER_SECONDS="10",
         MATCHFORGE_WORKER_TIMEOUT="1",
         MATCHFORGE_WORKER_TIMEOUT_RESTART="1",
     )
@@ -260,7 +260,7 @@ def test_a_worker_that_ignores_the_stop_is_killed_before_the_next_starts(
     supervisor: Supervisor,
 ) -> None:
     supervisor.start(
-        FAKE_WORKER_SECONDS="30",
+        FAKE_WORKER_SECONDS="10",
         FAKE_IGNORE_STOP="1",
         MATCHFORGE_WORKER_TIMEOUT="1",
         MATCHFORGE_WORKER_STOP_GRACE="1",

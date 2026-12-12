@@ -834,6 +834,28 @@ def test_lineage_serves_a_forecast_bearing_absorbed_copy(
     assert pair["forecasts"] == [True, True]
 
 
+def test_impact_counts_the_forecasts_each_team_is_served(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """Counted by one lookup per fixture; must equal the join over every forecast."""
+    _forecast(connection, _fixture_id("historical", 0))
+    _forecast(connection, _fixture_id("operational", 0))
+    _forecast(connection, _fixture_id("operational", 1))
+    counts = {
+        team: connection.execute(
+            """SELECT count(*) FROM football.product_prematch_forecasts pf
+               JOIN football.product_fixtures f USING (fixture_id)
+               WHERE %s IN (f.home_team_id, f.away_team_id)""",
+            (team,),
+        ).fetchone()
+        for team in (OPERATIONAL, HISTORICAL)
+    }
+    impact = team_merge._impact(connection, OPERATIONAL, HISTORICAL)["teams"]
+    assert (impact["survivor"]["forecasts"],) == counts[OPERATIONAL] != (0,)
+    assert (impact["absorbed"]["forecasts"],) == counts[HISTORICAL]
+    assert isinstance(impact["survivor"]["forecasts"], int)
+
+
 def test_an_unverified_survivor_copy_swaps_or_holds(
     connection: psycopg.Connection[Any],
 ) -> None:
