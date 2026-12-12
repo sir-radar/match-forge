@@ -103,6 +103,10 @@ class Pipeline:
         if not checkpoint:
             return
         self.job.detail("Checking the saved progress")
+        if "upload_started" in checkpoint:
+            # Any stopped step can leave its lock. Restic removes only those of ended processes.
+            with contextlib.suppress(BackupError):
+                destination(self.config)[0].run("unlock")
         reason = self.checkpoint_problem(checkpoint)
         if reason is None:
             self.job.event("CHECKPOINT_REUSED", reused=sorted(checkpoint.keys() & REUSABLE))
@@ -181,11 +185,10 @@ class Pipeline:
         self.job.stage("UPLOADING", "Compressing, encrypting and uploading")
         restic, volume = destination(self.config)
         if "upload_started" in self.job.checkpoint:
-            # An interrupted attempt can leave its lock, finished packs that no index lists,
-            # or even a finished snapshot. Reusing them is an optimisation, so a repository
-            # another process holds is left alone.
+            # An interrupted attempt can leave finished packs that no index lists, or even a
+            # finished snapshot. Reusing them is an optimisation, so a repository another
+            # process holds is left alone.
             with contextlib.suppress(BackupError):
-                restic.run("unlock")
                 restic.run("repair", "index")
         self.job.save(upload_started=True)
         existing = self.snapshots()

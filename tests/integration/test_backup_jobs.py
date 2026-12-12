@@ -285,7 +285,8 @@ def test_paused_upload_resumes_from_its_snapshot_and_uploaded_data(lab: Lab) -> 
     result = lab.settle(worker)
     assert result["status"] == "VERIFIED", result
     assert result["captured_at"] == captured["captured_at"], "the resumed backup kept its snapshot"
-    assert result["data_added_packed_bytes"] < PAYLOAD_BYTES - 15e6, "finished packs were reused"
+    # Holds whether the pause came during the upload or just after its last pack.
+    assert sum(lab.packs().values()) < repository().stored_bytes() + 5e6, "nothing is stored twice"
     assert uploaded_packs.items() <= lab.packs().items()
     [(reused,)] = lab.query(
         "SELECT detail->'reused' FROM football.backup_events "
