@@ -499,16 +499,142 @@ def clone_workers(policy: IsolationPolicy, url: str, count: int) -> IsolationPol
     )
 
 
+TEMPLATE_LOCK_ID = 74839201
+TEMPLATE_PREFIX = "football_ci_tpl_"
+TEMPLATE_MARKER = "matchforge:ci-template"
+
+
+def _migrations_digest(migrations_dir: Path) -> str:
+    hasher = hashlib.sha256()
+    for path in sorted(migrations_dir.glob("*.sql")):
+        hasher.update(path.name.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
+def ensure_template(maintenance_url: str, migrations_dir: Path) -> str:
+    """Create and migrate a versioned CI template database once per migration set."""
+    name = f"{TEMPLATE_PREFIX}{_migrations_digest(migrations_dir)}"
+    with psycopg.connect(maintenance_url, autocommit=True) as connection:
+        connection.execute("SELECT pg_advisory_lock(%s)", (TEMPLATE_LOCK_ID,))
+        try:
+            row = connection.execute(
+                "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s",
+                (name,),
+            ).fetchone()
+            if row is not None and row[0] == TEMPLATE_MARKER:
+                return name
+            if row is not None:
+                connection.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+                )
+            connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+            template_url = make_conninfo(maintenance_url, dbname=name)
+            try:
+                for _ in range(2):
+                    subprocess.run(
+                        ["goose", "-dir", str(migrations_dir), "postgres", template_url, "up"],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                connection.execute(
+                    sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+                        sql.Identifier(name), sql.Literal(TEMPLATE_MARKER)
+                    )
+                )
+            except Exception:
+                connection.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+                )
+                raise
+            return name
+        finally:
+            connection.execute("SELECT pg_advisory_unlock(%s)", (TEMPLATE_LOCK_ID,))
+
+
+def prepare_from_template(
+    maintenance_url: str,
+    dbname: str,
+    template: str,
+    protected: Iterable[str] = (),
+) -> IsolationPolicy:
+    """Clone a verified CI template database into a fresh disposable database."""
+    if not template.startswith(TEMPLATE_PREFIX) or dbname == template:
+        raise DatabaseIsolationError(
+            f"refusing to clone {dbname!r} from non-template database {template!r}"
+        )
+    token = secrets.token_hex(32)
+    with psycopg.connect(maintenance_url, autocommit=True) as connection:
+        connection.execute("SELECT pg_advisory_lock(%s)", (TEMPLATE_LOCK_ID,))
+        try:
+            row = connection.execute(
+                "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = %s",
+                (template,),
+            ).fetchone()
+            if row is None or row[0] != TEMPLATE_MARKER:
+                raise DatabaseIsolationError(
+                    f"template database {template!r} is missing or not marked as a CI template"
+                )
+            connection.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(dbname), sql.Identifier(template)
+                )
+            )
+            connection.execute(
+                sql.SQL("COMMENT ON DATABASE {} IS {}").format(
+                    sql.Identifier(dbname), sql.Literal(marker_for(token))
+                )
+            )
+            cluster_row = connection.execute(
+                "SELECT system_identifier::text FROM pg_control_system()"
+            ).fetchone()
+            if cluster_row is None or cluster_row[0] is None:
+                raise DatabaseIsolationError("cannot read the cluster system identifier")
+            cluster = str(cluster_row[0])
+            oid_row = connection.execute(
+                "SELECT oid::bigint FROM pg_database WHERE datname = %s",
+                (dbname,),
+            ).fetchone()
+            if oid_row is None:
+                raise DatabaseIsolationError(f"cloned database {dbname!r} was not found")
+            new_oid = int(oid_row[0])
+            oids = connection.execute("SELECT oid::bigint FROM pg_database").fetchall()
+        finally:
+            connection.execute("SELECT pg_advisory_unlock(%s)", (TEMPLATE_LOCK_ID,))
+    return IsolationPolicy(
+        token=token,
+        cluster=cluster,
+        preexisting_oids=frozenset(int(r[0]) for r in oids),
+        protected=frozenset(protected),
+        prepared=f"{cluster}:{new_oid}",
+    )
+
+
+def _print_policy_exports(policy: IsolationPolicy, operating: str | None, url: str) -> int:
+    if operating:
+        _register_or_warn(operating, policy, url)
+    for key, value in policy.environment().items():
+        print(f"{key}={json.dumps(value)}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     """``prepare URL [OPERATING_URL]`` prints shell exports; ``verify`` checks the env."""
+    if len(argv) in {2, 3} and argv[0] == "ensure-template":
+        migrations_dir = Path(argv[2]) if len(argv) == 3 else Path("infrastructure/migrations")
+        print(ensure_template(argv[1], migrations_dir))
+        return 0
+    if len(argv) >= 4 and argv[0] == "prepare-template":
+        operating = argv[4] if len(argv) > 4 else None
+        policy = prepare_from_template(argv[1], argv[2], argv[3], _protected_from(operating))
+        return _print_policy_exports(policy, operating, make_conninfo(argv[1], dbname=argv[2]))
     if len(argv) >= 2 and argv[0] == "prepare":
         operating = argv[2] if len(argv) > 2 else None
         policy = prepare(argv[1], _protected_from(operating))
-        if operating:
-            _register_or_warn(operating, policy, argv[1])
-        for key, value in policy.environment().items():
-            print(f"{key}={json.dumps(value)}")
-        return 0
+        return _print_policy_exports(policy, operating, argv[1])
     if len(argv) == 3 and argv[0] == "clone-workers":
         policy = clone_workers(IsolationPolicy.from_environment(), argv[1], int(argv[2]))
         print(f"{PREPARED_ENV}={json.dumps(policy.prepared)}")
@@ -521,8 +647,9 @@ def main(argv: list[str]) -> int:
         guard_urls(IsolationPolicy.from_environment())
         return 0
     print(
-        "usage: database_isolation prepare URL [OPERATING_URL] "
-        "| clone-workers URL COUNT | verify | sweep URL",
+        "usage: database_isolation ensure-template ADMIN_URL [MIGRATIONS_DIR] "
+        "| prepare-template ADMIN_URL DBNAME TEMPLATE [OPERATING_URL] "
+        "| prepare URL [OPERATING_URL] | clone-workers URL COUNT | verify | sweep URL",
         file=sys.stderr,
     )
     return 2

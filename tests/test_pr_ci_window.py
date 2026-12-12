@@ -1479,3 +1479,33 @@ def test_policy_job_uses_xdist_gate_and_failure_signatures_normalize_coverage(
         ".venv/lib/python3.13/site-packages/coverage/control.py: CoverageWarning: No data",
         "Coverage failure: total of 61 is less than fail-under=62",
     ]
+
+
+def test_exact_hit_record_reuses_valid_evidence_and_rejects_failed_or_changed(
+    tmp_path: Path,
+) -> None:
+    runner = reuse_runner(tmp_path)
+    earlier_run(runner, "1" * 40, {"python": "success"}, base=runner.base)
+    hit = runner._exact_hit_record("1" * 40, "2026-12-10T00:00:00Z", 0.0)
+    assert hit is not None
+    assert hit["status"] == "success"
+    assert hit["setup_seconds"] == 0.0
+    assert hit["reused"] == ["python"]
+    assert runner._exact_hit_record("9" * 40, "2026-12-10T00:00:00Z", 0.0) is None
+
+    pr_local_ci.write_evidence(
+        runner.state,
+        {
+            "version": pr_local_ci.EVIDENCE_VERSION,
+            "base": runner.base,
+            "tree": "2" * 40,
+            "head": runner.head,
+            "commit": "f" * 40,
+            "status": "failure",
+            "jobs": [{"name": "python", "status": "failure"}],
+            "runner": pr_local_ci.runner_digest(),
+            "config": pr_local_ci.config_digest(runner.state),
+            "host": os.uname().nodename,
+        },
+    )
+    assert runner._exact_hit_record("2" * 40, "2026-12-10T00:00:00Z", 0.0) is None

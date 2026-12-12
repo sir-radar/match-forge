@@ -13,7 +13,9 @@ from tests.integration.database_isolation import (
     DatabaseIdentity,
     DatabaseIsolationError,
     IsolationPolicy,
+    _migrations_digest,
     marker_for,
+    prepare_from_template,
     worker_database_url,
 )
 
@@ -137,3 +139,22 @@ def test_worker_database_url_preserves_uri_and_handles_conninfo() -> None:
     conninfo = "user=football password=secret dbname=football_storage_test_1 host=127.0.0.1"
     rewritten = worker_database_url(conninfo, "gw2")
     assert "dbname=football_storage_test_1_gw2" in rewritten
+
+
+def test_migrations_digest_and_prepare_from_template_validation(tmp_path: Path) -> None:
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    (migrations / "0001_init.sql").write_text("CREATE TABLE t(id int);\n")
+    first = _migrations_digest(migrations)
+    assert first == _migrations_digest(migrations)
+    (migrations / "0002_next.sql").write_text("ALTER TABLE t ADD COLUMN name text;\n")
+    assert _migrations_digest(migrations) != first
+
+    with pytest.raises(DatabaseIsolationError, match="non-template"):
+        prepare_from_template("postgresql://u:p@127.0.0.1:5432/postgres", "test_db", "football")
+    with pytest.raises(DatabaseIsolationError, match="non-template"):
+        prepare_from_template(
+            "postgresql://u:p@127.0.0.1:5432/postgres",
+            "football_ci_tpl_abc",
+            "football_ci_tpl_abc",
+        )

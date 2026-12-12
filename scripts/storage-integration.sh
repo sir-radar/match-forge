@@ -65,24 +65,33 @@ cleanup() {
 
 trap cleanup EXIT HUP INT TERM
 
-./scripts/compose.sh exec -T postgres createdb -U "$POSTGRES_USER" "$TEST_DATABASE"
-DATABASE_CREATED=1
 TEST_DATA_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/matchforge-storage-test.XXXXXX")
 
 TEST_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/$TEST_DATABASE?sslmode=disable"
 export TEST_DATABASE_URL
 
-# Mark the new database disposable for this run and record the cluster's protected
-# identities. Every test connection is then checked by stable identity, not by name.
-isolation_exports=$(MATCHFORGE_TEST_OWNER_PID=$$ uv run python -m tests.integration.database_isolation prepare "$TEST_DATABASE_URL" "${DATABASE_URL:-}")
+if [ "${INTEGRATION_FRESH_MIGRATIONS:-0}" = 1 ]; then
+	./scripts/compose.sh exec -T postgres createdb -U "$POSTGRES_USER" "$TEST_DATABASE"
+	DATABASE_CREATED=1
+	# Mark the new database disposable for this run and record the cluster's protected
+	# identities. Every test connection is then checked by stable identity, not by name.
+	isolation_exports=$(MATCHFORGE_TEST_OWNER_PID=$$ uv run python -m tests.integration.database_isolation prepare "$TEST_DATABASE_URL" "${DATABASE_URL:-}")
+else
+	ADMIN_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/postgres?sslmode=disable"
+	TEMPLATE_DB=$(uv run python -m tests.integration.database_isolation ensure-template "$ADMIN_URL" infrastructure/migrations)
+	isolation_exports=$(MATCHFORGE_TEST_OWNER_PID=$$ uv run python -m tests.integration.database_isolation prepare-template "$ADMIN_URL" "$TEST_DATABASE" "$TEMPLATE_DB" "${DATABASE_URL:-}")
+	DATABASE_CREATED=1
+fi
 set -a
 eval "$isolation_exports"
 set +a
 DATABASE_URL="$TEST_DATABASE_URL"
 export DATABASE_URL
 
-goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
-goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
+if [ "${INTEGRATION_FRESH_MIGRATIONS:-0}" = 1 ]; then
+	goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
+	goose -dir infrastructure/migrations postgres "$TEST_DATABASE_URL" up
+fi
 if [ "$#" -gt 0 ]; then
 	[ "$focused" -eq 0 ] || printf 'Focused run: %s integration test file(s) in shard %s\n' "$#" "$shard"
 	workers=${INTEGRATION_PYTEST_WORKERS:-${PYTEST_XDIST_AUTO_NUM_WORKERS:-2}}
