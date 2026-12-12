@@ -389,10 +389,6 @@ def blank(task: str, mode: str, nonce: str = "", scope: str = UNKNOWN) -> dict[s
     return fields
 
 
-# Coverage verdicts without the evidence to judge (scripts/pr_local_ci.py).
-UNMEASURED = ("coverage incomplete", "coverage unverifiable")
-
-
 def unverified_jobs(evidence: dict[str, Any]) -> list[str]:
     """Missing, interrupted or partial evidence never passes: the run finished and
     every planned job has a verdict (scripts.pr_local_ci writes "running"
@@ -405,11 +401,36 @@ def unverified_jobs(evidence: dict[str, Any]) -> list[str]:
     elif evidence.get("only"):
         unverified.append("targeted baseline")
     else:
-        from scripts.pr_local_ci import result_name
+        from scripts.pr_local_ci import MEASURED, result_name
 
         ran = {j["name"] for j in jobs if j["status"] in VERDICTS}
-        unverified += sorted({result_name(job) for job in plan} - ran)
+        planned = {result_name(job) for job in plan}
+        # A runner older than combined coverage never planned its verdict.
+        planned |= {"coverage"} if planned & MEASURED else set()
+        unverified += sorted(planned - ran)
     return unverified
+
+
+def never_pre_existing(failed: list[dict[str, Any]]) -> str | None:
+    """Why some failure blocks whatever the base shows, so nothing needs reproducing."""
+    # Only a failure with named signatures can be compared with the base.
+    unnamed = [j["name"] for j in failed if not j.get("failures")]
+    if unnamed:
+        return f"has failures that name no test or finding: {', '.join(unnamed)}"
+    # A failed migration, or a test job that never reached its test summary
+    # (initialization, empty or skipped suite), verified nothing.
+    setup = [
+        j["name"]
+        for j in failed
+        if any(f.startswith(("migration ", "setup ")) for f in j["failures"])
+    ]
+    if setup:
+        return f"did not run its tests in {', '.join(setup)}; fix the test setup on the base first"
+    # The coverage verdict is already relative to main's baseline.
+    for job in failed:
+        if job["name"] == "coverage":
+            return f"fails combined coverage: {job.get('detail') or ', '.join(job['failures'])}"
+    return None
 
 
 class Agent:
@@ -998,27 +1019,8 @@ class Agent:
         failed = [j for j in jobs if j["status"] == "failure"]
         if not failed:
             return f"Local CI passed on {head[:12]}."
-        # Only a failure with named signatures can be pre-existing; the rest block now.
-        unnamed = [j["name"] for j in failed if not j.get("failures")]
-        if unnamed:
-            raise Blocked(
-                f"PR #{number} at {head[:12]} has failures that name no test or finding: "
-                f"{', '.join(unnamed)}."
-            )
-        # A failed migration, a test job that never reached its test summary
-        # (initialization, empty or skipped suite) or coverage that could not be
-        # measured verified nothing: the change is unverified even when the base fails
-        # the same way, so it is never pre-existing.
-        setup = [
-            j["name"]
-            for j in failed
-            if any(f.startswith(("migration ", "setup ", *UNMEASURED)) for f in j["failures"])
-        ]
-        if setup:
-            raise Blocked(
-                f"PR #{number} at {head[:12]} did not run its tests or measure their "
-                f"coverage in {', '.join(setup)}; fix that on the base first."
-            )
+        if reason := never_pre_existing(failed):
+            raise Blocked(f"PR #{number} at {head[:12]} {reason}.")
         baseline = self.local_ci(base_sha, base_sha)
         ran = {j["name"] for j in (baseline or {}).get("jobs", ())}
         missing = {j["name"] for j in failed} - ran

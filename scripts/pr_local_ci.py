@@ -95,6 +95,8 @@ UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline", "coverage"
 MEASURED = frozenset({"python", *(f"integration-{shard}" for shard in SHARDS.values())})
 # Coverage verdicts that measured too little to serve as a baseline.
 COVERAGE_UNUSABLE = ("coverage incomplete", "coverage unverifiable")
+# Percentage points of timing-dependent lines (retries, races) two runs may differ by.
+COVERAGE_TOLERANCE = 0.1
 # Records whose finished jobs count: completed runs, and runs a crash, reboot, error or
 # stop interrupted ("running" is the checkpoint a live run rewrites after every job).
 # Only a job's own success is adopted; the run's overall status never is.
@@ -872,43 +874,31 @@ class Runner:
         ci_coverage.prepare(work)
 
     def coverage_baseline(self) -> dict[str, Any] | None:
-        """The newest signed full coverage verdict of this base or an ancestor of it.
+        """The signed coverage verdict of this base, or of its newest main ancestor.
 
-        Its artifacts are content-addressed and checked for compatibility file by file,
-        so it may come from an earlier runner; an incomplete or unverifiable verdict
-        never serves."""
+        A merged pull request leaves main with the tree it verified, so its verdict is
+        main's coverage and the chain needs a full run only to start. Artifacts are
+        content-addressed and checked file by file, so the verdict may come from an
+        earlier runner; an incomplete or unverifiable one never serves."""
+        history = git(self.mirror, "log", "--first-parent", "--format=%T", "-n", "1000", self.base)
+        age = {tree: index for index, tree in reversed(list(enumerate(history.split())))}
         found = []
         for path in (self.state / "evidence").glob("*.json"):
             base, _, tree = path.stem.partition("-")
+            if tree not in age:
+                continue
             try:
-                record = read_evidence(self.state, base, tree)
+                record = read_evidence(self.state, base, tree) or {}
             except (OSError, ValueError, KeyError):
                 continue
-            if (
-                not record
-                or record.get("head") != base
-                or record.get("status") not in FINISHED
-                or record.get("host") != os.uname().nodename
-                or record.get("config") != config_digest(self.state)
-            ):
+            if record.get("status") not in FINISHED:
                 continue
-            verdict = next((j for j in record.get("jobs", ()) if j["name"] == "coverage"), None)
-            if (
-                verdict is None
-                or "total" not in verdict
-                or not verdict.get("full")
-                or any(f.startswith(COVERAGE_UNUSABLE) for f in verdict.get("failures", ()))
-            ):
-                continue
-            ancestor = subprocess.run(
-                [GIT, f"--git-dir={self.mirror}", "merge-base", "--is-ancestor", base, self.base],
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-            if ancestor.returncode == 0:
-                found.append((str(record.get("finished_at", "")), verdict))
-        return max(found, key=lambda item: item[0])[1] if found else None
+            for job in record.get("jobs", ()):
+                if job["name"] == "coverage" and not any(
+                    failure.startswith(COVERAGE_UNUSABLE) for failure in job.get("failures", ())
+                ):
+                    found.append(((age[tree], not job["full"]), job))
+        return min(found, key=lambda item: item[0])[1] if found else None
 
     def measured_evidence(self, plan: dict[str, Any]) -> tuple[list[str], list[str]]:
         """Every measured job's artifacts, and a failure for each job without them."""
@@ -932,8 +922,8 @@ class Runner:
         """Combined unit and integration coverage (scripts/ci_coverage.py).
 
         A full run needs coverage from every measured job and the floor. A pull request
-        combines its own and reused evidence with the newest full baseline of main and
-        needs the floor, no regression against that baseline, and the floor on its
+        adds its own and reused evidence to main's newest verdict and needs the floor, no
+        regression against the full baseline behind that verdict, and the floor on its
         changed statements. Missing or incompatible evidence is a failure, never a pass.
         """
         if "coverage" not in plan["plan"] or self.stop.is_set():
@@ -948,20 +938,25 @@ class Runner:
             if baseline is not None:
                 pool = [*baseline["coverage"], *pool]
             elif not self.full:
-                failures.append("coverage incomplete: no full coverage baseline of main")
+                failures.append("coverage incomplete: no coverage baseline of main")
             artifacts = [ci_coverage.load(self.store, digest) for digest in dict.fromkeys(pool)]
-            arcs, notes = ci_coverage.combine(artifacts, self.blobs, ci_coverage.host_version())
+            arcs, used, notes = ci_coverage.combine(
+                artifacts, self.blobs, ci_coverage.host_version()
+            )
             lines += [f"set aside: {note}" for note in notes]
             report = ci_coverage.report(work, arcs, self.blobs)
             total = ci_coverage.total(report)
             floor = ci_coverage.floor(git(self.mirror, "show", f"{self.base}:pyproject.toml"))
-            extra.update(total=round(total, 2), coverage=digests)
+            # The full baseline's total travels with the chain, so small drops inside the
+            # tolerance cannot add up from one merge to the next.
+            reference = baseline["reference"] if baseline else round(total, 2)
+            extra.update(total=round(total, 2), reference=reference, coverage=used)
             lines.append(f"combined total {total:.2f}% (floor {floor:g}%)")
             if total < floor:
                 failures.append("coverage total below floor")
             if baseline is not None:
-                lines.append(f"baseline {baseline['total']:.2f}%")
-                if round(total, 2) < baseline["total"]:
+                lines.append(f"full baseline {reference:.2f}%")
+                if total < reference - COVERAGE_TOLERANCE:
                     failures.append("coverage regression against the main baseline")
             if not self.full:
                 changed = ci_coverage.changed_lines(

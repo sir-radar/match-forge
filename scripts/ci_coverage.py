@@ -20,8 +20,9 @@ The ``coverage`` verdict combines artifacts, deduplicating overlap:
 Coverage itself computes the totals over every source file in the merge tree (an
 unmeasured file counts as uncovered). A full run (baseline or nightly regression)
 requires its own complete set and enforces the floor. A pull request projects its
-results onto the newest full baseline of main, then requires the floor, no
-regression against that baseline, and the floor on its changed statements.
+results onto the evidence of the newest verified main commit, then requires the
+floor, no regression against the full baseline that evidence descends from, and the
+floor on its changed statements. Its verdict is the next pull request's baseline.
 """
 
 from __future__ import annotations
@@ -199,7 +200,7 @@ def load(store: Path, digest: str) -> dict[str, Any]:
         raise Incompatible(f"coverage artifact {digest[:12]} is missing") from error
     if hashlib.sha256(payload).hexdigest() != digest:
         raise Incompatible(f"coverage artifact {digest[:12]} was altered")
-    return dict(json.loads(gzip.decompress(payload)))
+    return {**json.loads(gzip.decompress(payload)), "digest": digest}
 
 
 def verified(store: Path, digests: Iterable[str]) -> bool:
@@ -230,9 +231,9 @@ def compatible(
 
 def combine(
     artifacts: list[dict[str, Any]], tree: dict[str, str], version: str
-) -> tuple[dict[str, set[tuple[int, int]]], list[str]]:
+) -> tuple[dict[str, set[tuple[int, int]]], list[str], list[str]]:
     """Arcs per current source file from compatible, current evidence (oldest first),
-    and why any artifact was set aside."""
+    the digests of the artifacts that still contribute, and why any was set aside."""
     usable, notes = compatible(artifacts, tree, version)
     chosen: dict[tuple[str, str], dict[str, Any]] = {}
     ordered = sorted(enumerate(usable), key=lambda item: (item[1]["created_at"], item[0]))
@@ -255,7 +256,7 @@ def combine(
         for source, found in artifact["arcs"][context].items():
             if artifact["sources"].get(source) == tree.get(source, "-"):
                 arcs.setdefault(source, set()).update(map(tuple, found))
-    return arcs, notes
+    return arcs, [a["digest"] for a in usable if id(a) in live], notes
 
 
 def report(

@@ -180,7 +180,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 PASSED_CI: dict[str, Any] = {
     "status": "success",
     "plan": ["python"],
-    "jobs": [{"name": "python", "status": "success"}],
+    "jobs": [{"name": name, "status": "success"} for name in ("python", "coverage")],
 }
 
 
@@ -704,7 +704,13 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
         {"status": "running", "plan": ["python"], "jobs": [passed]},
         {"status": "success", "plan": ["python", "storage"], "jobs": [passed]},
         {"status": "success", "jobs": [passed]},
-        {"status": "success", "plan": ["python"], "only": ["python"], "jobs": [passed]},
+        {"status": "success", "plan": ["python"], "jobs": [passed]},  # a runner without coverage
+        {
+            "status": "success",
+            "plan": ["python"],
+            "only": ["python"],
+            "jobs": [passed, {"name": "coverage", "status": "success"}],
+        },
     ):
         ci[(main, head)] = record
         with pytest.raises(at.Blocked, match="did not verify every applicable job"):
@@ -712,7 +718,7 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
     ci[(main, head)] = {
         "status": "failure",
         "plan": ["go", "python"],
-        "jobs": [go, {"name": "python", "status": "success"}],
+        "jobs": [go, passed, {"name": "coverage", "status": "success"}],
     }
     with pytest.raises(at.Blocked, match="no usable baseline"):
         worker.merge(pull)  # signed failed evidence alone never authorizes delivery
@@ -724,14 +730,19 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
         worker.merge(pull)
     # A failed migration on both sides never counts as pre-existing: no test ran.
     setup = {"name": "integration-core", "status": "failure", "failures": ["migration 1_a.sql"]}
-    ci[(main, head)] = {"status": "failure", "plan": ["storage"], "jobs": [setup]}
+    measured = {"name": "coverage", "status": "failure", "failures": ["coverage incomplete: x"]}
+    ci[(main, head)] = {"status": "failure", "plan": ["storage"], "jobs": [setup, measured]}
     ci[(main, main)] = {"status": "failure", "jobs": [setup]}
     with pytest.raises(at.Blocked, match="did not run its tests"):
+        worker.merge(pull)
+    # Coverage is judged against main already: it blocks without rerunning the base.
+    ci[(main, head)] = {"status": "failure", "plan": ["python"], "jobs": [passed, measured]}
+    with pytest.raises(at.Blocked, match="fails combined coverage: coverage incomplete"):
         worker.merge(pull)
     ci[(main, head)] = {
         "status": "failure",
         "plan": ["go", "python"],
-        "jobs": [go, {"name": "python", "status": "success"}],
+        "jobs": [go, passed, {"name": "coverage", "status": "success"}],
     }
     ci[(main, main)] = {"status": "failure", "jobs": [{**go, "failures": ["b.go: x (cyclop)"]}]}
     with pytest.raises(at.Blocked, match="not on"):

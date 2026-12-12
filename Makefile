@@ -137,7 +137,7 @@ test-coverage:
 	@$(TOOL_ENV); uv run coverage erase
 	@$(TOOL_ENV); PYTEST_XDIST_AUTO_NUM_WORKERS=$(PYTEST_WORKERS) $(HEAVY) uv run coverage run -m pytest --ignore=tests/integration -n auto
 	@$(TOOL_ENV); uv run coverage combine -q
-	@$(TOOL_ENV); uv run coverage report --skip-covered
+	@$(TOOL_ENV); uv run coverage report --skip-covered --fail-under=0
 
 build: build-python build-rust build-go
 

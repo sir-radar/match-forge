@@ -63,7 +63,7 @@ def measure(root: Path, job: str, tests: list[str], tree: dict[str, str], when: 
 
 def covered(root: Path, digests: list[str], tree: dict[str, str]) -> dict[str, Any]:
     artifacts = [cc.load(root / "store", digest) for digest in digests]
-    arcs, notes = cc.combine(artifacts, tree, cc.host_version())
+    arcs, _, notes = cc.combine(artifacts, tree, cc.host_version())
     found = cc.report(root, arcs, tree)
     found["notes"] = notes
     return found
@@ -134,16 +134,16 @@ def test_incompatible_missing_or_altered_evidence_never_counts(repo: Path) -> No
     unit = measure(repo, "python", ["tests"], tree, "2026-12-06T00:00:00+00:00")
     shard = measure(repo, "integration-core", ["tests"], tree, "2026-12-06T00:00:00+00:00")
     artifacts = [cc.load(repo / "store", unit), cc.load(repo / "store", shard)]
-    assert cc.combine(artifacts, tree, "0.0")[1] == [
+    assert cc.combine(artifacts, tree, "0.0")[2] == [
         "python: coverage " + artifacts[0]["coverage"] + " is not 0.0",
         "integration-core: coverage " + artifacts[1]["coverage"] + " is not 0.0",
     ]
     # A schema change retires integration evidence only; a lock change retires both.
     migrated = write(repo, {cc.SCHEMA + "/2.sql": "select 2;\n"})
-    arcs, notes = cc.combine(artifacts, migrated, cc.host_version())
+    arcs, _, notes = cc.combine(artifacts, migrated, cc.host_version())
     assert [note.split(":")[0] for note in notes] == ["integration-core"] and arcs
     locked = write(repo, {"uv.lock": "two\n"})
-    arcs, notes = cc.combine(artifacts, locked, cc.host_version())
+    arcs, _, notes = cc.combine(artifacts, locked, cc.host_version())
     assert len(notes) == 2 and arcs == {}
     path = repo / "store" / f"{unit}.json.gz"
     path.write_bytes(path.read_bytes() + b"x")
@@ -230,7 +230,7 @@ def test_verdicts_project_onto_the_main_baseline_and_fail_closed(repo: Path) -> 
         "version": pr_local_ci.EVIDENCE_VERSION,
         "base": main,
         "head": main,
-        "tree": tree[cc.SCHEMA + "/"][:40],
+        "tree": git(repo, "rev-parse", f"{main}^{{tree}}").strip(),
         "status": "success",
         "host": os.uname().nodename,
         "config": pr_local_ci.config_digest(runner.state),
@@ -246,7 +246,7 @@ def test_verdicts_project_onto_the_main_baseline_and_fail_closed(repo: Path) -> 
     assert unverified["status"] == "failure"
     assert {
         "coverage incomplete: integration-core has no coverage evidence",
-        "coverage incomplete: no full coverage baseline of main",
+        "coverage incomplete: no coverage baseline of main",
         "coverage incomplete: python has no coverage evidence",
     } <= set(unverified["failures"])
     pr_local_ci.write_evidence(runner.state, record)
@@ -279,3 +279,15 @@ def test_verdicts_project_onto_the_main_baseline_and_fail_closed(repo: Path) -> 
     )
     found = judge(pr, repo, {"python": [rerun], "integration-core": [again]})
     assert found["status"] == "success" and found["total"] == 100.0, found
+
+    # Once merged, its verdict is main's baseline: the next pull request, which touches
+    # no measured code, needs no new full run. Superseded artifacts are not carried.
+    assert set(found["coverage"]) == {rerun, again}
+    merged = {"base": main, "head": head, "jobs": [found]}
+    merged["tree"] = git(repo, "rev-parse", f"{head}^{{tree}}").strip()
+    pr_local_ci.write_evidence(runner.state, record | merged)
+    write(repo, {"tests/test_d.py": "def test_d():\n    pass\n"})
+    later = git(repo, "rev-parse", "HEAD").strip()
+    following = verdict_runner(repo, head, later, full=False)
+    empty = measure(repo, "python", ["tests/test_d.py"], following.blobs, "2026-12-06T03:00:00")
+    assert judge(following, repo, {"python": [empty]})["status"] == "success"

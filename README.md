@@ -281,8 +281,8 @@ Every workflow goes through `make`. Run `make -n <target>` to see what a target 
 | Turn the launchd operating services off for good / back on | `make services-stop` / `make services-start` |
 | Format all languages | `make format` |
 | Lint, type-check, vet | `make lint` |
-| Unit tests (Python with the coverage floor, Rust, Go) | `make test` |
-| Python tests with branch coverage and the coverage floor | `make test-coverage` |
+| Unit tests (Python with branch coverage, Rust, Go) | `make test` |
+| Python unit tests with branch coverage ([local CI enforces the combined floor](docs/ci.md#combined-coverage)) | `make test-coverage` |
 | Build all artifacts | `make build` |
 | Architecture boundary check | `make architecture-check` |
 | Verify the tracked project status | `make project-status-check` |

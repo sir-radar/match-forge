@@ -197,14 +197,18 @@ The `coverage` job combines artifacts and counts overlapping coverage once:
 | Run | Requirement |
 | --- | --- |
 | Full baseline or nightly regression of main | Evidence from every measured job; total at or above the floor |
-| Pull request | Its own and reused evidence, projected onto the newest full baseline of main (the base or an ancestor). The total must stay at or above the floor and must not fall below that baseline. Changed statements must meet the floor. |
+| Pull request | Its own and reused evidence, added to the evidence of the newest verified main commit. The total must stay at or above the floor and within 0.1 points of the last full baseline (timing-dependent lines vary between runs). Changed statements must meet the floor. |
+
+A merged pull request leaves main with the tree it verified, so its verdict becomes
+the next baseline. A full run is needed only to start the chain or to refresh it
+(`make local-ci-full` or the nightly regression).
 
 Missing evidence, a missing baseline or an unreadable artifact fails the job as
-`coverage incomplete` or `coverage unverifiable`. The merge gate never treats
-those failures as pre-existing. Reproducing `coverage` on a base reruns every
-measured job, so a full baseline is required only when it is materially needed.
-The unit run no longer enforces the floor alone, because database code is
-covered by integration tests.
+`coverage incomplete` or `coverage unverifiable`. The verdict is already relative
+to main, so the merge gate blocks on any coverage failure without reproducing it on
+the base. It also refuses evidence that ran measured jobs without a `coverage`
+verdict, such as a run by an older runner. `make test-coverage` reports unit
+coverage without enforcing the floor, because integration tests cover database code.
 
 ## Autonomous PR delivery
 
@@ -820,7 +824,8 @@ The aggregate independently recalculates the selection from the event and
 checkout. It requires an exact match to the classifier outputs and the
 declared workflow dependencies. Every selected job must finish successfully.
 The gate rejects missing results, unexpected execution and unexpected skips.
-The Python branch coverage floor is 67%. In full runs, the ordinary and
+The floor for [combined coverage](#combined-coverage) is `fail_under` in
+`pyproject.toml`. In full hosted runs, the ordinary and
 numerical suites run concurrently and both must succeed before coverage is
 combined. The numerical suite keeps all existing fits and property tests.
 
