@@ -993,6 +993,8 @@ class HistoricalBackfillStore:
         if stored == incoming:
             return "existing"
         if stored[:3] + stored[4:] == incoming[:3] + incoming[4:]:
+            if match.kickoff_precision == "DATE_ONLY" and stored[3].date() == kickoff.date():
+                return "existing"  # The same date; the reading says nothing about the time.
             # Same match read again with another kickoff, typically by a newer parser.
             # Stored history is corrected only through provider-integrity remediation,
             # so the reading is recorded for review and the fixture is left unchanged.

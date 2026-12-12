@@ -345,7 +345,13 @@ def raw_divergence(record: Record, ctx: Context) -> list[Finding]:
             )
         )
     parsed = record.raw.parsed_kickoff
-    if parsed is not None and parsed != record.kickoff_at:
+    # A date-only reading says nothing about the time, so only another date diverges.
+    same = parsed == record.kickoff_at or (
+        parsed is not None
+        and record.raw.parsed_precision == "DATE_ONLY"
+        and parsed.date() == record.kickoff_at.date()
+    )
+    if parsed is not None and not same:
         offset = round((record.kickoff_at - parsed).total_seconds() / 60)
         findings.append(
             Finding(

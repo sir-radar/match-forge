@@ -11,10 +11,12 @@ import hashlib
 import json
 import os
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -129,8 +131,15 @@ def _import(connection: Connection[Any], root: Path) -> None:
     entry = openfootball.OpenFootballCatalogEntry(
         "openfootball", REVISION, "2025-26", source_file, "League One 2025/26", 2, 2
     )
-    for match in openfootball.parse_competition(entry):
-        assert store.import_match(match, snapshot, ACQUIRED) == "inserted"
+    for match, raw in zip(openfootball.parse_competition(entry), MATCHES, strict=True):
+        # Parser v2 stored this file's times as exact; it is read date-only since v5.
+        kickoff = datetime.fromisoformat(f"{raw['date']}T{raw['time']}")
+        stored = replace(
+            match,
+            kickoff_at=kickoff.replace(tzinfo=ZoneInfo("Europe/London")),
+            kickoff_precision="EXACT",
+        )
+        assert store.import_match(stored, snapshot, ACQUIRED) == "inserted"
     csv_bytes = CSV.encode()
     digest = hashlib.sha256(csv_bytes).hexdigest()
     fduk = HistoricalBackfillStore(

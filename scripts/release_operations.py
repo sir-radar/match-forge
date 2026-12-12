@@ -47,6 +47,8 @@ PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
+# Reviewed wrong provider kickoffs, in config/provider-integrity/<operation id>.json.
+PROVIDER_KICKOFF_HANDLER = "provider-kickoff-corrections@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -245,6 +247,22 @@ HANDLERS = {
         " a retry opens only the missing holds.",
         execution="COOPERATIVE",
     ),
+    PROVIDER_KICKOFF_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        ("20261206120004",),
+        "football",
+        (
+            "config/provider-integrity/",
+            "python/football/src/football/product/fixture_kickoff_authority.py",
+            "python/football/src/football/product/provider_kickoff_corrections.py",
+        ),
+        1,
+        "No manifest fixture still shows the wrong exact kickoff; each change is in"
+        " football.fixture_kickoff_corrections.",
+        "Committed corrections stay. Investigate the reported fixtures, then retry;"
+        " a retry touches only rows that still show the wrong kickoff.",
+        execution="COOPERATIVE",
+    ),
     "external-contextual-backfill@1": Handler(
         frozenset({"APPROVAL_REQUIRED", "MANUAL"}),
         ("20261118231118",),
@@ -351,7 +369,7 @@ check_handler_contract(HANDLERS)
 
 
 def provider_hold_manifest(operation: dict[str, Any]) -> str:
-    """The reviewed hold manifest a provider-integrity-holds@2 declaration names by its ID."""
+    """The reviewed manifest a provider hold or kickoff declaration names by its ID."""
     return f"config/provider-integrity/{operation['id']}.json"
 
 
@@ -959,7 +977,10 @@ def check_pr(run: Callable[..., str], base: str, head: str) -> None:
             if path in changed:
                 for entry in entries:
                     validate_new_declaration(entry)
-                    if entry["handler"] == DECLARED_PROVIDER_HOLD_HANDLER:
+                    if entry["handler"] in {
+                        DECLARED_PROVIDER_HOLD_HANDLER,
+                        PROVIDER_KICKOFF_HANDLER,
+                    }:
                         manifest = provider_hold_manifest(entry)
                         listed = run("ls-tree", "--name-only", head, "--", manifest)
                         if manifest not in listed.splitlines():

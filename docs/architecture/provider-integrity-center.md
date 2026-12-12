@@ -635,6 +635,14 @@ never tuned after seeing results.
      crosswalk change;
    - single-provider score contradictions stay `SUSPECTED` until a second
      independent source.
+   The 12 December 2026 check against Football-Data.co.uk's raw 2025-26 CSVs found
+   the ten registered one-hour files early and eight other files right; `at.1` is
+   early against its own `-full` file and joined the root cause. `at.2` has no
+   reference yet and stays exact. The parser reads the registered files date-only
+   (`SHIFTED_TIME_FILES`), and `provider-kickoff-corrections@1` repairs the stored
+   rows from `config/provider-integrity/<operation id>.json`: a time with evidence
+   moves to the real kickoff, any other keeps its date only, both through
+   `football.fixture_kickoff_corrections`.
 5. PR #723's holds link to findings. A hold whose finding is `REFUTED` is
    released through its incident, with a receipt.
 6. Model input follows directive section 2, not a corruption rate: the restated

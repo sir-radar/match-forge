@@ -24,6 +24,7 @@ from football.product import (
     competition_rehoming,
     competition_standardization,
     provider_integrity_holds,
+    provider_kickoff_corrections,
     result_review,
     season_identity,
     team_admission,
@@ -1268,6 +1269,7 @@ class Worker:
             operations.TEAM_IDENTITY_HANDLER: self.reconcile_team_identities,
             operations.PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
+            operations.PROVIDER_KICKOFF_HANDLER: self.correct_provider_kickoffs,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
         }.get(handler)
@@ -2267,6 +2269,61 @@ class Worker:
             progress,
             running,
             f"Held {after['held']} fixtures out of model input; none remain eligible.",
+        )
+
+    def correct_provider_kickoffs(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        key = operation["id"]
+        manifest = provider_kickoff_corrections.load_manifest(
+            self.reviewed_input(operation, running, operations.provider_hold_manifest(operation))
+        )
+        with self.connect() as db:
+            identity = operating_identity(db)
+            before = provider_kickoff_corrections.preview(db, manifest)
+        # The first preview is the evidence; a continued run starts from fewer rows.
+        progress.setdefault("kickoffs_before", before)
+        if before["pending"]:
+            self.backup(key, identity, progress)
+            self.require_reviewed_target(running, operation)
+            left = self.timeout - (time.monotonic() - self.started) - 600
+            budget = min(HOLD_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
+            with self.connect(read_only=False) as db:
+                if operating_identity(db) != identity:
+                    raise Block("The operating database changed after the kickoff preview.")
+                # Each batch commits on its own (provider_kickoff_corrections.apply).
+                db.commit()
+                run = provider_kickoff_corrections.apply(
+                    db,
+                    manifest,
+                    "agent:release-operation",
+                    deadline=time.monotonic() + budget.total_seconds(),
+                    stop=self.cutover_waiting,
+                )
+            if not run.complete:
+                progress.update(
+                    status="RUNNING",
+                    reason=f"Corrected {run.opened} kickoffs in this run; the next run continues.",
+                )
+                self.save(key, progress)
+                return False
+        with self.connect() as db:
+            operating_identity(db)
+            after = provider_kickoff_corrections.preview(db, manifest)
+        if after["pending"]:
+            raise Block(f"Provider kickoff corrections incomplete after apply: {after}.")
+        directory = self.directory / "operation-evidence" / key
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(
+            directory / "provider-kickoffs.json",
+            {"before": progress["kickoffs_before"], "after": after},
+        )
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"Corrected {after['corrected']} kickoffs and withdrew the time of"
+            f" {after['withdrawn']}; none still shows the wrong time.",
         )
 
     def assess_provider_integrity(

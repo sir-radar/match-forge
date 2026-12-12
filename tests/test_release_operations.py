@@ -16,6 +16,7 @@ import psycopg
 import pytest
 from football.product import external_fixture_reconciliation as external_fixtures
 from football.product import provider_integrity_holds as provider_holds
+from football.product import provider_kickoff_corrections as provider_kickoffs
 
 from scripts import release_operations as operations
 from scripts.release_agent import Block, ResticBackups, Retry, write_private
@@ -727,6 +728,57 @@ def test_provider_holds_read_the_manifest_their_handler_names(
     assert read == [relative]
     assert applied == ["holds-v2"]
     assert progress["status"] == "COMPLETED"
+
+
+def test_provider_kickoffs_continue_until_no_row_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(
+        id="kickoffs-v1",
+        handler=operations.PROVIDER_KICKOFF_HANDLER,
+        migrations=["20261206120004"],
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    done = {"fixtures": 3, "corrected": 1, "withdrawn": 2}
+    stored = {"pending": 3}
+    runs = iter(
+        [
+            provider_holds.HoldRun(2, 1, False, 0, 50),
+            provider_holds.HoldRun(1, 1, True, 0, 50),
+        ]
+    )
+    backups: list[str] = []
+
+    class WriteConnection(FakeConnection):
+        def commit(self) -> None: ...
+
+    def apply(*_: Any, **__: Any) -> provider_holds.HoldRun:
+        run = next(runs)
+        stored["pending"] -= run.opened
+        return run
+
+    monkeypatch.setattr(worker, "reviewed_input", lambda op, running, path: Path(path))
+    monkeypatch.setattr(worker, "connect", lambda *, read_only=True: WriteConnection())
+    monkeypatch.setattr(worker, "backup", lambda key, identity, progress: backups.append(key))
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(provider_kickoffs, "load_manifest", lambda path: {"name": str(path)})
+    monkeypatch.setattr(provider_kickoffs, "preview", lambda db, manifest: done | stored)
+    monkeypatch.setattr(provider_kickoffs, "apply", apply)
+    progress: dict[str, Any] = {}
+    assert not worker.correct_provider_kickoffs(operation, progress, state["running"])
+    assert progress["status"] == "RUNNING"
+    assert worker.correct_provider_kickoffs(operation, progress, state["running"])
+    assert progress["status"] == "COMPLETED"
+    assert backups == ["kickoffs-v1", "kickoffs-v1"]
+    evidence = worker.directory / "operation-evidence/kickoffs-v1/provider-kickoffs.json"
+    assert json.loads(evidence.read_text()) == {
+        "before": done | {"pending": 3},
+        "after": done | {"pending": 0},
+    }
 
 
 @pytest.mark.parametrize("origin", operations.REVIEWED_LEGACY_OPERATIONS)

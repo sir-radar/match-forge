@@ -633,6 +633,8 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/operational_store.py": 1,
     "python/football/src/football/product/provider_integrity/openfootball.py": 2,
     "python/football/src/football/product/provider_integrity_holds.py": 1,
+    # Governed kickoff correction: touches only a row that still shows the wrong kickoff.
+    "python/football/src/football/product/provider_kickoff_corrections.py": 1,
     "python/football/src/football/product/provider_requalification.py": 1,
     "python/football/src/football/product/result_quarantine.py": 1,
     "python/football/src/football/product/result_recovery.py": 2,

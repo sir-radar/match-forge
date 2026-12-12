@@ -156,7 +156,7 @@ def test_score_contradiction_disputed_and_refuted(tmp_path: Path) -> None:
 
 
 def test_raw_divergence_separates_parser_from_normalization(tmp_path: Path) -> None:
-    record = _one(tmp_path, time="15:00")
+    record = _records(tmp_path, "2025-26", "en.2.json", [_match("2025-11-08", time="15:00")])[0]
     assert record.kickoff_at is not None
     record.kickoff_at += timedelta(hours=1)
     [kickoff] = checks.raw_divergence(record, _context())
@@ -165,6 +165,16 @@ def test_raw_divergence_separates_parser_from_normalization(tmp_path: Path) -> N
     record.home_goals = 3
     found = {f.flags: f.layer for f in checks.raw_divergence(record, _context(VERIFICATION))}
     assert found == {("SCORE",): "PARSER", ("KICKOFF",): "PARSER"}
+
+
+def test_a_date_only_reading_diverges_only_on_another_date(tmp_path: Path) -> None:
+    record = _one(tmp_path, time="14:00")
+    assert record.raw is not None and record.raw.parsed_precision == "DATE_ONLY"
+    record.kickoff_at, record.precision = datetime(2025, 11, 8, 15, tzinfo=UTC), "EXACT"
+    assert checks.raw_divergence(record, _context()) == []
+    record.kickoff_at += timedelta(days=1)
+    [finding] = checks.raw_divergence(record, _context())
+    assert finding.flags == ("KICKOFF",)
 
 
 def test_out_of_season_is_structural(tmp_path: Path) -> None:
@@ -194,6 +204,8 @@ def test_round_order_flags_the_restart_dated_a_year_early(tmp_path: Path) -> Non
 
 def test_kickoff_offset_reports_the_offset_and_needs_raw_to_confirm(tmp_path: Path) -> None:
     record = _one(tmp_path, time="14:00")
+    # The time an earlier parser stored as exact; the file is now read date-only.
+    record.kickoff_at, record.precision = datetime(2025, 11, 8, 14, tzinfo=UTC), "EXACT"
     record.independent = [_value(record, score=(2, 1), minutes=-60, derivation=DATABASE)]
     [finding] = checks.kickoff_offset(record, _context())
     assert finding.status == "SUSPECTED"

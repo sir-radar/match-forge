@@ -32,7 +32,7 @@ from football.storage.transactions import require_idle_connection
 
 PROVIDER_CODE = "openfootball"
 REPOSITORY_URL = "https://github.com/openfootball/football.json.git"
-PARSER_VERSION = "openfootball-product-v4"
+PARSER_VERSION = "openfootball-product-v5"
 LOGGER = logging.getLogger(__name__)
 _GIT_NETWORK_TIMEOUT_SECONDS = 300.0
 _GIT_LOCAL_TIMEOUT_SECONDS = 30.0
@@ -108,6 +108,15 @@ _CLOCKS = {code: _TIMEZONES[country] for code, country in _COUNTRIES.items()} | 
     # The UEFA catalogue uses CET/CEST across host countries.
     "uefa": "Europe/Berlin",
 }
+# Files whose local times upstream states one hour early
+# (UPSTREAM_2025_26_LOCAL_MINUS_ONE_HOUR_TIMES in config/provider-integrity/policy-v1.json).
+# Their dates are right, so a kickoff read from them keeps its date only.
+SHIFTED_TIME_FILES = frozenset(
+    f"2025-26/{competition}.json"
+    for competition in (
+        "at.1", "be.1", "de.2", "en.3", "en.4", "es.2", "fr.2", "gr.1", "it.2", "sco.1", "tr.1",
+    )
+)  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +221,7 @@ def parse_competition(entry: OpenFootballCatalogEntry) -> list[HistoricalMatch]:
         away = _team_name(raw.get("team2"))
         if not home or not away or home == away:
             continue
-        kickoff, precision = _kickoff(raw, competition_id)
+        kickoff, precision = _kickoff(raw, competition_id, entry.season)
         parsed.append(
             HistoricalMatch(
                 provider_match_id=ids[index],
@@ -349,7 +358,9 @@ def run_backfill(
     return summary.to_dict()
 
 
-def _kickoff(raw: dict[str, object], competition_id: str) -> tuple[datetime, KickoffPrecision]:
+def _kickoff(
+    raw: dict[str, object], competition_id: str, season: str | None
+) -> tuple[datetime, KickoffPrecision]:
     day = datetime.strptime(str(raw["date"]), "%Y-%m-%d")
     raw_time = raw.get("time")
     offset = _UTC_OFFSET_TIME.fullmatch(raw_time.strip()) if isinstance(raw_time, str) else None
@@ -365,6 +376,7 @@ def _kickoff(raw: dict[str, object], competition_id: str) -> tuple[datetime, Kic
     timezone = _CLOCKS.get(competition_id.split(".", 1)[0])
     if (
         timezone is not None
+        and f"{season}/{competition_id}.json" not in SHIFTED_TIME_FILES
         and isinstance(raw_time, str)
         and re.fullmatch(r"\d{1,2}:\d{2}", raw_time)
     ):
