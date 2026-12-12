@@ -157,7 +157,7 @@ export function PredictionsPage({
           onRefresh={refresh}
         />
 
-        <ConsensusResource loading={predictions.loading} rows={consensus} />
+        <ConsensusResource loading={predictions.loading} unavailable={predictions.consensusUnavailable} rows={consensus} />
 
         <PredictionTableResource day={day} predictions={predictions} reset={resetFilters} />
 
@@ -167,11 +167,14 @@ export function PredictionsPage({
   );
 }
 
-function ConsensusResource({ loading, rows }: {
+function ConsensusResource({ loading, unavailable, rows }: {
   loading: boolean;
+  unavailable: boolean;
   rows: ExternalConsensus[];
 }) {
-  if (loading || rows.length === 0) return null;
+  if (loading) return null;
+  if (unavailable) return <p role="status" className="mx-auto max-w-[1720px] px-4 py-2 text-mf-11 text-mf-muted">Consensus is temporarily unavailable. The selections below are complete.</p>;
+  if (rows.length === 0) return null;
   return <Consensus rows={rows} />;
 }
 

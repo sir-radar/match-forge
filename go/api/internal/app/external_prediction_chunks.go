@@ -129,16 +129,17 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 	query, args := filteredExternalPredictionsLight(filters)
 	if chunk.AsOf.IsZero() {
 		// The snapshot covers every row in scope now, including one stamped
-		// later than this read.
-		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at))"+query, args...).Scan(&chunk.AsOf)
+		// later than this read, so the same scan also gives the total.
+		err := tx.QueryRow(ctx, "SELECT GREATEST(transaction_timestamp(),max(ep.collected_at)),count(*)"+query, args...).Scan(&chunk.AsOf, &chunk.Total)
 		if err != nil {
 			return ExternalPredictionPage{}, err
 		}
-	}
-	args = append(args, chunk.AsOf)
-	query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
-	if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total); err != nil {
-		return ExternalPredictionPage{}, err
+	} else {
+		args = append(args, chunk.AsOf)
+		query += fmt.Sprintf(" AND ep.collected_at<=$%d", len(args))
+		if err := tx.QueryRow(ctx, "SELECT count(*)"+query, args...).Scan(&chunk.Total); err != nil {
+			return ExternalPredictionPage{}, err
+		}
 	}
 	if chunk.After != nil {
 		args = append(args, chunk.After.PredictionDate, chunk.After.CollectedAt, chunk.After.PredictionID)
@@ -156,19 +157,19 @@ func readExternalArchiveChunk(ctx context.Context, tx pgx.Tx, filters ExternalPr
 	}
 	page := ExternalPredictionPage{Predictions: items, Chunk: &chunk}
 	if chunk.After == nil {
-		if filters.SkipConsensus || filters.Source != "" {
-			page.Consensus = []ExternalConsensus{}
-		} else {
-			filters.Archive = false
-			consensusQuery, consensusArgs := filteredExternalPredictionsComparison(filters)
-			if page.Consensus, err = externalConsensus(ctx, tx, consensusQuery, consensusArgs); err != nil {
-				return ExternalPredictionPage{}, err
-			}
-		}
 		if filters.IncludeSources {
 			if page.Sources, err = readExternalSourceSummaries(ctx, tx, filters); err != nil {
 				return ExternalPredictionPage{}, err
 			}
+		}
+		page.Consensus = []ExternalConsensus{}
+		if !filters.SkipConsensus && filters.Source == "" {
+			filters.Archive = false
+			available := false
+			if page.Consensus, available, err = readOptionalConsensus(ctx, tx, filters, externalConsensusTimeout); err != nil {
+				return ExternalPredictionPage{}, err
+			}
+			page.ConsensusUnavailable = !available
 		}
 	}
 	return page, tx.Commit(ctx)
