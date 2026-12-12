@@ -4929,6 +4929,27 @@ class Agent:
             versions[name] = version
         return versions
 
+    def probe_running(self, running: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+        """Probe the serving release, accepting a service it deliberately kept.
+
+        A release that restarts one service leaves the other on the version recorded
+        at cutover. That exact version is ready too, as is the release's own version
+        once the kept service restarts. Any other version is not.
+        """
+        recorded = running.get("services") or {}
+        own = (running["sha"], running["release_id"])
+        versions = {}
+        for name in ("api", "web"):
+            version = self.services.probe(name)
+            if version is None:
+                return None
+            kept = recorded.get(name) or {}
+            observed = (version.get("code_commit_sha"), version.get("release_id"))
+            if observed not in (own, (kept.get("sha", own[0]), kept.get("release_id", own[1]))):
+                return None
+            versions[name] = version
+        return versions
+
     def wait_for(
         self, sha: str, release_id: str, *, expected_kept: set[str] | None = None
     ) -> dict[str, dict[str, Any]] | None:
@@ -4957,6 +4978,13 @@ class Agent:
             "verified": True,
             "migration_version": record.get("migration_version"),
             "deployed_at": versions["api"].get("deployed_at"),
+            "services": {
+                name: {
+                    "sha": version.get("code_commit_sha"),
+                    "release_id": version.get("release_id"),
+                }
+                for name, version in versions.items()
+            },
         }
         self.finish(
             record, "SUCCEEDED", "Health, readiness, running commit and release ID verified."
