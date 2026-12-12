@@ -553,23 +553,111 @@ def test_settled_copies_resolve_one_extra_copy_into_their_representative(
     }
 
 
-def test_a_third_ids_representative_settles_the_pair_only_with_its_history(
+def _third_representative(c: psycopg.Connection[Any], days: int = 7) -> UUID:
+    """The survivor's copy of match 1 is already served as a third ID's copy, which is
+    not eligible history."""
+    third = UUID(int=9351)
+    _bare_fixture(c, third, THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF + timedelta(days=days), (2, 1))
+    _duplicate(c, _fixture_id("operational", 1), third)
+    c.commit()
+    return third
+
+
+def test_an_eligible_copy_takes_over_from_a_third_ids_unusable_representative(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1 (Kasimpasa, 29 November 2020):
+    every copy ends up served as the one copy that is eligible history."""
+    third = _third_representative(connection)
+    absorbed = _fixture_id("historical", 1)
+    evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
+    assert evidence["gate"] == {"passed": True, "failures": []}
+    pair = next(p for p in evidence["pairs"] if p["absorbed_fixture_id"] == str(absorbed))
+    assert (pair["representative_fixture_id"], pair["member_fixture_id"]) == (
+        str(absorbed),
+        str(third),
+    )
+    applied = team_merge.apply_merge(
+        connection, OPERATIONAL, HISTORICAL, 3, "owner-decision:test", confirm=True
+    )
+    assert applied["status"] == "APPLIED", applied
+    assert {(_fixture_id("operational", 1), third), (third, absorbed)} <= _active_duplicates(
+        connection
+    )
+    connection.commit()  # The commit-time backstop accepts it.
+    assert preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]["passed"]
+    team_merge.reverse_merge(connection, HISTORICAL, "test reversal", confirm=True)
+    connection.commit()
+    assert _active_duplicates(connection) == {(_fixture_id("operational", 1), third)}
+
+
+def test_a_representative_on_another_date_never_yields(
+    connection: psycopg.Connection[Any],
+) -> None:
+    _third_representative(connection, days=8)
+    pairs = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["pairs"]
+    assert team_merge._blocking_resolutions(connection, pairs)[0] == [
+        f"RESOLUTION_HELD:{_fixture_id('operational', 1)}:DUPLICATE_RESOLVED"
+    ]
+
+
+def test_a_season_without_usable_kickoffs_asks_for_no_pairs(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1: one ID's 2025-26 copies are an
+    hour early and flagged, or date-only; only another season can prove the club."""
+    start = datetime(2025, 8, 9, 14, tzinfo=UTC)
+    early = [UUID(int=9360 + n) for n in range(3)]
+    for n, fixture in enumerate(early):
+        kickoff = start + timedelta(days=7 * n)
+        _bare_fixture(
+            connection, fixture, HISTORICAL, HISTORICAL_OPPONENTS[n],
+            kickoff - timedelta(hours=1), (1, n),
+        )  # fmt: skip
+        _bare_fixture(
+            connection, UUID(int=9370 + n), OPERATIONAL, OPERATIONAL_OPPONENTS[n], kickoff, (1, n)
+        )
+    connection.commit()
+    below = f"SEASON_BELOW_THRESHOLD:{COMPETITION}:2025-26:0"
+
+    def failures(minimum: int = 3) -> list[str]:
+        gate: dict[str, list[str]] = preview(connection, OPERATIONAL, HISTORICAL, minimum)[
+            "evidence"
+        ]["gate"]
+        return gate["failures"]
+
+    assert failures() == [below]  # Plain kickoff disagreement is never excused.
+    connection.execute(
+        "UPDATE football.product_fixtures SET kickoff_at=%s WHERE fixture_id=%s",
+        (datetime(2025, 8, 9, 23, 59, 59, 999999, tzinfo=UTC), early[0]),
+    )
+    connection.execute(
+        """INSERT INTO football.product_result_quarantines (fixture_id,reason,evidence)
+           VALUES (%s,'OPERATOR_HOLD','{"categories":"KICKOFF_ERROR"}')""",
+        (early[1],),
+    )
+    assert failures() == [below]  # One copy still has a usable kickoff.
+    connection.execute(
+        """INSERT INTO football.product_result_quarantines (fixture_id,reason,evidence)
+           VALUES (%s,'OPERATOR_HOLD',
+                   '{"categories":"DUPLICATE_OF_ELIGIBLE_TWIN+KICKOFF_ERROR"}')""",
+        (early[2],),
+    )
+    assert failures() == []
+    assert below in failures(5)  # No season shows the minimum.
+    connection.execute(
+        "UPDATE football.product_fixtures SET home_score=4 WHERE fixture_id=%s", (early[2],)
+    )
+    assert failures() == [below]  # The copies disagree on a score.
+
+
+def test_a_third_ids_representative_settles_the_pair_with_its_history(
     connection: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A survivor copy already served as a third ID's copy resolves the absorbed copy
-    there too, but never moves eligible history onto a copy that is not history."""
-    third = UUID(int=9351)
+    """A survivor copy already served as a third ID's eligible copy resolves the absorbed
+    copy there too."""
+    third = _third_representative(connection)
     absorbed = _fixture_id("historical", 1)
-    _bare_fixture(
-        connection, third, THIRD, OPERATIONAL_OPPONENTS[1], KICKOFF + timedelta(days=7), (2, 1)
-    )
-    _duplicate(connection, _fixture_id("operational", 1), third)
-    connection.commit()
-    held = team_merge._blocking_resolutions(
-        connection, preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["pairs"]
-    )[0]
-    assert held == [f"RESOLUTION_HELD:{_fixture_id('operational', 1)}:DUPLICATE_RESOLVED"]
-    # Once the third ID's copy is eligible history, the absorbed copy joins it.
     monkeypatch.setattr(team_merge, "_in_history", lambda c, terminals: {absorbed, third})
     evidence = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
     pair = next(p for p in evidence["pairs"] if p["absorbed_fixture_id"] == str(absorbed))
@@ -641,16 +729,20 @@ def test_exclusions_hold_only_disputed_results_and_upcoming_copies(
         quarantine,
         (_fixture_id("historical", 0), Jsonb({"categories": "DUPLICATE_OF_ELIGIBLE_TWIN"})),
     )
-    assert _exclusions(connection, teams) == []
-    connection.execute(
-        quarantine,
-        (_fixture_id("historical", 1), Jsonb({"categories": "CONFIRMED_CORRUPT_SCORE"})),
-    )
-    assert _exclusions(connection, teams) == [f"QUARANTINED_RESULT:{HISTORICAL}"]
-    connection.execute(
-        """UPDATE football.product_result_quarantines SET released_at=clock_timestamp(),
-               release_reason='test' WHERE released_at IS NULL"""
-    )
+    release = """UPDATE football.product_result_quarantines SET released_at=clock_timestamp(),
+                     release_reason='test' WHERE released_at IS NULL"""
+    for categories, holds in (
+        ("DUPLICATE_OF_INELIGIBLE_TWIN+KICKOFF_ERROR", False),
+        ("KICKOFF_ERROR", True),
+        ("CONFIRMED_CORRUPT_SCORE", True),
+        ("DUPLICATE_OF_INELIGIBLE_TWIN+CONFIRMED_CORRUPT_SCORE", True),
+    ):
+        connection.execute(
+            quarantine, (_fixture_id("historical", 1), Jsonb({"categories": categories}))
+        )
+        expected = [f"QUARANTINED_RESULT:{HISTORICAL}"] if holds else []
+        assert _exclusions(connection, teams) == expected, categories
+        connection.execute(release)
 
     upcoming = datetime.now(UTC) + timedelta(days=3)
     for fixture, team, offset in (

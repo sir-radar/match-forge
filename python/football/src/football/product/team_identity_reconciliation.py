@@ -67,6 +67,9 @@ GATE_CORRECTION = "CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1"
 DUPLICATE_COPY_QUARANTINES = frozenset(
     {"DUPLICATE_OF_ELIGIBLE_TWIN", "DUPLICATE_OF_INELIGIBLE_TWIN", "INTERNAL_DUPLICATE_FULL_FILE"}
 )
+# EXTEND_TEAM_MERGE_GATES_FOR_UNRELIABLE_KICKOFFS_V1: a kickoff error beside one of them
+# says nothing against the result; alone it still holds.
+DUPLICATE_COPY_DETAILS = DUPLICATE_COPY_QUARANTINES | {team_merge.KICKOFF_ERROR}
 # A fixture of another ID of the club within this window and competition could be the
 # same match as fixture ``f``.
 COUNTERPART_WINDOW = timedelta(hours=36)
@@ -579,6 +582,7 @@ def _exclusions(
         # CORRECT_RESTRICTIVE_TEAM_MERGE_GATES_V1: a quarantine that only marks the row
         # as a duplicate copy of another fixture stays on that row and is unchanged by
         # a merge; every other quarantine (a disputed or corrupt result) still holds.
+        # The copy may also carry a kickoff error (DUPLICATE_COPY_DETAILS).
         quarantined = connection.execute(
             """WITH team_fixtures AS (
                    SELECT fixture_id FROM football.product_fixtures WHERE home_team_id = %(team)s
@@ -592,9 +596,15 @@ def _exclusions(
                  AND NOT (q.reason='OPERATOR_HOLD'
                           AND coalesce(q.evidence->>'categories','') <> ''
                           AND string_to_array(q.evidence->>'categories','+')
-                              <@ %(cats)s::text[])
+                              && %(copies)s::text[]
+                          AND string_to_array(q.evidence->>'categories','+')
+                              <@ %(details)s::text[])
                LIMIT 1""",
-            {"team": team, "cats": list(DUPLICATE_COPY_QUARANTINES)},
+            {
+                "team": team,
+                "copies": list(DUPLICATE_COPY_QUARANTINES),
+                "details": list(DUPLICATE_COPY_DETAILS),
+            },
         ).fetchone()
         if quarantined:
             reasons.append(f"QUARANTINED_RESULT:{team}")
