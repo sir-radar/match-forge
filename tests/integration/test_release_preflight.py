@@ -11,7 +11,7 @@ import pytest
 from football.work.contracts import RetryPolicy, WorkRequest, WorkType
 from football.work.storage import WorkRegistry
 
-from scripts.release_agent import PostgresDatabase
+from scripts.release_agent import IncompleteTargets, PostgresDatabase
 from scripts.release_preflight import observe_database, validate_operating
 from scripts.release_sql import analyze
 
@@ -186,3 +186,39 @@ def test_behavior_change_ddl_only_affects_subsequent_writes() -> None:
         assert connection.execute(
             "UPDATE release_behavior_rows SET value = 7 WHERE id = 1 RETURNING value"
         ).fetchone() == (107,)
+
+
+def test_backup_tables_follow_foreign_keys_and_refuse_hidden_writes() -> None:
+    url = os.environ["TEST_DATABASE_URL"]
+    database = PostgresDatabase({"DATABASE_URL": url}, Path(".tools"))
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute("DROP SCHEMA IF EXISTS backup_scope CASCADE")
+        connection.execute(
+            """
+            CREATE SCHEMA backup_scope;
+            SET search_path = backup_scope;
+            CREATE TABLE parent (id int PRIMARY KEY);
+            CREATE TABLE a (id int PRIMARY KEY, parent_id int REFERENCES parent);
+            CREATE TABLE child (id int PRIMARY KEY, a_id int REFERENCES a ON DELETE CASCADE);
+            CREATE TABLE grandchild (child_id int REFERENCES child ON DELETE SET NULL);
+            CREATE TABLE unrelated (id int);
+            CREATE TABLE triggered (id int);
+            CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+            CREATE TRIGGER t AFTER UPDATE ON triggered FOR EACH ROW EXECUTE FUNCTION noop();
+            CREATE TABLE parts (id int) PARTITION BY RANGE (id);
+            """
+        )
+        try:
+            assert database.backup_tables(["backup_scope.a"]) == [
+                f"backup_scope.{name}" for name in ("a", "child", "grandchild", "parent")
+            ]
+            for name, reason in {
+                "backup_scope.missing": "Not existing",
+                "of": "Not existing",
+                "backup_scope.triggered": "Triggers",
+                "backup_scope.parts": "Not plain",
+            }.items():
+                with pytest.raises(IncompleteTargets, match=reason):
+                    database.backup_tables(["backup_scope.a", name])
+        finally:
+            connection.execute("DROP SCHEMA backup_scope CASCADE")

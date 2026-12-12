@@ -393,6 +393,38 @@ def fail_restore(
     return result
 
 
+class TargetDatabase:
+    def __init__(self, tables: list[str]) -> None:
+        self.tables = tables
+
+    def backup_tables(self, tables: list[str]) -> list[str]:
+        return self.tables
+
+    def applied(self) -> list[int]:
+        return [202611170001, 202611170002]
+
+
+def check_targeted_point(
+    backups: ResticBackups, target: ResticDestination, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A targeted point is verified by the rows it stores, not by pg_dump's exit status."""
+    named = ["football.t0", "football.t1"]
+    with monkeypatch.context() as patch:
+        patch.setattr(backups, "available", lambda: (target, []))
+        patch.setattr(backups, "database", TargetDatabase(named))
+        stored = backups.create_targeted({"release_id": "r2"}, ["football.t0"])
+        assert stored["target_tables"] == [*named, "public.goose_db_version"]
+        proof = (target, stored["snapshot_id"], stored["filename"], stored["sha256"])
+        assert backups.verify(*proof, named) == stored["toc_entries"]
+        with pytest.raises(Retry, match=r"missing rows of football\.t2"):
+            backups.verify(*proof, [*named, "football.t2"])
+        points = backups.catalog()["points"]
+        patch.setattr(backups, "database", TargetDatabase(["football.of"]))
+        with pytest.raises(Retry, match="dump"):
+            backups.create_targeted({"release_id": "r3"}, ["of"])
+        assert backups.catalog()["points"] == points
+
+
 @pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
 @pytest.mark.parametrize(("jobs", "fail_parallel"), [(1, ""), (4, ""), (4, "rows"), (4, "split")])
 def test_real_point_capture_verify_and_rehearsal(
@@ -543,6 +575,7 @@ def test_real_point_capture_verify_and_rehearsal(
             assert ("split_rows" in phases) == (expected_jobs > 1)
         assert point["toc_entries"] > 6
         assert not list(backups.staging_dir.glob("stage-*"))
+        check_targeted_point(backups, target, monkeypatch)
         # A mismatched ledger is detected after a real restore.
         with pytest.raises(Retry, match="differs"):
             backups.verify_and_rehearse(target, point | {"applied_migrations": [1]}, observed)

@@ -2489,6 +2489,55 @@ def test_moderate_risk_uses_targeted_backup_or_recent_point_and_high_risk_requir
     assert harness.backups.created == [(sha2, "VERIFIED_RESTORE")]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "SELECT football.refresh_all();",
+        "CREATE TRIGGER t AFTER UPDATE OF n ON football.a FOR EACH ROW"
+        " EXECUTE FUNCTION football.f();\nUPDATE football.a SET n = 1;",
+    ],
+)
+def test_unknown_write_targets_need_a_full_backup(harness: Harness, body: str) -> None:
+    def refuse(*_: Any, **__: Any) -> dict[str, Any]:
+        raise AssertionError("a targeted backup could miss rows")
+
+    harness.backups.create_targeted = refuse  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", body)
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.record(sha)["backup_decision"]["method"] == "FULL_VERIFIED_RESTORE"
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+
+
+def test_targets_the_database_cannot_confirm_escalate_to_a_full_backup(harness: Harness) -> None:
+    from scripts.release_agent import IncompleteTargets
+
+    def refuse(*_: Any, **__: Any) -> dict[str, Any]:
+        raise IncompleteTargets("Not existing tables: football.a.")
+
+    harness.backups.create_targeted = refuse  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", "UPDATE football.a SET n = 1;")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_fix.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    decision = harness.record(sha)["backup_decision"]
+    assert decision["escalated"] and "football.a" in decision["escalation_reason"]
+    assert decision["method"] == "FULL_VERIFIED_RESTORE"
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+
+
+def test_an_analysis_from_an_older_agent_cannot_select_a_targeted_backup() -> None:
+    decision = Agent.classify_backup_decision(
+        {
+            "added_migrations": [1],
+            "migration_effects": {
+                "1": {"effect": "DATA_MUTATION", "previous_build_compatible": True}
+            },
+            "migration_analysis": {"1": {"target_tables": ["of", "on"]}},
+        }
+    )
+    assert decision["method"] == "FULL_VERIFIED_RESTORE"
+
+
 def test_recovered_stage_is_recorded_after_retry_and_operation_backup_defers_to_release(
     harness: Harness, tmp_path: Path
 ) -> None:

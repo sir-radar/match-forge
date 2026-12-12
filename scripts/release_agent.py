@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -837,6 +837,20 @@ def object_problem_message(problems: list[str]) -> str:
     )
 
 
+class IncompleteTargets(Exception):
+    """The tables a migration can change cannot all be named, so a targeted backup is unsafe."""
+
+
+# One archive entry: "3462; 0 16385 TABLE DATA football competitions matchforge".
+TABLE_DATA = re.compile(r"^\d+; \d+ \d+ TABLE DATA (\S+) (\S+) ", re.MULTILINE)
+
+
+def missing_table_data(listing: str, expected: Iterable[str]) -> list[str]:
+    """Tables in ``expected`` whose rows ``pg_restore --list`` does not show."""
+    stored = {f"{schema}.{table}" for schema, table in TABLE_DATA.findall(listing)}
+    return sorted(set(expected) - stored)
+
+
 class Database(Protocol):
     def applied(self) -> list[int]: ...
     def busy(self) -> bool: ...
@@ -844,6 +858,7 @@ class Database(Protocol):
     def reconcile_grants(self, release: Path) -> dict[str, Any]: ...
     def object_problems(self, release: Path | None = None) -> list[str]: ...
     def observe(self) -> dict[str, Any]: ...
+    def backup_tables(self, tables: list[str]) -> list[str]: ...
 
 
 def with_statement_timeout(url: str, seconds: int) -> str:
@@ -863,6 +878,33 @@ def goose_up_sql(text: str) -> str:
     if "-- +goose NO TRANSACTION" in up:
         raise ValueError("NO TRANSACTION migrations cannot be rehearsed in one transaction.")
     return up
+
+
+# "changed" follows ON DELETE/UPDATE CASCADE and SET NULL/DEFAULT from the given tables to any
+# depth. The result adds one step of foreign key relatives, so the archive restores on its own.
+BACKUP_TABLES = """
+WITH RECURSIVE changed(oid) AS (
+    SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname || '.' || c.relname = ANY(%(tables)s)
+    UNION
+    SELECT k.conrelid FROM pg_constraint k JOIN changed ON k.confrelid = changed.oid
+    WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
+), related(oid) AS (
+    SELECT oid FROM changed
+    UNION SELECT k.conrelid FROM pg_constraint k JOIN changed ON k.confrelid = changed.oid
+        WHERE k.contype = 'f'
+    UNION SELECT k.confrelid FROM pg_constraint k JOIN changed ON k.conrelid = changed.oid
+        WHERE k.contype = 'f'
+)
+SELECT n.nspname || '.' || c.relname AS name,
+    c.relkind = 'r' AND NOT c.relispartition
+        AND NOT EXISTS (SELECT FROM pg_inherits i WHERE c.oid IN (i.inhparent, i.inhrelid))
+        AS plain,
+    EXISTS (SELECT FROM changed WHERE changed.oid = c.oid) AS changed,
+    EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal)
+        OR EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class = c.oid) AS triggers
+FROM related JOIN pg_class c ON c.oid = related.oid JOIN pg_namespace n ON n.oid = c.relnamespace
+"""
 
 
 class PostgresDatabase:
@@ -1021,34 +1063,30 @@ class PostgresDatabase:
             "governed_point": dict(governed) if governed else None,
         }
 
-    def related_tables(self, tables: list[str]) -> list[str]:
-        """Return ``tables`` plus any FK-referencing or FK-referenced tables."""
-        normalized = sorted({t if "." in t else f"football.{t}" for t in tables if t})
-        if not normalized:
-            return []
+    def backup_tables(self, tables: list[str]) -> list[str]:
+        """Return ``tables``, every table a foreign key action can change, and their FK relatives.
+
+        Raises ``IncompleteTargets`` when a write could reach a table this cannot name: an
+        unknown table, a trigger or rule, or a partitioned or inherited table.
+        """
+        import psycopg
+
         try:
             with self.connect() as conn:
-                rows = conn.execute(
-                    "SELECT DISTINCT"
-                    " ns_child.nspname || '.' || cl_child.relname AS child_table,"
-                    " ns_parent.nspname || '.' || cl_parent.relname AS parent_table"
-                    " FROM pg_constraint c"
-                    " JOIN pg_class cl_child ON cl_child.oid = c.conrelid"
-                    " JOIN pg_namespace ns_child ON ns_child.oid = cl_child.relnamespace"
-                    " JOIN pg_class cl_parent ON cl_parent.oid = c.confrelid"
-                    " JOIN pg_namespace ns_parent ON ns_parent.oid = cl_parent.relnamespace"
-                    " WHERE c.contype = 'f'"
-                    " AND ((ns_child.nspname || '.' || cl_child.relname) = ANY(%s)"
-                    " OR (ns_parent.nspname || '.' || cl_parent.relname) = ANY(%s))",
-                    (normalized, normalized),
-                ).fetchall()
-        except Exception:  # noqa: BLE001 - fall back to explicit tables if catalog query fails
-            return normalized
-        related = set(normalized)
-        for row in rows:
-            related.add(row["child_table"])
-            related.add(row["parent_table"])
-        return sorted(related)
+                rows = conn.execute(BACKUP_TABLES, {"tables": tables}).fetchall()
+        except psycopg.Error as error:
+            raise IncompleteTargets(
+                f"Could not read the tables this migration affects: {str(error)[:200]}"
+            ) from error
+        if unknown := sorted(set(tables) - {row["name"] for row in rows}):
+            raise IncompleteTargets(f"Not existing tables: {', '.join(unknown)}.")
+        if unsafe := sorted(row["name"] for row in rows if not row["plain"]):
+            raise IncompleteTargets(f"Not plain tables: {', '.join(unsafe)}.")
+        if active := sorted(row["name"] for row in rows if row["changed"] and row["triggers"]):
+            raise IncompleteTargets(
+                f"Triggers or rules may write other tables from {', '.join(active)}."
+            )
+        return sorted(row["name"] for row in rows)
 
 
 class Services(Protocol):
@@ -1520,15 +1558,13 @@ class ResticBackups:
     ) -> dict[str, Any]:
         """Capture and verify a targeted table-level backup for moderate-risk migrations."""
         phase = progress or (lambda _: None)
+        dump_tables = sorted({"public.goose_db_version", *self.database.backup_tables(tables)})
         target, skipped = self.available()
         started = time.monotonic()
         phase("CLEANUP")
         self.clean_up(target)
         timings: dict[str, Any] = {"cleanup_seconds": elapsed(started)}
-        related_fn = getattr(self.database, "related_tables", None)
-        expanded = related_fn(tables) if callable(related_fn) else sorted(set(tables))
-        dump_tables = sorted({"public.goose_db_version", *expanded})
-        table_args: list[str] = []
+        table_args = ["--strict-names"]
         for table in dump_tables:
             table_args.extend(["--table", table])
         filename = f"matchforge-targeted-{record['release_id']}.dump"
@@ -1548,7 +1584,7 @@ class ResticBackups:
         timings["dump_and_upload_seconds"] = elapsed(started)
         started = time.monotonic()
         phase("CHECKSUM_READ")
-        toc_entries = self.verify(target, snapshot, filename, digest)
+        toc_entries = self.verify(target, snapshot, filename, digest, dump_tables)
         timings["checksum_read_seconds"] = elapsed(started)
         point: dict[str, Any] = {
             "kind": "RELEASE",
@@ -1846,7 +1882,13 @@ class ResticBackups:
             }
             for point in points:
                 snapshot = copied[point["snapshot_id"]]
-                self.verify(target, snapshot, point["filename"], point["sha256"])
+                self.verify(
+                    target,
+                    snapshot,
+                    point["filename"],
+                    point["sha256"],
+                    point.get("target_tables") or (),
+                )
                 point.setdefault("copies", {})[target.name] = "COPIED"
                 self.save_catalog(catalog)
 
@@ -2098,8 +2140,18 @@ class ResticBackups:
             env=target.environment,
         )
 
-    def verify(self, target: ResticDestination, snapshot: str, filename: str, digest: str) -> int:
-        """Read the encrypted copy back: checksum, then a full archive table of contents."""
+    def verify(
+        self,
+        target: ResticDestination,
+        snapshot: str,
+        filename: str,
+        digest: str,
+        tables: Iterable[str] = (),
+    ) -> int:
+        """Read the encrypted copy back: checksum, then a full archive table of contents.
+
+        Every table in ``tables`` must have its rows in the stored archive.
+        """
         reader = self.read_back(target, snapshot, filename)
         output = self.scratch()
         listing = subprocess.Popen(
@@ -2128,6 +2180,8 @@ class ResticBackups:
             raise Retry("The stored release point failed checksum verification.")
         if "TABLE DATA public goose_db_version" not in contents:
             raise Retry("The stored release point is missing the migration ledger.")
+        if missing := missing_table_data(contents, tables):
+            raise Retry(f"The stored release point is missing rows of {', '.join(missing)}.")
         return sum(1 for line in contents.splitlines() if line and not line.startswith(";"))
 
     def rehearse(
@@ -4521,16 +4575,22 @@ class Agent:
             }
         if "DATA_MUTATION" in kinds or not all_compatible or immediate_changes:
             tables: list[str] = []
-            dynamic_or_unsupported = False
+            gaps: list[str] = []
+            created: set[str] = set()
+            triggers = False
             for version in added:
                 analysis = analyses.get(str(version)) or {}
+                # An analysis without this key predates gap detection and proves nothing.
+                found = analysis.get("target_gaps")
+                gaps += ["Target tables were not fully analysed."] if found is None else found
                 for table in analysis.get("target_tables") or []:
-                    if table not in tables:
+                    if table not in tables and table not in created:
                         tables.append(table)
-                for finding in analysis.get("findings") or []:
-                    if "cannot be established" in finding.get("reason", ""):
-                        dynamic_or_unsupported = True
-            if all_compatible and not dynamic_or_unsupported and 1 <= len(tables) <= 10:
+                created.update(analysis.get("created_tables") or [])
+                triggers = triggers or bool(analysis.get("creates_triggers"))
+            if triggers and immediate_changes:
+                gaps.append("A new trigger may write other tables while rows change.")
+            if all_compatible and not gaps and 1 <= len(tables) <= 10:
                 return {
                     "risk_level": "MODERATE",
                     "backup_requirement": "TARGETED_OR_REUSED",
@@ -4549,7 +4609,7 @@ class Agent:
                 "method": f"FULL_{requirement}",
                 "reason": (
                     "Migration modifies data or compatibility across broad/dynamic scope;"
-                    " using full recovery protection."
+                    " using full recovery protection." + (f" {gaps[0]}" if gaps else "")
                 ),
                 "target_tables": tables,
                 "escalated": False,
@@ -4719,33 +4779,9 @@ class Agent:
                     if owner := read_lock_owner(self.config.state_dir, "release-backups"):
                         record["lock_contention"] = owner
                     raise Block("Waiting for an operation recovery point to finish.")
-                if (
-                    requirement == "TARGETED_OR_REUSED"
-                    and hasattr(self.backups, "create_targeted")
-                    and decision.get("target_tables")
-                ):
-                    record["backup_point"] = self.backups.create_targeted(
-                        record,
-                        decision["target_tables"],
-                        progress=lambda name: self.backup_phase(record, name),
-                    )
-                    decision["method"] = "TARGETED_TABLE_BACKUP"
-                else:
-                    kinds = {
-                        (record.get("migration_effects") or {}).get(str(v), {}).get("effect")
-                        for v in record.get("added_migrations") or []
-                    }
-                    full_req = (
-                        "VERIFIED_RESTORE"
-                        if (requirement == "VERIFIED_RESTORE" or bool(kinds & RESTORE_EFFECTS))
-                        else "VERIFIED_CHECKSUM"
-                    )
-                    record["backup_point"] = self.backups.create(
-                        record,
-                        full_req,
-                        progress=lambda name: self.backup_phase(record, name),
-                        migrations=self.rehearsal_migrations(record),
-                    )
+                record["backup_point"] = self.capture_targeted(
+                    record, requirement, decision
+                ) or self.capture_full(record, requirement, decision)
         except Block:
             record["gates"]["backup"] = "BLOCKED"
             raise
@@ -4756,6 +4792,50 @@ class Agent:
         if fallback := (point.get("restore_rehearsal") or {}).get("fallback"):
             detail += f" {fallback} Rehearsal passed with a fresh serial restore."
         self.event(record, "BACKUP_VERIFIED", detail)
+
+    def capture_targeted(
+        self, record: dict[str, Any], requirement: str, decision: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Back up only the affected tables, or return None when they cannot all be named."""
+        if (
+            requirement != "TARGETED_OR_REUSED"
+            or not hasattr(self.backups, "create_targeted")
+            or not decision.get("target_tables")
+        ):
+            return None
+        try:
+            point: dict[str, Any] = self.backups.create_targeted(
+                record,
+                decision["target_tables"],
+                progress=lambda name: self.backup_phase(record, name),
+            )
+        except IncompleteTargets as reason:
+            escalation = f"{reason} Capturing a full backup instead."
+            decision.update(escalated=True, escalation_reason=escalation)
+            self.event(record, "BACKUP_ESCALATED", escalation)
+            return None
+        decision["method"] = "TARGETED_TABLE_BACKUP"
+        return point
+
+    def capture_full(
+        self, record: dict[str, Any], requirement: str, decision: dict[str, Any]
+    ) -> dict[str, Any]:
+        kinds = {
+            (record.get("migration_effects") or {}).get(str(v), {}).get("effect")
+            for v in record.get("added_migrations") or []
+        }
+        full_req = (
+            "VERIFIED_RESTORE"
+            if requirement == "VERIFIED_RESTORE" or kinds & RESTORE_EFFECTS
+            else "VERIFIED_CHECKSUM"
+        )
+        decision["method"] = f"FULL_{full_req}"
+        return self.backups.create(
+            record,
+            full_req,
+            progress=lambda name: self.backup_phase(record, name),
+            migrations=self.rehearsal_migrations(record),
+        )
 
     def backup_phase(self, record: dict[str, Any], name: str | None) -> None:
         """Record which phase of the backup gate is running, and how long each took.

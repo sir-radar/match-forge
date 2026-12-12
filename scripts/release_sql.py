@@ -342,38 +342,121 @@ def calls_functions(code: str) -> bool:
 
 _IDENT = r'(?:"[A-Za-z_][A-Za-z_0-9]*"|[A-Za-z_][A-Za-z_0-9]*)'
 _TABLE_REF = rf"({_IDENT}(?:\s*\.\s*{_IDENT})?)"
-_TABLE_PATTERNS = (
-    re.compile(rf"\bUPDATE\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+# UPDATE also appears in trigger events (OR UPDATE, AFTER UPDATE OF/ON), ON CONFLICT DO
+# UPDATE SET, MERGE ... THEN UPDATE, foreign keys (ON UPDATE CASCADE) and row locks (FOR
+# UPDATE OF). It names a table only where a statement or a CTE body starts.
+_DML_PATTERNS = (
+    re.compile(rf"(?:^|[()])\s*UPDATE\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
     re.compile(rf"\bINSERT\s+INTO\s+{_TABLE_REF}", re.IGNORECASE),
     re.compile(rf"\bDELETE\s+FROM\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
-    re.compile(rf"\bMERGE\s+INTO\s+{_TABLE_REF}", re.IGNORECASE),
-    re.compile(rf"\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
-    re.compile(rf"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
-    re.compile(
-        rf"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{_IDENT}\s+)?ON\s+(?:ONLY\s+)?{_TABLE_REF}",
+    re.compile(rf"\bMERGE\s+INTO\s+(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+)
+_DDL_PATTERNS = {
+    "TRUNCATE": re.compile(rf"^TRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE),
+    "ALTER": re.compile(
+        rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_TABLE_REF}", re.IGNORECASE
+    ),
+    "DROP": re.compile(rf"^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_TABLE_REF}", re.IGNORECASE),
+    "CREATE": re.compile(
+        rf"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"
+        rf"(?:{_IDENT}\s+)?ON\s+(?:ONLY\s+)?{_TABLE_REF}",
         re.IGNORECASE,
     ),
-    re.compile(rf"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_TABLE_REF}", re.IGNORECASE),
+}
+_CREATE_TABLE = re.compile(
+    r"^CREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?P<temp>TEMP(?:ORARY)?\s+)?(?:UNLOGGED\s+)?TABLE\s+"
+    rf"(?P<maybe>IF\s+NOT\s+EXISTS\s+)?{_TABLE_REF}",
+    re.IGNORECASE,
 )
+_CREATE_TRIGGER = re.compile(
+    r"^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:CONSTRAINT\s+)?TRIGGER|RULE)\b", re.IGNORECASE
+)
+_DML_HEADS = {"INSERT", "UPDATE", "DELETE", "MERGE", "WITH"}
+# Every other UPDATE keyword must be one of these clauses, or the statement is not understood.
+_UPDATE_CLAUSE = re.compile(r"\b(?:DO|THEN|FOR(?:\s+NO\s+KEY)?)\s+UPDATE\b", re.IGNORECASE)
+_QUALIFIED_CALL = re.compile(rf"\b({_IDENT})\s*\.\s*{_IDENT}\s*\(")
+_COLUMN_LIST = re.compile(rf"\b(INTO|REFERENCES)\s+{_TABLE_REF}", re.IGNORECASE)
+
+
+def calls_project_functions(code: str) -> bool:
+    """True if a schema-qualified function outside pg_catalog runs; it may write any table."""
+    calls = _QUALIFIED_CALL.findall(_COLUMN_LIST.sub(" ", code))
+    return any(schema.lower() != "pg_catalog" for schema in calls)
+
+
+DATA_RANK = ORDER.index("DATA_MUTATION")
+
+
+def rank_of(finding: Finding) -> int:
+    return -1 if finding.effect == "UNSUPPORTED" else rank(finding.effect)
+
+
+def table_name(raw: str) -> str:
+    return re.sub(r"\s+", "", raw).lower()
+
+
+def written_tables(head: str, code: str) -> list[str]:
+    if head in _DML_HEADS:
+        return [table_name(m[1]) for p in _DML_PATTERNS for m in p.finditer(code)]
+    pattern = _DDL_PATTERNS.get(head)
+    match = pattern.match(code) if pattern else None
+    return [table_name(match[1])] if match else []
+
+
+def write_gap(s: Statement, named: bool, reason: str) -> str | None:
+    """Why a statement that changes rows may write a table ``written_tables`` did not name."""
+    head = s.words[0]
+    if not named or (head == "TRUNCATE" and "," in s.code):
+        return reason
+    if calls_project_functions(s.code):
+        return "calls a function that may write other tables."
+    known = len(_DML_PATTERNS[0].findall(s.code)) + len(_UPDATE_CLAUSE.findall(s.code))
+    if head in _DML_HEADS and s.words.count("UPDATE") != known:
+        return "an UPDATE clause is not recognised."
+    return None
 
 
 class Analyzer:
     def __init__(self) -> None:
         self.findings: list[Finding] = []
         self.target_tables: list[str] = []
+        self.created_tables: list[str] = []
+        self.creates_triggers = False
+        self.target_gaps: list[str] = []
 
     def add(self, s: Statement, effect: str, reason: str, timing: str = IMMEDIATE) -> None:
         self.findings.append(Finding(s.line, effect, timing, s.summary, reason))
 
-    def _collect_tables(self, code: str) -> None:
-        for pattern in _TABLE_PATTERNS:
-            for match in pattern.finditer(code):
-                raw = re.sub(r"\s+", "", match.group(1)).replace('"', "").lower()
-                if raw and raw not in self.target_tables:
-                    self.target_tables.append(raw)
+    def _collect_tables(self, s: Statement, found: list[Finding]) -> None:
+        """Record the tables ``s`` writes, or why they cannot all be named.
 
-    def statement(self, s: Statement) -> None:  # noqa: C901, PLR0911, PLR0912 - one dispatch table
-        self._collect_tables(s.code)
+        A gap means a targeted backup could miss rows, so callers must back up everything.
+        """
+        head = s.words[0] if s.words else ""
+        created = _CREATE_TABLE.match(s.code)
+        # New tables hold no rows to protect. With IF NOT EXISTS the table may be old.
+        if created and not created["maybe"]:
+            self.created_tables.append(table_name(created[3]))
+        self.creates_triggers |= _CREATE_TRIGGER.match(s.code) is not None
+        if head == "SET" and "SEARCH_PATH" in s.words:
+            self.target_gaps.append(f"Line {s.line}: search_path changes what names resolve to.")
+        targets = written_tables(head, s.code)
+        for name in targets:
+            if name in self.created_tables or name in self.target_tables:
+                continue
+            self.target_tables.append(name)
+            if "." not in name or "quoted_identifier" in name:
+                self.target_gaps.append(f"Line {s.line}: table {name} is not schema-qualified.")
+        writes = [f for f in found if f.timing == IMMEDIATE and rank_of(f) >= DATA_RANK]
+        if writes and (gap := write_gap(s, bool(targets or created), writes[0].reason)):
+            self.target_gaps.append(f"Line {s.line}: {gap}")
+
+    def statement(self, s: Statement) -> None:
+        before = len(self.findings)
+        self._classify(s)
+        self._collect_tables(s, self.findings[before:])
+
+    def _classify(self, s: Statement) -> None:  # noqa: C901, PLR0911, PLR0912 - one dispatch table
         words = s.words
         if not words:
             return
@@ -658,7 +741,11 @@ class Analysis:
     effect: str  # the strongest effect found; UNSUPPORTED is reported separately
     findings: tuple[Finding, ...]
     unsupported: tuple[Finding, ...]
-    target_tables: tuple[str, ...] = ()
+    target_tables: tuple[str, ...] = ()  # existing tables the migration writes or alters
+    created_tables: tuple[str, ...] = ()
+    creates_triggers: bool = False
+    # Why target_tables may miss a written table. Empty only when every write is accounted for.
+    target_gaps: tuple[str, ...] = ()
 
     @property
     def immediate_data_change(self) -> bool:
@@ -676,6 +763,9 @@ class Analysis:
             "immediate_data_change": self.immediate_data_change,
             "runtime_behavior_change": self.runtime_behavior_change,
             "target_tables": list(self.target_tables),
+            "created_tables": list(self.created_tables),
+            "creates_triggers": self.creates_triggers,
+            "target_gaps": list(self.target_gaps),
             "findings": [f.describe() for f in (*self.unsupported, *self.findings)],
         }
 
@@ -688,4 +778,12 @@ def analyze(up_sql: str, first_line: int = 1) -> Analysis:
     unsupported = tuple(f for f in analyzer.findings if f.effect == "UNSUPPORTED")
     findings = tuple(f for f in analyzer.findings if f.effect != "UNSUPPORTED")
     effect = max((f.effect for f in findings), key=rank, default="ADDITIVE_MIGRATION")
-    return Analysis(effect, findings, unsupported, tuple(analyzer.target_tables))
+    return Analysis(
+        effect,
+        findings,
+        unsupported,
+        tuple(analyzer.target_tables),
+        tuple(analyzer.created_tables),
+        analyzer.creates_triggers,
+        tuple(analyzer.target_gaps),
+    )
