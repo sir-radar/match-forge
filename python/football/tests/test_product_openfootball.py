@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from football.product.openfootball import (
+    SHIFTED_TIME_FILES,
     discover_catalog,
     match_ids,
     parse_competition,
@@ -241,6 +242,37 @@ def test_unknown_or_multi_zone_clocks_keep_the_date_only(tmp_path: Path, stem: s
     match = _single_match(tmp_path, stem, "2025-10-04", "17:00")
     assert match.kickoff_precision == "DATE_ONLY"
     assert match.kickoff_at.date().isoformat() == "2025-10-04"
+
+
+@pytest.mark.parametrize(
+    ("stem", "day", "clock", "expected"),
+    [
+        ("tr.1", "2025-11-02", "16:00", None),
+        ("en.4", "2025-08-02", "14:00", None),
+        ("at.1", "2025-08-02", "16:00", None),
+        ("de.1", "2025-11-01", "15:30", datetime(2025, 11, 1, 14, 30, tzinfo=UTC)),
+        ("en.1", "2025-08-16", "15:00", datetime(2025, 8, 16, 14, 0, tzinfo=UTC)),
+    ],
+)
+def test_files_with_shifted_times_keep_the_date_only(
+    tmp_path: Path, stem: str, day: str, clock: str, expected: datetime | None
+) -> None:
+    match = _single_match(tmp_path, stem, day, clock)
+    assert match.kickoff_precision == ("EXACT" if expected else "DATE_ONLY")
+    assert match.kickoff_at.date().isoformat() == day
+    assert expected is None or match.kickoff_at == expected
+
+
+def test_shifted_files_are_the_registered_root_cause() -> None:
+    policy = json.loads(
+        (Path(__file__).parents[3] / "config/provider-integrity/policy-v1.json").read_text()
+    )
+    [cause] = [
+        item
+        for item in policy["root_causes"]
+        if item["key"] == "UPSTREAM_2025_26_LOCAL_MINUS_ONE_HOUR_TIMES"
+    ]
+    assert set(cause["files"]) == SHIFTED_TIME_FILES
 
 
 def test_full_files_are_skipped_beside_their_base_file(tmp_path: Path) -> None:

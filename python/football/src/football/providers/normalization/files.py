@@ -64,7 +64,7 @@ def openfootball(output: ObservationCollector, payload: object) -> None:
                 and _UTC_OFFSET_TIME.fullmatch(str(row["time"]).strip()) is None
             ):
                 raise ValueError("OpenFootball local kickoff has no verified timezone")
-            kickoff, precision = _kickoff(dict(row), competition)
+            kickoff, precision = _kickoff(dict(row), competition, output.context.season_label)
             score = row.get("score")
             goals = score.get("ft") if score else None
             if goals is not None and len(goals) != 2:

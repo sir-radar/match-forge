@@ -22,7 +22,11 @@ from football.product.domain import (
 )
 from football.product.football_data_org import FootballDataOrgClient, FootballDataResponse
 from football.product.football_data_uk import parse_csv_resource
-from football.product.historical_backfill import HistoricalBackfillStore, HistoricalMatch
+from football.product.historical_backfill import (
+    HistoricalBackfillStore,
+    HistoricalMatch,
+    date_only_timestamp,
+)
 from football.product.historical_manifest import publish_manifest
 from football.product.identity_admission import admit_provider_mappings
 from football.product.sync import PRODUCT_FORECAST_ALGORITHM_VERSION, ProductSync
@@ -1694,6 +1698,13 @@ def test_kickoff_read_again_is_held_for_review_not_reported_as_reused_id(
     assert old.import_match(stored, snapshot, observed) == "inserted"
     revised = replace(stored, kickoff_at=datetime(2025, 10, 2, 19, tzinfo=UTC))
     assert new.import_match(revised, snapshot, observed) == "kickoff_revision"
+    # A date-only reading of the same day does not contradict the stored time.
+    undated = replace(
+        stored,
+        kickoff_at=date_only_timestamp(stored.kickoff_at),
+        kickoff_precision="DATE_ONLY",
+    )
+    assert new.import_match(undated, snapshot, observed) == "existing"
     reused = replace(stored, away_team_id="Other Away", away_team_name="Other Away")
     assert new.import_match(reused, snapshot, observed) == "identity_conflict"
 

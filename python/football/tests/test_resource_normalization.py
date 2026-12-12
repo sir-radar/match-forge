@@ -845,6 +845,24 @@ def test_inherited_pitchapi_league_keeps_its_actual_source_pointer() -> None:
     assert not wrong.observations and wrong.findings
 
 
+@pytest.mark.parametrize(
+    ("competition", "season", "precision"),
+    [("en.4", "2025-26", "DATE_ONLY"), ("en.4", "2024-25", "EXACT"), ("en.1", "2025-26", "EXACT")],
+)
+def test_openfootball_shifted_season_file_keeps_the_date_only(
+    competition: str, season: str, precision: str
+) -> None:
+    result = normalize(
+        "openfootball",
+        "fixtures",
+        {"matches": [{"date": "2025-11-08", "time": "14:00", "team1": "Home", "team2": "Away"}]},
+        competition_native_id=competition,
+        season_label=season,
+    )
+    [fixture] = [o for o in result.observations if o.CONTRACT == "FixtureObservationV2"]
+    assert json.loads(fixture.to_bytes())["kickoff_precision"] == precision
+
+
 def test_openfootball_unknown_local_timezone_is_quarantined() -> None:
     result = normalize(
         "openfootball",
