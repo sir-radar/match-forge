@@ -26,31 +26,33 @@ func TestDatabaseFixtureSchedulesWaitForFullSync(t *testing.T) {
 	runner := soccerwayTestRunner(t, pool)
 	fullSync := insertTestSyncRun(t, pool, string(SyncAllData), "RUNNING", "")
 	t.Cleanup(func() { runner.cancelled(fullSync) })
-	allowed := func(kind SyncType) error {
-		tx, err := pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(t.Context()) }()
-		if isSoccerwaySync(kind) {
-			return allowSoccerwaySchedule(t.Context(), tx, kind)
-		}
-		return refuseWhileFullSyncReads(t.Context(), tx, kind)
-	}
-	for provider, kind := range map[string]SyncType{"soccerway": SyncSoccerwayFixtures, "soccervital": SyncSoccerVital} {
-		setFullSyncStep(t, pool, fullSync, provider, "RUNNING")
-		if err := allowed(kind); !errors.Is(err, errSyncAlreadyRunning) {
+	// Started for real: the guard only counts on the path the schedules take.
+	for kind, step := range fullSyncReads {
+		setFullSyncStep(t, pool, fullSync, step, "RUNNING")
+		if _, err := runner.Start(t.Context(), SyncRequest{Type: kind}); !errors.Is(err, errSyncAlreadyRunning) {
 			t.Fatalf("%s during its Full Sync step = %v", kind, err)
 		}
-		setFullSyncStep(t, pool, fullSync, provider, "SUCCEEDED")
-		if err := allowed(kind); err != nil {
+		setFullSyncStep(t, pool, fullSync, step, "SUCCEEDED")
+		run, err := runner.Start(t.Context(), SyncRequest{Type: kind})
+		if err != nil {
 			t.Fatalf("%s after its Full Sync step = %v", kind, err)
 		}
+		waitForSyncRun(t, runner, run.ID)
 	}
 	setFullSyncStep(t, pool, fullSync, "soccerway", "RUNNING")
-	if err := allowed(SyncSoccerwayLive); err != nil {
+	run, err := runner.Start(t.Context(), SyncRequest{Type: SyncSoccerwayLive})
+	if err != nil {
 		t.Fatalf("live schedule must not wait for Full Sync: %v", err)
 	}
+	waitForSyncRun(t, runner, run.ID)
+}
+
+func waitForSyncRun(t *testing.T, runner *CommandSyncRunner, id string) {
+	t.Helper()
+	eventually(t, 20*time.Second, func() bool {
+		run, err := runner.Get(t.Context(), id)
+		return err == nil && run.Status != "QUEUED" && run.Status != "RUNNING"
+	})
 }
 
 // A Full Sync whose worker died is offered for resume; any other failure is not.

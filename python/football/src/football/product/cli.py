@@ -2782,7 +2782,8 @@ def _full_sync_steps(
             after=("mvp",),
             inputs=inputs,
             input_wait=_FULL_SYNC_INPUT_WAIT,
-            any_of=("mvp", *canonical),
+            # The archives answer from their cache, so they say nothing about today.
+            any_of=("mvp", *(code for code in canonical if code not in archives)),
             derived=True,
         )
     )

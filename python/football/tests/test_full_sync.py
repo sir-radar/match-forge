@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -17,6 +18,7 @@ from football.product.api_football import ApiFootballError
 from football.product.history_requests import HistoryDeferred
 from football.product.provider_admission import ProviderSuspendedError
 from football.product.result_recovery import RECOVERY_PROVIDERS
+from football.providers.base import ProviderFetchError
 
 FAST = {"openfootball", "football_data_uk", "soccerway", "pitchapi", "soccervital"}
 FROM, TO = date(2026, 10, 8), date(2026, 10, 9)
@@ -243,9 +245,14 @@ def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) 
     assert sync.soccerway_options == {"incremental": True}
 
 
-def test_every_provider_with_recovery_support_has_a_full_sync_step() -> None:
-    codes = {provider.code for provider in cli.full_sync_providers()} | {"api_football"}
-    assert {*RECOVERY_PROVIDERS, "openfootball", "football_data_uk"} == codes
+def test_every_provider_the_api_can_sync_has_a_full_sync_step() -> None:
+    source = Path(__file__).parents[3] / "go/api/internal/app/provider_permission.go"
+    declared = re.search(r"var syncProviders = \[\]string\{([^}]*)\}", source.read_text())
+    assert declared is not None
+    registry = set(re.findall(r'"(\w+)"', declared.group(1)))
+    codes = {provider.code for provider in cli.full_sync_providers()}
+    assert codes == registry
+    assert {*RECOVERY_PROVIDERS} <= codes | {"api_football"}
 
 
 def test_disabled_providers_are_not_read(sync: FullSync, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +307,8 @@ def test_provider_failures_are_reported_and_do_not_stop_the_rest(sync: FullSync)
 
 
 def test_forecasts_are_deferred_when_no_input_could_be_refreshed(sync: FullSync) -> None:
-    for name in ("mvp", "openfootball", "football_data_uk", "soccerway", "pitchapi"):
+    # The archives succeed from their cache, which says nothing about current fixtures.
+    for name in ("mvp", "soccerway", "pitchapi"):
         sync.behaviour[name] = fail(ValueError("refused"))
 
     result = sync.run()
@@ -397,6 +405,14 @@ def test_retries_are_bounded(sync: FullSync) -> None:
 def test_refusals_are_not_transient(code: int, again: bool) -> None:
     error = RuntimeError("provider HTTP error")
     error.__cause__ = HTTPError("https://provider.test", code, "", Message(), None)
+    assert full_sync.transient(error) is again
+
+
+@pytest.mark.parametrize(
+    ("status", "again"), [("503", True), ("none", True), ("403", False), ("429", False)]
+)
+def test_pooled_transport_errors_are_classified_by_their_message(status: str, again: bool) -> None:
+    error = ProviderFetchError(f"provider fetch failed: attempt 3/3; http_status={status}")
     assert full_sync.transient(error) is again
 
 

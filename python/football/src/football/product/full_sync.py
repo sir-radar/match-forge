@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import time
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -29,6 +30,7 @@ from football.product.provider_admission import (
     ProviderSuspendedError,
     suspended_skip,
 )
+from football.providers.base import ProviderFetchError
 
 PIPELINE_VERSION = 1
 # A retry keeps a finished step only while its data is still recent.
@@ -376,6 +378,9 @@ _MISSING = frozenset(
 )
 
 
+_SERVER_ERROR = re.compile(r"\bhttp_status=(?:none|408|5\d\d)\b")
+
+
 def transient(error: BaseException) -> bool:
     """Whether trying again soon can help: locks, timeouts, lost connections and
     server errors. A refusal (401, 403, 429) or a defect is never repeated here."""
@@ -386,7 +391,8 @@ def transient(error: BaseException) -> bool:
         if isinstance(cause, psycopg.OperationalError | ConnectionError | TimeoutError | URLError):
             return True
         cause = cause.__cause__
-    return False
+    # The pooled transport states the status only in its message.
+    return isinstance(error, ProviderFetchError) and bool(_SERVER_ERROR.search(str(error)))
 
 
 def retry_delay(attempts: int) -> float:

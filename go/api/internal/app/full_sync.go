@@ -6,24 +6,27 @@ import (
 	"time"
 )
 
-// fullSyncReading is SQL for "a Full Sync is reading this provider itself": the
-// provider's own fixture schedule then waits instead of reading the same listings.
-// FotMob and PitchAPI differ: their schedules carry live scores, so Full Sync yields.
-func fullSyncReading(provider string) string {
-	return `EXISTS (
-	SELECT 1 FROM football.product_sync_runs
-	WHERE sync_type='ALL_DATA' AND status='RUNNING'
-	  AND summary @> '{"pipeline":{"stages":[{"steps":[{"name":"` + provider + `","status":"RUNNING"}]}]}}')`
-}
+// fullSyncReads names the Full Sync step that reads what a fixture schedule reads.
+// FotMob and PitchAPI are absent: their schedules carry live scores, so Full Sync
+// yields to them instead.
+var fullSyncReads = map[SyncType]string{SyncSoccerwayFixtures: "soccerway", SyncSoccerVital: "soccervital"}
 
-// refuseWhileFullSyncReads leaves a SoccerVital sync to the Full Sync already
-// reading it. Soccerway has the same check inside its own queue.
+// refuseWhileFullSyncReads leaves a fixture sync to the Full Sync already reading the
+// same listings; the schedule starts it again on a later tick.
 func refuseWhileFullSyncReads(ctx context.Context, db rowQuerier, kind SyncType) error {
-	if kind != SyncSoccerVital {
+	step, reads := fullSyncReads[kind]
+	if !reads {
 		return nil
 	}
 	var reading bool
-	if err := db.QueryRow(ctx, `SELECT `+fullSyncReading("soccervital")).Scan(&reading); err != nil {
+	err := db.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM football.product_sync_runs
+		WHERE sync_type='ALL_DATA' AND status='RUNNING'
+		  AND summary @> jsonb_build_object('pipeline',jsonb_build_object('stages',
+			jsonb_build_array(jsonb_build_object('steps',
+				jsonb_build_array(jsonb_build_object('name',$1::text,'status','RUNNING'))))))
+	)`, step).Scan(&reading)
+	if err != nil {
 		return err
 	}
 	if reading {
