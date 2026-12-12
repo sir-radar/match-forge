@@ -310,6 +310,8 @@ def test_one_provider_alone_never_merges(database: str) -> None:
         assert reconciliation.run_batch(c, [evaluation], 3) == {
             "applied": [],
             "stopped": None,
+            "review_required": False,
+            "reversals": [],
             "lock_waits": 0,
             "longest_unit_seconds": 0.0,
         }
@@ -354,7 +356,11 @@ def test_failed_after_merge_check_reverses_and_reopens(
         monkeypatch.setattr(reconciliation, "verify", lambda *args: ["SURVIVOR_MATCH_TWICE:1"])
         result = reconciliation.run_batch(c, [evaluation], 3)
         c.commit()
-        assert result["stopped"] and result["applied"][0]["reversed"]
+        # #1163: one failure is quarantined; the batch is not stopped for it.
+        assert result["stopped"] is None and result["applied"][0]["reversed"]
+        assert result["reversals"][0]["reversal_decision_ids"] == [
+            result["applied"][0]["reversal_decision_id"]
+        ]
         assert c.execute(
             """SELECT disposition FROM football.product_team_merge_decisions
                ORDER BY decided_at,decision_id"""
@@ -617,3 +623,92 @@ def test_a_split_provider_team_proposes_its_canonical_duplicates(database: str) 
         assert reconciliation.discover(c, {"candidates": []}) == {}
         proposed = schedule_corroboration.split_team_pairs(c)
         assert set(reconciliation.discover(c, {"candidates": []}, proposed)) == {pair}
+
+
+def _failed_merge(c: psycopg.Connection[Any], monkeypatch: pytest.MonkeyPatch) -> UUID:
+    """Merge EARLY into LATE and fail its after-merge check; returns the reversal."""
+    with monkeypatch.context() as patch:
+        patch.setattr(reconciliation, "verify", lambda *args: ["RESULTS_HIDDEN:1"])
+        result = reconciliation.run_batch(c, [_evaluation(c)], 3)
+    c.commit()
+    return UUID(result["applied"][0]["reversal_decision_id"])
+
+
+def _eligible(*teams: UUID, group: str | None = None) -> reconciliation.PairEvaluation:
+    item = reconciliation.PairEvaluation(teams, contract="ProductTeamMergeV1", status="ELIGIBLE")
+    item.survivor, item.absorbed, item.group = teams[0], teams[1], group
+    return item
+
+
+def test_a_reversed_merge_is_quarantined_across_restarts_routes_and_workers(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1163: the failed pair, and any route that rejoins it, stays held from every
+    plan and batch, on any connection, until the owner releases that reversal."""
+    third, fourth, fifth = UUID(int=9790), UUID(int=9791), UUID(int=9792)
+    with _seeded(database) as c:
+        for team, name in ((third, "Third"), (fourth, "Fourth"), (fifth, "Fifth")):
+            _team(c, team, name)
+        c.commit()
+        reversal = _failed_merge(c, monkeypatch)
+    # A new connection (a restarted or second worker) reads the same quarantine.
+    with psycopg.connect(database) as c:
+        (held,) = reconciliation.quarantined_merges(c)
+        assert (held.reversal, {held.survivor, held.absorbed}) == (reversal, {EARLY, LATE})
+        assert "RESULTS_HIDDEN:1" in held.reason
+        direct = _eligible(LATE, EARLY)
+        # Another grouping: EARLY into THIRD, then THIRD into LATE, makes them one club.
+        route = [_eligible(third, EARLY), _eligible(LATE, third)]
+        unrelated = _eligible(fourth, fifth)
+        plan = [direct, *route, unrelated]
+        assert reconciliation.hold_quarantined(c, plan) == [held]
+        hold = f"{reconciliation.QUARANTINE_HOLD}:{reversal}"
+        assert all(item.status == "HELD" and hold in item.reasons for item in [direct, *route])
+        assert unrelated.eligible
+        # A stale plan from before the failure is held at execution, not applied.
+        result = reconciliation.run_batch(c, [_eligible(LATE, EARLY), _eligible(fourth, fifth)], 5)
+        c.commit()
+        statuses = [row["apply"]["status"] for row in result["applied"]]
+        assert statuses[0] == "HELD_QUARANTINED" and result["applied"][0]["apply"][
+            "reversal_decision_id"
+        ] == str(reversal)
+        assert c.execute(
+            """SELECT count(*) FROM football.product_team_merge_decisions
+               WHERE absorbed_team_id=%s AND disposition='MERGED'""",
+            (EARLY,),
+        ).fetchone() == (1,), "the failed pair was never merged again"
+        # The owner's release lets a fresh plan judge the pair again; nothing else does.
+        again = [_eligible(LATE, EARLY), _eligible(third, EARLY)]
+        assert reconciliation.hold_quarantined(c, again, frozenset({reversal})) == []
+        assert all(item.eligible for item in again)
+        assert reconciliation.quarantined_merges(c, frozenset({uuid4()})) == [held]
+
+
+def test_a_released_pair_that_fails_again_is_quarantined_again(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _seeded(database) as c:
+        first = _failed_merge(c, monkeypatch)
+        # The re-entry after an owner's release merges again and fails its check again.
+        c.execute(
+            """INSERT INTO football.product_team_merge_decisions (disposition,survivor_team_id,
+                   absorbed_team_id,evidence,evidence_sha256,approval_reference)
+               VALUES ('MERGED',%s,%s,%s,%s,'re-entry')""",
+            (
+                LATE,
+                EARLY,
+                Jsonb(
+                    {"contract": "ProductTeamMergeV1", "gate": {"passed": True}, "thresholds": {}}
+                ),
+                "f" * 64,
+            ),
+        )
+        reason = "ProductTeamMergeV1 after-merge check failed: RESULTS_HIDDEN:1"
+        second = UUID(
+            reconciliation.team_merge.reverse_merge(c, EARLY, reason, confirm=True)["decision_id"]
+        )
+        assert first != second
+        held = reconciliation.quarantined_merges(c, frozenset({first}))
+        assert [item.reversal for item in held] == [second]
+        # Ordinary reversals (an owner's undo) are not quarantined.
+        assert all("after-merge check failed" in item.reason for item in held)

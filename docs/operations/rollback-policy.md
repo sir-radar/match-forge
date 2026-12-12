@@ -917,6 +917,61 @@ blob or `null` for a reviewed deletion), and `applied_only_migrations`.
 Keep every changed watched dependency in `paths`. Inspect the operation
 status and receipt after deployment.
 
+#### R08 merges that fail their after-merge check
+
+When an R08 merge unit (a pair, a group or a dependent closure) fails its
+after-merge checks, every merge in that unit is reversed with one `REVERSED`
+decision per merge, and the unit is quarantined. The batch then goes on with the
+other units. Merges that passed their checks are kept, and nothing else is
+rolled back.
+
+- **What holds it.** The quarantine is derived from
+  `football.product_team_merge_decisions`, not from worker state. A reversal
+  whose `approval_reference` contains `after-merge check failed` holds its two
+  teams apart. Restarts, deployments and a second worker therefore all see the
+  same quarantine.
+- **Where it applies.** Every plan holds each unit that would bring the two teams
+  into one club, whether directly or through a route via other teams, as
+  `QUARANTINED_AFTER_FAILED_MERGE:<reversal decision>`. This covers R08's own
+  plan and the targeted plans of Resolve Duplicates and requalification. Before
+  each unit is applied, the batch checks the quarantine again under the current
+  merge roots. A stale plan, or a plan from another worker, is then recorded as
+  `HELD_QUARANTINED` and is not applied.
+- **What the ledger shows.** Each quarantine is recorded as
+  `TEAM_MERGE_QUARANTINED`, with the reason, the reversal decision and the batch
+  receipt. Reversals made before the quarantine existed are recorded at the next
+  plan. The operation's `quarantine` progress shows how many units are held and
+  how many have been released.
+- **When R08 stops.** R08 stops only if `QUARANTINE_REVIEW_LIMIT` (3) units fail
+  in one batch, because that points to a wider fault. The operation then becomes
+  `FAILED`, with `review_required` and a retry token, and the ledger records
+  `OPERATION_REVIEW_REQUIRED`. No worker run, new release or automatic recovery
+  restarts it. Only the owner's **Retry** does, and that is recorded as
+  `OPERATION_REVIEWED`.
+
+  Before #1163 this stop was `BLOCKED`. `BLOCKED` is not terminal, so the next
+  worker run prepared and planned the same failed work again without any
+  review.
+
+To release one quarantined reversal after reviewing it, run:
+
+```bash
+uv run python scripts/release_operation_worker.py <config> --release-team-merge <reversal decision id> --reason "<review reference>"
+```
+
+This writes an owner-only file under `.local/release-agent/team-merge-reviews/`,
+and the next plan records `TEAM_MERGE_RELEASED`. A release does not approve a
+merge. It lets the next plan judge the pair afresh under every gate and the
+after-merge checks. If the merge fails again, the new reversal quarantines the
+pair again.
+
+The `RESULTS_HIDDEN` reversal of 12 December 2026 came from a gap between the
+plan gate and the after-merge check. The gate compared only scores, so it
+resolved a `FINISHED` 3–0 copy into the served `AWARDED` 3–0 copy. The
+after-merge check counts that as a hidden result. The gate now holds such a pair
+as `RESULT_STATUS_CONFLICT:<fixture>`. An `AWARDED` copy can still be resolved
+into a `FINISHED` copy, because no result is hidden that way.
+
 #### The operations service
 
 The release agent deploys, verifies readiness and registers operations; it

@@ -376,6 +376,39 @@ def _keep_served_copy(
     return representative, None, False
 
 
+def _pair_conflicts(
+    pair: dict[str, Any],
+    scored: bool,
+    same_score: bool,
+    settled: tuple[UUID, UUID | None] | None,
+) -> list[str]:
+    fixture = pair["absorbed_fixture"]
+    failures: list[str] = []
+    if not pair["same_side"]:
+        failures.append(f"SIDE_CONFLICT:{fixture}")
+    if not scored:
+        if settled is None or settled[1] is not None:
+            failures.append(f"UNSCORED_PAIR:{fixture}")
+    elif not same_score:
+        failures.append(f"SCORE_CONFLICT:{fixture}")
+    return failures
+
+
+def _status_conflict(pair: dict[str, Any], representative: Any, member: Any) -> bool:
+    """A FINISHED copy would be resolved into one that is not FINISHED (an AWARDED
+    copy, say): the served match no longer states the result that was played. This is
+    the after-merge check's RESULTS_HIDDEN rule, applied before the merge."""
+    statuses = {
+        pair["absorbed_fixture"]: pair["absorbed_status"],
+        pair["survivor_fixture"]: pair["survivor_status"],
+    }
+    return (
+        statuses.get(member) == "FINISHED"
+        and representative in statuses
+        and statuses[representative] != "FINISHED"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _PairOutcome:
     record: dict[str, Any]
@@ -402,14 +435,7 @@ def _classify_pair(
         pair["survivor_home"],
         pair["survivor_away"],
     )
-    failures: list[str] = []
-    if not pair["same_side"]:
-        failures.append(f"SIDE_CONFLICT:{fixture}")
-    if not scored:
-        if settled is None or settled[1] is not None:
-            failures.append(f"UNSCORED_PAIR:{fixture}")
-    elif not same_score:
-        failures.append(f"SCORE_CONFLICT:{fixture}")
+    failures = _pair_conflicts(pair, scored, same_score, settled)
     member: UUID | None
     if settled is not None:
         representative, member = settled
@@ -457,6 +483,12 @@ def _classify_pair(
             member_in_history = history[member]
         else:
             failures.append(f"FORECASTS_ON_ABSORBED_COPY:{member}")
+    # A copy is resolved into another only when both state the same outcome. A FINISHED
+    # copy resolved into an AWARDED one serves a different final result; the after-merge
+    # check counts it as hidden and reverses the merge, so the gate holds it first
+    # (12 December 2026: a group merge was reversed with RESULTS_HIDDEN:1).
+    if _status_conflict(pair, representative, member):
+        failures.append(f"RESULT_STATUS_CONFLICT:{fixture}")
     record = {
         "absorbed_fixture_id": str(fixture),
         "survivor_fixture_id": str(pair["survivor_fixture"]),

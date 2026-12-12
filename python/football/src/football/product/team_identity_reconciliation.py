@@ -1726,8 +1726,12 @@ def plan(
     connection: Connection[Any],
     report: Callable[[str], None] | None = None,
     checkpoint: PlanCheckpoint | None = None,
+    released: frozenset[UUID] = frozenset(),
 ) -> dict[str, Any]:
     """Read-only plan: every candidate pair, its contract and its outcome.
+
+    ``released`` are quarantined reversals the owner has reviewed: their pairs are
+    judged again like any other.
 
     ``report`` receives each step as it starts, so a long plan shows where it is.
     ``checkpoint`` keeps evaluated components, so a plan cancelled for a release
@@ -1753,6 +1757,9 @@ def plan(
     evaluations = native_continuity_precedence(
         connection, evaluations, team_native_continuity.discover(connection)
     )
+    # Last, so no path above can make a quarantined club eligible again.
+    step("holding quarantined merges")
+    quarantine = hold_quarantined(connection, evaluations, released)
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
     return {
@@ -1762,6 +1769,7 @@ def plan(
         "counts": {f"{contract}:{status}": n for (contract, status), n in sorted(counts.items())},
         "held_reasons": dict(reasons.most_common()),
         "joint_dependent_merges": joint,
+        "quarantine": [held.record() for held in quarantine],
         "evaluations": evaluations,
     }
 
@@ -1848,6 +1856,8 @@ def _targeted_plan(
         evaluations,
         team_native_continuity.discover_teams(connection, {t for pair in pairs for t in pair}),
     )
+    # Only R08's own plan reads the owner's releases; here every quarantine holds.
+    hold_quarantined(connection, evaluations)
     return {
         "pairs": len(evaluations),
         "eligible": sum(item.eligible for item in evaluations),
@@ -2230,6 +2240,142 @@ class _GroupRefused(Exception):
     """A group member failed re-validation, so the whole group rolls back."""
 
 
+# A merge reversed by its after-merge check is quarantined: no later plan or batch merges
+# its two teams into one club again, by that pair or by any other route, until the owner
+# has reviewed that reversal. The append-only REVERSED decision is the record, so the
+# hold survives restarts and deployments, and every worker reads the same one.
+QUARANTINE_REASON = "after-merge check failed"
+QUARANTINE_HOLD = "QUARANTINED_AFTER_FAILED_MERGE"
+# More reversals than this in one batch is no longer an isolated failure: the batch
+# stops and its caller stops for review instead of going on.
+QUARANTINE_REVIEW_LIMIT = 3
+
+
+@dataclass(frozen=True, slots=True)
+class QuarantinedMerge:
+    reversal: UUID
+    survivor: UUID
+    absorbed: UUID
+    reason: str
+    reversed_at: datetime
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "reversal_decision_id": str(self.reversal),
+            "survivor_team_id": str(self.survivor),
+            "absorbed_team_id": str(self.absorbed),
+            "reason": self.reason,
+            "reversed_at": self.reversed_at.isoformat(),
+        }
+
+
+def quarantined_merges(
+    connection: Connection[Any], released: frozenset[UUID] = frozenset()
+) -> list[QuarantinedMerge]:
+    """Merges reversed by a failed after-merge check that the owner has not released."""
+    rows = connection.execute(
+        """SELECT r.decision_id, m.survivor_team_id, m.absorbed_team_id,
+                  r.approval_reference, r.decided_at
+           FROM football.product_team_merge_decisions r
+           JOIN football.product_team_merge_decisions m ON m.decision_id = r.reverses_decision_id
+           WHERE r.disposition = 'REVERSED' AND position(%s IN r.approval_reference) > 0
+           ORDER BY r.decided_at, r.decision_id""",
+        (QUARANTINE_REASON,),
+    ).fetchall()
+    return [QuarantinedMerge(*row) for row in rows if row[0] not in released]
+
+
+def _unit_teams(unit: Sequence[PairEvaluation]) -> set[UUID]:
+    teams = {team for member in unit for team in member.teams}
+    return teams | {team for member in unit for pair in member.closure_plan for team in pair}
+
+
+def _roots(connection: Connection[Any], teams: Iterable[UUID]) -> dict[UUID, UUID]:
+    rows = connection.execute(
+        """SELECT t, coalesce(football.product_team_merge_at(t, statement_timestamp()), t)
+           FROM unnest(%s::uuid[]) t""",
+        (sorted(set(teams)),),
+    ).fetchall()
+    return {team: root for team, root in rows}
+
+
+def _joins_quarantined(
+    roots: set[UUID], quarantine: Sequence[QuarantinedMerge], root: dict[UUID, UUID]
+) -> QuarantinedMerge | None:
+    """The quarantined merge whose two clubs ``roots`` would make one, if any."""
+    for held in quarantine:
+        left, right = root[held.survivor], root[held.absorbed]
+        if left != right and left in roots and right in roots:
+            return held
+    return None
+
+
+def hold_quarantined(
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    released: frozenset[UUID] = frozenset(),
+) -> list[QuarantinedMerge]:
+    """Hold every eligible unit that would bring a quarantined pair into one club.
+
+    Units are joined as the plan would merge them, so a route through other teams (A
+    into C, then C into B) is held as well as the pair itself. Each unit of such a club
+    is held; every other unit stays eligible. Returns the quarantine in force.
+    """
+    quarantine = quarantined_merges(connection, released)
+    units = _units(evaluations)
+    if not quarantine or not units:
+        return quarantine
+    teams = {team for held in quarantine for team in (held.survivor, held.absorbed)}
+    root = _roots(connection, teams | {team for unit in units for team in _unit_teams(unit)})
+    parent: dict[UUID, UUID] = {}
+
+    def find(team: UUID) -> UUID:
+        parent.setdefault(team, team)
+        while parent[team] != team:
+            parent[team] = parent[parent[team]]
+            team = parent[team]
+        return team
+
+    for unit in units:
+        first, *others = (root[team] for team in _unit_teams(unit))
+        for other in others:
+            parent[find(other)] = find(first)
+    clubs: dict[UUID, set[UUID]] = {}
+    for team_root in set(root.values()):
+        clubs.setdefault(find(team_root), set()).add(team_root)
+    for unit in units:
+        club = clubs[find(root[next(iter(_unit_teams(unit)))])]
+        held = _joins_quarantined(club, quarantine, root)
+        if held is None:
+            continue
+        for member in unit:
+            member.reasons.append(f"{QUARANTINE_HOLD}:{held.reversal}")
+            member.status = "HELD"
+    return quarantine
+
+
+def _unit_quarantine(
+    connection: Connection[Any], unit: Sequence[PairEvaluation], quarantine: list[QuarantinedMerge]
+) -> QuarantinedMerge | None:
+    """Recheck before a unit is applied, against the merges this batch already made."""
+    if not quarantine:
+        return None
+    teams = _unit_teams(unit)
+    held_teams = {team for held in quarantine for team in (held.survivor, held.absorbed)}
+    root = _roots(connection, teams | held_teams)
+    connection.rollback()  # the unit is applied under the fence in its own transaction
+    return _joins_quarantined({root[team] for team in teams}, quarantine, root)
+
+
+def _read_quarantine(
+    connection: Connection[Any], released: frozenset[UUID]
+) -> list[QuarantinedMerge]:
+    """The quarantine in force, read outside any unit's transaction."""
+    quarantine = quarantined_merges(connection, released)
+    connection.rollback()
+    return quarantine
+
+
 def _units(evaluations: list[PairEvaluation]) -> list[list[PairEvaluation]]:
     """Eligible pairs alone, eligible groups whole and dependent closures whole, in
     plan order."""
@@ -2432,6 +2578,63 @@ def _timed(
     return [record | timing for record in records]
 
 
+def _batch_result(applied: list[dict[str, Any]], reversals: list[dict[str, Any]]) -> dict[str, Any]:
+    """A batch's outcome; ``review_required`` once failures are no longer isolated."""
+    review = len(reversals) >= QUARANTINE_REVIEW_LIMIT
+    return {
+        "applied": applied,
+        "stopped": f"{len(reversals)} merge units failed their after-merge checks in one"
+        f" batch (last: {reversals[-1]['reason']})"
+        if review
+        else None,
+        "review_required": review,
+        "reversals": reversals,
+    }
+
+
+def _held_records(unit: list[PairEvaluation], held: QuarantinedMerge) -> list[dict[str, Any]]:
+    return [
+        member.record()
+        | {
+            "apply": {
+                "applied": False,
+                "status": "HELD_QUARANTINED",
+                "reversal_decision_id": str(held.reversal),
+            },
+            "closed_contradictions": 0,
+        }
+        for member in unit
+    ]
+
+
+def _reverse_unit(
+    connection: Connection[Any],
+    unit: list[PairEvaluation],
+    results: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    reason: str,
+) -> list[dict[str, Any]]:
+    """Reverse every merge of a unit that failed its after-merge check, in one commit.
+
+    The REVERSED decisions name the failed check, which quarantines the pairs
+    (``quarantined_merges``). Merges of other units are untouched."""
+    undone: dict[str, str] = {}
+    for member, result in reversed(list(zip(unit, results, strict=True))):
+        assert member.absorbed is not None
+        reversal = team_merge.reverse_merge(connection, member.absorbed, reason, confirm=True)
+        undone[str(member.absorbed)] = str(reversal.get("decision_id"))
+        reopen(connection, UUID(result["decision_id"]), reason)
+    connection.commit()
+    return [
+        record
+        | {
+            "reversed": True,
+            "reversal_decision_id": undone.get(record["absorbed_team_id"]),
+        }
+        for record in records
+    ]
+
+
 def run_batch(
     connection: Connection[Any],
     evaluations: list[PairEvaluation],
@@ -2439,11 +2642,14 @@ def run_batch(
     budget: timedelta | None = None,
     report: Callable[[int], None] | None = None,
     stop: Callable[[], bool] | None = None,
+    released: frozenset[UUID] = frozenset(),
 ) -> dict[str, Any]:
     """Apply up to ``limit`` merges; a group is never split. A failed check reverses
-    every merge of that unit and stops. ``report`` receives the merges committed so
-    far after each unit; ``stop`` ends the batch between committed units (a release
-    waiting to cut over)."""
+    every merge of that unit, which is then quarantined, and the batch goes on; at
+    ``QUARANTINE_REVIEW_LIMIT`` reversals it stops (``review_required``). A unit that
+    would rejoin a quarantined pair is held, not applied. ``report`` receives the
+    merges committed so far after each unit; ``stop`` ends the batch between committed
+    units (a release waiting to cut over)."""
     done = report or (lambda _: None)
     applied: list[dict[str, Any]] = []
     count = 0
@@ -2451,14 +2657,23 @@ def run_batch(
     started = datetime.now(UTC)
     # The longest committed unit bounds how long a waiting release can be held.
     longest = 0.0
+    quarantine = _read_quarantine(connection, released)
+    reversals: list[dict[str, Any]] = []
     for unit in _units(evaluations):
         unit_started = time.monotonic()
         # The limit and a time budget keep one batch, and the time since its backup,
         # bounded; the next batch takes a fresh backup and continues.
         # A waiting release cutover (``stop``) ends it at the same boundary.
         over = budget is not None and datetime.now(UTC) - started > budget
-        if count and (count + len(unit) > limit or over or (stop is not None and stop())):
+        reviewing = len(reversals) >= QUARANTINE_REVIEW_LIMIT
+        if count and (
+            count + len(unit) > limit or over or reviewing or (stop is not None and stop())
+        ):
             break
+        held = _unit_quarantine(connection, unit, quarantine)
+        if held is not None:
+            applied.extend(_held_records(unit, held))
+            continue
         prepared = _prepare_and_apply(connection, unit, started, budget, lock_waits)
         if prepared is None:
             break
@@ -2487,21 +2702,22 @@ def run_batch(
         if failures:
             contract = GROUP_CONTRACT if unit[0].group else unit[0].contract
             reason = f"{contract} after-merge check failed: {', '.join(sorted(set(failures)))}"
-            for member, result in reversed(list(zip(unit, results, strict=True))):
-                assert member.absorbed is not None
-                team_merge.reverse_merge(connection, member.absorbed, reason, confirm=True)
-                reopen(connection, UUID(result["decision_id"]), reason)
-            connection.commit()
-            reversed_records = [
-                record | {"failures": failures, "reversed": True} for record in records
-            ]
+            reversed_records = _reverse_unit(
+                connection, unit, results, [r | {"failures": failures} for r in records], reason
+            )
             applied.extend(_timed(reversed_records, unit_started, verified))
-            return {
-                "applied": applied,
-                "stopped": reason,
-                "lock_waits": lock_waits[0],
-                "longest_unit_seconds": round(longest, 1),
-            }
+            reversals.append(
+                {
+                    "reason": reason,
+                    "reversal_decision_ids": sorted(
+                        str(record["reversal_decision_id"]) for record in reversed_records
+                    ),
+                }
+            )
+            longest = max(longest, time.monotonic() - unit_started)
+            # Reread, so the batch also holds any later unit that would rejoin this one.
+            quarantine = _read_quarantine(connection, released)
+            continue
         for record, result in zip(records, results, strict=True):
             record["closed_contradictions"] = close_resolved_contradictions(
                 connection, UUID(result["decision_id"])
@@ -2515,9 +2731,7 @@ def run_batch(
         longest = max(longest, time.monotonic() - unit_started)
         applied.extend(_timed(records, unit_started, verified))
         done(count)
-    return {
-        "applied": applied,
-        "stopped": None,
+    return _batch_result(applied, reversals) | {
         "lock_waits": lock_waits[0],
         "longest_unit_seconds": round(longest, 1),
     }

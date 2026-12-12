@@ -538,3 +538,24 @@ def test_cli_entry_points_print_and_return_status(
         == 3
     )
     assert '"status": "APPLIED"' in capsys.readouterr().out
+
+
+def test_a_finished_copy_is_never_resolved_into_an_awarded_one() -> None:
+    """#1163, 30 April 2023: a FINISHED 3-0 (not eligible history) resolved into the
+    served AWARDED 3-0 was hidden; the after-merge check then reversed the group."""
+    outcome = _classify_pair(
+        _pair(
+            absorbed_in_history=False,
+            survivor_status="AWARDED",
+            absorbed_home=3,
+            absorbed_away=0,
+            survivor_home=3,
+            survivor_away=0,
+        )  # fmt: skip
+    )
+    assert outcome.record["representative_fixture_id"] == str(UUID(int=200))
+    assert outcome.failures == (f"RESULT_STATUS_CONFLICT:{UUID(int=100)}",)
+    # The AWARDED copy may still be resolved into the FINISHED one: no result is hidden.
+    kept = _classify_pair(_pair(survivor_in_history=False, survivor_status="AWARDED"))
+    assert kept.record["representative_fixture_id"] == str(UUID(int=100))
+    assert kept.failures == ()
