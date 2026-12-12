@@ -207,3 +207,68 @@ func TestScoreRefreshCompetitionScopedStartsConcurrently(t *testing.T) {
 		t.Fatalf("paramsA = %v", params)
 	}
 }
+
+type activeScoreRefreshStub struct {
+	scoreRefreshRunnerStub
+	active map[string]SyncRun
+}
+
+func (runner *activeScoreRefreshStub) ActiveScoreRefresh(_ context.Context, day, timezone, competitionID string) (SyncRun, bool, error) {
+	for _, key := range []string{competitionID, ""} {
+		if run, ok := runner.active[day+"|"+timezone+"|"+key]; ok {
+			return run, true, nil
+		}
+	}
+	return SyncRun{}, false, nil
+}
+
+func TestScoreRefreshViewExposesOnlySafeProgressAndOutcome(t *testing.T) {
+	running := refreshRun("RUNNING", "2026-12-11", "UTC")
+	running.Summary["progress"] = map[string]interface{}{"phase": "PROVIDERS", "providers_total": float64(4),
+		"providers_completed": float64(2), "fixtures_in_scope": float64(31), "raw": "Traceback api key"}
+	view := scoreRefreshView(running, false)
+	if view.Progress["phase"] != "PROVIDERS" || view.Progress["providers_completed"] != 2 || view.Progress["fixtures_in_scope"] != 31 || view.Result != nil {
+		t.Fatalf("running view %+v", view)
+	}
+	if _, leaked := view.Progress["raw"]; leaked {
+		t.Fatalf("diagnostics leaked: %+v", view.Progress)
+	}
+	done := refreshRun("SUCCEEDED", "2026-12-11", "UTC")
+	done.Summary["provider_errors"] = map[string]interface{}{"soccerway": "HTTP 503 from upstream"}
+	done.Summary["result"] = map[string]interface{}{"outcome": "PARTIAL", "refreshed": float64(3),
+		"providers_failed": float64(1), "detail": "HTTP 503"}
+	body, _ := json.Marshal(scoreRefreshView(done, false))
+	if text := string(body); !strings.Contains(text, `"outcome":"PARTIAL"`) || strings.Contains(text, "503") || strings.Contains(text, "hidden") {
+		t.Fatalf("finished view %s", text)
+	}
+	done.Summary["result"] = map[string]interface{}{"outcome": "SOMETHING_ELSE"}
+	if scoreRefreshView(done, false).Result != nil {
+		t.Fatal("unknown outcome must not be served")
+	}
+}
+
+func TestScoreRefreshLookupRejoinsTheRunningRefreshOfItsScope(t *testing.T) {
+	competition := "30000000-0000-4000-8000-000000000003"
+	dayWide := refreshRun("RUNNING", "2026-12-11", "Africa/Lagos")
+	app := newAdminTestApp(&activeScoreRefreshStub{active: map[string]SyncRun{"2026-12-11|Africa/Lagos|": dayWide}})
+	get := func(query string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		app.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/score-refresh?"+query, nil))
+		return response
+	}
+	if response := get("date=2026-12-11&timezone=Africa/Lagos"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), dayWide.ID) {
+		t.Fatalf("day-wide: %d %s", response.Code, response.Body)
+	}
+	// A competition is covered by the day-wide refresh already running.
+	if response := get("date=2026-12-11&timezone=Africa/Lagos&competition_id=" + competition); response.Code != http.StatusOK {
+		t.Fatalf("competition: %d %s", response.Code, response.Body)
+	}
+	if response := get("date=2026-12-10&timezone=Africa/Lagos"); response.Code != http.StatusNoContent {
+		t.Fatalf("idle day: %d %s", response.Code, response.Body)
+	}
+	for _, bad := range []string{"date=11-12-2026", "date=2026-12-11&timezone=Mars/Base", "date=2026-12-11&competition_id=x"} {
+		if response := get(bad); response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", bad, response.Code)
+		}
+	}
+}

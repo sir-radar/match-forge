@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Score refresh: the Fixtures page asks result recovery to recover missing scores
-// of one local matchday now. It is an ordinary RESULT_RECOVERY run scoped by
-// score_refresh_matchday, which claims its own SCORE_REFRESH lane, so it neither
-// waits behind nor blocks scheduled recovery. Recovered scores reach the page
-// through the existing fixture events as each provider date is committed.
+// Score refresh: the Fixtures page refreshes the scores of existing fixtures of one
+// local matchday, optionally one competition. It is a RESULT_RECOVERY run scoped by
+// score_refresh_matchday on its own SCORE_REFRESH lane, so it neither waits behind
+// nor blocks scheduled recovery. The worker runs it under the score_only database
+// write scope: it updates scores and statuses and never creates or reconciles a
+// competition, team, fixture or mapping (admin Data Sync owns that). Recovered
+// scores reach the page through fixture events as each provider date commits.
 
 const (
 	scoreRefreshInitiator = "fixtures-score-refresh"
@@ -116,6 +118,37 @@ type scoreRefreshStatus struct {
 	Recovered     *int              `json:"recovered,omitempty"`
 	States        map[string]int    `json:"states,omitempty"`
 	FixtureStates map[string]string `json:"fixture_states,omitempty"`
+	Progress      map[string]any    `json:"progress,omitempty"`
+	Result        map[string]any    `json:"result,omitempty"`
+}
+
+// Only these summary fields reach a reader; provider diagnostics never do.
+var (
+	scoreRefreshPhases       = map[string]bool{"EVIDENCE": true, "PROVIDERS": true, "SUMMARY": true}
+	scoreRefreshOutcomes     = map[string]bool{"COMPLETE": true, "PARTIAL": true, "FAILED": true}
+	scoreRefreshProgressInts = []string{"fixtures_in_scope", "providers_total", "providers_completed"}
+	scoreRefreshResultInts   = []string{"refreshed", "no_new_score", "unresolved", "unresolved_associations",
+		"skipped", "temporarily_unavailable", "providers_total", "providers_failed"}
+)
+
+func safeSummaryBlock(raw interface{}, enumKey string, allowed map[string]bool, ints []string) map[string]any {
+	block, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	view := map[string]any{}
+	if value, ok := block[enumKey].(string); ok && allowed[value] {
+		view[enumKey] = value
+	}
+	for _, key := range ints {
+		if number, ok := block[key].(float64); ok && number >= 0 {
+			view[key] = int(number)
+		}
+	}
+	if len(view) == 0 {
+		return nil
+	}
+	return view
 }
 
 // recentScoreRefreshRunner finds a refresh of the same matchday that just finished.
@@ -323,6 +356,65 @@ func (application *App) scoreRefreshStatus(response http.ResponseWriter, request
 	application.writeJSON(response, http.StatusOK, scoreRefreshView(run, false))
 }
 
+// activeScoreRefreshFinder finds the running refresh that covers a scope: the
+// competition's own, or the day-wide refresh of the same matchday.
+type activeScoreRefreshFinder interface {
+	ActiveScoreRefresh(ctx context.Context, day, timezone, competitionID string) (SyncRun, bool, error)
+}
+
+func (runner *CommandSyncRunner) ActiveScoreRefresh(ctx context.Context, day, timezone, competitionID string) (SyncRun, bool, error) {
+	run, err := scanSyncRun(runner.pool.QueryRow(ctx, syncRunSelect+`
+		WHERE sync_type = 'RESULT_RECOVERY' AND status IN ('QUEUED', 'RUNNING')
+		  AND parameters->>'score_refresh_matchday' = $1
+		  AND parameters->>'score_refresh_timezone' = $2
+		  AND COALESCE(parameters->>'competition_id', '') IN ('', $3)
+		ORDER BY (COALESCE(parameters->>'competition_id', '') = $3) DESC, requested_at DESC
+		LIMIT 1`, day, timezone, competitionID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SyncRun{}, false, nil
+		}
+		return SyncRun{}, false, err
+	}
+	return run, true, nil
+}
+
+// findScoreRefresh lets a page that was reloaded or reopened rejoin the running
+// refresh of its scope instead of starting another. 204 when none is running.
+func (application *App) findScoreRefresh(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Cache-Control", "no-store")
+	query := request.URL.Query()
+	timezone := valueOrDefault(query.Get("timezone"), "UTC")
+	if _, err := time.LoadLocation(timezone); err != nil || timezone == "Local" || len(timezone) > 64 {
+		application.publicError(response, http.StatusBadRequest, "timezone must be an IANA time zone")
+		return
+	}
+	if _, err := time.Parse("2006-01-02", query.Get("date")); err != nil {
+		application.publicError(response, http.StatusBadRequest, "date must be YYYY-MM-DD")
+		return
+	}
+	competition, err := application.resolveIntegrityCompetition(request.Context(), query.Get("competition_id"))
+	if err != nil {
+		application.publicError(response, http.StatusBadRequest, err.Error())
+		return
+	}
+	finder, ok := application.syncRunner.(activeScoreRefreshFinder)
+	if !ok {
+		response.WriteHeader(http.StatusNoContent)
+		return
+	}
+	run, found, err := finder.ActiveScoreRefresh(request.Context(), query.Get("date"), timezone, competition)
+	if err != nil {
+		application.writeSyncError(response, err)
+		return
+	}
+	if !found {
+		response.WriteHeader(http.StatusNoContent)
+		return
+	}
+	application.writeJSON(response, http.StatusOK, scoreRefreshView(run, true))
+}
+
 func isScoreRefreshOf(run SyncRun, input scoreRefreshInput) bool {
 	return run.Type == SyncResultRecovery &&
 		parameterString(run.Parameters, "score_refresh_matchday") == input.Date &&
@@ -356,6 +448,11 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 				view.States[state] = int(number)
 			}
 		}
+	}
+	if run.Status == "QUEUED" || run.Status == "RUNNING" {
+		view.Progress = safeSummaryBlock(run.Summary["progress"], "phase", scoreRefreshPhases, scoreRefreshProgressInts)
+	} else {
+		view.Result = safeSummaryBlock(run.Summary["result"], "outcome", scoreRefreshOutcomes, scoreRefreshResultInts)
 	}
 	if fixtures, ok := run.Summary["fixture_states"].(map[string]interface{}); ok {
 		view.FixtureStates = map[string]string{}
