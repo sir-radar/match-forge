@@ -81,8 +81,10 @@ page drifts from it.
   reload one snapshot on `reset`. Never add an HTTP refresh timer for data the stream
   covers. Show `LiveUpdateStatus` with a manual Refresh when the stream is off or
   reconnecting. Local clocks may re-render elapsed times but never request data.
-  Backup & Recovery (2.5 s/60 s) and Storage Management (4 s) still poll; they are
-  outside P04 and keep their timers until their work is published as events.
+  Backup & Recovery follows its own stream, `/v1/admin/backup/events`
+  (`hooks/use-backup-stream.ts`): the full view on connect and on every state change,
+  progress in between. Storage Management (4 s) still polls; it is outside P04 and keeps
+  its timer until its work is published as events.
 
 Resolution Center renders its overview in the shared page layout. Tab, filter
 and case navigation reuse the displayed snapshot; reload the page to check for
@@ -91,8 +93,7 @@ a newer one. Case evidence still comes from the owning records for each request.
 Storage Management requests a compact capacity history and keeps the latest
 review in full. If either resource or operation read fails, the browser
 retries that read and keeps the other response. Live Sync skips historical
-coverage. Backup & Recovery reads the active run for progress and checks the
-repository again when the run ends. Market Readiness runs each report on demand.
+coverage. Market Readiness runs each report on demand.
 
 **Page responsibilities (P05).** Data Sync (`/admin/data-sync`) is the everyday
 operations page for overview, what needs attention, result recovery, and the
