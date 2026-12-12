@@ -78,6 +78,8 @@ JOIN football.fixture_kickoff_corrections k
   ON k.fixture_id=f.fixture_id AND k.reversed_at IS NULL AND k.status='APPLIED'
  AND k.kickoff_at=f.kickoff_at
 WHERE f.fixture_id=ANY(%(ids)s::uuid[])
+  -- A correction that withdrew an unreliable time leaves a date, not a kickoff.
+  AND to_char(f.kickoff_at AT TIME ZONE 'UTC','HH24:MI:SS')<>'23:59:59'
 """
 
 

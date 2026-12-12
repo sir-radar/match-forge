@@ -116,9 +116,30 @@ def apply(
     No batch starts after ``deadline`` (on ``clock``), or once ``stop`` (a release
     waiting to cut over) is true after a committed batch; the next call continues.
     """
+    return run_batches(
+        manifest["holds"],
+        lambda chunk: _open(connection, manifest, actor, chunk),
+        deadline=deadline,
+        stop=stop,
+        batch=batch,
+        sleep=sleep,
+        clock=clock,
+    )
+
+
+def run_batches(
+    holds: list[dict[str, Any]],
+    write: Callable[[list[dict[str, Any]]], int],
+    *,
+    deadline: float | None,
+    stop: Callable[[], bool] | None,
+    batch: int,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> HoldRun:
+    """Write manifest rows in bounded batches; ``write`` commits one and counts its rows."""
     opened = batches = lock_retries = waits = 0
     smallest = size = batch
-    holds = manifest["holds"]
     start = 0
     while start < len(holds):
         expired = deadline is not None and clock() >= deadline
@@ -126,7 +147,7 @@ def apply(
             return HoldRun(opened, batches, False, lock_retries, smallest)
         chunk = holds[start : start + size]
         try:
-            opened += _open(connection, manifest, actor, chunk)
+            opened += write(chunk)
         except errors.LockNotAvailable:
             # A live writer holds the admission fence or a dependent work row longer
             # than the bounded wait; let it finish and try the same batch again.
