@@ -162,6 +162,7 @@ type SyncRequest struct {
 	BackupScope             string   `json:"-"`
 	BackupUnavailableSHA256 string   `json:"-"`
 	BackupGovernedSHA256    string   `json:"-"`
+	BackupJobID             string   `json:"-"`
 	// A Fixtures score refresh: result recovery limited to one local matchday.
 	ScoreRefreshMatchday string `json:"-"`
 	ScoreRefreshTimezone string `json:"-"`
@@ -374,6 +375,7 @@ type CommandSyncRunner struct {
 	resolutionWake        chan struct{}
 	soccerwayLiveHandoff  chan struct{}
 	soccerwayDispatchWake chan struct{}
+	backupWake            chan struct{}
 	// Long-lived Python workers answer Resolution Center requests (guarded by mu).
 	resolutionWorkers *resolutionWorkers
 	// LiveRunDeadline bounds one FotMob or PitchAPI run. Zero disables it.
@@ -440,6 +442,7 @@ func NewCommandSyncRunner(
 		resolutionWake:        make(chan struct{}, 1),
 		soccerwayLiveHandoff:  make(chan struct{}, 1),
 		soccerwayDispatchWake: make(chan struct{}, 1),
+		backupWake:            make(chan struct{}, 1),
 	}
 }
 
@@ -478,12 +481,8 @@ func (runner *CommandSyncRunner) Start(ctx context.Context, request SyncRequest)
 	if request.SoccerwayManual {
 		return runner.enqueueSoccerwayManual(ctx, request, runID, logPath, requestedDate, encodedParameters)
 	}
-	previous, err := runner.enqueueOrJoin(ctx, request, runID, logPath, requestedDate, encodedParameters)
-	if err != nil {
+	if err = runner.enqueueOrExplain(ctx, request, runID, logPath, requestedDate, encodedParameters); err != nil {
 		return SyncRun{}, err
-	}
-	if previous != nil {
-		return *previous, nil
 	}
 	runner.launch(runID, logPath, args, request)
 	return runner.Get(ctx, runID)
@@ -520,41 +519,14 @@ func syncRequestID(request SyncRequest) (string, error) {
 	return request.ManualRequestID, nil
 }
 
-func (runner *CommandSyncRunner) existingBackup(ctx context.Context, request SyncRequest, runID string) (*SyncRun, error) {
-	if request.Type != SyncManualBackup {
-		return nil, nil
-	}
-	previous, err := runner.Get(ctx, runID)
-	if errors.Is(err, errSyncRunNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	input := backupRequest{Scope: request.BackupScope, UnavailableSHA256: request.BackupUnavailableSHA256,
-		GovernedSHA256: request.BackupGovernedSHA256}
-	if previous.Type != SyncManualBackup || !input.matches(previous) {
-		return nil, errWorkControlConflict
-	}
-	return &previous, nil
-}
-
-func (runner *CommandSyncRunner) enqueueOrJoin(ctx context.Context, request SyncRequest, runID, logPath string, requestedDate *time.Time, parameters []byte) (*SyncRun, error) {
-	if previous, err := runner.existingBackup(ctx, request, runID); err != nil || previous != nil {
-		return previous, err
-	}
+// enqueueOrExplain adds a run, or names the active run that keeps it from starting.
+func (runner *CommandSyncRunner) enqueueOrExplain(ctx context.Context, request SyncRequest, runID, logPath string, requestedDate *time.Time, parameters []byte) error {
 	err := runner.enqueue(ctx, request, runID, logPath, requestedDate, parameters)
-	if err == nil {
-		return nil, nil
-	}
 	var postgresError *pgconn.PgError
 	if !errors.As(err, &postgresError) || postgresError.Code != "23505" {
-		return nil, err
+		return err
 	}
-	if previous, err := runner.existingBackup(ctx, request, runID); err != nil || previous != nil {
-		return previous, err
-	}
-	return nil, runner.activeRunConflict(ctx, request.Type, parameters)
+	return runner.activeRunConflict(ctx, request.Type, parameters)
 }
 
 func (runner *CommandSyncRunner) PendingForecastRefresh(ctx context.Context) (bool, error) {
@@ -669,6 +641,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"initiator":       request.Initiator,
 		"scope":           request.BackupScope, "unavailable_sha256": request.BackupUnavailableSHA256,
 		"governed_sha256":        request.BackupGovernedSHA256,
+		"backup_job_id":          request.BackupJobID,
 		"source":                 request.ExternalSource,
 		"source_operation":       request.ExternalOperation,
 		"source_timezone":        request.ExternalTimezone,
@@ -751,6 +724,9 @@ func (runner *CommandSyncRunner) execute(
 		delete(runner.active, runID)
 		close(control.done)
 		runner.mu.Unlock()
+		if request.Type == SyncManualBackup {
+			runner.wakeBackups()
+		}
 	}()
 	leaseStartedAt := time.Now()
 	if !runner.markRunning(ctx, runID) {
@@ -974,7 +950,12 @@ func (runner *CommandSyncRunner) cancelIfRequested(ctx context.Context, runID st
 
 func syncCompletion(summary map[string]interface{}, request SyncRequest) (string, *string) {
 	if summary["status"] == "FAILED" && request.Type == SyncManualBackup {
-		message := "Backup did not finish. Review preflight and retry manually."
+		message, _ := summary["message"].(string)
+		switch summary["state"] {
+		case backupPaused, backupCancelled, "INTERRUPTED":
+			// Stopped on request or by a restart: the backup job decides what follows.
+			return string(SyncRunCancelled), &message
+		}
 		return string(SyncRunFailed), &message
 	}
 	if request.Type == SyncManualBackup {

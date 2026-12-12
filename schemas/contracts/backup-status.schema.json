@@ -1,72 +1,43 @@
 {
   "$id": "https://matchforge.local/contracts/backup-status.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "properties": {
-    "availability": {
+  "title": "Backup & Recovery overview",
+  "description": "GET /v1/admin/backup and the `view` event of /v1/admin/backup/events. `job` is also the `progress` event.",
+  "$defs": {
+    "job": {
+      "type": "object",
       "additionalProperties": false,
       "properties": {
-        "drive": {
-          "additionalProperties": false,
-          "properties": {
-            "capacity_bytes": {
-              "type": "integer"
-            },
-            "filesystem": {
-              "type": "string"
-            },
-            "filesystem_encrypted": {
-              "type": "boolean"
-            },
-            "free_bytes": {
-              "type": "integer"
-            },
-            "volume_uuid": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "volume_uuid",
-            "filesystem",
-            "filesystem_encrypted",
-            "free_bytes",
-            "capacity_bytes"
-          ],
-          "type": "object"
-        },
-        "estimated_staging_bytes": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "impact": {
+        "id": {
           "type": "string"
         },
-        "known_unavailable_dependencies": {
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
+        "state": {
+          "enum": [
+            "QUEUED",
+            "RUNNING",
+            "PAUSING",
+            "PAUSED",
+            "CANCELLING",
+            "CANCELLED",
+            "FAILED",
+            "COMPLETED"
           ]
         },
-        "message": {
-          "type": "string"
-        },
-        "prior_verified": {
-          "type": [
-            "object",
-            "null"
+        "stage": {
+          "enum": [
+            "PREPARING",
+            "CAPTURING",
+            "UPLOADING",
+            "VERIFYING",
+            "RESTORING",
+            "FINALISING"
           ]
         },
-        "referenced_bytes": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "referenced_files": {
-          "minimum": 0,
-          "type": "integer"
-        },
-        "repository_unlocked": {
-          "type": "boolean"
+        "trigger": {
+          "enum": [
+            "MANUAL",
+            "SCHEDULED"
+          ]
         },
         "scope": {
           "enum": [
@@ -75,152 +46,630 @@
             "RECOVERABLE_ONLY"
           ]
         },
-        "state": {
-          "enum": [
-            "READY",
-            "DISABLED",
-            "UNCONFIGURED",
-            "DISCONNECTED",
-            "WRONG_DRIVE",
-            "READ_ONLY",
-            "FILESYSTEM_UNKNOWN",
-            "CREDENTIALS",
-            "REPOSITORY_MISSING",
-            "WRONG_REPOSITORY",
-            "REPOSITORY_VERSION",
-            "TOOL_VERSION",
-            "INTERRUPTED",
-            "VERIFICATION_FAILED",
-            "LOW_SPACE",
-            "MISSING_FILES",
-            "SNAPSHOT_FAILED",
-            "INCOMPLETE",
-            "MIGRATION_PENDING",
-            "IN_PROGRESS"
-          ],
-          "type": "string"
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
         },
-        "unavailable_sha256": {
-          "pattern": "^[0-9a-f]{64}$",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "governed_sha256": {
-          "description": "GOVERNED_SCOPE only: binds each excluded dependency to the recorded owner approval of every registration that owns it.",
-          "pattern": "^[0-9a-f]{64}$",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "excluded_dependencies": {
-          "description": "Missing dependencies excluded under recorded dispositions. They are never recovered.",
+        "overall_progress": {
+          "type": "number",
           "minimum": 0,
+          "maximum": 1
+        },
+        "stage_progress": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "progress_is_estimated": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bytes_processed": {
           "type": [
             "integer",
             "null"
+          ],
+          "minimum": 0
+        },
+        "bytes_total": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "bytes_uploaded": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "bytes_per_second": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "remaining_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "waiting_reason": {
+          "type": [
+            "string",
+            "null"
           ]
+        },
+        "next_attempt_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_stage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requested_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "heartbeat_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "paused_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "can_pause": {
+          "type": "boolean"
+        },
+        "can_resume": {
+          "type": "boolean"
+        },
+        "can_cancel": {
+          "type": "boolean"
+        },
+        "can_retry": {
+          "type": "boolean"
+        },
+        "pause_effect": {
+          "type": "string"
         }
       },
       "required": [
-        "message",
-        "impact",
-        "repository_unlocked",
-        "referenced_files",
-        "referenced_bytes",
-        "estimated_staging_bytes",
+        "id",
         "state",
-        "known_unavailable_dependencies",
-        "unavailable_sha256",
-        "prior_verified"
+        "stage",
+        "trigger",
+        "scope",
+        "sequence",
+        "overall_progress",
+        "stage_progress",
+        "progress_is_estimated",
+        "detail",
+        "bytes_processed",
+        "bytes_total",
+        "bytes_uploaded",
+        "bytes_per_second",
+        "remaining_seconds",
+        "waiting_reason",
+        "next_attempt_at",
+        "attempts",
+        "error_code",
+        "error_stage",
+        "error_message",
+        "requested_at",
+        "started_at",
+        "updated_at",
+        "heartbeat_at",
+        "paused_at",
+        "finished_at",
+        "stale",
+        "can_pause",
+        "can_resume",
+        "can_cancel",
+        "can_retry"
+      ]
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "JOB",
+            "LEGACY"
+          ]
+        },
+        "trigger": {
+          "enum": [
+            "MANUAL",
+            "SCHEDULED"
+          ]
+        },
+        "state": {
+          "enum": [
+            "QUEUED",
+            "RUNNING",
+            "PAUSING",
+            "PAUSED",
+            "CANCELLING",
+            "CANCELLED",
+            "FAILED",
+            "COMPLETED"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "FULL_RECOVERY",
+            "GOVERNED_SCOPE",
+            "RECOVERABLE_ONLY",
+            null
+          ]
+        },
+        "requested_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "protected": {
+          "type": "boolean"
+        },
+        "expired_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "captured_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "verified_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "original_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "added_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "can_retry": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "trigger",
+        "state",
+        "scope",
+        "requested_at",
+        "started_at",
+        "finished_at",
+        "snapshot_id",
+        "protected",
+        "expired_at",
+        "error_code",
+        "error_message",
+        "captured_at",
+        "verified_at",
+        "original_bytes",
+        "added_bytes",
+        "can_retry"
+      ]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "stage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "actor": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "recorded_at",
+        "kind",
+        "stage",
+        "actor",
+        "detail"
+      ]
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ready": {
+      "type": "boolean"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "health": {
+      "enum": [
+        "HEALTHY",
+        "ATTENTION",
+        "FAILED"
+      ]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "active": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/job"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/record"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_finished": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/record"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stored": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "repository_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "backups",
+        "repository_bytes"
+      ]
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "enum": [
+            "SETTINGS",
+            "POLICY",
+            "NONE"
+          ]
+        },
+        "settings": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "frequency": {
+              "enum": [
+                "DAILY",
+                "WEEKLY",
+                "CUSTOM"
+              ]
+            },
+            "time": {
+              "type": "string",
+              "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+            },
+            "weekdays": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 7
+              }
+            },
+            "interval_days": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 90
+            },
+            "anchor": {
+              "type": "string",
+              "format": "date"
+            },
+            "timezone": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled",
+            "frequency",
+            "time",
+            "timezone"
+          ]
+        },
+        "interval_days": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "next_run_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/record"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "skipped": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      },
+      "required": [
+        "source",
+        "settings",
+        "interval_days",
+        "next_run_at",
+        "last_run",
+        "skipped"
+      ]
+    },
+    "retention": {
+      "type": [
+        "object",
+        "null"
       ],
-      "type": "object"
-    },
-    "backup_age_seconds": {
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "keep_last": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 366
+        },
+        "keep_daily": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 366
+        },
+        "keep_weekly": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 366
+        },
+        "keep_monthly": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 366
+        }
+      },
+      "required": [
+        "enabled",
+        "keep_last",
+        "keep_daily",
+        "keep_weekly",
+        "keep_monthly"
       ]
     },
-    "last_full_recovery": {
+    "last_cleanup": {
       "type": [
         "object",
         "null"
       ]
     },
-    "last_verified": {
-      "type": [
-        "object",
-        "null"
-      ]
-    },
-    "next_due_at": {
-      "format": "date-time",
-      "type": [
-        "string",
-        "null"
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configured": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "check": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "last_upload_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "configured",
+        "check",
+        "last_upload_at"
       ]
     },
     "reminder_due": {
       "type": "boolean"
     },
-    "runs": {
-      "items": {
-        "type": "object"
-      },
-      "maxItems": 20,
-      "type": "array"
-    },
-    "safe_to_eject": {
+    "drive_in_use": {
       "type": "boolean"
     },
-    "release_readiness": {
-      "additionalProperties": false,
-      "properties": {
-        "decision": {
-          "enum": [
-            "READY_NO_NEW_BACKUP",
-            "READY_WITH_WARNINGS",
-            "VERIFIED_PRECHANGE_BACKUP_REQUIRED",
-            "OWNER_APPROVAL_REQUIRED",
-            "BLOCKED"
-          ]
-        },
-        "risk": {
-          "enum": [
-            "LOW",
-            "MODERATE",
-            "HIGH",
-            "UNKNOWN"
-          ]
-        },
-        "observed_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "reason": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 180
-        },
-        "pitr": {
-          "enum": [
-            "DISABLED",
-            "UNVERIFIED"
-          ]
-        }
-      },
-      "required": [
-        "decision",
-        "risk",
-        "observed_at",
-        "reason",
-        "pitr"
-      ],
-      "type": "object"
+    "release_copies": {
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "wal": {
       "type": "object",
@@ -352,18 +801,68 @@
         "at_risk_slots",
         "max_slot_retained_bytes"
       ]
+    },
+    "release_readiness": {
+      "additionalProperties": false,
+      "properties": {
+        "decision": {
+          "enum": [
+            "READY_NO_NEW_BACKUP",
+            "READY_WITH_WARNINGS",
+            "VERIFIED_PRECHANGE_BACKUP_REQUIRED",
+            "OWNER_APPROVAL_REQUIRED",
+            "BLOCKED"
+          ]
+        },
+        "risk": {
+          "enum": [
+            "LOW",
+            "MODERATE",
+            "HIGH",
+            "UNKNOWN"
+          ]
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "pitr": {
+          "enum": [
+            "DISABLED",
+            "UNVERIFIED"
+          ]
+        }
+      },
+      "required": [
+        "decision",
+        "risk",
+        "observed_at",
+        "reason",
+        "pitr"
+      ],
+      "type": "object"
     }
   },
   "required": [
-    "availability",
-    "runs",
-    "last_verified",
-    "next_due_at",
-    "backup_age_seconds",
+    "ready",
+    "generated_at",
+    "health",
+    "reasons",
+    "active",
+    "latest",
+    "last_finished",
+    "stored",
+    "schedule",
+    "retention",
+    "last_cleanup",
+    "destination",
     "reminder_due",
-    "safe_to_eject",
-    "last_full_recovery"
-  ],
-  "title": "Backup status",
-  "type": "object"
+    "drive_in_use",
+    "release_copies"
+  ]
 }

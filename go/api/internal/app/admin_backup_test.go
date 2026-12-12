@@ -7,49 +7,159 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-type backupRunnerStub struct {
+type backupServiceStub struct {
 	syncRunnerStub
-	availability BackupAvailability
+	backupService
+	preflight BackupPreflight
+	active    *backupJob
+	created   []backupRequest
+	actions   []string
+	retention *BackupRetention
 }
 
-func (runner *backupRunnerStub) BackupView(context.Context, bool) (BackupView, error) {
-	return BackupView{Availability: runner.availability, Runs: []SyncRun{}, ReminderDue: true}, nil
+func (stub *backupServiceStub) BackupPreflight(context.Context) (BackupPreflight, error) {
+	return stub.preflight, nil
 }
+
+func (stub *backupServiceStub) BackupView(context.Context) (BackupView, error) {
+	return BackupView{}, nil
+}
+
+func (stub *backupServiceStub) unfinishedBackup(context.Context) (*backupJob, error) {
+	return stub.active, nil
+}
+
+func (stub *backupServiceStub) backupDetail(_ context.Context, id string) (BackupDetail, error) {
+	for _, created := range stub.created {
+		if created.RequestID == id {
+			return BackupDetail{}, nil
+		}
+	}
+	return BackupDetail{}, errBackupNotFound
+}
+
+func (stub *backupServiceStub) createBackup(_ context.Context, input backupRequest, _, _ string) error {
+	stub.created = append(stub.created, input)
+	return nil
+}
+
+func (stub *backupServiceStub) controlBackup(_ context.Context, _, action, _ string) error {
+	stub.actions = append(stub.actions, action)
+	return nil
+}
+
+func (stub *backupServiceStub) saveBackupRetention(_ context.Context, retention BackupRetention, _ string) error {
+	stub.retention = &retention
+	return nil
+}
+
+const backupTestID = "10000000-0000-4000-8000-000000000001"
+
+func postBackup(application *App, path, origin, body string, headers ...string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/backup"+path, strings.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("Origin", origin)
+	request.Header.Set("Content-Type", "application/json")
+	for index := 0; index+1 < len(headers); index += 2 {
+		request.Header.Set(headers[index], headers[index+1])
+	}
+	response := httptest.NewRecorder()
+	application.Handler().ServeHTTP(response, request)
+	return response
+}
+
+const backupTestOrigin = "http://127.0.0.1:3000"
+
 func TestBackupRequiresConfirmationOriginAndSuccessfulPreflight(t *testing.T) {
-	const body = `{"request_id":"10000000-0000-4000-8000-000000000001","confirmed":true,"scope":"FULL_RECOVERY"}`
+	const body = `{"request_id":"` + backupTestID + `","confirmed":true,"scope":"FULL_RECOVERY"}`
 	for _, item := range []struct {
 		origin, body, state string
+		active              *backupJob
 		status              int
 	}{
-		{"http://evil.invalid", body, "READY", 403},
-		{"http://127.0.0.1:3000", `{"confirmed":false}`, "READY", 400},
-		{"http://127.0.0.1:3000", body, "DISCONNECTED", 409},
-		{"http://127.0.0.1:3000", body, "READY", 202},
+		{"http://evil.invalid", body, "READY", nil, 403},
+		{backupTestOrigin, `{"confirmed":false}`, "READY", nil, 400},
+		{backupTestOrigin, body, "DISCONNECTED", nil, 409},
+		{backupTestOrigin, body, "READY", &backupJob{State: backupPaused}, 409},
+		{backupTestOrigin, body, "READY", nil, 202},
 	} {
-		runner := &backupRunnerStub{availability: BackupAvailability{Scope: backupFullRecovery, State: item.state, Message: "Connect enrolled drive"}}
-		runner.getErr = errSyncRunNotFound
-		application := newAdminTestApp(runner)
-		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/backup", strings.NewReader(item.body))
-		request.RemoteAddr = "127.0.0.1:12345"
-		request.Header.Set("Origin", item.origin)
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		application.Handler().ServeHTTP(response, request)
+		stub := &backupServiceStub{active: item.active, preflight: BackupPreflight{Scope: backupFullRecovery, State: item.state, Message: "Connect enrolled drive"}}
+		application := newAdminTestApp(stub)
+		response := postBackup(application, "", item.origin, item.body)
 		if response.Code != item.status {
 			t.Fatalf("state %s: %d: %s", item.state, response.Code, response.Body.String())
 		}
-		if item.status != 202 && len(runner.started) != 0 {
-			t.Fatal("failed preflight started a backup")
+		if len(stub.created) != map[bool]int{true: 1}[item.status == 202] {
+			t.Fatal("only a confirmed, possible backup may start")
 		}
-		if item.status == 202 && (len(runner.started) != 1 || runner.started[0].Type != SyncManualBackup) {
-			t.Fatal("wrong manual action")
+		if item.status == 202 {
+			if response = postBackup(application, "", item.origin, item.body); response.Code != 202 || len(stub.created) != 1 {
+				t.Fatal("repeating a request started a second backup")
+			}
 		}
+	}
+}
+
+func TestBackupControlsCheckTheActionAndTheOwner(t *testing.T) {
+	stub := &backupServiceStub{created: []backupRequest{{RequestID: backupTestID}}}
+	application := newAdminTestApp(stub)
+	application.config.AdminCLIToken = "approved-secret"
+	owner := []string{"Authorization", "Bearer " + application.config.AdminCLIToken}
+	policy := `{"enabled":true,"keep_last":7,"keep_daily":7,"keep_weekly":4,"keep_monthly":6}`
+	job := "/jobs/" + backupTestID
+	for _, item := range []struct {
+		path, body string
+		headers    []string
+		status     int
+	}{
+		{job + "/pause", "", nil, 200},
+		{job + "/cancel", "", nil, 200},
+		{job + "/unprotect", "", nil, 404},
+		{job + "/delete", "", nil, 404},
+		{"/jobs/not-an-id/pause", "", nil, 404},
+		{job + "/protection", `{"protected":true}`, nil, 200},
+		{job + "/protection", `{"protected":false}`, nil, 403},
+		{job + "/protection", `{"protected":false}`, owner, 200},
+		{job + "/protection", `{}`, owner, 400},
+		{"/retention", policy, nil, 403},
+		{"/retention", `{"enabled":true,"keep_last":0}`, owner, 400},
+		{"/retention", policy, owner, 200},
+		{"/schedule", `{"enabled":true,"frequency":"DAILY","time":"25:00","timezone":"UTC"}`, nil, 400},
+	} {
+		if response := postBackup(application, item.path, backupTestOrigin, item.body, item.headers...); response.Code != item.status {
+			t.Fatalf("%s %s: got %d want %d: %s", item.path, item.body, response.Code, item.status, response.Body)
+		}
+	}
+	if want := []string{"pause", "cancel", "protect", "unprotect"}; !reflect.DeepEqual(stub.actions, want) {
+		t.Fatalf("applied %v, want %v", stub.actions, want)
+	}
+	if stub.retention == nil || stub.retention.KeepLast != 7 {
+		t.Fatal("the approved retention policy was not saved")
+	}
+}
+
+func TestBackupLogKeepsPrivateDetailOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run.log")
+	if err := os.WriteFile(path, []byte(`{"status":"RECOVERY_DIAGNOSTIC","private_failure":"secret path"}
+{"status":"FAILED","message":"The drive is full.","errors":{"x":"secret path"}}
+password=secret opening /home/owner/repository
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := publicLogLines(path)
+	text := strings.Join(lines, "\n")
+	if strings.Contains(text, "secret") || !strings.Contains(text, "FAILED · The drive is full.") {
+		t.Fatalf("log: %s", text)
+	}
+	if publicLogLine("open /home/owner/file", "/home/owner") != "open ~/file" {
+		t.Fatal("the home directory was shown")
 	}
 }
 
@@ -73,36 +183,6 @@ func verifiedBackupSummary(scope string, verifiedAt time.Time) map[string]any {
 			"status": restoreStatus, "database_isolated": true, "full_recovery": full,
 			"unavailable_dependencies": unavailable, "global_role_restore": globals,
 		},
-	}
-}
-
-func TestRecoverableBackupConfirmationBindsReviewedInventory(t *testing.T) {
-	digest := strings.Repeat("b", 64)
-	runner := &backupRunnerStub{availability: BackupAvailability{
-		State: "READY", Scope: backupRecoverableOnly, UnavailableSHA256: &digest,
-	}}
-	runner.getErr = errSyncRunNotFound
-	application := newAdminTestApp(runner)
-	for _, item := range []struct {
-		digest string
-		status int
-	}{{"", 400}, {strings.Repeat("a", 64), 409}, {digest, 202}} {
-		body, _ := json.Marshal(backupRequest{
-			RequestID: "10000000-0000-4000-8000-000000000001", Confirmed: true,
-			Scope: backupRecoverableOnly, UnavailableSHA256: item.digest,
-		})
-		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/backup", strings.NewReader(string(body)))
-		request.RemoteAddr = "127.0.0.1:12345"
-		request.Header.Set("Origin", "http://127.0.0.1:3000")
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		application.Handler().ServeHTTP(response, request)
-		if response.Code != item.status {
-			t.Fatalf("got %d want %d: %s", response.Code, item.status, response.Body)
-		}
-	}
-	if len(runner.started) != 1 || runner.started[0].BackupUnavailableSHA256 != digest {
-		t.Fatal("submission was not bound to the confirmed manifest")
 	}
 }
 
@@ -187,29 +267,6 @@ func TestManualBackupCompletionRequiresEvidenceWithoutChildMarker(t *testing.T) 
 	}
 }
 
-func TestBackupReminderUsesVerifiedTimeAndThirtyDays(t *testing.T) {
-	verified := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	run := SyncRun{Status: "SUCCEEDED", Summary: map[string]interface{}{"verified": true, "verified_at": verified.Format(time.RFC3339), "captured_at": verified.Add(-time.Minute).Format(time.RFC3339)}}
-	for _, elapsed := range []time.Duration{30*24*time.Hour - time.Second, 30 * 24 * time.Hour, 31 * 24 * time.Hour} {
-		view := BackupView{}
-		if err := applyBackupReminder(&view, run, verified.Add(elapsed)); err != nil {
-			t.Fatal(err)
-		}
-		if view.ReminderDue != (elapsed >= 30*24*time.Hour) {
-			t.Fatalf("wrong reminder at %v", elapsed)
-		}
-		if *view.NextDueAt != verified.Add(30*24*time.Hour) {
-			t.Fatal("reminder date changed without new verified backup")
-		}
-		if *view.BackupAgeSeconds != int64(elapsed.Seconds())+60 {
-			t.Fatal("data-loss age used verification time instead of the earlier snapshot")
-		}
-	}
-	if applyBackupReminder(&BackupView{}, run, verified.Add(-time.Second)) == nil {
-		t.Fatal("future verified timestamp accepted")
-	}
-}
-
 func TestBackupPrivateDiagnosticsStayInProtectedLog(t *testing.T) {
 	logFile, err := os.CreateTemp(t.TempDir(), "backup-log-")
 	if err != nil {
@@ -280,42 +337,30 @@ func TestGovernedBackupSummaryIsStrictAndNeverFullRecovery(t *testing.T) {
 	}
 }
 
-func TestGovernedBackupConfirmationBindsGapAndApprovals(t *testing.T) {
-	governed := strings.Repeat("d", 64)
-	empty := backupNoUnavailableSHA256
-	runner := &backupRunnerStub{availability: BackupAvailability{
-		State: "READY", Scope: backupGovernedScope, UnavailableSHA256: &empty, GovernedSHA256: &governed,
-	}}
-	runner.getErr = errSyncRunNotFound
-	application := newAdminTestApp(runner)
+func TestBackupConfirmationBindsTheReviewedScope(t *testing.T) {
+	gap, governed, empty := strings.Repeat("b", 64), strings.Repeat("d", 64), backupNoUnavailableSHA256
+	recoverable := BackupPreflight{State: "READY", Scope: backupRecoverableOnly, UnavailableSHA256: &gap}
+	approved := BackupPreflight{State: "READY", Scope: backupGovernedScope, UnavailableSHA256: &empty, GovernedSHA256: &governed}
 	for _, item := range []struct {
-		unavailable, governed string
-		status                int
+		preflight        BackupPreflight
+		digest, approval string
+		status           int
 	}{
-		{empty, "", 400},
-		{strings.Repeat("b", 64), governed, 400},
-		{empty, strings.Repeat("e", 64), 409},
-		{empty, governed, 202},
+		{recoverable, "", "", 400},
+		{recoverable, strings.Repeat("a", 64), "", 409},
+		{recoverable, gap, "", 202},
+		{approved, empty, "", 400},
+		{approved, gap, governed, 400},
+		{approved, empty, strings.Repeat("e", 64), 409},
+		{approved, empty, governed, 202},
 	} {
+		stub := &backupServiceStub{preflight: item.preflight}
 		body, _ := json.Marshal(backupRequest{
-			RequestID: "10000000-0000-4000-8000-000000000002", Confirmed: true,
-			Scope: backupGovernedScope, UnavailableSHA256: item.unavailable, GovernedSHA256: item.governed,
+			RequestID: backupTestID, Confirmed: true, Scope: item.preflight.Scope,
+			UnavailableSHA256: item.digest, GovernedSHA256: item.approval,
 		})
-		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/admin/backup", strings.NewReader(string(body)))
-		request.RemoteAddr = "127.0.0.1:12345"
-		request.Header.Set("Origin", "http://127.0.0.1:3000")
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		application.Handler().ServeHTTP(response, request)
-		if response.Code != item.status {
-			t.Fatalf("got %d want %d: %s", response.Code, item.status, response.Body)
+		if response := postBackup(newAdminTestApp(stub), "", backupTestOrigin, string(body)); response.Code != item.status {
+			t.Fatalf("%s: got %d want %d: %s", item.preflight.Scope, response.Code, item.status, response.Body)
 		}
-	}
-	if len(runner.started) != 1 || runner.started[0].BackupGovernedSHA256 != governed {
-		t.Fatal("submission was not bound to the confirmed approvals")
-	}
-	args, err := backupCommandArgs(runner.started[0])
-	if err != nil || strings.Join(args, " ") != ".tools/bin/uv run --locked python -m scripts.manual_backup run --admin --scope GOVERNED_SCOPE --unavailable-sha256 "+empty+" --governed-sha256 "+governed {
-		t.Fatalf("worker arguments %v %v", args, err)
 	}
 }

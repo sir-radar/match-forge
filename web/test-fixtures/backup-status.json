@@ -1,33 +1,194 @@
 {
-  "availability": {
-    "state": "READY",
-    "message": "Enrolled encrypted repository is available.",
-    "drive": {
-      "volume_uuid": "enrolled-volume-uuid",
-      "filesystem": "apfs",
-      "filesystem_encrypted": false,
-      "free_bytes": 800000000000,
-      "capacity_bytes": 1000000000000
-    },
-    "repository_unlocked": true,
-    "referenced_files": 12,
-    "referenced_bytes": 1000000,
-    "estimated_staging_bytes": 3000000,
-    "impact": "One database dump worker and two Restic readers. Includes an isolated database and file restore.",
+  "ready": true,
+  "generated_at": "2026-12-12T01:40:00Z",
+  "health": "HEALTHY",
+  "reasons": [],
+  "active": {
+    "id": "10000000-0000-4000-8000-000000000002",
+    "state": "RUNNING",
+    "stage": "UPLOADING",
+    "trigger": "SCHEDULED",
     "scope": "RECOVERABLE_ONLY",
-    "known_unavailable_dependencies": 159,
-    "unavailable_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "prior_verified": null,
-    "governed_sha256": null,
-    "excluded_dependencies": 0
+    "sequence": 412,
+    "overall_progress": 0.42,
+    "stage_progress": 0.35,
+    "progress_is_estimated": true,
+    "detail": "Writing encrypted data to the drive",
+    "bytes_processed": 25000000000,
+    "bytes_total": 71400000000,
+    "bytes_uploaded": 1500000000,
+    "bytes_per_second": 92000000,
+    "remaining_seconds": 505,
+    "waiting_reason": null,
+    "next_attempt_at": null,
+    "attempts": 1,
+    "error_code": null,
+    "error_stage": null,
+    "error_message": null,
+    "requested_at": "2026-12-12T01:30:00Z",
+    "started_at": "2026-12-12T01:30:03Z",
+    "updated_at": "2026-12-12T01:39:59Z",
+    "heartbeat_at": "2026-12-12T01:39:59Z",
+    "paused_at": null,
+    "finished_at": null,
+    "stale": false,
+    "can_pause": true,
+    "can_resume": false,
+    "can_cancel": true,
+    "can_retry": false,
+    "pause_effect": "Uploaded data is kept. Up to about 80 MB that was in transit is sent again when you resume."
   },
-  "runs": [],
-  "last_verified": null,
-  "next_due_at": null,
-  "backup_age_seconds": null,
-  "reminder_due": true,
-  "safe_to_eject": true,
-  "last_full_recovery": null,
+  "latest": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "source": "JOB",
+    "trigger": "MANUAL",
+    "state": "COMPLETED",
+    "scope": "RECOVERABLE_ONLY",
+    "requested_at": "2026-12-10T01:00:00Z",
+    "started_at": "2026-12-10T01:00:02Z",
+    "finished_at": "2026-12-10T01:52:02Z",
+    "snapshot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "protected": false,
+    "expired_at": null,
+    "error_code": null,
+    "error_message": null,
+    "captured_at": "2026-12-10T01:12:00Z",
+    "verified_at": "2026-12-10T01:52:00Z",
+    "original_bytes": 71200000000,
+    "added_bytes": 4100000000,
+    "can_retry": false
+  },
+  "last_finished": {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "source": "JOB",
+    "trigger": "MANUAL",
+    "state": "COMPLETED",
+    "scope": "RECOVERABLE_ONLY",
+    "requested_at": "2026-12-10T01:00:00Z",
+    "started_at": "2026-12-10T01:00:02Z",
+    "finished_at": "2026-12-10T01:52:02Z",
+    "snapshot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "protected": false,
+    "expired_at": null,
+    "error_code": null,
+    "error_message": null,
+    "captured_at": "2026-12-10T01:12:00Z",
+    "verified_at": "2026-12-10T01:52:00Z",
+    "original_bytes": 71200000000,
+    "added_bytes": 4100000000,
+    "can_retry": false
+  },
+  "stored": {
+    "backups": 7,
+    "repository_bytes": 58300000000
+  },
+  "schedule": {
+    "source": "SETTINGS",
+    "settings": {
+      "enabled": true,
+      "frequency": "DAILY",
+      "time": "02:30",
+      "timezone": "Africa/Lagos"
+    },
+    "interval_days": null,
+    "next_run_at": "2026-12-13T01:30:00Z",
+    "last_run": {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "source": "JOB",
+      "trigger": "SCHEDULED",
+      "state": "COMPLETED",
+      "scope": "RECOVERABLE_ONLY",
+      "requested_at": "2026-12-10T01:00:00Z",
+      "started_at": "2026-12-10T01:00:02Z",
+      "finished_at": "2026-12-10T01:52:02Z",
+      "snapshot_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "protected": false,
+      "expired_at": null,
+      "error_code": null,
+      "error_message": null,
+      "captured_at": "2026-12-10T01:12:00Z",
+      "verified_at": "2026-12-10T01:52:00Z",
+      "original_bytes": 71200000000,
+      "added_bytes": 4100000000,
+      "can_retry": false
+    },
+    "skipped": [
+      {
+        "id": 31,
+        "recorded_at": "2026-12-09T01:30:01Z",
+        "kind": "SCHEDULE_SKIPPED",
+        "stage": null,
+        "actor": "schedule",
+        "detail": {
+          "reason": "Connect the enrolled backup drive."
+        }
+      }
+    ]
+  },
+  "retention": {
+    "enabled": true,
+    "keep_last": 7,
+    "keep_daily": 7,
+    "keep_weekly": 4,
+    "keep_monthly": 6
+  },
+  "last_cleanup": {
+    "at": "2026-12-10T01:52:01Z",
+    "state": "COMPLETED",
+    "removed": 1
+  },
+  "destination": {
+    "configured": {
+      "kind": "DRIVE",
+      "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "volume_uuid": "enrolled-volume-uuid"
+    },
+    "check": {
+      "state": "READY",
+      "message": "The destination accepted a read, a write and a delete.",
+      "checked_at": "2026-12-12T01:00:00Z",
+      "destination": {
+        "kind": "DRIVE",
+        "repository_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "volume_uuid": "enrolled-volume-uuid"
+      },
+      "drive": {
+        "volume_uuid": "enrolled-volume-uuid",
+        "filesystem": "apfs",
+        "filesystem_encrypted": false,
+        "free_bytes": 800000000000,
+        "capacity_bytes": 1000000000000
+      },
+      "has_backups": true,
+      "encryption": "AES-256, encrypted before upload"
+    },
+    "last_upload_at": "2026-12-10T01:52:02Z"
+  },
+  "reminder_due": false,
+  "drive_in_use": true,
+  "release_copies": {
+    "observed_at": "2026-12-12T01:20:00Z",
+    "activity": "IDLE",
+    "message": "Both copies are current.",
+    "destinations": [
+      {
+        "name": "internal",
+        "kind": "LOCAL",
+        "role": "PRIMARY",
+        "available": true,
+        "reason": null,
+        "points": 5,
+        "latest_point": {
+          "snapshot_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "kind": "SCHEDULED",
+          "captured_at": "2026-12-12T00:10:00Z",
+          "verified_at": "2026-12-12T00:20:00Z",
+          "bytes": 4200000000,
+          "restore_rehearsal": "PASS"
+        }
+      }
+    ]
+  },
   "wal": {
     "observed_at": "2026-11-10T22:00:00Z",
     "stats_reset": "2026-11-10T20:50:00Z",
@@ -50,5 +211,12 @@
     "inactive_retaining_slots": 0,
     "at_risk_slots": 0,
     "max_slot_retained_bytes": 0
+  },
+  "release_readiness": {
+    "decision": "READY_NO_NEW_BACKUP",
+    "risk": "LOW",
+    "observed_at": "2026-12-12T01:10:00Z",
+    "reason": "A verified recovery point covers this change.",
+    "pitr": "DISABLED"
   }
 }

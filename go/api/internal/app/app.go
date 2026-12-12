@@ -26,6 +26,7 @@ type App struct {
 	storagePool        *pgxpool.Pool
 	events             *eventHub
 	eventPool          *pgxpool.Pool
+	backupHub          *eventHub
 	cache              *readCache
 	shutdown           chan struct{}
 	shutdownOnce       sync.Once
@@ -60,6 +61,7 @@ func NewWithSyncRunner(
 		cache:           newReadCache(config.RedisAddress, logger),
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
+		backupHub:       newEventHub(nil),
 	}
 	application.storage, application.storagePool = storageManagerFor(syncRunner, logger)
 	if store, ok := product.(*PostgresProductStore); ok {
@@ -69,6 +71,7 @@ func NewWithSyncRunner(
 		application.eventPool = store.pool
 		application.events = newEventHub(postgresEventLog{pool: store.pool})
 		application.events.retention = config.EventRetention
+		application.events.backups = application.backupHub
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/events", application.productEvents(false))
@@ -135,7 +138,19 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/storage/operations/{batch_id}/cancel", application.cancelStorageBatch)
 	mux.HandleFunc("POST /v1/admin/storage/compare", application.compareStorageDatabases)
 	mux.HandleFunc("POST /v1/admin/storage/dispositions", application.recordStorageDisposition)
-	mux.HandleFunc("GET /v1/admin/backup", application.backupView(false))
+	mux.HandleFunc("GET /v1/admin/backup", application.backup(application.backupOverview))
+	mux.HandleFunc("POST /v1/admin/backup", application.backup(application.startBackup))
+	mux.HandleFunc("POST /v1/admin/backup/preview", application.backup(application.previewBackup))
+	mux.HandleFunc("GET "+backupStreamPath, application.backup(application.streamBackups))
+	mux.HandleFunc("GET /v1/admin/backup/jobs", application.backup(application.listBackups))
+	mux.HandleFunc("GET /v1/admin/backup/jobs/{job_id}", application.backup(application.showBackup))
+	mux.HandleFunc("GET /v1/admin/backup/jobs/{job_id}/log", application.backup(application.showBackupLog))
+	mux.HandleFunc("POST /v1/admin/backup/jobs/{job_id}/{action}", application.backup(application.changeBackupJob))
+	mux.HandleFunc("POST /v1/admin/backup/jobs/{job_id}/protection", application.backup(application.changeBackupProtection))
+	mux.HandleFunc("POST /v1/admin/backup/destination/check", application.backup(application.testBackupDestination))
+	mux.HandleFunc("POST /v1/admin/backup/schedule", application.backup(application.changeBackupSchedule))
+	mux.HandleFunc("POST /v1/admin/backup/retention/preview", application.backup(application.previewBackupRetention))
+	mux.HandleFunc("POST /v1/admin/backup/retention", application.backup(application.changeBackupRetention))
 	mux.HandleFunc("GET /v1/admin/releases", application.releases)
 	mux.HandleFunc("GET "+releaseStreamPath, application.releaseEvents)
 	mux.HandleFunc("POST /v1/admin/releases/deployment-pause", application.setDeploymentPause)
@@ -145,8 +160,6 @@ func NewWithSyncRunner(
 	mux.HandleFunc("POST /v1/admin/releases/operations/resume-review", application.approveReleaseOperationResume)
 	mux.HandleFunc("POST /v1/admin/releases/operations/pause", application.pauseReleaseOperation)
 	mux.HandleFunc("POST /v1/admin/releases/build-cache/prune", application.pruneBuildCaches)
-	mux.HandleFunc("POST /v1/admin/backup/preview", application.backupView(true))
-	mux.HandleFunc("POST /v1/admin/backup", application.startBackup)
 	mux.HandleFunc("GET /v1/admin/sync-runs/{run_id}", application.getSyncRun)
 	mux.HandleFunc("POST /v1/admin/sync-runs/{run_id}/stop", application.stopSyncRun)
 	mux.HandleFunc("POST /v1/admin/sync-runs/{run_id}/retry", application.retrySyncRun)
@@ -254,6 +267,7 @@ func (application *App) Run(ctx context.Context) error {
 	go application.resumeInterruptedRuns(ctx)
 	application.recoverStorage(ctx)
 	go application.runStorageSchedule(ctx)
+	go application.runBackupReconciler(ctx)
 	server.RegisterOnShutdown(application.closeShutdown)
 	if application.events != nil {
 		go application.events.listen(ctx, application.eventPool, application.logger)
