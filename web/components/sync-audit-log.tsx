@@ -6,6 +6,7 @@ import { api, ApiError } from "@/lib/api";
 import type { ExternalCollectionSummary, ExternalSourceCollection, SyncRunHistory, SyncRunHistoryItem, SyncType } from "@/lib/contracts";
 import { issueCategory } from "@/lib/external-source-actions";
 import { useCoalesced, useLiveScope } from "@/hooks/use-live-events";
+import { FullSyncStages } from "@/components/full-sync-stages";
 import { TableScroll } from "@/components/table-scroll";
 import { durationLabel, externalCollectionLabel, formatTime, plural, runLabel, runSummary, STATUS_LABELS, syncTypeLabel } from "@/lib/sync-labels";
 
@@ -181,12 +182,13 @@ function AuditRow({ run, now, busy, canRetry, onRetry }: { run: SyncRunHistoryIt
     <td><span className={`run-status ${run.status.toLowerCase()}`}>{STATUS_LABELS[run.status]}</span></td>
     <td>{durationLabel(run, now)}</td>
     <td><details><summary>{runSummary(run)}</summary>
+      {run.full_sync && <FullSyncStages run={run} pipeline={run.full_sync} />}
       {run.external_collection && <ExternalCollectionDetails collection={run.external_collection} fullSync={run.sync_type === "ALL_DATA"} />}
       <dl className="grid gap-1 p-2 text-xs">
         <div><dt className="inline font-semibold">Run ID: </dt><dd className="inline break-all">{run.run_id}</dd></div>
         <div><dt className="inline font-semibold">Requested: </dt><dd className="inline">{formatTime(run.requested_at)}</dd></div>
         {Object.keys(run.parameters).length > 0 && <div><dt className="font-semibold">Parameters</dt><dd><pre tabIndex={0} role="region" aria-label="Run parameters">{JSON.stringify(run.parameters, null, 2)}</pre></dd></div>}
-        {run.error_message && run.external_collection && <div><dt className="font-semibold">Run error</dt><dd>{run.error_message}</dd></div>}
+        {run.error_message && (run.external_collection || run.full_sync) && <div><dt className="font-semibold">Run error</dt><dd>{run.error_message}</dd></div>}
         <div><dt className="font-semibold">Technical summary</dt><dd><pre tabIndex={0} role="region" aria-label="Technical summary">{JSON.stringify(run.summary, null, 2)}</pre></dd></div>
       </dl>
     </details></td>

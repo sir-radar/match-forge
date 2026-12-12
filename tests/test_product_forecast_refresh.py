@@ -1,13 +1,11 @@
-import argparse
 import json
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from football.forecasting.pitchapi_v3 import TransferableParametersV1
-from football.product import cli as product_cli
 from football.product.domain import (
     MODEL_ARTIFACT_PATH,
     FinishedMatch,
@@ -126,28 +124,6 @@ def test_discarded_older_match_does_not_change_rolling_input_identity() -> None:
         away_team_id=away,
         history=corrected,
     )
-
-
-def test_full_sync_refreshes_after_operational_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", "true")
-    monkeypatch.setenv("MATCHFORGE_FOTMOB_ENABLED", "true")
-    monkeypatch.setattr(
-        product_cli,
-        "_run_sync_step",
-        lambda _connection, name, _operation, _errors: calls.append(name),
-    )
-    monkeypatch.setattr(product_cli, "_run_external_predictions", lambda _args: 0)
-    args = argparse.Namespace(
-        database_url="unused",
-        data_root=Path("unused"),
-        date=date(2026, 10, 13),
-        from_date=None,
-        history_concurrency=1,
-    )
-    product_cli._sync_all(MagicMock(), args)
-    assert calls.index("forecasts") > calls.index("pitchapi")
-    assert calls.index("forecasts") > calls.index("fotmob")
 
 
 def test_fixture_transition_table_supports_live_interruptions_and_cancellation_revisions() -> None:

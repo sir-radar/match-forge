@@ -180,6 +180,16 @@ def test_the_stale_run_sweep_must_keep_settling_through_the_work_trigger() -> No
     assert worker_source_contract_violations(relative, detached)
 
 
+def test_backups_must_keep_starting_through_the_sync_runner() -> None:
+    from scripts.check_architecture_boundaries import worker_source_contract_violations
+
+    relative = "go/api/internal/app/backup_reconciler.go"
+    source = (ROOT / relative).read_text(encoding="utf-8")
+    assert worker_source_contract_violations(relative, source) == []
+    detached = source.replace("runner.Start(ctx, SyncRequest{", "runner.backupCommand(ctx, run{")
+    assert worker_source_contract_violations(relative, detached)
+
+
 def test_raw_history_reads_count_reads_not_deletes_or_labels() -> None:
     source = """
         SELECT 1 FROM football.product_team_match_history h

@@ -15,7 +15,8 @@ import (
 // was lost until someone pressed Retry. At startup the API queues each such run
 // again (refused while its lane is busy, then retried each minute), unless a newer run of the same type was requested since. The
 // commands resume from their own checkpoints, so a resume repeats no finished
-// work. A bounded number of resumes per type and day stops a crash loop from
+// work. A Full Sync whose worker died without a shutdown (a crash, or a lost lease)
+// is resumed the same way. A bounded number of resumes per type and day stops a crash loop from
 // restarting the same work forever.
 const (
 	shutdownResumeWindow   = "24 hours"
@@ -38,7 +39,8 @@ WHERE r.finished_at > now() - $2::interval
        AND ((r.sync_type = ANY($3) AND NOT r.parameters ? 'scheduled_history'
              AND coalesce(r.parameters->>'initiator', '') NOT LIKE '%SCHEDULE%')
             OR r.parameters->>'soccerway_manual' = 'true'))
-      OR (r.status = 'FAILED' AND r.parameters->>'soccerway_manual' = 'true'
+      OR (r.status = 'FAILED'
+          AND (r.parameters->>'soccerway_manual' = 'true' OR r.sync_type = 'ALL_DATA')
           AND r.error_message IN ('worker lease expired; safe to retry', 'worker lease lost; safe to retry'))
   )
   AND NOT EXISTS (

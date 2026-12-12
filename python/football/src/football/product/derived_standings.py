@@ -22,19 +22,24 @@ DERIVED = "matchforge_results"
 def calculate_standings(
     connection: Connection[Any], competition_id: UUID, season_id: UUID, observed_at: datetime
 ) -> int:
-    """Fall back to completed results when provider standings are unavailable."""
+    """Fall back to completed results when provider standings are unavailable.
+
+    Reads only the season's matches: callers hold the identity lock, and the
+    whole-history view made every other provider job wait for this one.
+    """
     with connection.cursor() as cursor:
         cursor.execute(
             """
             SELECT history.home_team_id, history.away_team_id,
                    history.home_goals, history.away_goals
-            FROM football.product_eligible_match_history history
-            JOIN football.matches m ON m.id = history.fixture_id
-            WHERE history.competition_id = %s AND m.season_id = %s
-              AND history.known_at <= %s
+            FROM football.product_eligible_fixture_history_at(
+                statement_timestamp(),
+                ARRAY(SELECT m.id FROM football.matches m WHERE m.season_id = %s)
+            ) history
+            WHERE history.competition_id = %s AND history.known_at <= %s
             ORDER BY history.kickoff_at, history.fixture_id
             """,
-            (competition_id, season_id, observed_at),
+            (season_id, competition_id, observed_at),
         )
         matches = cursor.fetchall()
     if not matches:

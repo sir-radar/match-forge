@@ -350,14 +350,17 @@ whose scope is at `NONE`, or at `CONFIRMED_ONLY` while the row's latest decision
 predates that level. Requalification then appends decisions made under the new
 level, and confirmed rows pass the fence again. Earlier knowledge times see the
 levels in force then, so reproducing an old forecast is unchanged. Every
-model-input read goes through that function: forecast refresh
-(`product/sync_forecasts.py:386`, `:433`), the forecasting family views
+model-input read goes through that function or its two scoped variants: forecast
+refresh (`product/sync_forecasts.py`), the forecasting family views
 (`forecasting/family_views.py:235`, `:307`), derived standings
-(`product/derived_standings.py:31`) and statistics coverage
+(`product/derived_standings.py`) and statistics coverage
 (`product/statistics_coverage.py:42`). PR 7 ships the fence in the same migration
 as the model-input level, so it applies before requalification starts. The fence also
 covers `product_eligible_team_history_at()` and
-`product_eligible_fixture_history_at()`, which read the same decisions. Each
+`product_eligible_fixture_history_at()`, which read the same decisions. The
+whole-history function and the `product_eligible_match_history` view rebuild every
+decision before a caller's `WHERE` applies, so a job that knows its teams or fixtures
+uses the scoped variant, above all while it holds the identity lock. Each
 `TRUST` decision queues its provider in `provider_history_requalification`, and the
 scheduled report worker re-decides that provider's history in bounded batches
 (`product/provider_requalification.py`). PR 7 landed in two parts: the migration,

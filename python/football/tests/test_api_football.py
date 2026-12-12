@@ -1,5 +1,7 @@
+import io
 import json
 import urllib.error
+import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from email.message import Message
 
@@ -7,6 +9,7 @@ import pytest
 from football.product.api_football import (
     ApiFootballClient,
     ApiFootballError,
+    ApiFootballVpnBlocked,
     CapabilityStatus,
     RequestReservation,
     context_capability,
@@ -14,8 +17,10 @@ from football.product.api_football import (
     fixture_status,
     inferred_division,
 )
+from football.product.history_work import classify_history_failure
 from football.product.sync_support import _league_seasons
 from football.providers.base import HttpResponseV1
+from football.work.contracts import RetryClassification
 
 
 @pytest.mark.parametrize(
@@ -60,6 +65,85 @@ def test_client_preserves_raw_response_and_encodes_date() -> None:
     assert json.loads(result.raw)["response"]
 
 
+class _UntouchedBudget:
+    """Fails the test if a withheld request reserves quota."""
+
+    def before_request(self) -> RequestReservation:
+        raise AssertionError("a blocked request must not consume quota")
+
+    def record_response(self, *_args: object) -> None:
+        raise AssertionError("a blocked request has no response")
+
+    def record_rejection(self, *_args: object) -> None:
+        raise AssertionError("a blocked request has no rejection")
+
+
+def _open_trace(
+    monkeypatch: pytest.MonkeyPatch, *answers: bytes | Exception, api_body: bytes = b""
+) -> list[str]:
+    """Serve trace answers in order and record every host the client contacts."""
+    hosts: list[str] = []
+    remaining = list(answers)
+
+    class Response(io.BytesIO):
+        status = 200
+        headers = Message()
+
+    def open_url(request: urllib.request.Request, **_kwargs: object) -> Response:
+        hosts.append(request.host)
+        if request.host == "v3.football.api-sports.io":
+            return Response(api_body)
+        assert not request.has_header("X-apisports-key")
+        answer = remaining.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return Response(answer)
+
+    monkeypatch.setattr("football.product.api_football.open_bounded", open_url)
+    return hosts
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (b"ip=192.0.2.1\nwarp=on\ngateway=off\n", "WARP is on"),
+        (b"warp=plus\ngateway=off\n", "WARP is on"),
+        (b"warp=off\ngateway=on\n", "WARP is on"),
+        (b"gateway=off\n", "state is unknown"),
+        (b"warp=off\n", "state is unknown"),
+        (b"<html>captive portal</html>", "state is unknown"),
+        (b"", "state is unknown"),
+        (TimeoutError("timed out"), "could not be checked"),
+        (urllib.error.URLError("no route"), "could not be checked"),
+    ],
+)
+def test_vpn_or_unknown_state_blocks_before_quota_and_provider(
+    monkeypatch: pytest.MonkeyPatch, answer: bytes | Exception, reason: str
+) -> None:
+    hosts = _open_trace(monkeypatch, answer)
+    client = ApiFootballClient("secret", request_budget=_UntouchedBudget())
+    with pytest.raises(ApiFootballVpnBlocked, match=reason) as caught:
+        client.competitions()
+    assert hosts == ["www.cloudflare.com"]
+    assert caught.value.retry_after is not None
+    assert caught.value.retry_after > datetime.now(UTC)
+    assert classify_history_failure(caught.value) is RetryClassification.RETRYABLE
+
+
+def test_vpn_is_rechecked_before_every_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    hosts = _open_trace(
+        monkeypatch,
+        b"warp=off\ngateway=off\n",
+        b"warp=on\ngateway=off\n",
+        api_body=b'{"errors":[],"response":[]}',
+    )
+    client = ApiFootballClient("secret")
+    client.competitions()
+    with pytest.raises(ApiFootballVpnBlocked):
+        client.competitions()
+    assert hosts == ["www.cloudflare.com", "v3.football.api-sports.io", "www.cloudflare.com"]
+
+
 def test_native_transport_retains_quota_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     class Response:
         status = 200
@@ -84,6 +168,7 @@ def test_native_transport_retains_quota_headers(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(
         "football.product.api_football.open_bounded", lambda *_args, **_kwargs: Response()
     )
+    monkeypatch.setattr("football.product.api_football.require_vpn_off", lambda: None)
     result = ApiFootballClient("secret").competitions()
     assert (result.remaining_day, result.remaining_minute) == (4, 9)
 
