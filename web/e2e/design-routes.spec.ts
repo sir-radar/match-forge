@@ -76,7 +76,7 @@ test("predictions matches the approved external terminal design", async ({ page 
   if (test.info().project.name === "desktop") await page.setViewportSize({ width: 1187, height: 1600 });
   const consoleErrors: string[] = [];
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
-  const predictionRequestPromise = page.waitForRequest((request) => request.url().includes("/v1/external-predictions/archive?") && request.url().includes("date="));
+  const predictionRequestPromise = page.waitForRequest((request) => request.url().includes("/v1/external-predictions/overview?") && request.url().includes("date="));
   await page.goto("/predictions");
   await expect(page.getByRole("heading", { name: "External predictions" })).toBeVisible();
   const summary = page.getByRole("region", { name: "External prediction summary" });
@@ -108,7 +108,7 @@ test("a selected day shows and searches all 5001 predictions", async ({ page }) 
     ...predictions[0], id: `archive-${index}`, home_team: `Archive home ${index}`,
     away_team: `Archive away ${index}`, prediction_date: selectedDay,
   }));
-  await page.route("**/v1/external-predictions/archive?**", async (route) => {
+  await page.route("**/v1/external-predictions/overview?**", async (route) => {
     const query = new URL(route.request().url()).searchParams;
     const search = query.get("search")?.toLowerCase() ?? "";
     const scoped = query.get("date") === selectedDay ? daily.filter((row) => row.home_team.toLowerCase().includes(search)) : [];
@@ -122,12 +122,12 @@ test("a selected day shows and searches all 5001 predictions", async ({ page }) 
   await page.goto("/predictions");
   // The date input is visible before React can handle changes.
   await expect(page.getByRole("heading", { name: "No approved external selections" })).toBeVisible();
-  const response = page.waitForResponse((value) => value.url().includes(`/archive?date=${selectedDay}&limit=`));
+  const response = page.waitForResponse((value) => value.url().includes(`/overview?date=${selectedDay}&limit=`));
   const start = Date.now();
   await page.getByLabel("Prediction day").fill(selectedDay);
   const payload = await response;
   const table = page.getByLabel("External selection records table");
-  await expect(page.getByText("5,001 matching selections")).toBeVisible();
+  await expect(page.getByText("5,001 matching selections", { exact: true })).toBeVisible();
   const last = table.getByRole("cell", { name: "Archive home 5000 vs Archive away 5000" });
   // Scrolling to the end loads the remaining chunks; the window stays bounded.
   for (let step = 0; step < 80 && !(await last.isVisible()); step++) {
@@ -163,7 +163,7 @@ function performancePayload(url: string) {
 
 test("prediction action computed contrast and forced-colors focus", async ({ page }) => {
   if (test.info().project.name === "mobile") await page.setViewportSize({ width: 320, height: 800 });
-  await page.route("http://127.0.0.1:8080/v1/external-predictions/archive?**", (route) => route.fulfill({ json: { predictions: [], consensus: [], total: 0, next_cursor: null, as_of: "2026-10-02T20:00:00Z" } }));
+  await page.route("http://127.0.0.1:8080/v1/external-predictions/overview?**", (route) => route.fulfill({ json: { predictions: [], consensus: [], total: 0, next_cursor: null, as_of: "2026-10-02T20:00:00Z" } }));
   await page.goto("/predictions");
   const action = page.getByRole("button", { name: "Reset All Filters" });
   await expect(action).toBeVisible();

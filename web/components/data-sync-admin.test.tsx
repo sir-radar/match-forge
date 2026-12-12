@@ -130,13 +130,50 @@ describe("DataSyncAdmin", () => {
       post: (url) => url.endsWith("/stop") ? json({ ...active, status: "CANCELLED", finished_at: "2026-09-30T10:02:00Z", error_message: "stopped by operator" }) : json(run("full", "ALL_DATA", "QUEUED"), 202),
     });
     render(<DataSyncAdmin initialDate="2026-09-30" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Stop API-Football fixtures" }));
+    const stop = await screen.findByRole("button", { name: /^Stop API-Football fixtures/ });
+    const log = within(screen.getByRole("region", { name: "Recent operations" }));
+    expect(log.getByRole("button", { name: /^Stop / })).toBe(stop);
+    fireEvent.click(stop);
     await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync-runs/run-active/stop"))).toBe(true));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument());
     const advanced = screen.getByText("Advanced operations").closest("details")!;
     expect(advanced).not.toHaveAttribute("open");
     for (const name of ["Run full sync", "Sync API-Football", "Refresh forecasts", "Collect predictions", "Sync OpenFootball", "Sync Football-Data.co.uk", "Run historical backfill", "Acquire FotMob history", "Acquire PitchAPI history"]) {
       expect(within(advanced).getByRole("button", { name, hidden: true })).toBeInTheDocument();
     }
+  });
+
+  it("lists each active run once, first, and marks it stopped before the log reloads", async () => {
+    const active = run("listed", "MVP_SYNC", "RUNNING");
+    const unlisted = run("long", "ALL_DATA", "RUNNING", { requested_at: "2026-09-29T10:00:00Z", summary: { current_phase: "Predictions" } });
+    const scheduled = run("scheduled", "SOCCERWAY_BACKFILL", "RUNNING", { requested_at: "2026-09-28T10:00:00Z" });
+    const stopped = { ...active, status: "CANCELLED", finished_at: "2026-09-30T10:02:00Z" };
+    let served: object[] = [active, unlisted, scheduled];
+    serve({
+      runs: served, history: [run("done", "FOTMOB_SYNC", "SUCCEEDED"), active],
+      extra: (url) => url.endsWith("/v1/admin/sync-runs") ? json({ runs: served, coverage, provider_configuration: config }) : undefined,
+      post: () => { served = [stopped, unlisted, scheduled]; return json(stopped); },
+    });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const log = within(await screen.findByRole("region", { name: "Recent operations" }));
+    const names = () => log.getAllByRole("rowheader").map((cell) => cell.textContent);
+    await waitFor(() => expect(names()).toEqual(["API-Football fixtures", "Full data sync", "Soccerway historical backfill", "FotMob fixtures and scores"]));
+    expect(log.getByText("Predictions", { selector: "summary" })).toBeInTheDocument();
+    expect(log.queryByRole("button", { name: /^Stop Soccerway/ })).not.toBeInTheDocument();
+    fireEvent.click(log.getByRole("button", { name: /^Stop API-Football fixtures/ }));
+    expect(await log.findByText("Stopped", { selector: ".run-status" })).toBeInTheDocument();
+    expect(log.queryByRole("button", { name: /^Stop API-Football fixtures/ })).not.toBeInTheDocument();
+    expect(log.getByRole("button", { name: /^Stop Full data sync/ })).toBeEnabled();
+  });
+
+  it("shows a failed stop beside the operations and keeps the control", async () => {
+    serve({ runs: [run("run-active", "MVP_SYNC", "RUNNING")], post: () => json({ error: "sync run could not be stopped" }, 409) });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const log = within(await screen.findByRole("region", { name: "Recent operations" }));
+    fireEvent.click(await log.findByRole("button", { name: /^Stop API-Football fixtures/ }));
+    expect(await log.findByRole("alert")).toHaveTextContent("API-Football fixtures request failedsync run could not be stopped");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    await waitFor(() => expect(log.getByRole("button", { name: /^Stop API-Football fixtures/ })).toBeEnabled());
   });
 
   it("shows a full sync's stages, provider outcomes and overall result", async () => {
