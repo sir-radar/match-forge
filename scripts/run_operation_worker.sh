@@ -19,10 +19,16 @@ config=${1:?usage: run_operation_worker.sh CONFIG RELEASES_ROOT}
 releases=${2:?Specify the releases directory}
 supervisor_release=$(cd "$(dirname "$0")/.." && pwd -P) || exit 1
 # Seconds between worker runs, the backoff ceiling after a failed run, and the
-# longest one run may take before it is stopped.
+# longest one run may take before it is stopped. A run stopped at that limit
+# resumes from its checkpoint after timeout_restart; only limits hit in a row
+# back off (12 December 2026: every limit cost R08 an idle half hour). A worker
+# that ignores the stop for stop_grace seconds is killed: its open transaction
+# rolls back and its lock is released, so the next run cannot overlap it.
 worker_interval=${MATCHFORGE_WORKER_INTERVAL:-60}
 worker_backoff_limit=${MATCHFORGE_WORKER_BACKOFF_LIMIT:-1800}
 worker_timeout=${MATCHFORGE_WORKER_TIMEOUT:-3600}
+timeout_restart=${MATCHFORGE_WORKER_TIMEOUT_RESTART:-60}
+stop_grace=${MATCHFORGE_WORKER_STOP_GRACE:-60}
 supervise_interval=${MATCHFORGE_SUPERVISE_INTERVAL:-15}
 
 workspace=$(
@@ -33,6 +39,9 @@ heartbeat="$workspace/.local/release-agent/operation-worker.json"
 # The agent touches this when it activates or adopts an operation, so newly
 # deployed work starts at the next supervision check, not after the interval.
 wake="$workspace/.local/release-agent/operation-wake"
+# One line per finished run: when, how long, how it ended and the idle time before it.
+runs="$workspace/.local/release-agent/operation-worker-runs.jsonl"
+runs_kept=2000
 
 worker=
 worker_started=
@@ -41,6 +50,8 @@ worker_reason="Waiting for the first supervision check."
 last_exit_at=
 last_exit_status=
 failures=0
+timeouts=0
+idle_before=
 next_start=0
 sleeper=
 
@@ -71,10 +82,41 @@ write_heartbeat() {
     } > "$heartbeat.$$.tmp" && mv "$heartbeat.$$.tmp" "$heartbeat"
 }
 
+record_run() {
+    [ -d "${runs%/*}" ] || return 0
+    {
+        printf '{"started_at": %s, "ended_at": %s,' \
+            "$(json_time "$worker_started")" "$(json_time "$last_exit_at")"
+        printf ' "seconds": %s, "exit_status": %s, "idle_before_seconds": %s}\n' \
+            "$((last_exit_at - worker_started))" "$last_exit_status" \
+            "$(json_number "$idle_before")"
+    } >> "$runs"
+    if [ "$(wc -l < "$runs")" -gt $((runs_kept * 2)) ]; then
+        tail -n "$runs_kept" "$runs" > "$runs.$$.tmp" && mv "$runs.$$.tmp" "$runs"
+    fi
+}
+
+# base * 2^(count-1), at most the backoff limit.
+backoff() {
+    steps=$(($2 - 1))
+    [ "$steps" -le 6 ] || steps=6
+    delay=$(($1 * (1 << steps)))
+    [ "$delay" -le "$worker_backoff_limit" ] || delay=$worker_backoff_limit
+}
+
 stop_worker() {
     [ -n "$worker" ] || return 0
     if kill -0 "$worker" 2>/dev/null; then
         kill "$worker" 2>/dev/null
+        waited=0
+        while [ "$waited" -lt "$stop_grace" ] && kill -0 "$worker" 2>/dev/null; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if kill -0 "$worker" 2>/dev/null; then
+            echo "Operation worker ignored the stop for $stop_grace s; killing it." >&2
+            kill -9 "$worker" 2>/dev/null
+        fi
     fi
     wait "$worker"
     worker=
@@ -104,7 +146,7 @@ supervise_worker() {
         if wait "$worker"; then status=0; else status=$?; fi
         worker= last_exit_at=$current last_exit_status=$status
         if [ "$status" -eq 0 ]; then
-            failures=0 delay=$worker_interval
+            failures=0 timeouts=0 delay=$worker_interval
             worker_reason="The last run finished; the next run checks for eligible work."
         else
             failures=$((failures + 1))
@@ -114,13 +156,23 @@ supervise_worker() {
             echo "Operation worker exited with status $status; next run in $delay s." >&2
         fi
         next_start=$((current + delay))
+        record_run
     fi
     if [ -n "$worker" ] && [ $((current - worker_started)) -ge "$worker_timeout" ]; then
         echo "Operation worker exceeded $worker_timeout s; stopping it." >&2
         stop_worker
-        failures=$((failures + 1)) last_exit_at=$current last_exit_status=124
-        next_start=$((current + worker_backoff_limit))
-        worker_reason="The last run exceeded its time limit and was stopped."
+        # Stopping may take the grace period; the delay starts when the run has ended.
+        current=$(now)
+        failures=$((failures + 1)) timeouts=$((timeouts + 1))
+        last_exit_at=$current last_exit_status=124
+        backoff "$timeout_restart" "$timeouts"
+        next_start=$((current + delay))
+        if [ "$timeouts" -eq 1 ]; then
+            worker_reason="The last run reached its time limit; it resumes from its checkpoint."
+        else
+            worker_reason="$timeouts runs in a row reached their time limit; backing off. Review the operation."
+        fi
+        record_run
     fi
     if [ -n "$worker" ]; then
         worker_state=RUNNING
@@ -142,6 +194,8 @@ supervise_worker() {
             exec ./.venv/bin/python -m scripts.release_operation_worker "$config"
         ) &
         worker=$! worker_started=$current worker_state=RUNNING
+        idle_before=
+        [ -z "$last_exit_at" ] || idle_before=$((current - last_exit_at))
         worker_reason="Running one bounded operation step."
     fi
     write_heartbeat

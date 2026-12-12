@@ -22,8 +22,9 @@ import json
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -549,16 +550,29 @@ WHERE r.active AND {team_merge.SUPERSEDABLE_QUARANTINES.replace("resolution_", "
 """
 
 
+# Explanations already read in this evaluation pass, by the club's IDs and the planned
+# roots: every pair of a group asks about the same club. Never set while merging.
+_EXPLAINED: ContextVar[dict[Any, list[tuple[Any, ...]]] | None] = ContextVar(
+    "explained_quarantines", default=None
+)
+
+
 def explained_quarantines(connection: Connection[Any], teams: Sequence[UUID]) -> frozenset[str]:
     """Quarantines the duplicate itself caused (the owner's quarantine scope rule).
 
     ``teams`` are the IDs of one club: a pair, or every member of a group.
     """
     plan = _PLANNED.get() or {}
-    rows = connection.execute(
-        _EXPLAINED_QUARANTINES,
-        {"teams": list(teams), "plan_teams": list(plan), "plan_roots": list(plan.values())},
-    ).fetchall()
+    known = _EXPLAINED.get()
+    key = (frozenset(teams), frozenset(plan.items()))
+    rows = known.get(key) if known is not None else None
+    if rows is None:
+        rows = connection.execute(
+            _EXPLAINED_QUARANTINES,
+            {"teams": list(teams), "plan_teams": list(plan), "plan_roots": list(plan.values())},
+        ).fetchall()
+        if known is not None:
+            known[key] = rows
     relied = _RELIED_ON.get()
     if relied is not None:
         relied.update((left, right) for _, left, right in rows if left != right)
@@ -787,6 +801,17 @@ GROUP BY team
 @contextmanager
 def team_history_pass(connection: Connection[Any]) -> Iterator[None]:
     """Serve tie-break history from one set-based read for the enclosed evaluation."""
+    with shared_team_history(connection), team_merge.copies_pass():
+        token = _EXPLAINED.set({})
+        try:
+            yield
+        finally:
+            _EXPLAINED.reset(token)
+
+
+@contextmanager
+def shared_team_history(connection: Connection[Any]) -> Iterator[None]:
+    """One whole-history read (1-2 minutes) for every evaluation pass of one plan."""
     if _TEAM_HISTORY.get() is not None:
         yield
         return
@@ -796,8 +821,7 @@ def team_history_pass(connection: Connection[Any]) -> Iterator[None]:
     }
     token = _TEAM_HISTORY.set(profiles)
     try:
-        with team_merge.copies_pass():
-            yield
+        yield
     finally:
         _TEAM_HISTORY.reset(token)
 
@@ -1341,6 +1365,20 @@ class PlanCheckpoint:
     # Checked between components: a cancel can land between queries, where no
     # statement is running for the server to cancel.
     stop: Callable[[], bool] = lambda: False
+    # Extra read-only connections; without them one component is evaluated at a time.
+    lanes: PlanLanes | None = None
+
+
+@dataclass
+class PlanLanes:
+    """Read-only connections that evaluate independent components side by side."""
+
+    connections: Sequence[Connection[Any]]
+    # How many may work now; reread every ``check_seconds``, so a busy database slows
+    # the plan instead of the plan slowing the database.
+    allowed: Callable[[], int]
+    check_seconds: float = 10.0
+    throttled_seconds: float = 0.0
 
 
 class PlanCancelled(Exception):
@@ -1374,12 +1412,89 @@ def evaluate(
         return _evaluate_components(connection, pairs, names, checkpoint)
 
 
+def _evaluate_component(
+    connection: Connection[Any],
+    pairs: dict[tuple[UUID, UUID], int],
+    names: dict[UUID, str],
+    teams: set[UUID],
+    members: list[tuple[UUID, UUID]],
+) -> list[PairEvaluation]:
+    if len(teams) > 2:
+        return evaluate_group(connection, teams, {pair: pairs[pair] for pair in members}, names)
+    (pair,) = members
+    result = _evaluate_pair(connection, pair, names)
+    _finish(connection, result, None)
+    result.natives = pairs[pair]
+    return [result]
+
+
+def _fill_checkpoint(
+    pairs: dict[tuple[UUID, UUID], int],
+    names: dict[UUID, str],
+    checkpoint: PlanCheckpoint,
+    lanes: PlanLanes,
+) -> None:
+    """Evaluate every component the checkpoint lacks, on several connections.
+
+    Components share no team, so none reads what another decides. Only this thread
+    writes the checkpoint. The caller then reads it in component order, so the plan
+    does not depend on which lane finished first.
+    """
+    todo = [
+        (key, teams, members)
+        for teams, members in _components(pairs)
+        if (key := _component_key(members, pairs)) not in checkpoint.done
+    ]
+    todo.reverse()
+    idle = list(lanes.connections)
+    running: dict[Future[list[PairEvaluation]], tuple[str, Connection[Any]]] = {}
+    allowed, checked, saved_at = 1, float("-inf"), time.monotonic()
+
+    def collect(timeout: float | None) -> None:
+        for future in wait(running, timeout, FIRST_COMPLETED).done:
+            key, lane = running.pop(future)
+            idle.append(lane)
+            checkpoint.done[key] = [_saved(item) for item in future.result()]
+
+    with ThreadPoolExecutor(len(idle), thread_name_prefix="team-plan") as pool:
+        try:
+            while todo or running:
+                if checkpoint.stop():
+                    raise PlanCancelled
+                now = time.monotonic()
+                if now - checked >= lanes.check_seconds:
+                    if allowed < len(lanes.connections) and checked > 0:
+                        lanes.throttled_seconds += now - checked
+                    allowed, checked = max(1, lanes.allowed()), now
+                while todo and idle and len(running) < allowed:
+                    key, teams, members = todo.pop()
+                    lane = idle.pop()
+                    # Lanes share this pass's caches of team history and copies.
+                    work = copy_context().run
+                    future = pool.submit(
+                        work, _evaluate_component, lane, pairs, names, teams, members
+                    )
+                    running[future] = (key, lane)
+                collect(1.0)
+                if now - saved_at >= checkpoint.every_seconds:
+                    checkpoint.save(checkpoint.done)
+                    saved_at = now
+        finally:
+            # Keep what the other lanes finish; a cancelled or failed one is redone.
+            while running:
+                with suppress(Exception):
+                    collect(None)
+            checkpoint.save(checkpoint.done)
+
+
 def _evaluate_components(
     connection: Connection[Any],
     pairs: dict[tuple[UUID, UUID], int],
     names: dict[UUID, str],
     checkpoint: PlanCheckpoint | None = None,
 ) -> list[PairEvaluation]:
+    if checkpoint is not None and checkpoint.lanes is not None:
+        _fill_checkpoint(pairs, names, checkpoint, checkpoint.lanes)
     results: list[PairEvaluation] = []
     saved_at = time.monotonic()
     for teams, members in _components(pairs):
@@ -1390,16 +1505,7 @@ def _evaluate_components(
         if checkpoint is not None and key in checkpoint.done:
             results.extend(_restored(record) for record in checkpoint.done[key])
             continue
-        if len(teams) == 2:
-            (pair,) = members
-            result = _evaluate_pair(connection, pair, names)
-            _finish(connection, result, None)
-            result.natives = pairs[pair]
-            found = [result]
-        else:
-            found = evaluate_group(
-                connection, teams, {pair: pairs[pair] for pair in members}, names
-            )
+        found = _evaluate_component(connection, pairs, names, teams, members)
         results.extend(found)
         if checkpoint is not None:
             checkpoint.done[key] = [_saved(item) for item in found]
@@ -1638,9 +1744,10 @@ def plan(
     ]
     pairs = discover(connection, census, proposed)
     step(f"evaluating {len(pairs)} candidate pairs")
-    evaluations, joint = resolve_dependent_holds(
-        connection, pairs, evaluate(connection, pairs, census, checkpoint)
-    )
+    with shared_team_history(connection):
+        evaluated = evaluate(connection, pairs, census, checkpoint)
+        step("judging dependent merges together")
+        evaluations, joint = resolve_dependent_holds(connection, pairs, evaluated)
     # Teams a re-pointed provider mapping left disconnected.
     step("checking native-ID continuity")
     evaluations = native_continuity_precedence(
@@ -2314,10 +2421,15 @@ def _commit_unit(
     return None
 
 
-def _timed(records: list[dict[str, Any]], unit_started: float) -> list[dict[str, Any]]:
-    """The unit's records with the seconds the whole unit has taken."""
-    seconds = round(time.monotonic() - unit_started, 1)
-    return [record | {"unit_seconds": seconds} for record in records]
+def _timed(
+    records: list[dict[str, Any]], unit_started: float, verify_seconds: float = 0.0
+) -> list[dict[str, Any]]:
+    """The unit's records with the seconds the whole unit and its after-merge checks took."""
+    timing = {
+        "unit_seconds": round(time.monotonic() - unit_started, 1),
+        "verify_seconds": round(verify_seconds, 1),
+    }
+    return [record | timing for record in records]
 
 
 def run_batch(
@@ -2369,7 +2481,9 @@ def run_batch(
             done(count)
             continue
         count += len(unit)
+        checking = time.monotonic()
         failures = _unit_failures(connection, unit, before, existing)
+        verified = time.monotonic() - checking
         if failures:
             contract = GROUP_CONTRACT if unit[0].group else unit[0].contract
             reason = f"{contract} after-merge check failed: {', '.join(sorted(set(failures)))}"
@@ -2381,7 +2495,7 @@ def run_batch(
             reversed_records = [
                 record | {"failures": failures, "reversed": True} for record in records
             ]
-            applied.extend(_timed(reversed_records, unit_started))
+            applied.extend(_timed(reversed_records, unit_started, verified))
             return {
                 "applied": applied,
                 "stopped": reason,
@@ -2396,10 +2510,10 @@ def run_batch(
         if refused:
             count -= len(unit)
             longest = max(longest, time.monotonic() - unit_started)
-            applied.extend(_timed(refused, unit_started))
+            applied.extend(_timed(refused, unit_started, verified))
             continue
         longest = max(longest, time.monotonic() - unit_started)
-        applied.extend(_timed(records, unit_started))
+        applied.extend(_timed(records, unit_started, verified))
         done(count)
     return {
         "applied": applied,

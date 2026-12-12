@@ -264,6 +264,20 @@ def test_continuity_pair_merges_and_closes_the_contradictions_it_explains(databa
         assert reconciliation.discover(c, {"candidates": []}) == {}
 
 
+def test_a_plan_is_the_same_on_parallel_read_only_connections(database: str) -> None:
+    with _seeded(database) as c, psycopg.connect(database) as a, psycopg.connect(database) as b:
+        c.commit()
+        a.read_only = b.read_only = True
+        lanes = reconciliation.PlanLanes([a, b], lambda: 2)
+        checkpoint = reconciliation.PlanCheckpoint(lanes=lanes)
+        parallel = reconciliation.plan(c, checkpoint=checkpoint)
+        sequential = reconciliation.plan(c)
+        assert checkpoint.done and parallel["pairs"] == sequential["pairs"] > 0
+        assert [item.record() for item in parallel["evaluations"]] == [
+            item.record() for item in sequential["evaluations"]
+        ]
+
+
 def test_a_merge_batch_never_rebuilds_the_whole_history(database: str) -> None:
     """12 December 2026: four whole-history reads per merge held a 30-minute batch to
     about 20 merges. Every check reads only the merging teams' history."""

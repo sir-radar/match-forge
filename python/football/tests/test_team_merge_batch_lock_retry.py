@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -129,3 +130,81 @@ def test_a_cancelled_plan_resumes_from_its_evaluated_components(
     assert len(results) == 4
     # Restored evaluations keep the evidence gate dependent holds are judged on.
     assert all(item.evidence["gate"]["passed"] for item in results)
+
+
+def _plan_on_lanes(
+    monkeypatch: pytest.MonkeyPatch, count: int, work: Callable[[Any, Any], None]
+) -> dict[tuple[Any, Any], int]:
+    """Candidate pairs whose evaluation runs ``work`` on the lane it was given."""
+
+    def evaluate_pair(lane: Any, pair: Any, _names: Any) -> Any:
+        work(lane, pair)
+        return reconciliation.PairEvaluation(teams=pair, contract="C", status="ELIGIBLE")
+
+    monkeypatch.setattr(reconciliation, "_evaluate_pair", evaluate_pair)
+    monkeypatch.setattr(reconciliation, "_finish", lambda *_args: None)
+    return {(uuid4(), uuid4()): number for number in range(count)}
+
+
+def test_a_plan_on_several_lanes_equals_the_sequential_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    busy: set[Any] = set()
+    seen: list[Any] = []
+
+    def work(lane: Any, pair: Any) -> None:
+        assert lane not in busy, "a connection serves one component at a time"
+        busy.add(lane)
+        time.sleep(0.01 * (int(pair[0]) % 3))
+        busy.discard(lane)
+        seen.append(pair)
+
+    pairs = _plan_on_lanes(monkeypatch, 24, work)
+    lanes: Any = reconciliation.PlanLanes(["a", "b", "c"], lambda: 3)  # type: ignore[list-item]
+    checkpoint = reconciliation.PlanCheckpoint(lanes=lanes)
+    parallel = reconciliation._evaluate_components(None, pairs, {}, checkpoint)  # type: ignore[arg-type]
+    assert len(seen) == len(set(seen)) == 24  # each evaluated once
+    sequential = reconciliation._evaluate_components("main", pairs, {})  # type: ignore[arg-type]
+    assert [item.record() for item in parallel] == [item.record() for item in sequential]
+
+
+def test_a_failed_lane_keeps_what_the_others_evaluated(monkeypatch: pytest.MonkeyPatch) -> None:
+    failing = {"on": True}
+    evaluated: list[Any] = []
+
+    def work(lane: Any, pair: Any) -> None:
+        evaluated.append(pair)
+        if len(evaluated) == 5 and failing["on"]:
+            raise LockNotAvailable("the lane's query failed")
+
+    pairs = _plan_on_lanes(monkeypatch, 9, work)
+    lanes: Any = reconciliation.PlanLanes(["a", "b"], lambda: 2)  # type: ignore[list-item]
+    saved: dict[str, Any] = {}
+    checkpoint = reconciliation.PlanCheckpoint(lanes=lanes, save=saved.update)
+    with pytest.raises(LockNotAvailable):
+        reconciliation._evaluate_components(None, pairs, {}, checkpoint)  # type: ignore[arg-type]
+    assert 4 <= len(saved) < 9
+
+    failing["on"] = False
+    before = len(evaluated)
+    again = reconciliation.PlanCheckpoint(done=dict(saved), lanes=lanes)
+    results = reconciliation._evaluate_components(None, pairs, {}, again)  # type: ignore[arg-type]
+    assert len(results) == 9 and len(evaluated) - before == 9 - len(saved)
+
+
+def test_a_busy_database_slows_the_plan_to_one_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    running: list[Any] = []
+    most = {"value": 0}
+
+    def work(_lane: Any, pair: Any) -> None:
+        running.append(pair)
+        most["value"] = max(most["value"], len(running))
+        time.sleep(0.02)
+        running.remove(pair)
+
+    pairs = _plan_on_lanes(monkeypatch, 6, work)
+    lanes: Any = reconciliation.PlanLanes(["a", "b", "c"], lambda: 1, check_seconds=0)  # type: ignore[list-item]
+    checkpoint = reconciliation.PlanCheckpoint(lanes=lanes)
+    reconciliation._evaluate_components(None, pairs, {}, checkpoint)  # type: ignore[arg-type]
+    assert most["value"] == 1
+    assert lanes.throttled_seconds > 0

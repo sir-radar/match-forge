@@ -970,8 +970,13 @@ def _impact(connection: Connection[Any], survivor: UUID, absorbed: UUID) -> dict
                       count(*) FILTER (WHERE EXISTS (
                           SELECT 1 FROM football.product_team_match_history h
                           WHERE h.fixture_id = tf.fixture_id)),
-                      (SELECT count(*) FROM football.product_prematch_forecasts pf
-                       JOIN team_fixtures tf2 ON tf2.fixture_id = pf.fixture_id)
+                      -- One indexed lookup per fixture. A plain join read every forecast
+                      -- in the database for each team (about 230 MB, 12 December 2026).
+                      (SELECT coalesce(sum(found.forecasts), 0)::bigint
+                       FROM team_fixtures tf2 CROSS JOIN LATERAL (
+                           SELECT count(*) AS forecasts
+                           FROM football.product_prematch_forecasts pf
+                           WHERE pf.fixture_id = tf2.fixture_id) found)
                FROM team_fixtures tf""",
             {"team": team},
         ).fetchone() or (0, 0, 0)

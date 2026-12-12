@@ -12,7 +12,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,18 @@ CUTOVER_CHECK_SECONDS = 10
 # A replan a cutover cancelled this many times in a row gives way to the saved plan
 # (each merge rebuilds and checks its own evidence), so releases cannot starve R08.
 PLAN_YIELD_LIMIT = 3
+# The plan stops itself this long before the worker's time limit, with everything it
+# evaluated saved; the next run continues after the normal interval.
+PLAN_TIME_RESERVE = timedelta(minutes=10)
+# Connections the read-only plan may use, and the active queries (its own included)
+# it lets the database reach before it uses fewer. The operating PostgreSQL has 4 CPUs.
+PLAN_LANES = int(os.environ.get("MATCHFORGE_PLAN_LANES", "3"))
+PLAN_DATABASE_LOAD = int(os.environ.get("MATCHFORGE_PLAN_DATABASE_LOAD", "4"))
+# A backup started while its plan is computed is used only this soon after capture; an
+# older one is replaced by a new one before anything merges.
+EARLY_BACKUP_MAX_AGE = timedelta(hours=2)
+# Completed stages kept with their durations.
+STAGE_HISTORY_LIMIT = 60
 # Duplicate days reassessed per worker step after team merges (#900).
 DUPLICATE_SWEEP_BUDGET = timedelta(minutes=20)
 DUPLICATE_DAY_ATTEMPTS = 3
@@ -470,7 +482,10 @@ class Worker:
 
     @contextlib.contextmanager
     def cancel_on_cutover(
-        self, db: psycopg.Connection[Any], enabled: bool = True
+        self,
+        db: psycopg.Connection[Any],
+        enabled: bool = True,
+        lanes: Sequence[psycopg.Connection[Any]] = (),
     ) -> Iterator[threading.Event]:
         """Cancel a read-only query once a release waits for the operation lock.
 
@@ -485,7 +500,8 @@ class Worker:
             while not done.wait(CUTOVER_CHECK_SECONDS):
                 if self.cutover_waiting():
                     cancelled.set()
-                    db.cancel_safe()
+                    for connection in (db, *lanes):
+                        connection.cancel_safe()
                     return
 
         watcher = threading.Thread(target=watch, name="cutover-watch", daemon=True)
@@ -498,15 +514,101 @@ class Worker:
 
     def partial_plan(self, path: Path) -> tuple[dict[str, Any], str]:
         """Evaluated components of a cancelled plan and when it began; none once the
-        partial plan is older than a plan may be (its age never restarts)."""
+        partial plan is older than a plan may be (its age never restarts).
+
+        The first line says when the plan began; each later line is one component. A
+        line a stopped run left incomplete is skipped and that component evaluated again."""
+        done: dict[str, Any] = {}
         try:
-            saved = json.loads(path.read_text())
-            if self.now() - parse_time(saved["started_at"]) <= TEAM_PLAN_MAX_AGE:
-                return dict(saved["done"]), str(saved["started_at"])
+            header, *lines = path.read_text().split("\n")
+            started = str(json.loads(header)["started_at"])
+            current = self.now() - parse_time(started) <= TEAM_PLAN_MAX_AGE
         except (OSError, ValueError, KeyError, TypeError):
-            pass
+            current = False
+        if current:
+            for line in lines:
+                with contextlib.suppress(ValueError, KeyError, TypeError):
+                    saved = json.loads(line)
+                    done[saved["key"]] = saved["records"]
+            return done, started
         path.unlink(missing_ok=True)
         return {}, iso(self.now())
+
+    @staticmethod
+    def append_partial_plan(path: Path, started: str, components: dict[str, Any]) -> None:
+        """Add evaluated components. Rewriting the whole file every 10 s cost a 92 MB
+        write each time and most of the plan's CPU (12 December 2026)."""
+        lines = [
+            json.dumps({"key": k, "records": v}, sort_keys=True) for k, v in components.items()
+        ]
+        if not path.exists():
+            lines.insert(0, json.dumps({"started_at": started}))
+        else:
+            # Ends a line that a stopped run left incomplete.
+            lines.insert(0, "")
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(descriptor, "a") as handle:
+            handle.write("\n".join(lines) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def plan_saver(
+        self, path: Path, started: str, saved: dict[str, Any], merges_expected: Callable[[], None]
+    ) -> Callable[[dict[str, Any]], None]:
+        """Saves what is new in a plan's checkpoint, and reports once it can merge a pair."""
+        written = set(saved)
+
+        def save(done: dict[str, Any]) -> None:
+            new = {name: records for name, records in done.items() if name not in written}
+            if new:
+                self.append_partial_plan(path, started, new)
+                written.update(new)
+            if any(r["status"] == "ELIGIBLE" for records in done.values() for r in records):
+                merges_expected()
+
+        return save
+
+    @contextlib.contextmanager
+    def plan_connections(
+        self, key: str, checkpoint: team_identity.PlanCheckpoint, cancellable: bool
+    ) -> Iterator[tuple[psycopg.Connection[Any], threading.Event, team_identity.PlanLanes]]:
+        """The plan's read-only connections: one for the shared reads, ``PLAN_LANES`` to
+        evaluate components. A waiting cutover cancels all of them."""
+
+        def out_of_time() -> bool:
+            spent = time.monotonic() - self.started
+            return spent > self.timeout - PLAN_TIME_RESERVE.total_seconds()
+
+        with contextlib.ExitStack() as stack:
+            db = stack.enter_context(self.connect())
+            lanes = [stack.enter_context(self.connect()) for _ in range(max(PLAN_LANES, 1))]
+            cancelled = stack.enter_context(self.cancel_on_cutover(db, cancellable, lanes))
+            for connection in (db, *lanes):
+                connection.execute("SET statement_timeout = '45min'")
+            checkpoint.stop = lambda: cancelled.is_set() or out_of_time()
+            checkpoint.lanes = team_identity.PlanLanes(
+                lanes, lambda: self.plan_lanes_allowed(key, db, lanes)
+            )
+            yield db, cancelled, checkpoint.lanes
+
+    def plan_lanes_allowed(
+        self, key: str, db: psycopg.Connection[Any], lanes: Sequence[psycopg.Connection[Any]]
+    ) -> int:
+        """Lanes the plan may use now, given the database's other active queries. A
+        backup job's restore shares the same host CPUs, so it counts as one more."""
+        own = [connection.info.backend_pid for connection in lanes]
+        # One transaction otherwise keeps seeing its first view of the activity.
+        db.execute("SELECT pg_stat_clear_snapshot()")
+        row = db.execute(
+            """SELECT count(*) FROM pg_stat_activity
+               WHERE backend_type='client backend' AND state='active'
+                 AND wait_event_type IS DISTINCT FROM 'Lock'
+                 AND pid <> pg_backend_pid() AND pid <> ALL(%s)""",
+            (own,),
+        ).fetchone()
+        job = self.current_job(f"{key}.backup")
+        busy = (int(row[0]) if row else 0) + bool(job and self.job_alive(job))
+        return max(1, min(len(own), PLAN_DATABASE_LOAD - busy))
 
     def record_yield(self, key: str, progress: dict[str, Any]) -> None:
         """Evidence that a step gave the lock to a waiting release (Admin shows it): how
@@ -1069,6 +1171,7 @@ class Worker:
             elif index < position:
                 if record.get("status") != "COMPLETED":
                     record.update(status="COMPLETED", finished_at=now)
+                    self.record_stage(progress, stage, record)
                 stages[stage] = record
             elif record.get("status") in {"RUNNING", "WAITING"} and record.get("started_at"):
                 # A stage resumed after a lock wait or a worker restart keeps its start.
@@ -1088,9 +1191,26 @@ class Worker:
 
     def finish_team_stages(self, progress: dict[str, Any]) -> None:
         now = iso(self.now())
-        for stage in (progress.get("stages") or {}).values():
+        for name, stage in (progress.get("stages") or {}).items():
             if stage.get("status") == "RUNNING":
                 stage.update(status="COMPLETED", finished_at=now)
+                self.record_stage(progress, name, stage)
+
+    @staticmethod
+    def record_stage(progress: dict[str, Any], name: str, stage: dict[str, Any]) -> None:
+        """Keep a finished stage's times; ``stages`` shows only the current cycle."""
+        if not stage.get("started_at"):
+            return
+        spent = parse_time(stage["finished_at"]) - parse_time(stage["started_at"])
+        progress["stage_history"] = [
+            *(progress.get("stage_history") or []),
+            {
+                "stage": name,
+                "started_at": stage["started_at"],
+                "finished_at": stage["finished_at"],
+                "seconds": round(spent.total_seconds()),
+            },
+        ][-STAGE_HISTORY_LIMIT:]
 
     def settle_team_stages(self, progress: dict[str, Any]) -> None:
         """A stopped R08 step shows as waiting (lock wait) or failed, not as running.
@@ -1759,6 +1879,9 @@ class Worker:
         left = self.timeout - (time.monotonic() - self.started) - 600
         budget = min(TEAM_BATCH_BUDGET, timedelta(seconds=max(left, 60)))
         merged_before = progress.get("merged", 0)
+        evidence = progress.get("backup_evidence") or {}
+        merging = time.monotonic()
+        batch_started = self.now()
         self.team_stage(
             key,
             progress,
@@ -1807,6 +1930,17 @@ class Worker:
                 ),
                 "lock_waits": result.get("lock_waits", 0),
                 "longest_unit_seconds": result.get("longest_unit_seconds"),
+                "seconds": round(time.monotonic() - merging, 1),
+                "verify_seconds": round(
+                    sum(row.get("verify_seconds") or 0 for row in result["applied"]), 1
+                ),
+                "backup_captured_at": evidence.get("captured_at"),
+                "backup_age_seconds": round(
+                    (batch_started - parse_time(evidence["captured_at"])).total_seconds()
+                )
+                if evidence.get("captured_at")
+                else None,
+                "backup_timings": evidence.get("timings"),
             }
         )
         left_over = self.close_team_batch(progress, cycle, result, eligible=eligible)
@@ -2109,48 +2243,43 @@ class Worker:
     ) -> bool:
         """Phase 1b: the read-only plan over the prepared identities. A release that
         waits for the operation lock cancels it; preparation and every evaluated
-        component stay saved (team-identity-plan-partial.json), so the next run
-        resumes instead of starting again."""
+        component stay saved (team-identity-plan-partial.jsonl), so the next run
+        resumes instead of starting again.
+
+        The batch's backup starts alongside (``start_early_backup``) once the plan has
+        found something to merge."""
         # Past PLAN_YIELD_LIMIT cancellations that saved no evaluation (the shared
         # census and discovery, about 1.5 minutes), this plan runs to completion: one
         # bounded wait for releases, never recomputed without end.
         cancellable = int(progress.get("plan_yields", 0)) < PLAN_YIELD_LIMIT
         self.team_stage(key, progress, "plan", "Planning team identities.")
-        partial = directory / "team-identity-plan-partial.json"
+        partial = directory / "team-identity-plan-partial.jsonl"
+        for former in directory.glob("*team-identity-plan-partial.json*"):
+            if former != partial:
+                former.unlink(missing_ok=True)  # the single-document format before #1152
         done, started = self.partial_plan(partial)
         checkpoint = team_identity.PlanCheckpoint(done=done)
         resumed = len(done)
+        begun = time.monotonic()
 
         def step(detail: str) -> None:
             self._noted = 0.0
             self.team_note(key, progress, f"Planning team identities: {detail}.")
 
-        def save(done: dict[str, Any]) -> None:
-            write_private(partial, {"started_at": started, "done": done})
-
-        checkpoint.save = save
-        with self.connect() as db, self.cancel_on_cutover(db, cancellable) as cancelled:
-            checkpoint.stop = cancelled.is_set
-            db.execute("SET statement_timeout = '45min'")
+        with self.plan_connections(key, checkpoint, cancellable) as (db, cancelled, lanes):
             identity = operating_identity(db)
+            checkpoint.save = save = self.plan_saver(
+                partial, started, done, lambda: self.start_early_backup(key, identity, progress)
+            )
             try:
                 planned = team_identity.plan(db, step, checkpoint)
             except (psycopg.errors.QueryCanceled, team_identity.PlanCancelled) as error:
-                if not cancelled.is_set():
-                    raise
                 if isinstance(error, psycopg.Error):
+                    if not cancelled.is_set():
+                        raise
                     db.rollback()
-                    save(checkpoint.done)
-                # Only a run that saved no evaluation counts towards the limit.
-                gained = len(checkpoint.done) - resumed
-                yields = 0 if gained else int(progress.get("plan_yields", 0)) + 1
-                progress.update(
-                    plan_yields=yields,
-                    status="RUNNING",
-                    reason=f"Gave the read-only team plan's lock to a release cutover"
-                    f" after {len(checkpoint.done)} evaluated components; it resumes after.",
-                )
-                self.save(key, progress)
+                save(checkpoint.done)
+                self.pause_plan(key, progress, checkpoint, resumed, cancelled.is_set())
                 return False
         partial.unlink(missing_ok=True)
         progress.pop("plan_yields", None)
@@ -2161,6 +2290,14 @@ class Worker:
             planned | {"evaluations": [item.record() for item in evaluations]},
         )
         progress["plan"] = {k: planned[k] for k in ("planned_at", "pairs", "eligible", "counts")}
+        progress["plan"]["run"] = {
+            "started_at": started,
+            "last_run_seconds": round(time.monotonic() - begun, 1),
+            "components": len(checkpoint.done),
+            "components_resumed": resumed,
+            "lanes": len(lanes.connections),
+            "throttled_seconds": round(lanes.throttled_seconds, 1),
+        }
         self.finish_team_stages(progress)
         progress.update(processed=progress.get("merged", 0), remaining=planned["eligible"])
         if not planned["eligible"]:
@@ -2185,6 +2322,32 @@ class Worker:
         )
         self.save(key, progress)
         return False
+
+    def pause_plan(
+        self,
+        key: str,
+        progress: dict[str, Any],
+        checkpoint: team_identity.PlanCheckpoint,
+        resumed: int,
+        for_cutover: bool,
+    ) -> None:
+        """Record why the plan stopped early; the next run resumes its saved components."""
+        evaluated = len(checkpoint.done)
+        if for_cutover:
+            # Only a run that saved no evaluation counts towards the limit.
+            gained = evaluated - resumed
+            progress["plan_yields"] = 0 if gained else int(progress.get("plan_yields", 0)) + 1
+            reason = (
+                f"Gave the read-only team plan's lock to a release cutover"
+                f" after {evaluated} evaluated components; it resumes after."
+            )
+        else:
+            reason = (
+                f"Planning paused before the worker's time limit after {evaluated} evaluated"
+                " components; the next run continues."
+            )
+        progress.update(status="RUNNING", reason=reason)
+        self.save(key, progress)
 
     def register_reviewed_results(
         self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
@@ -2776,7 +2939,7 @@ class Worker:
         try:
             job = dict(json.loads(owner_only(job_file).read_text()))
         except FileNotFoundError:
-            job = self.launch_backup_job(key, identity)
+            job = self.launch_backup_job(key, identity, self.last_batch_at(progress))
             progress["backup_job"] = job
             self.save(key, progress)
             raise Prerequisite(
@@ -2795,6 +2958,32 @@ class Worker:
                 f"{int(elapsed.total_seconds() // 60)} minutes."
             )
         return self.adopt_backup(key, identity, progress, job, job_file)
+
+    def start_early_backup(
+        self, key: str, identity: dict[str, Any], progress: dict[str, Any]
+    ) -> None:
+        """Start the next batch's backup while the read-only plan is computed.
+
+        Nothing merges between this capture and the batch: the plan writes nothing, and
+        the previous batch is already recorded. ``adopt_backup`` still requires the
+        verified, restore-rehearsed point, and refuses one that is too old. One job at
+        a time: an existing one, running or ended, is adopted first.
+        """
+        if self.config_path is None or self.current_job(f"{key}.backup") is not None:
+            return
+        self.launch_backup_job(key, identity, self.last_batch_at(progress), early=True)
+
+    @staticmethod
+    def last_batch_at(progress: dict[str, Any]) -> str | None:
+        batches = progress.get("batches") or []
+        return batches[-1]["at"] if batches else None
+
+    def early_backup_expired(self, point: dict[str, Any]) -> bool:
+        """An early point must be recent and hold the schema the batch will change."""
+        return bool(
+            self.now() - parse_time(point["captured_at"]) > EARLY_BACKUP_MAX_AGE
+            or set(point.get("applied_migrations") or []) != set(self.agent.database.applied())
+        )
 
     def adopt_backup(
         self,
@@ -2831,7 +3020,15 @@ class Worker:
                 f"Operation backup job {job['job_id']} ended (exit {ended['exit_code']}) without "
                 f"a verified, rehearsed point; see {job['log']}."
             )
+        if job.get("early") and self.early_backup_expired(point):
+            self.save(key, progress)
+            raise Prerequisite(
+                f"The backup taken during planning ({point['captured_at']}) is too old or "
+                "predates a migration; taking a new one before any merge."
+            )
         evidence = {
+            "captured_at": point.get("captured_at"),
+            "timings": point.get("timings"),
             "snapshot_id": point["snapshot_id"],
             "repository_id": point["repository_id"],
             "verified_at": point["verified_at"],
@@ -2846,7 +3043,14 @@ class Worker:
                 raise Prerequisite("Waiting to verify the operation backup in the catalog.")
             return self.retained_backup(backups, evidence, identity)
 
-    def launch_backup_job(self, key: str, identity: dict[str, Any]) -> dict[str, Any]:
+    def launch_backup_job(
+        self,
+        key: str,
+        identity: dict[str, Any],
+        captured_after: str | None = None,
+        *,
+        early: bool = False,
+    ) -> dict[str, Any]:
         if self.config_path is None:
             raise Block("The operation backup job needs the worker configuration path.")
         release = Path(__file__).resolve().parents[1]
@@ -2865,6 +3069,7 @@ class Worker:
                 key,
                 "--receipt",
                 str(receipt),
+                *(["--captured-after", captured_after] if captured_after else []),
             ],  # fmt: skip
             {
                 **os.environ,
@@ -2873,6 +3078,7 @@ class Worker:
             },
         )
         job |= {"release_sha": release.name, "receipt": str(receipt), "database": identity}
+        job["early"] = early
         write_private(directory / "job.json", job)
         return job
 
@@ -3097,12 +3303,15 @@ def main() -> None:
     parser.add_argument("--reason")
     parser.add_argument("--operation-backup", metavar="OPERATION")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--captured-after", metavar="TIME", type=parse_time)
     args = parser.parse_args()
     config = Config.load(args.config)
     if args.operation_backup:
         if args.receipt is None:
             parser.error("--operation-backup requires --receipt")
-        raise SystemExit(operation_backup(config, args.operation_backup, args.receipt))
+        raise SystemExit(
+            operation_backup(config, args.operation_backup, args.receipt, args.captured_after)
+        )
     if args.review_resume:
         resumes.cli(config.state_dir, args.review_resume, args.approve_resume, args.reason)
         return
@@ -3131,8 +3340,14 @@ def _release_is_active(state_dir: Path) -> bool:
     )
 
 
-def operation_backup(config: Config, key: str, receipt: Path) -> int:
-    """The detached job body: take one verified, restore-rehearsed operation point."""
+def operation_backup(
+    config: Config, key: str, receipt: Path, captured_after: datetime | None = None
+) -> int:
+    """The detached job body: take one verified, restore-rehearsed operation point.
+
+    A recent point is reused only when captured after ``captured_after``, the
+    operation's last batch: an older one does not hold what that batch changed.
+    """
     signal.signal(signal.SIGTERM, terminate)
     if _release_is_active(config.state_dir):
         return BACKUP_LOCK_BUSY
@@ -3145,7 +3360,9 @@ def operation_backup(config: Config, key: str, receipt: Path) -> int:
         require_restore=True,
         applied_migrations=agent.database.applied(),
     )
-    if recent is not None:
+    if recent is not None and (
+        captured_after is None or parse_time(recent["captured_at"]) > captured_after
+    ):
         write_private(receipt, recent)
         return 0
     with resource_lock(config.state_dir, "release-backups") as acquired:
