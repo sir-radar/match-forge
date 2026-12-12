@@ -29,6 +29,7 @@ import json
 import os
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,8 @@ import psycopg
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[1]
-MATRIX_PATH = ROOT / "config/v3-ownership-matrix.json"
+MATRIX_FILE = "config/v3-ownership-matrix.json"
+MATRIX_PATH = ROOT / MATRIX_FILE
 SCHEMA = "football"
 RUNTIMES = ("matchforge_api", "matchforge_worker")
 READERS = ("matchforge_api", "matchforge_worker", "matchforge_read", "matchforge_recovery")
@@ -338,6 +340,141 @@ def reconcile_write_grants(
     return drift
 
 
+# Objects a migration creates belong to matchforge_owner, whose default privileges give the
+# runtime, read and recovery roles their access. One applied as another role (Goose run by
+# hand as the bootstrap role, 20261211032653 on 11 December 2026) gets neither: settlement
+# failed with 42501 and every full backup stopped. Aggregates are outside the transfer.
+_MISOWNED = """
+SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW'
+            WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END AS kind,
+       format('%%I.%%I', %(schema)s::text, c.relname) AS object,
+       pg_get_userbyid(c.relowner)::text AS owner
+FROM pg_class c
+WHERE c.relnamespace = %(schema)s::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  AND c.relowner <> (SELECT oid FROM pg_roles WHERE rolname = %(owner)s)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+                  AND d.objid = c.oid AND d.deptype IN ('a', 'i', 'e'))
+UNION ALL
+SELECT CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+       format('%%I.%%I(%%s)', %(schema)s::text, p.proname,
+              pg_get_function_identity_arguments(p.oid)), pg_get_userbyid(p.proowner)::text
+FROM pg_proc p
+WHERE p.pronamespace = %(schema)s::regnamespace AND p.prokind IN ('f', 'p')
+  AND p.proowner <> (SELECT oid FROM pg_roles WHERE rolname = %(owner)s)
+ORDER BY 1, 2
+"""
+_UNREADABLE = """
+SELECT CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind,
+       format('%%I.%%I', %(schema)s::text, c.relname) AS object, r.rolname::text AS reader
+FROM pg_class c JOIN pg_roles r ON r.rolname = ANY(%(readers)s)
+WHERE c.relnamespace = %(schema)s::regnamespace
+  AND CASE WHEN c.relkind = 'S'
+           THEN r.rolname = %(recovery)s AND NOT has_sequence_privilege(r.oid, c.oid, 'SELECT')
+           WHEN c.relkind IN ('r', 'p', 'v', 'm')
+           THEN NOT has_table_privilege(r.oid, c.oid, 'SELECT')
+           ELSE false END
+ORDER BY 2, 3
+"""
+
+
+@dataclass(frozen=True)
+class ObjectDrift:
+    """Schema objects outside the governed ownership and read access."""
+
+    misowned: list[tuple[str, str, str]]
+    unreadable: list[tuple[str, str, str]]
+    undeclared: list[str]
+
+    def problems(self) -> list[str]:
+        return [
+            *(f"{name} is owned by {owner}" for _, name, owner in self.misowned),
+            *(f"{role} cannot read {name}" for _, name, role in self.unreadable),
+            *(f"{SCHEMA}.{name} is missing from {MATRIX_FILE}" for name in self.undeclared),
+        ]
+
+
+def role_split(conn: psycopg.Connection[Any], prefix: str) -> bool:
+    """Whether this database's server has the scoped roles (a plain dev server has none)."""
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = %s)", (prefix + "matchforge_owner",)
+    ).fetchone()
+    return row == (True,)
+
+
+def object_drift(
+    conn: psycopg.Connection[Any], matrix: Mapping[str, Any], prefix: str
+) -> ObjectDrift:
+    """Read-only: every object a migration left without its governed owner, readers or
+    declared writer. Empty where the role split is not provisioned."""
+    if not role_split(conn, prefix):
+        return ObjectDrift([], [], [])
+    parameters = {
+        "schema": SCHEMA,
+        "owner": prefix + "matchforge_owner",
+        "readers": [prefix + r for r in READERS],
+        "recovery": prefix + "matchforge_recovery",
+    }
+    tables = conn.execute(
+        "SELECT relname::text FROM pg_class WHERE relnamespace = %s::regnamespace"
+        " AND relkind IN ('r', 'p') AND NOT relispartition ORDER BY 1",
+        (SCHEMA,),
+    ).fetchall()
+    return ObjectDrift(
+        [(str(k), str(n), str(o)) for k, n, o in conn.execute(_MISOWNED, parameters)],
+        [(str(k), str(n), str(r)) for k, n, r in conn.execute(_UNREADABLE, parameters)],
+        [str(name) for (name,) in tables if name not in matrix["tables"]],
+    )
+
+
+def undeclared_tables(release: Path, matrix: Mapping[str, Any]) -> list[str]:
+    """Tables a release's migrations create that its own matrix does not declare."""
+    from scripts.v3_census import migration_tables
+
+    return sorted(migration_tables(release) - set(matrix["tables"]))
+
+
+def _literal(text: str) -> sql.SQL:
+    """Catalogue text, already quoted by PostgreSQL, as SQL."""
+    return sql.SQL(text)
+
+
+def object_repair_statements(drift: ObjectDrift, prefix: str) -> list[Statement]:
+    """Re-own the misowned objects and restore missing reads; nothing else changes.
+
+    Names come from the catalogue already quoted and schema-qualified.
+    """
+    owner = _ident(prefix + "matchforge_owner")
+    return [
+        *(
+            sql.SQL("ALTER {} {} OWNER TO {}").format(_literal(kind), _literal(name), owner)
+            for kind, name, _ in drift.misowned
+        ),
+        *(
+            sql.SQL("GRANT SELECT ON {} {} TO {}").format(
+                _literal(kind),
+                _literal(name),
+                _ident(role),
+            )
+            for kind, name, role in drift.unreadable
+        ),
+    ]
+
+
+def migration_role_refusal(conn: psycopg.Connection[Any], prefix: str = "") -> str | None:
+    """Why this connection must not apply migrations: its objects would not be the owner's."""
+    if not role_split(conn, prefix):
+        return None
+    owner = prefix + "matchforge_owner"
+    current = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
+    if current == owner:
+        return None
+    return (
+        f"this database has the scoped roles, and migrations run as {current} would create"
+        f" objects that {owner} does not own and the runtime and backup roles cannot read."
+        " Merge the migration and let the release agent apply it."
+    )
+
+
 def science_tables(matrix: Mapping[str, Any]) -> list[str]:
     """Tables the evaluation role may read: its science domain plus outcome-free metadata."""
     readable = {
@@ -446,6 +583,25 @@ def _secrets(matrix: Mapping[str, Any]) -> dict[str, str]:
     return found
 
 
+def check(
+    conn: psycopg.Connection[Any], matrix: Mapping[str, Any], action: str, prefix: str
+) -> int:
+    """The read-only actions: print what is wrong and exit 1 on any finding."""
+    if action == "migration-guard":
+        if refusal := migration_role_refusal(conn, prefix):
+            raise SystemExit(f"error: refusing to migrate: {refusal}")
+        return 0
+    # `grants-check` reports what a `grants` run would change; `objects-check` the objects
+    # without the governed owner, reads or matrix entry.
+    found: Any = (
+        write_grant_drift(conn, matrix, prefix)
+        if action == "grants-check"
+        else object_drift(conn, matrix, prefix).problems()
+    )
+    sys.stdout.write(json.dumps(found, indent=2, sort_keys=True) + "\n")
+    return 1 if found else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -458,6 +614,9 @@ def main(argv: list[str] | None = None) -> int:
             "grants",
             "grants-plan",
             "grants-check",
+            "objects-check",
+            "objects-repair",
+            "migration-guard",
         ),
     )
     target = parser.add_mutually_exclusive_group(required=True)
@@ -477,12 +636,13 @@ def main(argv: list[str] | None = None) -> int:
     url = os.environ["DATABASE_URL"]
     with psycopg.connect(url, autocommit=True, application_name="matchforge-v3-roles") as conn:
         bootstrap = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
-        if args.action == "grants-check":
-            # Read-only: report what a `grants` run would change; exit 1 on any drift.
-            drift = write_grant_drift(conn, matrix, args.prefix)
-            sys.stdout.write(json.dumps(drift, indent=2, sort_keys=True) + "\n")
-            return 1 if drift else 0
-        if args.action == "rollback":
+        if args.action in ("grants-check", "objects-check", "migration-guard"):
+            return check(conn, matrix, args.action, args.prefix)
+        if args.action == "objects-repair":
+            statements = object_repair_statements(
+                object_drift(conn, matrix, args.prefix), args.prefix
+            )
+        elif args.action == "rollback":
             statements = rollback_statements(matrix, args.prefix, bootstrap)
         elif args.action in ("grants", "grants-plan"):
             # Re-derive only the runtime table write grants; no ownership or role changes.

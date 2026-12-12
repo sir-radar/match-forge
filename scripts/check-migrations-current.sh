@@ -1,9 +1,9 @@
 #!/bin/sh
 # Refuse to continue when DATABASE_URL has pending Goose migrations.
 #
-# Dev and sync targets call this instead of applying migrations. Applying
-# migrations to the operating database is a deliberate step: run
-# `make migrate` only when the current owner decision authorizes it.
+# Dev and sync targets call this instead of applying migrations. The release agent
+# applies migrations to the operating database; `make migrate` is for development
+# databases and refuses one that has the scoped roles.
 set -eu
 
 migrations_dir=${1:?usage: check-migrations-current.sh MIGRATIONS_DIR}
@@ -22,8 +22,8 @@ if [ -n "$pending" ]; then
 		echo "error: DATABASE_URL has pending migrations; refusing to start."
 		printf '%s\n' "$pending"
 		echo
-		echo "This target no longer applies migrations. Applying them to the operating"
-		echo "database needs an owner decision. When it is authorized, run:"
+		echo "The release agent applies migrations to the operating database after their"
+		echo "PR merges. For a development database, run:"
 		echo
 		echo "    make migrate"
 		echo

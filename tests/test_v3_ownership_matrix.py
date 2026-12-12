@@ -68,3 +68,14 @@ def test_every_migration_table_is_declared() -> None:
     from scripts.v3_census import migration_tables
 
     assert not migration_tables(ROOT) - set(MATRIX["tables"])
+
+
+def test_a_release_whose_migration_table_is_undeclared_is_named(tmp_path: Path) -> None:
+    from scripts.v3_roles import undeclared_tables
+
+    migrations = tmp_path / "infrastructure/migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "1_x.sql").write_text("CREATE TABLE football.matches (id int);")
+    assert undeclared_tables(tmp_path, MATRIX) == []
+    (migrations / "2_x.sql").write_text("CREATE TABLE football.forgotten (id int);")
+    assert undeclared_tables(tmp_path, MATRIX) == ["forgotten"]

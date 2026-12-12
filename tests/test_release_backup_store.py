@@ -90,6 +90,9 @@ class NoDatabase:
     def observe(self) -> dict[str, Any]:
         return {"database_bytes": 1024**2, "governed_point": None}
 
+    def object_problems(self) -> list[str]:
+        return []
+
 
 def restic(repository: Path, password: Path, *args: str, stdin: bytes | None = None) -> str:
     return subprocess.run(

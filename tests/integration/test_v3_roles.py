@@ -459,3 +459,51 @@ def test_release_reconciliation_restores_a_migration_table_missing_its_writer_gr
             }
         }
         assert v3_roles.reconcile_write_grants(conn, MATRIX, PREFIX) == {}
+
+
+def test_a_migration_applied_as_the_bootstrap_role_is_detected_and_repaired(
+    provisioned: dict[str, str],
+) -> None:
+    """20261211032653 ran as the bootstrap role: no reader grants, so settlement failed with
+    42501 and pg_dump refused the whole database until the table was re-owned."""
+    with psycopg.connect(URL, autocommit=True) as conn:
+        assert v3_roles.object_drift(conn, MATRIX, PREFIX).problems() == []
+        bootstrap = str(conn.execute("SELECT current_user").fetchone()[0])  # type: ignore[index]
+        conn.execute("CREATE TABLE football.ungoverned_probe (id int)")
+        conn.execute(
+            "CREATE FUNCTION football.ungoverned_probe_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'"
+        )
+        try:
+            drift = v3_roles.object_drift(conn, MATRIX, PREFIX)
+            assert drift.misowned == [
+                ("FUNCTION", "football.ungoverned_probe_fn()", bootstrap),
+                ("TABLE", "football.ungoverned_probe", bootstrap),
+            ]
+            assert {role for _, _, role in drift.unreadable} == {
+                _role(name) for name in v3_roles.READERS
+            }
+            assert drift.undeclared == ["ungoverned_probe"]
+            v3_roles.run(conn, v3_roles.object_repair_statements(drift, PREFIX))
+            repaired = v3_roles.object_drift(conn, MATRIX, PREFIX)
+            # The matrix entry is a reviewed decision, so the repair never invents one.
+            assert (repaired.misowned, repaired.unreadable) == ([], [])
+            assert repaired.undeclared == ["ungoverned_probe"]
+            with _connect("matchforge_recovery", provisioned) as recovery:
+                assert recovery.execute(
+                    "SELECT count(*) FROM football.ungoverned_probe"
+                ).fetchone() == (0,)
+        finally:
+            conn.execute("DROP TABLE football.ungoverned_probe")
+            conn.execute("DROP FUNCTION football.ungoverned_probe_fn()")
+
+
+def test_only_the_owner_role_may_apply_migrations_where_the_roles_exist(
+    provisioned: dict[str, str],
+) -> None:
+    with psycopg.connect(URL) as conn:
+        refusal = v3_roles.migration_role_refusal(conn, PREFIX)
+        assert refusal is not None and "release agent" in refusal
+        assert v3_roles.migration_role_refusal(conn, "absent_") is None
+    with _connect("matchforge_migrate", provisioned) as migrate:
+        migrate.execute(f"SET ROLE {_role('matchforge_owner')}")
+        assert v3_roles.migration_role_refusal(migrate, PREFIX) is None

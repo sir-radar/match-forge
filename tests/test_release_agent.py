@@ -184,6 +184,7 @@ class FakeDatabase:
         self.migrations: list[str] = []
         self.grant_drift: dict[str, Any] = {}
         self.grant_releases: list[str] = []
+        self.problems: list[str] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
@@ -203,6 +204,9 @@ class FakeDatabase:
             version = int(path.name.split("_", 1)[0])
             if version not in self.versions:
                 self.versions.append(version)
+
+    def object_problems(self, release: Path | None = None) -> list[str]:
+        return list(self.problems)
 
     def reconcile_grants(self, release: Path) -> dict[str, Any]:
         self.grant_releases.append(release.name)
@@ -718,6 +722,21 @@ def test_every_release_reconciles_runtime_grants_and_records_repairs(harness: Ha
     assert harness.database.grant_releases == [sha]
     events = [e for e in harness.record(sha)["events"] if e["event"] == "GRANTS_RECONCILED"]
     assert len(events) == 1 and "provider_history_requalification" in events[0]["detail"]
+
+
+def test_ungoverned_objects_block_a_release_while_the_api_serves(harness: Harness) -> None:
+    """canonical_team_aliases (11 December): a disposition admitted a migration applied by
+    hand, and its table had no owner role or grants. The catalogue itself must pass."""
+    before = harness.state()["running"]["sha"]
+    harness.database.problems = ["football.canonical_team_aliases is owned by football"]
+    sha = harness.merge()
+    harness.cycle()
+    record = harness.record(sha)
+    assert harness.state()["running"]["sha"] == before
+    assert harness.database.migrations == []
+    assert "canonical_team_aliases is owned by football" in json.dumps(record)
+    harness.database.problems = []
+    assert harness.cycle()["running"]["sha"] == sha
 
 
 def released_pulls(harness: Harness) -> list[dict[str, Any]]:
@@ -1463,6 +1482,8 @@ def test_reviewed_undeclared_merge_is_the_only_exemption() -> None:
         "4b1f26eb1220148e7dbc6acd6151f831834de50c": 1059,
         "bdc0c904e80368fcffb28f59a4c95b11e43e9c9d": 1066,
         "add066ab08f420c3611af66f6f4c74b7c06f3f21": 1072,
+        "7302146b66372f5edda9d526d77c7be9824025b5": 1123,
+        "c03dd81f05522ae5c6377d1796769c80069855b8": 1125,
     }
 
 

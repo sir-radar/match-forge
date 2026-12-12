@@ -58,7 +58,9 @@ clean:
 	./scripts/compose.sh down --volumes
 
 migrate: up
-	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
+	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; \
+	uv run --locked python -m scripts.v3_roles migration-guard --operating && \
+	goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
 
 migration-status: up
 	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" status
