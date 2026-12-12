@@ -740,6 +740,7 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | Soccerway | `SoccerwayClient` (daily listings, the live change feed and complete competition result pages) through `OperationalProviderSync` in scheduled result recovery, historical backfill and primary live scores ([Soccerway result recovery](#soccerway-result-recovery)); research feeds through `SoccerwaySource` and the shared native contracts | [Terms](https://www.soccerway.com/terms-of-use/) impose extraction/automation restrictions; Soccerway has granted MatchForge no permission, and the owner's standing decision is not one. Public pages and existing public feeds, plus the browser's public `dlie2` lineup and `epmsd` player-statistics queries as expressly authorized by the owner on 26 November 2026. At most one request every two seconds, with the shared cooldown and no login, CAPTCHA or protection bypass. Flashscore and Soccerway are both Livesport services: their agreement is never independent corroboration. |
 | TotalCorner | Documented candidate; no configured production adapter | [Official API](https://www.totalcorner.com/page/api) requires a VIP token and account timezone/language; it advertises history from 2014 and 30 requests/minute in ten-second windows. No new subscription, token or paid boost is authorized by this task. |
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
+| SoccerPunter | Evaluated 12 December 2026; **not integrated** ([evaluation](#soccerpunter-evaluation-12-december-2026)) | [Terms](https://www.soccerpunter.com/terms.php) (11.1) forbid storing content in a retrieval system without written permission. No API or data licence is published. Match pages redirect to a human-verification check. The feed appears to be Sportmonks data, so it must not count as corroboration of Sportmonks. |
 
 Use the existing provider-specific command or capability port rather than adding
 a second acquisition engine; a single provider engine should support multiple
@@ -777,6 +778,63 @@ Provider roles use the versioned `tier_a` (event intelligence), `tier_b`
 (match/statistical enrichment), and `tier_c` (market benchmark) vocabulary. A
 provider may declare more than one role; roles describe supplied capability, not
 trust priority. StatsBomb Open Data is currently declared as `tier_a` only.
+
+### SoccerPunter evaluation, 12 December 2026
+
+Outcome: do not integrate. Gate 3 (a technically viable and authorized method)
+is not met, so no provider row, adapter or Provider Integrity Center entry exists.
+
+**Access.** The live page loads `/ls_feed.php`, an undocumented JSON feed that its
+own client polls one second after each response. `robots.txt` allows it for
+general agents and asks anyone downloading data to make contact first. Match
+pages, which hold statistics and lineups, returned a human-verification check.
+That check was not attempted.
+
+**Origin.** Feed event codes (14 goal, 15 own goal, 16 penalty, 19 to 23 cards and
+shootout) are the [Sportmonks v3 event types](https://docs.sportmonks.com/v3/definitions/types/events).
+`participant_id` and `extra_minute` are Sportmonks field names, and the country
+IDs checked (Poland 2, Brazil 5, Germany 11) match. SoccerPunter has not confirmed this.
+[Sportmonks' terms](https://www.sportmonks.com/terms-of-service/) also prohibit
+redistribution and storage without consent.
+
+**Measurements.** One Saturday's fixtures, and a read-only live sample from 19:29 to
+20:12 UTC at a 15-second interval (164 of 179 requests succeeded; the 15 failures
+were local network loss). Fixtures were paired by kickoff and team name, so small
+counts may include pairing errors.
+
+| Measure | Result |
+| --- | --- |
+| Fixtures listed | 1,687 in SoccerPunter, 923 in the Soccerway daily listing, 789 paired |
+| Paired with a MatchForge fixture | 811, with the same kickoff for 805 |
+| Found in no current provider | 859: about 597 senior, mostly regional and amateur leagues, and 262 youth, women's or reserve |
+| Soccerway fixtures not found in SoccerPunter | 134 |
+| Full-time scores against Soccerway | 656 of 660 agree; 8 shootout matches excluded because the score basis differs |
+| Stuck on "awaiting updates" | 262 fixtures, 248 of them more than 2.5 hours after kickoff |
+| Finished matches with no events | 346 of 1,189 |
+| Event types seen | Goals, penalties, cards and shootout kicks. No substitutions, assists, VAR, lineups or statistics |
+| Score reductions during the sample | 10, beside 105 goal changes |
+| Kickoff, half-time and full-time against Soccerway's source clock | 21 to 26 s later at the median (26 changes) |
+
+SoccerPunter's future fixtures were not measured (the page timed out), and one
+evening does not establish long-run availability.
+
+**Value.** Its live data was no faster than Soccerway's source clock. Its gain is
+lower-league fixtures. Several of those competitions (eight English Non League
+Division One groups and the Japan Football League) are already registered in
+MatchForge with no fixtures in the previous 120 days, so check API-Football first.
+
+**Live polling finding.** SoccerPunter delivered the same goals a median of 329 s
+before MatchForge retained them (29 goals). The delay is in MatchForge. Completed
+`SOCCERWAY_LIVE` sessions averaged 17 to 21 s per change-feed poll from 27 November to
+4 December and 75 s on 12 December; the session covering most of the sample made
+25 polls in 3,291 s against a 15-second setting. Median source-to-observation lag
+rose from 13 s on 28 November to 98 s. The feed keeps a change for about 280 s, so
+slow polls also lose intermediate scores. The cause is not yet established;
+retargeting, identity work, listing reads and writes share the polling thread.
+
+**Reopen when** SoccerPunter, and Sportmonks if it is the source, give written
+permission for automated access and storage. Then run the provider in shadow mode
+through the shared observation path, and add it to `SAME_FEED` with Sportmonks.
 
 ### Soccerway result recovery
 
