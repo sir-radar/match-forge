@@ -239,6 +239,28 @@ func (application *App) Run(ctx context.Context) error {
 	}
 
 	liveWake, resultWake := application.startLiveRecoveryWatch(ctx)
+	application.startSyncSchedules(ctx, liveWake, resultWake)
+	application.startReadModelSchedules(ctx)
+	go application.runSyncRunReaper(ctx)
+	go application.resumeInterruptedRuns(ctx)
+	application.recoverStorage(ctx)
+	go application.runStorageSchedule(ctx)
+	go application.runBackupReconciler(ctx)
+	server.RegisterOnShutdown(application.closeShutdown)
+	if application.events != nil {
+		go application.events.listen(ctx, application.eventPool, application.logger)
+		// Open streams never go idle; end them so Shutdown can finish.
+		server.RegisterOnShutdown(application.events.close)
+	}
+	go application.keepAdminReadsWarm(ctx)
+	stopRecovery := application.startResolutionRecovery(ctx)
+	defer stopRecovery()
+
+	return application.serve(ctx, server, listener)
+}
+
+// startSyncSchedules starts each provider and recovery schedule the configuration turns on.
+func (application *App) startSyncSchedules(ctx context.Context, liveWake, resultWake <-chan struct{}) {
 	if application.config.OperationalSyncInterval > 0 {
 		go application.runOperationalSyncSchedule(ctx, liveWake)
 	}
@@ -262,23 +284,6 @@ func (application *App) Run(ctx context.Context) error {
 	if application.config.SoccerVitalEnabled && application.config.SoccerVitalSyncInterval > 0 {
 		go application.runSoccerVitalSyncSchedule(ctx)
 	}
-	application.startReadModelSchedules(ctx)
-	go application.runSyncRunReaper(ctx)
-	go application.resumeInterruptedRuns(ctx)
-	application.recoverStorage(ctx)
-	go application.runStorageSchedule(ctx)
-	go application.runBackupReconciler(ctx)
-	server.RegisterOnShutdown(application.closeShutdown)
-	if application.events != nil {
-		go application.events.listen(ctx, application.eventPool, application.logger)
-		// Open streams never go idle; end them so Shutdown can finish.
-		server.RegisterOnShutdown(application.events.close)
-	}
-	go application.keepAdminReadsWarm(ctx)
-	stopRecovery := application.startResolutionRecovery(ctx)
-	defer stopRecovery()
-
-	return application.serve(ctx, server, listener)
 }
 
 func (application *App) serve(ctx context.Context, server *http.Server, listener net.Listener) error {

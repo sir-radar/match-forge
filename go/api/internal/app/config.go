@@ -134,13 +134,6 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err != nil {
-		return Config{}, err
-	}
-	statisticsRecovery, err := statisticsRecoveryIntervalFromEnv()
-	if err != nil {
-		return Config{}, err
-	}
 	repoRoot, err := resolveRepoRoot(os.Getenv("MATCHFORGE_REPO_ROOT"))
 	if err != nil {
 		return Config{}, err
@@ -166,7 +159,6 @@ func ConfigFromEnv(version string) (Config, error) {
 		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,
 		RivalryMaintenanceInterval: rivalryInterval,
-		StatisticsRecoveryInterval: statisticsRecovery,
 		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
 		FotMobEnabled:              fotMobEnabled,
 		PitchAPIEnabled:            pitchAPIEnabled,
@@ -196,6 +188,10 @@ func validateRuntimeConfig(config *Config) error {
 		return err
 	}
 	config.EventRetention = retention
+	config.StatisticsRecoveryInterval, err = statisticsRecoveryIntervalFromEnv()
+	if err != nil {
+		return err
+	}
 	maxConns, err := databaseMaxConnsFromEnv()
 	if err != nil {
 		return err

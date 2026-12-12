@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -166,19 +167,24 @@ func TestDatabaseLiveSyncProvidersReportUnknownAsNull(t *testing.T) {
 		t.Fatal(err)
 	}
 	var providers []map[string]json.RawMessage
-	// FotMob, PitchAPI and Soccerway observe; API-Football does not.
-	if err = json.Unmarshal(raw, &providers); err != nil || len(providers) != 4 {
+	if err = json.Unmarshal(raw, &providers); err != nil {
 		t.Fatalf("providers = %s, %v", raw, err)
 	}
+	codes := []string{}
 	for _, provider := range providers {
 		var code string
 		_ = json.Unmarshal(provider["provider"], &code)
+		codes = append(codes, code)
 		if string(provider["observations"]) == "null" || string(provider["associations"]) == "null" {
 			t.Fatalf("provider %s must report observations and associations: %s", code, raw)
 		}
 		if _, ok := provider["runs"]; !ok {
 			t.Fatalf("provider %s has no run counts", code)
 		}
+	}
+	slices.Sort(codes)
+	if want := []string{"api_football", "fotmob", "pitchapi", "soccervital", "soccerway"}; !slices.Equal(codes, want) {
+		t.Fatalf("live sync providers = %v, want %v", codes, want)
 	}
 }
 
