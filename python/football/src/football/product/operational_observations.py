@@ -172,26 +172,32 @@ class OperationalObservationMixin(OperationalIdentityMixin):
         """Fast-path unchanged mapped observations without taking the global identity lock."""
         match_ids = sorted({row.provider_match_id for row in rows})
         mapped_rows = self.connection.execute(
-            """SELECT m.provider_match_id, f.fixture_id, f.kickoff_at, f.status,
-                      f.home_score, f.away_score,
-                      EXISTS (
-                          SELECT 1 FROM football.product_eligible_match_history h
-                          WHERE h.fixture_id = f.fixture_id
+            """WITH mapped AS MATERIALIZED (
+                   SELECT m.provider_match_id, f.fixture_id, f.kickoff_at, f.status,
+                          f.home_score, f.away_score
+                   FROM football.match_provider_mappings m
+                   JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+                   JOIN football.product_fixtures f ON f.fixture_id = m.match_id
+                   WHERE m.valid_to IS NULL AND m.provider_match_id = ANY(%s)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM football.fixture_identity_resolutions r
+                         WHERE r.member_fixture_id = f.fixture_id AND r.active
+                           AND r.representative_fixture_id <> f.fixture_id
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM football.product_provider_fixture_observations u
+                         WHERE u.provider_code = %s
+                           AND u.provider_match_id = m.provider_match_id
+                           AND u.canonical_fixture_id IS NULL
+                     )
+               )
+               SELECT mapped.*, mapped.fixture_id IN (
+                          SELECT h.fixture_id
+                          FROM football.product_eligible_fixture_history_at(
+                              statement_timestamp(), ARRAY(SELECT fixture_id FROM mapped)
+                          ) h
                       ) AS has_history
-               FROM football.match_provider_mappings m
-               JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
-               JOIN football.product_fixtures f ON f.fixture_id = m.match_id
-               WHERE m.valid_to IS NULL AND m.provider_match_id = ANY(%s)
-                 AND NOT EXISTS (
-                     SELECT 1 FROM football.fixture_identity_resolutions r
-                     WHERE r.member_fixture_id = f.fixture_id AND r.active
-                       AND r.representative_fixture_id <> f.fixture_id
-                 )
-                 AND NOT EXISTS (
-                     SELECT 1 FROM football.product_provider_fixture_observations u
-                     WHERE u.provider_code = %s AND u.provider_match_id = m.provider_match_id
-                       AND u.canonical_fixture_id IS NULL
-                 )""",
+               FROM mapped""",
             (self.provider_code, match_ids, self.provider_code),
         ).fetchall()
         mapped: dict[str, tuple[UUID, Any, str, int | None, int | None, bool]] = {

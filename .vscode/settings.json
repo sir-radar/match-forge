@@ -1,3 +1,20 @@
 {
-  "makefile.configureOnOpen": true
+  "makefile.configureOnOpen": true,
+  // Worktrees, releases and build output are copies (about 385,000 Python files against
+  // 1,200 tracked); the file watcher held 510 MB following them.
+  "files.watcherExclude": {
+    "**/.local/**": true,
+    "**/.claude/worktrees/**": true,
+    "**/.venv/**": true,
+    "**/node_modules/**": true,
+    "**/.next/**": true,
+    "target/**": true
+  },
+  "search.exclude": {
+    "**/.local": true,
+    "**/.claude/worktrees": true,
+    "**/.venv": true,
+    "**/.next": true,
+    "target": true
+  }
 }
