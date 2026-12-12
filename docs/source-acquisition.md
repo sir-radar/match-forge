@@ -741,6 +741,7 @@ Advertised coverage is not proof of retained coverage or this account's access.
 | TotalCorner | Documented candidate; no configured production adapter | [Official API](https://www.totalcorner.com/page/api) requires a VIP token and account timezone/language; it advertises history from 2014 and 30 requests/minute in ten-second windows. No new subscription, token or paid boost is authorized by this task. |
 | Sportmonks | Existing external-prediction integration, not a general historical import adapter | [Football API](https://www.sportmonks.com/football-api/) offers results, player/context resources and optional xG. An existing prediction token does not establish historical data entitlements. Keep prediction collection separate from model inputs. |
 | SoccerPunter | Evaluated 12 December 2026; **not integrated** ([evaluation](#soccerpunter-evaluation-12-december-2026)) | [Terms](https://www.soccerpunter.com/terms.php) (11.1) forbid storing content in a retrieval system without written permission. No API or data licence is published. Match pages redirect to a human-verification check. The feed appears to be Sportmonks data, so it must not count as corroboration of Sportmonks. |
+| Sporty (SportyTV) | Evaluated 12 December 2026; candidate, **not integrated** ([evaluation](#sporty-evaluation-12-december-2026)) | Server-rendered day pages `/football/matches/YYYY-MM-DD` (15 days back, 7 ahead) embed each match with Sportradar IDs. `robots.txt` disallows `/api/media/` and every URL with a query string; the day pages have neither. [Terms](https://sporty.com/about/terms-of-service/acceptable-use-policy) forbid automated requests, so only the owner's standing decision covers acquisition. The data is Sportradar's, so it is independent of Livesport. |
 
 Use the existing provider-specific command or capability port rather than adding
 a second acquisition engine; a single provider engine should support multiple
@@ -835,6 +836,46 @@ retargeting, identity work, listing reads and writes share the polling thread.
 **Reopen when** SoccerPunter, and Sportmonks if it is the source, give written
 permission for automated access and storage. Then run the provider in shadow mode
 through the shared observation path, and add it to `SAME_FEED` with Sportmonks.
+
+### Sporty evaluation, 12 December 2026
+
+Outcome: a candidate for fixture discovery and independent result checks, not
+for faster live scores. Nothing is integrated yet.
+
+**Access.** `https://sporty.com/football/matches/YYYY-MM-DD` is rendered on the
+server, and its `__NUXT_DATA__` holds every listed match: Sportradar match,
+competitor and tournament IDs, kickoff in milliseconds, status, score and played
+time. Match pages add key events (scorer, minute). Statistics and lineups load
+from `/api/media/`, which `robots.txt` disallows, as it does every URL with a
+query string. The terms forbid automated requests (Acceptable Use (vi)) and
+copying the site, so acquisition rests only on the owner's standing decision.
+The pages did not update themselves during 30 s in a browser, so live data means
+re-reading a page.
+
+**Measurements** (12 December, paired by kickoff and team name):
+
+| Measure | Result |
+| --- | --- |
+| Matches on the day page | 997, in 282 tournaments |
+| Paired with MatchForge / the Soccerway listing / SoccerPunter | 644 / 643 / 646 |
+| In neither MatchForge nor the Soccerway listing | 334: 204 youth or women's, 130 senior; only 33 also appear in SoccerPunter |
+| Kickoff equal to MatchForge's | 635 of 644 |
+| Full-time scores against Soccerway | 541 of 551 agree. Seven of the ten differences are shootout totals included in Sporty's score; three are real disagreements |
+| Day pages | 27 November: 479 matches, 466 settled. 19 December: 563 scheduled |
+| Live sample, 12 minutes at 30 s | 22 of 22 requests succeeded, CloudFront cache miss on each. 6 goals and 3 status changes; one paired goal reached Sporty 200 s before MatchForge stored it |
+
+Spain Tercera Federación Group 15, Izarra v Gazte Berriak: Sporty and SoccerPunter
+both have 1-0 and Soccerway has 2-2, which shows the value of a second,
+non-Livesport source for checking results.
+
+**Proposed role.** A `sporty` provider in shadow mode that reads the day pages:
+fixture discovery, kickoff and status checks, and independent final-score
+corroboration. It would use the shared observation path, identity resolution and
+coverage audit, with no canonical writes. Score basis must separate shootout
+totals. Sportradar IDs make provider-native mapping stable. Read at most a few
+pages an hour: today's page for current state, and the neighbouring days for
+discovery. It should not be a live provider until a longer sample shows it
+ahead of Soccerway.
 
 ### Soccerway result recovery
 
