@@ -258,6 +258,14 @@ its first population.
   `product_fixture_successor_chain`) compares `football.product_season_root`. No
   source row is rewritten, and a later provider row with the same label rejoins its
   canonical row on the next resweep.
+- **Copies across competitions** (`CROSS_COMPETITION_COPIES_V1`, #1172). A provider can
+  file a match under its own competition identity: FotMob's "Highland / Lowland" holds
+  both the Highland and the Lowland League, so a competition redirect would be wrong.
+  Two copies are one match when both canonical teams agree on one UTC day, or when one
+  canonical team holds the same side at one exact kickoff and the other side passes the
+  split-team checks. The duplicate rules and `product_fixture_successor_chain` apply the
+  same terms. Such a copy is also not a `SAME_DAY_IN_DIFFERENT_COMPETITIONS` conflict
+  for a team merge; another opponent, side, kickoff or final score still is.
 
 ### Provider control and integrity (R14–R16, G4)
 

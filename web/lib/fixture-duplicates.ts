@@ -149,7 +149,7 @@ const REASONS: Record<string, string> = {
   KICKOFF_DIFFERENCE_UNPROVEN: "The kickoffs are more than 60 days apart and no provider shows the match moving. Wait for the provider to confirm the new date.",
   ANOTHER_MEETING_BETWEEN_KICKOFFS: "The same teams have another listed meeting between these kickoffs, so they are separate meetings.",
   DIFFERENT_SEASONS: "The fixtures belong to different seasons, so forecasts and results cannot follow the merge.",
-  DIFFERENT_COMPETITION_ROOTS: "The fixtures belong to unrelated competitions, so forecasts and results cannot follow the merge.",
+  DIFFERENT_COMPETITION_ROOTS: "The fixtures are filed under different competitions. They can be joined only when both teams match on the same day, or one team matches at the same exact kickoff and the other team's names agree.",
   RESULT_ONLY_ON_SPLIT_TEAM_COPY: "Only a copy with unconfirmed team records has the final result. Team reconciliation must link the teams first.",
   EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR: "External predictions follow only a verified survivor. Choose the verified fixture.",
   SAME_TEAMS_AND_KICKOFF: "Same teams and kickoff as a selected fixture.",

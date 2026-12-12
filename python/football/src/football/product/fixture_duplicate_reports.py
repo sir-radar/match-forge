@@ -16,9 +16,10 @@ with no other meeting of the pairing within ``UNIQUE_MEETING_WINDOW`` and, outsi
 league, an equal round or the same final score. A kickoff difference is a correctable
 attribute, not an identity conflict. Kickoffs more than 60 days apart need proof the
 match moved; beyond 150 days only the provider's own move counts. Contradictions
-always block: different final scores, rounds, seasons, competition roots or team
-categories, teams that have met or play apart, a reversed pairing, another meeting of
-the same teams between the kickoffs, a team with another fixture at a member's kickoff
+always block: different final scores, rounds, seasons, team categories or competition
+roots (except for copies ``_one_competition`` ties), teams that have met or play apart, a
+reversed pairing, another meeting of the same teams between the kickoffs, a team with
+another fixture at a member's kickoff
 (or at the corrected kickoff), a member served by a fixture outside the cluster, a
 provider listing separate matches.
 
@@ -629,6 +630,40 @@ def _pair_proofs(evidence: Evidence, left: Member, right: Member) -> set[str]:
     return proofs
 
 
+def _same_day_pairing(
+    evidence: Evidence, left: Member, right: Member, left_at: datetime, right_at: datetime
+) -> bool:
+    """The same canonical (merge-root) home and away teams on one UTC day."""
+    a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    return left_at.astimezone(UTC).date() == right_at.astimezone(UTC).date() and (
+        (a["canonical_home"], a["canonical_away"]) == (b["canonical_home"], b["canonical_away"])
+    )
+
+
+def _one_competition(
+    evidence: Evidence, left: Member, right: Member, left_at: datetime, right_at: datetime
+) -> bool:
+    """CROSS_COMPETITION_COPIES_V1: two copies belong to one competition when their roots
+    match, or, whatever competition identity each provider files the match under, when they
+    list the same canonical teams on one UTC day or one same canonical team on the same
+    side at one exact kickoff (a team plays one match at a time; the occurrence must still
+    be proven, ``_kickoff_proof``). The competitions themselves stay apart: FotMob's
+    "Highland / Lowland" holds both the Highland and the Lowland League.
+    ``product_fixture_successor_chain`` carries forecasts and results on the same terms.
+    Women's, youth and reserve markers of either competition still block the copies
+    (``markers_disagree``), as do contradicting scores, rounds and provider listings.
+    """
+    a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
+    return (
+        a["competition_root"] == b["competition_root"]
+        or _same_day_pairing(evidence, left, right, left_at, right_at)
+        or (
+            left_at == right_at
+            and any(a[side] == b[side] for side in ("canonical_home", "canonical_away"))
+        )
+    )
+
+
 def _one_season(
     evidence: Evidence, left: Member, right: Member, left_at: datetime, right_at: datetime
 ) -> bool:
@@ -638,11 +673,10 @@ def _one_season(
     ``product_fixture_successor_chain`` carries forecasts and results between them
     (20261206120005); another day needs one row."""
     a, b = evidence.support[left.fixture_id], evidence.support[right.fixture_id]
-    same_day_pairing = left_at.astimezone(UTC).date() == right_at.astimezone(UTC).date() and (
-        (a["canonical_home"], a["canonical_away"]) == (b["canonical_home"], b["canonical_away"])
-    )
-    return a["competition_root"] == b["competition_root"] and (
-        a["season_id"] == b["season_id"] or left_at == right_at or same_day_pairing
+    return _one_competition(evidence, left, right, left_at, right_at) and (
+        a["season_id"] == b["season_id"]
+        or left_at == right_at
+        or _same_day_pairing(evidence, left, right, left_at, right_at)
     )
 
 
@@ -801,14 +835,17 @@ def _blockers(evidence: Evidence) -> list[str]:
     if _round_conflict(members):
         reasons.append("ROUND_CONFLICT")
     # Forecasts, external predictions and results follow a decision only within one
-    # season of one competition root, or across its parallel season rows at the same
-    # kickoff (product_fixture_successor_chain, 20261206120002).
+    # season of one competition root, across its parallel season rows at the same kickoff,
+    # or for one canonical pairing on one UTC day (product_fixture_successor_chain).
     if any(
         not _one_season(evidence, left, right, left.kickoff_at, right.kickoff_at)
         for left, right in combinations(members, 2)
     ):
         reasons.append("DIFFERENT_SEASONS")
-    if len({evidence.support[m.fixture_id]["competition_root"] for m in members}) > 1:
+    if any(
+        not _one_competition(evidence, left, right, left.kickoff_at, right.kickoff_at)
+        for left, right in combinations(members, 2)
+    ):
         reasons.append("DIFFERENT_COMPETITION_ROOTS")
     reasons += _team_blockers(members, facts) + _pair_blockers(members)
     reasons += _placement_blockers(members, facts) + _kickoff_proof(evidence)[0]

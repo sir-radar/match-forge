@@ -115,7 +115,23 @@ def test_the_merge_gate_pairs_a_match_stored_under_a_copy_and_its_root(
     _copy(connection)
     before = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
     assert len(before["pairs"]) == 3
-    assert reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL))
+    # One match under two competition identities is a copy, not two matches that day
+    # (CROSS_COMPETITION_COPIES_V1); another kickoff or opponent is a contradiction.
+    assert not reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL))
+    copy = _fixture_id("operational", 0)
+    for change in ("kickoff_at=kickoff_at+interval '1 hour'",
+                   "home_team_id=away_team_id,away_team_id=home_team_id"):  # fmt: skip
+        with connection.transaction(force_rollback=True):
+            connection.execute(
+                f"UPDATE football.product_fixtures SET {change} WHERE fixture_id=%s", (copy,)
+            )
+            assert reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL)), change
+    with connection.transaction(force_rollback=True):
+        connection.execute(
+            "UPDATE football.product_fixtures SET kickoff_at=kickoff_at+interval '1 hour',"
+            "status='POSTPONED',home_score=NULL,away_score=NULL WHERE fixture_id=%s", (copy,)
+        )  # fmt: skip
+        assert not reconciliation._same_day(connection, (HISTORICAL, OPERATIONAL))
     competition_redirects.record(connection, competition_redirects.plan(connection))
     connection.commit()
     after = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]
