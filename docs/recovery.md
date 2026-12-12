@@ -26,8 +26,10 @@ The operating audit on 17 November 2026 used read-only PostgreSQL sessions and
 the mounted-volume inventory. PostgreSQL 18.6 was primary, with migrations
 through `202611190300`. The running API's `/version` returned an unknown build
 SHA; the checkout and GitHub main are not proof of what is deployed. CI rehearses
-migrations on disposable databases. `make migrate` is a separate operator
-action; normal dev and sync entry points refuse pending migrations. An owner
+migrations on disposable databases. `make migrate` refuses
+the operating database, whose migrations only the release agent applies
+([V3 database roles](architecture.md#v3-database-roles)); normal dev and sync
+entry points refuse pending migrations. An owner
 decision remains necessary for operating deployment and consequential changes.
 
 - The latest encrypted Admin point was captured 12 November at 19:18:53 UTC,

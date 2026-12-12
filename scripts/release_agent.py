@@ -802,11 +802,22 @@ class ScriptBuilder:
         return self.config.releases_root / sha
 
 
+def object_problem_message(problems: list[str]) -> str:
+    """Name the first problems and the read-only command that lists the rest."""
+    more = f" (and {len(problems) - 3} more)" if len(problems) > 3 else ""
+    return (
+        f"Database objects are outside the governed ownership: {'; '.join(problems[:3])}{more}."
+        " Run python -m scripts.v3_roles objects-check --operating; see docs/architecture.md,"
+        " V3 database roles."
+    )
+
+
 class Database(Protocol):
     def applied(self) -> list[int]: ...
     def busy(self) -> bool: ...
     def migrate(self, release: Path) -> None: ...
     def reconcile_grants(self, release: Path) -> dict[str, Any]: ...
+    def object_problems(self, release: Path | None = None) -> list[str]: ...
     def observe(self) -> dict[str, Any]: ...
 
 
@@ -921,6 +932,36 @@ class PostgresDatabase:
                 return reconcile_write_grants(conn, matrix, "")
         except (OSError, ValueError, psycopg.Error) as error:
             raise Fail(f"Runtime grant reconciliation failed: {str(error)[:300]}") from error
+
+    def object_problems(self, release: Path | None = None) -> list[str]:
+        """Objects without the governed owner, reads or matrix entry. Read-only.
+
+        With ``release``, also the tables its migrations create but its matrix omits.
+        """
+        if not self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL"):
+            return []
+        import psycopg
+
+        from scripts import v3_roles
+
+        try:
+            matrix = v3_roles.load_matrix((release or ROOT) / v3_roles.MATRIX_FILE)
+            with psycopg.connect(
+                self.environment.get("MATCHFORGE_RELEASE_READ_DATABASE_URL")
+                or self.environment["DATABASE_URL"],
+                connect_timeout=5,
+                options="-c default_transaction_read_only=on -c statement_timeout=15000",
+                application_name="matchforge-release-agent-objects",
+            ) as conn:
+                problems = v3_roles.object_drift(conn, matrix, "").problems()
+        except (OSError, ValueError, psycopg.Error) as error:
+            raise Retry(f"Could not check object ownership: {str(error)[:300]}") from error
+        if release is not None:
+            problems += [
+                f"football.{table} is missing from {v3_roles.MATRIX_FILE}"
+                for table in v3_roles.undeclared_tables(release, matrix)
+            ]
+        return list(dict.fromkeys(problems))
 
     def observe(self) -> dict[str, Any]:
         with self.connect() as conn:
@@ -1809,6 +1850,15 @@ class ResticBackups:
                 raise
             self.create(record, "VERIFIED_CHECKSUM", "SCHEDULED")
 
+    def report_object_problems(self, status: dict[str, Any]) -> None:
+        """Every cycle, so a migration applied by hand shows before a job or backup fails."""
+        try:
+            if problems := self.database.object_problems():
+                status["object_problems"] = problems
+                status["message"] = object_problem_message(problems)
+        except (Block, Retry) as reason:
+            status["message"] = status["message"] or str(reason)
+
     def maintain(self, idle: bool, publish: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Take scheduled points, check integrity and sync copies between releases."""
         now = self.clock()
@@ -1838,6 +1888,7 @@ class ResticBackups:
                         status["retention"] = self.apply_retention(target, set())
                     except Block as reason:
                         status["message"] = str(reason)
+        self.report_object_problems(status)
         status["destinations"] = self.describe_destinations(destinations, reasons)
         return status
 
@@ -1943,13 +1994,13 @@ class ResticBackups:
         for tag in extra_tags:
             tag_args.extend(["--tag", tag])
         # Buffer outputs in files: a full pipe would stall the stream being written.
-        with self.scratch() as report, contextlib.ExitStack() as children:
+        with self.scratch() as report, self.scratch() as errors, contextlib.ExitStack() as children:
             dump = children.enter_context(
                 subprocess.Popen(
                     dump_command,
                     cwd=ROOT,
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=errors,
                     env=dump_environment,
                     start_new_session=True,
                 )
@@ -1991,8 +2042,14 @@ class ResticBackups:
                 raise Retry("The release database dump or encrypted upload failed.") from error
             report.seek(0)
             output = report.read().decode()
+            errors.seek(0)
+            reason = errors.read().decode(errors="replace").strip().splitlines()
         if failed or size == 0:
-            raise Retry("The release database dump or encrypted upload failed.")
+            # pg_dump's own reason (such as "permission denied for table x") names the repair.
+            raise Retry(
+                "The release database dump or encrypted upload failed."
+                + (f" pg_dump: {reason[-1][:300]}" if reason else "")
+            )
         summary = [json.loads(line) for line in output.splitlines() if '"summary"' in line]
         if not summary or not SNAPSHOT.fullmatch(summary[-1].get("snapshot_id", "")):
             raise Retry("Restic did not report the release snapshot.")
@@ -4312,6 +4369,7 @@ class Agent:
             )
         self.check_runtime(record)
         self.check_ledger(sha)
+        self.check_objects(sha)
         self.check_open_handlers(sha)
         record["added_migrations"] = added
         record["operation_paths"] = sorted(paths)
@@ -4441,6 +4499,15 @@ class Agent:
                 else f"version {missing[0]} from the deployed source is not applied"
             )
             raise Block(f"The migration ledger differs from the deployed source: {detail}.")
+
+    def check_objects(self, candidate: str) -> None:
+        """Refuse, with the API still serving, a schema whose objects escaped the role split.
+
+        A disposition explains why a migration was applied outside the agent; it does not
+        prove its objects were re-owned, so the catalogue is checked itself.
+        """
+        if problems := self.database.object_problems(self.release_dir(candidate)):
+            raise Block(object_problem_message(problems))
 
     def schema_allowances(self) -> dict[str, list[int]]:
         path = self.config.state_dir / "schema-allowances.json"
@@ -4660,6 +4727,8 @@ class Agent:
                 "GRANTS_RECONCILED",
                 "Runtime write grants re-derived for " + ", ".join(sorted(repaired)) + ".",
             )
+        if added and (problems := self.database.object_problems(self.release_dir(record["sha"]))):
+            raise Fail(object_problem_message(problems))
 
     def rehearsal_migrations(self, record: dict[str, Any]) -> list[Path]:
         release = self.release_dir(record["sha"]) / "infrastructure/migrations"
@@ -4694,6 +4763,7 @@ class Agent:
     def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
         self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
+        self.check_objects(record["sha"])
         try:
             self.check_runtime(record)
             # The exact commit and CI gates must pass before stopping writers.

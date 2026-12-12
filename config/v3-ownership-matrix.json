@@ -225,6 +225,11 @@
       "kind": "identity_decision",
       "writer": "matchforge_worker"
     },
+    "canonical_team_aliases": {
+      "domain": "identity",
+      "kind": "identity_decision",
+      "writer": "matchforge_worker"
+    },
     "competition_fixture_moves": {
       "direct_writes": false,
       "domain": "identity",
