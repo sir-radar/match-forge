@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -376,10 +377,26 @@ def reap_orphaned_containers() -> list[str]:
     return orphaned
 
 
+def fail_restore(
+    case: str, name: str, restore: Callable[[], subprocess.CompletedProcess[bytes]]
+) -> subprocess.CompletedProcess[bytes]:
+    """Fail the ``rows`` phase, or let one of the split table's connections meet a row
+    it must refuse."""
+    if case == "rows":
+        return subprocess.CompletedProcess([], 42, b"", b"injected worker failure")
+    docker(
+        "exec", name, "psql", "-U", "matchforge", "-d", "football", "-c",
+        "ALTER TABLE football.product_read_reports ADD CHECK (id <> 777)", check=True,
+    )  # fmt: skip
+    result = restore()
+    assert result.returncode != 0, "a refused row must fail the restore"
+    return result
+
+
 @pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
-@pytest.mark.parametrize(("jobs", "fail_parallel"), [(1, False), (4, False), (4, True)])
+@pytest.mark.parametrize(("jobs", "fail_parallel"), [(1, ""), (4, ""), (4, "rows"), (4, "split")])
 def test_real_point_capture_verify_and_rehearsal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int, fail_parallel: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int, fail_parallel: str
 ) -> None:
     reap_orphaned_containers()
     source_label, rehearsal_label = (f"{key}={os.getpid()}" for key in TEST_PID_LABELS)
@@ -420,6 +437,11 @@ def test_real_point_capture_verify_and_rehearsal(
                 f" FROM generate_series(1, 20000) g; CREATE INDEX ON football.t{i} (v);"
                 for i in range(6)
             )
+            # Values that COPY escapes: each must still travel as one line.
+            + " CREATE TABLE football.product_read_reports AS SELECT g AS id,"
+            " E'a\\nb\\t\\\\. \\u00e9' || g AS v FROM generate_series(1, 20000) g;"
+            " ALTER TABLE football.product_read_reports ADD CONSTRAINT rows_are_valid"
+            " CHECK (v LIKE 'a%');"
         )
         docker("exec", source, "psql", "-U", "matchforge", "-d", "football", "-c", seed, check=True)
         backups, _, repo, password = setup(tmp_path, restore_jobs=jobs)
@@ -464,14 +486,15 @@ def test_real_point_capture_verify_and_rehearsal(
             "applied_migrations": [202611170001, 202611170002],
             "timings": {},
         }
-        observed = {"database_bytes": 64 << 20, "football_tables": 6}
+        observed = {"database_bytes": 64 << 20, "football_tables": 7}
         attempted: list[str] = []
         failed_volumes: list[str] = []
         if fail_parallel:
             run = subprocess.run
+            injected = {"rows": "--jobs", "split": "split-restore"}[fail_parallel]
 
             def fail_after_create(command: list[str], **kwargs: Any) -> Any:
-                if command[:2] == ["docker", "exec"] and "--jobs" in command:
+                if command[:2] == ["docker", "exec"] and injected in command:
                     name = command[2]
                     attempted.append(name)
                     volumes = docker(
@@ -483,24 +506,7 @@ def test_real_point_capture_verify_and_rehearsal(
                     ).stdout.split()
                     assert volumes, "the partial restore must own a disposable data volume"
                     failed_volumes.extend(volumes)
-                    assert (
-                        docker(
-                            "exec",
-                            name,
-                            "psql",
-                            "-U",
-                            "matchforge",
-                            "-d",
-                            "postgres",
-                            "-v",
-                            "ON_ERROR_STOP=1",
-                            "-c",
-                            "CREATE DATABASE football",
-                            check=True,
-                        ).returncode
-                        == 0
-                    )
-                    return subprocess.CompletedProcess(command, 42, b"", b"injected worker failure")
+                    return fail_restore(fail_parallel, name, lambda: run(command, **kwargs))
                 if command[:3] == ["docker", "exec", "-i"] and "--exit-on-error" in command:
                     assert attempted and command[3] != attempted[-1]
                     # A fresh volume is required, even when the earlier attempt wrote data.
@@ -519,7 +525,7 @@ def test_real_point_capture_verify_and_rehearsal(
             "host_cpus": host_cpus,
             "docker_cpus": daemon_cpus,
             "configured_jobs": jobs,
-            "resource_override": fail_parallel,
+            "resource_override": bool(fail_parallel),
             "plan": plan,
         }
         if fail_parallel:
@@ -533,6 +539,8 @@ def test_real_point_capture_verify_and_rehearsal(
             assert rehearsal["mode"] == plan["mode"], resources
             expected_jobs = plan["jobs"] if plan["mode"] == "STAGED_PARALLEL" else 1
             assert rehearsal["jobs"] == expected_jobs, resources
+            phases = point["timings"].get("restore_phases", {})
+            assert ("split_rows" in phases) == (expected_jobs > 1)
         assert point["toc_entries"] > 6
         assert not list(backups.staging_dir.glob("stage-*"))
         # A mismatched ledger is detected after a real restore.

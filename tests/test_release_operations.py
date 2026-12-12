@@ -223,7 +223,8 @@ def test_operation_backup_runs_detached_and_survives_worker_runs(
     alive = {"value": True}
     exit_code = {"value": 0}
 
-    def launch(key: str, database: dict[str, Any]) -> dict[str, Any]:
+    def launch(key: str, database: dict[str, Any], captured_after: str | None) -> dict[str, Any]:
+        assert captured_after is None  # no batch has run
         directory = worker.job_directory(f"{key}.backup")
         directory.mkdir(parents=True, exist_ok=True)
         job = {"job_id": f"j{len(launched)}", "pid": 1, "started_at": "2026-12-06T22:00:00Z",
@@ -258,6 +259,118 @@ def test_operation_backup_runs_detached_and_survives_worker_runs(
     assert progress["backup_evidence"]["restore"] == "PASS"
     # Kept evidence is reused: no further backup.
     assert worker.backup("op", identity, progress)["snapshot_id"] == "a" and len(launched) == 2
+
+
+@pytest.mark.parametrize(
+    ("captured", "migrations", "adopted"),
+    [
+        (NOW - timedelta(minutes=90), [1, 2], True),
+        (NOW - timedelta(hours=3), [1, 2], False),  # older than EARLY_BACKUP_MAX_AGE
+        (NOW - timedelta(minutes=5), [1], False),  # a migration ran after the capture
+    ],
+)
+def test_a_backup_started_during_planning_is_used_only_while_it_protects_the_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    captured: datetime,
+    migrations: list[int],
+    adopted: bool,
+) -> None:
+    from scripts import release_operation_worker as module
+
+    worker = stub_worker(tmp_path, {})
+    worker.config_path = tmp_path / "agent.json"
+    identity = {"name": "football", "oid": 1, "system_identifier": "x"}
+    backups = ResticBackups.__new__(ResticBackups)
+    worker.agent.backups = backups  # type: ignore[attr-defined]
+    worker.agent.database = SimpleNamespace(applied=lambda: [1, 2])  # type: ignore[attr-defined]
+    monkeypatch.setattr(Worker, "retained_backup", staticmethod(lambda _b, kept, _i: kept))
+    commands: list[list[str]] = []
+
+    def spawn(
+        directory: Path, _job: str, _release: Path, command: list[str], _environment: Any
+    ) -> dict[str, Any]:
+        commands.append(command)
+        directory.mkdir(parents=True, exist_ok=True)
+        return {"job_id": f"j{len(commands)}", "pid": 1, "started_at": module.iso(NOW),
+                "exit_file": "exit.json", "log": "log"}  # fmt: skip
+
+    monkeypatch.setattr(worker, "spawn", spawn)
+    monkeypatch.setattr(worker, "job_alive", lambda job: False)
+    monkeypatch.setattr(worker, "job_outcome", lambda job: {"exit_code": 0})
+    progress: dict[str, Any] = {"batches": [{"at": "2026-12-01T00:00:00Z"}]}
+    worker.start_early_backup("op", identity, progress)
+    worker.start_early_backup("op", identity, progress)
+    assert len(commands) == 1  # one job, however often the plan saves
+    # The job may not reuse a point that predates the last batch.
+    assert commands[0][commands[0].index("--captured-after") + 1] == "2026-12-01T00:00:00Z"
+    # The plan's own replanning check reads this key; the early job must not set it.
+    assert "backup_job" not in progress
+    job = worker.current_job("op.backup")
+    assert job is not None and job["early"]
+    write_private(
+        Path(job["receipt"]),
+        {
+            "snapshot_id": "a", "repository_id": "r", "sha256": "s",
+            "captured_at": module.iso(captured), "verified_at": module.iso(NOW),
+            "applied_migrations": migrations, "restore_rehearsal": {"status": "PASS"},
+            "timings": {"dump_seconds": 1.0},
+        },
+    )  # fmt: skip
+    if adopted:
+        evidence = worker.backup("op", identity, progress)
+        assert evidence["captured_at"] == module.iso(captured) and evidence["timings"]
+        return
+    with pytest.raises(Prerequisite, match="taking a new one before any merge"):
+        worker.backup("op", identity, progress)
+    assert "backup_evidence" not in progress
+    with pytest.raises(Prerequisite, match="detached job j2"):
+        worker.backup("op", identity, progress)
+    fresh = worker.current_job("op.backup")
+    assert fresh is not None and not fresh["early"]
+
+
+@pytest.mark.parametrize(("after", "reused"), [(None, True), (59, True), (1, False)])
+def test_a_recent_point_is_reused_only_when_it_holds_the_last_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: int | None, reused: bool
+) -> None:
+    from scripts import release_operation_worker as module
+
+    captured = NOW - timedelta(minutes=30)
+    backups = ResticBackups.__new__(ResticBackups)
+    recent = {"snapshot_id": "recent", "captured_at": module.iso(captured)}
+    monkeypatch.setattr(backups, "recent_verified_point", lambda **_: recent)
+    monkeypatch.setattr(backups, "create", lambda *_: {"snapshot_id": "new"})
+    agent = SimpleNamespace(
+        backups=backups, database=SimpleNamespace(applied=lambda: [1]), clock=lambda: NOW
+    )
+    monkeypatch.setattr(module, "build_agent", lambda _config: agent)
+    monkeypatch.setattr(module, "load_environment", lambda _path: {})
+    monkeypatch.setattr(module.signal, "signal", lambda *_: None)
+    config: Any = SimpleNamespace(state_dir=tmp_path, runtime_env=tmp_path / "runtime.env")
+    last_batch = None if after is None else NOW - timedelta(minutes=after)
+    receipt = tmp_path / "receipt.json"
+    assert module.operation_backup(config, "op", receipt, last_batch) == 0
+    assert json.loads(receipt.read_text())["snapshot_id"] == ("recent" if reused else "new")
+
+
+@pytest.mark.parametrize(
+    ("others", "backup_running", "lanes"),
+    [(0, False, 3), (2, False, 2), (2, True, 1), (9, True, 1)],
+)
+def test_the_plan_uses_fewer_connections_when_the_database_is_busy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    others: int,
+    backup_running: bool,
+    lanes: int,
+) -> None:
+    worker = stub_worker(tmp_path, {})
+    monkeypatch.setattr(worker, "current_job", lambda key: {"pid": 1} if backup_running else None)
+    monkeypatch.setattr(worker, "job_alive", lambda job: True)
+    db: Any = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: (others,)))
+    own: Any = [SimpleNamespace(info=SimpleNamespace(backend_pid=pid)) for pid in (7, 8, 9)]
+    assert worker.plan_lanes_allowed("op", db, own) == lanes
 
 
 class StubAgent:
@@ -406,10 +519,18 @@ def test_a_partial_plan_expires_with_its_original_age(tmp_path: Path) -> None:
     from scripts import release_operation_worker as module
 
     worker = stub_worker(tmp_path, serving_state(releases=[]))
-    path = tmp_path / "team-identity-plan-partial.json"
+    path = tmp_path / "team-identity-plan-partial.jsonl"
     started = NOW - module.TEAM_PLAN_MAX_AGE + timedelta(minutes=5)
-    path.write_text(json.dumps({"started_at": started.isoformat(), "done": {"k": []}}))
-    assert worker.partial_plan(path) == ({"k": []}, started.isoformat())  # resumes, age kept
+    expected: list[int] = []
+    save = worker.plan_saver(path, started.isoformat(), {}, lambda: expected.append(1))
+    save({"k": [{"status": "HELD"}]})
+    assert not expected  # nothing to merge yet, so no backup
+    with path.open("a") as handle:
+        handle.write('{"key": "torn", "rec')  # the worker was killed while writing
+    save({"k": [{"status": "HELD"}], "m": [{"status": "ELIGIBLE"}]})
+    assert expected and path.read_text().count('"key": "k"') == 1  # appended, not rewritten
+    resumed = {"k": [{"status": "HELD"}], "m": [{"status": "ELIGIBLE"}]}
+    assert worker.partial_plan(path) == (resumed, started.isoformat())  # resumes, age kept
     worker.now = lambda: NOW + timedelta(minutes=10)  # type: ignore[method-assign]
     done, fresh = worker.partial_plan(path)
     assert done == {} and fresh == module.iso(NOW + timedelta(minutes=10))

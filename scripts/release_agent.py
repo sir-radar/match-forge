@@ -140,6 +140,31 @@ REHEARSAL_SERVER_SETTINGS = tuple(
     )
     for argument in ("-c", setting)
 )
+# pg_restore loads one table on one connection. This table's CHECK constraints parse
+# every row's JSON several times, so it alone held a four-job restore for about 25 of
+# 49 minutes (12 December 2026). The staged rehearsal divides its rows over the same
+# number of jobs; every row and every constraint is still loaded and checked.
+SPLIT_RESTORE_TABLE = "product_read_reports"
+# $1 archive, $2 list naming only that table, $3 user, $4 database, $5 jobs. The shell
+# reads up to the COPY statement; ``split`` deals the rows that follow to one COPY each.
+# Any failing part fails the pipeline, and so does a row count that differs from the
+# archive's; the rehearsal then starts again serially.
+SPLIT_RESTORE_SCRIPT = r"""
+set -euo pipefail
+export PGUSER="$3" PGDATABASE="$4" PGCLIENTENCODING=UTF8 PGOPTIONS="-c search_path=" COPY_SQL=
+pg_restore --data-only --no-owner --no-acl --use-list="$2" --file=- "$1" | {
+    while IFS= read -r COPY_SQL; do
+        case "$COPY_SQL" in "COPY football."*) break ;; esac
+    done
+    [ -n "$COPY_SQL" ] || { echo "The archive holds no rows for the split table." >&2; exit 1; }
+    awk '$0 == "\\." { ended = 1 } !ended { print; rows++ }
+         END { printf "%d\n", rows > "/tmp/split.sent" }' |
+        split --number="r/$5" \
+            --filter='psql --no-psqlrc --set=ON_ERROR_STOP=1 --command="$COPY_SQL"' - |
+        awk '/^COPY / { rows += $2 } END { printf "%d\n", rows }' > /tmp/split.loaded
+}
+cmp /tmp/split.sent /tmp/split.loaded >&2
+"""
 # Parallel index builds use dynamic shared memory; Docker's default is 64 MB.
 REHEARSAL_SHM = "1g"
 # WAL the rehearsal server may keep between checkpoints (max_wal_size).
@@ -2337,28 +2362,23 @@ class ResticBackups:
         jobs: int,
         mounted: str,
     ) -> None:
+        if jobs > 1:
+            self.restore_in_parallel(name, restore, point, jobs, mounted)
+            return
         reader: subprocess.Popen[bytes] | None = None
-        source: IO[bytes] | None
+        source: IO[bytes]
         try:
             with contextlib.ExitStack() as resources:
-                if jobs > 1:
-                    command = ["docker", "exec", name, *restore, "--jobs", str(jobs), mounted]
-                    source = None
+                command = ["docker", "exec", "-i", name, *restore]
+                if archive is not None:
+                    source = resources.enter_context(archive.open("rb"))
                 else:
-                    command = ["docker", "exec", "-i", name, *restore]
-                    if archive is not None:
-                        source = resources.enter_context(archive.open("rb"))
-                    else:
-                        reader = self.read_back(target, point["snapshot_id"], point["filename"])
-                        assert reader.stdout is not None
-                        source = resources.enter_context(reader.stdout)
+                    reader = self.read_back(target, point["snapshot_id"], point["filename"])
+                    assert reader.stdout is not None
+                    source = resources.enter_context(reader.stdout)
                 result = subprocess.run(
                     command, stdin=source, capture_output=True, timeout=7200, check=False
                 )
-                if jobs > 1 and result.returncode != 0:
-                    raise ParallelRestoreFailed(
-                        f"Parallel pg_restore exited with status {result.returncode}."
-                    )
                 if result.returncode != 0 or (reader is not None and reader.wait(timeout=60) != 0):
                     lines = result.stderr.decode(errors="replace").strip().splitlines()
                     raise Retry(
@@ -2366,13 +2386,80 @@ class ResticBackups:
                         + (lines[-1][:200] if lines else "no output")
                     )
         except subprocess.TimeoutExpired as error:
-            if jobs > 1:
-                raise ParallelRestoreFailed("Parallel pg_restore timed out.") from error
             raise Retry("Isolated serial restore timed out.") from error
         finally:
             if reader is not None and reader.poll() is None:
                 reader.kill()
                 reader.wait(timeout=60)
+
+    def restore_in_parallel(
+        self, name: str, restore: list[str], point: dict[str, Any], jobs: int, mounted: str
+    ) -> None:
+        """Load every object of the staged archive, at most ``jobs`` at a time.
+
+        The sections run in pg_restore's own order: definitions, rows, then indexes,
+        constraints and triggers. Between them the rows of ``SPLIT_RESTORE_TABLE`` load
+        over ``jobs`` connections instead of one. An archive without that table uses one
+        ordinary parallel pg_restore.
+        """
+        deadline = time.monotonic() + 7200
+        phases: dict[str, float] = {}
+
+        def run(phase: str, arguments: list[str], stdin: bytes | None = None) -> bytes:
+            started = time.monotonic()
+            flags = ["-i"] if stdin is not None else []
+            result = subprocess.run(
+                ["docker", "exec", *flags, name, *arguments],
+                input=stdin,
+                capture_output=True,
+                timeout=max(1.0, deadline - started),
+                check=False,
+            )
+            phases[phase] = round(phases.get(phase, 0) + elapsed(started), 1)
+            if result.returncode != 0:
+                lines = result.stderr.decode(errors="replace").strip().splitlines()
+                raise ParallelRestoreFailed(
+                    f"Parallel pg_restore exited with status {result.returncode}"
+                    f" ({phase}: {lines[-1][:200] if lines else 'no output'})."
+                )
+            return result.stdout
+
+        parallel = ["--jobs", str(jobs), mounted]
+        try:
+            listing = run("list", ["pg_restore", "--list", mounted]).decode().splitlines()
+            split = [
+                line for line in listing if f" TABLE DATA football {SPLIT_RESTORE_TABLE} " in line
+            ]
+            if len(split) != 1:
+                run("all", [*restore, *parallel])
+                return
+            for file, entries in (
+                ("rows", [line for line in listing if line not in split]),
+                ("split", split),
+            ):
+                content = ("\n".join(entries) + "\n").encode()
+                run("list", ["sh", "-c", f"cat > /tmp/{file}.list"], content)
+            user = self.environment["POSTGRES_USER"]
+            database = self.environment.get("POSTGRES_DB", "football")
+            into = [
+                "pg_restore",
+                "--username",
+                user,
+                "--dbname",
+                database,
+                "--no-owner",
+                "--no-acl",
+                "--exit-on-error",
+            ]
+            run("definitions", [*restore, "--section=pre-data", mounted])
+            run("rows", [*into, "--section=data", "--use-list=/tmp/rows.list", *parallel])
+            script = ["bash", "-c", SPLIT_RESTORE_SCRIPT, "split-restore", mounted]
+            run("split_rows", [*script, "/tmp/split.list", user, database, str(jobs)])
+            run("indexes_and_constraints", [*into, "--section=post-data", *parallel])
+        except subprocess.TimeoutExpired as error:
+            raise ParallelRestoreFailed("Parallel pg_restore timed out.") from error
+        finally:
+            point["timings"]["restore_phases"] = phases
 
 
 def elapsed(started: float) -> float:

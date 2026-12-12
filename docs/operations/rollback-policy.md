@@ -544,6 +544,15 @@ for both attempts. A failure in the serial attempt leaves the backup gate
 closed. Docker's free space must also cover the database and 4 GB of WAL, or
 the rehearsal retries with the measured figures.
 
+A parallel restore loads each table on one connection, and
+`product_read_reports` alone kept a four-job restore busy for about 25 of its 49
+minutes on 12 December 2026, because its CHECK constraints parse every row's JSON.
+The staged path therefore restores the definitions, then every other table's
+rows, then that table's rows divided over the same number of connections, then
+indexes, constraints and triggers. Every constraint stays active, and the rows
+loaded must equal the rows in the archive; any difference or error uses the serial
+fallback above. `timings.restore_phases` records each part.
+
 The rehearsal server is thrown away after one restore, so since #465 it runs
 with bulk-load settings from the PostgreSQL manual's "Populating a Database"
 and "Non-Durable Settings": `fsync`, `synchronous_commit` and
@@ -924,8 +933,15 @@ until this change it ran inside the agent's own launchd job.
 
 The service checks the worker every 15 s. Each run does one bounded step. The
 next run starts 60 s after a clean exit; after a failed run the delay doubles
-up to 30 minutes, and a run longer than an hour is stopped and counted as a
-failure. When the agent activates or adopts an operation it touches
+up to 30 minutes. A run longer than an hour (`MATCHFORGE_WORKER_TIMEOUT`) is
+stopped, and killed if it has not ended after `MATCHFORGE_WORKER_STOP_GRACE`
+(60 s). The next run starts `MATCHFORGE_WORKER_TIMEOUT_RESTART` (60 s) later and
+resumes from the saved checkpoint. Only limits reached in a row double that
+delay, up to the same 30 minutes, and the heartbeat then asks for a review. The
+operation lock stays the fence against two workers: the next run starts only
+after the previous process has ended. Every finished run adds one line to
+`.local/release-agent/operation-worker-runs.jsonl` with its start, end, length,
+exit status and the idle time before it. When the agent activates or adopts an operation it touches
 `.local/release-agent/operation-wake`, and the next check starts a worker at once
 instead of waiting for the interval (never during a failure backoff). The
 service starts workers only from the release it was loaded from; after a
@@ -975,7 +991,11 @@ behaviour:
 - Every step records how long it actually ran (`step_seconds.last` and `max`),
   so a batch is measured rather than assumed from its declared size. R08 batches
   also record their longest committed unit (`longest_unit_seconds`), and each
-  merge in the batch receipt records its unit's time (`unit_seconds`).
+  merge in the batch receipt records its unit's time (`unit_seconds`) and the
+  time of its after-merge checks (`verify_seconds`). Each batch also records its
+  length, lock waits, and its backup's age and stage timings. `stage_history`
+  keeps the last 60 finished R08 stages with their durations, and `plan.run` the
+  plan's resumed components and throttled time.
 
 - `BOUNDED_STEP`: one small batch per worker step. Used by the ledger,
   kickoffs, result reviews, external fixtures and the contextual backfill.
@@ -993,9 +1013,16 @@ Cooperative steps give way as follows:
   before it stops.
 - The read-only R08 plan is cancelled. `cancel_safe` stops a running query, and
   the evaluation loop checks between components, because a cancel can land
-  between queries. Evaluated components are saved every 10 s and at the cancel
-  (`team-identity-plan-partial.json`, at most `TEAM_PLAN_MAX_AGE` old), so the
-  next run resumes. Preparation stays recorded until a plan is saved.
+  between queries. Evaluated components are added every 10 s and at the cancel to
+  `team-identity-plan-partial.jsonl` (at most `TEAM_PLAN_MAX_AGE` old), so the
+  next run resumes. The plan also stops itself `PLAN_TIME_RESERVE` (10 minutes)
+  before the worker's limit. Preparation stays recorded until a plan is saved.
+- The plan evaluates independent components on up to `MATCHFORGE_PLAN_LANES` (3)
+  read-only connections. Every 10 s it counts the database's other active queries
+  and uses fewer connections when the total would pass
+  `MATCHFORGE_PLAN_DATABASE_LOAD` (4); a running backup job counts as one. Results
+  are read back in component order, so the plan does not depend on the number of
+  connections.
 - Only a cancelled run that saved no evaluation counts towards `PLAN_YIELD_LIMIT`
   (3). Such a run was cancelled during the shared census and discovery, about
   1.5 minutes. After that limit, one batch runs from the saved plan, or else the
@@ -1184,7 +1211,13 @@ Restic procedure. The point is taken by a detached job under
 writes a receipt, because a verified restore of the operating database can outlast
 one worker run. Later worker runs follow the job, adopt only a receipt with a
 verified checksum and a passing restore, and retry a job that ends without one with
-bounded backoff; the operation then fails with an Admin retry. It reuses the point for subsequent batches while its repository
+bounded backoff; the operation then fails with an Admin retry. R08 starts this
+job while it is still planning, once the plan holds a pair to merge. Planning
+writes nothing, so the point still precedes every merge of the batch. Before the
+batch the worker requires the same checksum and passing restore, and takes a new
+point if this one is over two hours old (`EARLY_BACKUP_MAX_AGE`) or predates a
+migration. No job may reuse a recent point captured before the operation's last
+batch. The operation reuses the point for subsequent batches while its repository
 identity, checksum, restore receipt and retention remain valid. A release's
 checksum-only backup cannot satisfy the V4 restore gate. Remove the approval
 file to revoke future writes. The worker rechecks it before each prediction transaction. Use

@@ -15,6 +15,8 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -33,6 +35,7 @@ case "$1 $2" in
     ;;
 "-m scripts.release_operation_worker")
     echo "worker $(date +%s)" >> "$log"
+    if [ -n "${FAKE_IGNORE_STOP:-}" ]; then trap "" TERM; fi
     sleep "${FAKE_WORKER_SECONDS:-0}"
     exit "${FAKE_WORKER_STATUS:-0}"
     ;;
@@ -195,7 +198,7 @@ def test_overdue_worker_is_stopped_and_recorded(supervisor: Supervisor) -> None:
     supervisor.start(
         FAKE_WORKER_SECONDS="30",
         MATCHFORGE_WORKER_TIMEOUT="2",
-        MATCHFORGE_WORKER_BACKOFF_LIMIT="60",
+        MATCHFORGE_WORKER_TIMEOUT_RESTART="60",
     )
     time.sleep(5)
     state = supervisor.state()
@@ -203,6 +206,69 @@ def test_overdue_worker_is_stopped_and_recorded(supervisor: Supervisor) -> None:
     assert status == 0 and "exceeded 2 s" in stderr
     assert state["last_exit_status"] == 124 and state["worker"] == "BACKING_OFF"
     assert len(supervisor.lines("worker")) == 1
+
+
+def wait_for(condition: Callable[[], bool], seconds: float = 30) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "the expected state never came"
+        time.sleep(0.1)
+
+
+def test_a_worker_restarts_soon_after_its_limit_and_backs_off_when_limits_repeat(
+    supervisor: Supervisor,
+) -> None:
+    """12 December 2026: one normal one-hour limit idled R08 for the 30-minute cap."""
+    supervisor.start(
+        FAKE_WORKER_SECONDS="30",
+        MATCHFORGE_WORKER_TIMEOUT="1",
+        MATCHFORGE_WORKER_TIMEOUT_RESTART="2",
+        MATCHFORGE_WORKER_BACKOFF_LIMIT="60",
+    )
+    wait_for(lambda: len(supervisor.lines("worker")) >= 3)
+    status, _ = supervisor.stop()
+    assert status == 0
+    runs = [
+        json.loads(line)
+        for line in (supervisor.heartbeat.parent / "operation-worker-runs.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    assert [run["exit_status"] for run in runs[:2]] == [124, 124]
+    assert runs[0]["idle_before_seconds"] is None and runs[0]["seconds"] >= 1
+    started = supervisor.lines("worker")
+    ended = [int(datetime.fromisoformat(run["ended_at"]).timestamp()) for run in runs[:2]]
+    assert 2 <= started[1] - ended[0] <= 3  # the short restart, not the 60 s cap
+    assert started[2] - ended[1] >= 4  # twice in a row: the delay doubles
+    assert runs[1]["idle_before_seconds"] == started[1] - ended[0]
+
+
+def test_repeated_limits_are_escalated_in_the_heartbeat(supervisor: Supervisor) -> None:
+    supervisor.start(
+        FAKE_WORKER_SECONDS="30",
+        MATCHFORGE_WORKER_TIMEOUT="1",
+        MATCHFORGE_WORKER_TIMEOUT_RESTART="1",
+    )
+    wait_for(supervisor.heartbeat.exists)
+    wait_for(lambda: "in a row" in str(supervisor.state()["reason"]))
+    state = supervisor.state()
+    status, _ = supervisor.stop()
+    assert status == 0 and "Review the operation" in str(state["reason"])
+
+
+def test_a_worker_that_ignores_the_stop_is_killed_before_the_next_starts(
+    supervisor: Supervisor,
+) -> None:
+    supervisor.start(
+        FAKE_WORKER_SECONDS="30",
+        FAKE_IGNORE_STOP="1",
+        MATCHFORGE_WORKER_TIMEOUT="1",
+        MATCHFORGE_WORKER_STOP_GRACE="1",
+        MATCHFORGE_WORKER_TIMEOUT_RESTART="1",
+    )
+    wait_for(lambda: len(supervisor.lines("worker")) >= 2)
+    _, stderr = supervisor.stop()
+    assert "ignored the stop" in stderr
 
 
 def test_the_service_hands_over_to_the_serving_release_copy(supervisor: Supervisor) -> None:
