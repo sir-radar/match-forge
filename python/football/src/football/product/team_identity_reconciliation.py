@@ -808,8 +808,8 @@ def _team_history(connection: Connection[Any], team: UUID) -> tuple[int, float]:
         return cached.get(team, (0, 0.0))
     row = connection.execute(
         """SELECT count(*), coalesce(extract(epoch FROM max(kickoff_at)-min(kickoff_at))/86400, 0)
-           FROM football.product_eligible_history_at(statement_timestamp())
-           WHERE %s IN (home_team_id,away_team_id)""",
+           FROM football.product_eligible_team_history_at(
+               statement_timestamp(),ARRAY[%s]::uuid[])""",
         (team,),
     ).fetchone()
     assert row is not None
@@ -1996,13 +1996,18 @@ def hidden(connection: Connection[Any], *teams: UUID) -> dict[str, frozenset[str
 
 
 def duplicate_dates(connection: Connection[Any], team: UUID) -> set[tuple[Any, Any]]:
-    """(competition, date) slots where ``team`` holds more than one eligible match."""
+    """(competition, date) slots where ``team`` holds more than one eligible match.
+
+    Read through the team-scoped history function. The whole-history one rebuilds every
+    match's decision before a team filter applies (47-100 s against 1 s on 12 December
+    2026), and one merge needs at least four of these reads.
+    """
     return {
         (row[0], row[1])
         for row in connection.execute(
             """SELECT competition_id, kickoff_at::date FROM
-                   football.product_eligible_history_at(statement_timestamp())
-               WHERE %s IN (home_team_id,away_team_id)
+                   football.product_eligible_team_history_at(
+                       statement_timestamp(),ARRAY[%s]::uuid[])
                GROUP BY 1,2 HAVING count(*) > 1""",
             (team,),
         )
@@ -2028,8 +2033,8 @@ def verify(
     if twice:
         failures.append(f"SURVIVOR_MATCH_TWICE:{len(twice)}")
     left = connection.execute(
-        """SELECT count(*) FROM football.product_eligible_history_at(statement_timestamp())
-           WHERE %s IN (home_team_id,away_team_id)""",
+        """SELECT count(*) FROM football.product_eligible_team_history_at(
+               statement_timestamp(),ARRAY[%s]::uuid[])""",
         (absorbed,),
     ).fetchone()
     if left and left[0]:
@@ -2309,6 +2314,12 @@ def _commit_unit(
     return None
 
 
+def _timed(records: list[dict[str, Any]], unit_started: float) -> list[dict[str, Any]]:
+    """The unit's records with the seconds the whole unit has taken."""
+    seconds = round(time.monotonic() - unit_started, 1)
+    return [record | {"unit_seconds": seconds} for record in records]
+
+
 def run_batch(
     connection: Connection[Any],
     evaluations: list[PairEvaluation],
@@ -2347,14 +2358,14 @@ def run_batch(
         ]
         if not all(result.get("status") in {"APPLIED", "ALREADY_APPLIED"} for result in results):
             longest = max(longest, time.monotonic() - unit_started)
-            applied.extend(records)
+            applied.extend(_timed(records, unit_started))
             continue
         if all(result.get("status") == "ALREADY_APPLIED" for result in results):
             # An earlier run (one stopped before it saved progress) applied and
             # verified this unit against this batch's backup and limit.
             count += len(unit)
             longest = max(longest, time.monotonic() - unit_started)
-            applied.extend(records)
+            applied.extend(_timed(records, unit_started))
             done(count)
             continue
         count += len(unit)
@@ -2367,7 +2378,10 @@ def run_batch(
                 team_merge.reverse_merge(connection, member.absorbed, reason, confirm=True)
                 reopen(connection, UUID(result["decision_id"]), reason)
             connection.commit()
-            applied.extend(record | {"failures": failures, "reversed": True} for record in records)
+            reversed_records = [
+                record | {"failures": failures, "reversed": True} for record in records
+            ]
+            applied.extend(_timed(reversed_records, unit_started))
             return {
                 "applied": applied,
                 "stopped": reason,
@@ -2382,10 +2396,10 @@ def run_batch(
         if refused:
             count -= len(unit)
             longest = max(longest, time.monotonic() - unit_started)
-            applied.extend(refused)
+            applied.extend(_timed(refused, unit_started))
             continue
         longest = max(longest, time.monotonic() - unit_started)
-        applied.extend(records)
+        applied.extend(_timed(records, unit_started))
         done(count)
     return {
         "applied": applied,

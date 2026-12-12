@@ -264,6 +264,30 @@ def test_continuity_pair_merges_and_closes_the_contradictions_it_explains(databa
         assert reconciliation.discover(c, {"candidates": []}) == {}
 
 
+def test_a_merge_batch_never_rebuilds_the_whole_history(database: str) -> None:
+    """12 December 2026: four whole-history reads per merge held a 30-minute batch to
+    about 20 merges. Every check reads only the merging teams' history."""
+    with _seeded(database) as c:
+        evaluation = _evaluation(c)
+        c.execute(
+            """CREATE OR REPLACE FUNCTION football.product_eligible_history_at(
+                   knowledge_time timestamptz)
+               RETURNS TABLE(fixture_id uuid, competition_id uuid, home_team_id uuid,
+                   away_team_id uuid, kickoff_at timestamptz, home_goals smallint,
+                   away_goals smallint, home_xg double precision, away_xg double precision,
+                   source_provider_code text, source_snapshot_id uuid,
+                   source_kickoff_precision text, known_at timestamptz)
+               LANGUAGE plpgsql STABLE AS
+               $$ BEGIN RAISE EXCEPTION 'whole history read during a merge'; END $$"""
+        )
+        c.commit()
+        result = reconciliation.run_batch(c, [evaluation], 3)
+        assert result["stopped"] is None
+        (applied,) = result["applied"]
+        assert applied["apply"]["status"] == "APPLIED"
+        assert applied["unit_seconds"] <= result["longest_unit_seconds"]
+
+
 def test_one_provider_alone_never_merges(database: str) -> None:
     with _seeded(database, corroborated=False) as c:
         evaluation = _evaluation(c)

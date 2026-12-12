@@ -974,7 +974,8 @@ behaviour:
   operation's "Last problem".
 - Every step records how long it actually ran (`step_seconds.last` and `max`),
   so a batch is measured rather than assumed from its declared size. R08 batches
-  also record their longest committed unit (`longest_unit_seconds`).
+  also record their longest committed unit (`longest_unit_seconds`), and each
+  merge in the batch receipt records its unit's time (`unit_seconds`).
 
 - `BOUNDED_STEP`: one small batch per worker step. Used by the ledger,
   kickoffs, result reviews, external fixtures and the contextual backfill.
