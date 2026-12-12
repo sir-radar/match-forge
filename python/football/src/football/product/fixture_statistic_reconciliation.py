@@ -69,35 +69,48 @@ _FINAL_SQL = """EXISTS (
       AND fo.provider_code = ro.provider_code AND fo.canonical_status = 'FINISHED'
       AND fo.observed_at <= ro.known_at)"""
 
-STATISTICS_SQL = f"""
+
+def _unprojected_sql(resource_type: str, has_counts: str) -> str:
+    """Unprojected resources of one type whose payload has the wanted counts.
+
+    Payloads are large and compressed. Ids are chosen without reading any payload, and
+    OFFSET 0 keeps the planner from applying `has_counts` to the whole table.
+    """
+    return f"""
+WITH unprojected AS MATERIALIZED (
+    SELECT candidate.resource_observation_id AS id
+    FROM football.product_provider_resource_observations candidate
+    WHERE candidate.resource_type = '{resource_type}'
+      AND candidate.provider_code = ANY(%(providers)s)
+      AND candidate.canonical_fixture_id IS NOT NULL AND candidate.known_at IS NOT NULL
+      AND candidate.resource_observation_id > %(after)s
+      AND NOT EXISTS (SELECT 1 FROM football.fixture_statistic_observations x
+                      WHERE x.resource_observation_id = candidate.resource_observation_id)
+)
 SELECT ro.resource_observation_id, ro.provider_code, ro.provider_match_id,
        ro.canonical_fixture_id, ro.source_snapshot_id, ro.payload, {_FINAL_SQL}
-FROM football.product_provider_resource_observations ro
-WHERE ro.resource_type = 'NORMALIZED_STATISTICS' AND ro.provider_code = ANY(%(providers)s)
-  AND ro.canonical_fixture_id IS NOT NULL AND ro.known_at IS NOT NULL
-  AND ro.resource_observation_id > %(after)s
-  AND jsonb_path_exists(ro.payload, '$.statistics[*] ? (@.period == "FULL_MATCH" &&
-      (@.metric == "corners" || @.metric == "yellow_cards" || @.metric == "red_cards"))')
-  AND NOT EXISTS (SELECT 1 FROM football.fixture_statistic_observations x
-                  WHERE x.resource_observation_id = ro.resource_observation_id)
-ORDER BY ro.resource_observation_id
+FROM unprojected
+CROSS JOIN LATERAL (
+    SELECT * FROM football.product_provider_resource_observations stored
+    WHERE stored.resource_observation_id = unprojected.id OFFSET 0
+) ro
+WHERE {has_counts}
+ORDER BY unprojected.id
 LIMIT %(limit)s
 """
 
-EVENTS_SQL = f"""
-SELECT ro.resource_observation_id, ro.provider_code, ro.provider_match_id,
-       ro.canonical_fixture_id, ro.source_snapshot_id, ro.payload, {_FINAL_SQL}
-FROM football.product_provider_resource_observations ro
-WHERE ro.resource_type = 'EVENTS' AND ro.provider_code = 'fotmob'
-  AND ro.canonical_fixture_id IS NOT NULL AND ro.known_at IS NOT NULL
-  AND ro.resource_observation_id > %(after)s
-  AND (jsonb_path_exists(ro.payload, '$.events.events[*] ? (@.type == "Card")')
-       OR jsonb_path_exists(ro.payload, '$.events[*] ? (@.type == "Card")'))
-  AND NOT EXISTS (SELECT 1 FROM football.fixture_statistic_observations x
-                  WHERE x.resource_observation_id = ro.resource_observation_id)
-ORDER BY ro.resource_observation_id
-LIMIT %(limit)s
-"""
+
+STATISTICS_SQL = _unprojected_sql(
+    "NORMALIZED_STATISTICS",
+    """jsonb_path_exists(ro.payload, '$.statistics[*] ? (@.period == "FULL_MATCH" &&
+      (@.metric == "corners" || @.metric == "yellow_cards" || @.metric == "red_cards"))')""",
+)
+
+EVENTS_SQL = _unprojected_sql(
+    "EVENTS",
+    """(jsonb_path_exists(ro.payload, '$.events.events[*] ? (@.type == "Card")')
+       OR jsonb_path_exists(ro.payload, '$.events[*] ? (@.type == "Card")'))""",
+)
 
 
 @dataclass(frozen=True, slots=True)
