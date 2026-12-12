@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Result review conflicts also list the final status of each duplicate copy resolved into a fixture, and resolution or successor changes refresh the served fixture's review case. Only append-only review rows are written: once for the served fixtures that already disagree, then by triggers. Served results, history eligibility and settlement are unchanged. The previous build ignores the extra conflict items."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Result review conflicts also list the final status of each duplicate copy resolved into a fixture, and resolution or successor changes refresh the served fixture's review case. Only append-only review rows are written: once for the served fixtures that already disagree, then by triggers. Served results, history eligibility and settlement are unchanged. The previous build ignores the extra conflict items."}
 -- +goose Up
 
 -- One canonical fixture keeps every provider's claim (#1163). A duplicate copy that is
