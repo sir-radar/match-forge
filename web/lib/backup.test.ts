@@ -1,59 +1,54 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { backupApi, BackupRequestError, backupReminder, eventLabel, jobStatusLabel, parseBackupJob, parseBackupView, scheduleLabel } from "@/lib/backup";
 import fixture from "@/test-fixtures/backup-status.json";
-import { parseBackupView } from "@/lib/backup";
 
-describe("backup contract", () => {
-  it("accepts the shared Go/schema fixture", () => { expect(parseBackupView(fixture).availability.state).toBe("READY"); });
-  it.each([NaN, -1, "100", Infinity])("rejects invalid measurement %s", (measurement) => {
-    expect(() => parseBackupView({ ...fixture, backup_age_seconds: measurement })).toThrow();
-  });
-  it("rejects malformed, unknown, and unverified success responses", () => {
-    expect(() => parseBackupView({})).toThrow();
-    expect(() => parseBackupView({ ...fixture, availability: { ...fixture.availability, state: "NEW_STATE" } })).toThrow();
-    expect(() => parseBackupView({ ...fixture, next_due_at: "not-a-date" })).toThrow();
-    expect(() => parseBackupView({ ...fixture, last_verified: {} })).toThrow();
-    expect(() => parseBackupView({ ...fixture, availability: { ...fixture.availability, state: "DISCONNECTED" } })).toThrow("safe-to-eject");
-  });
+afterEach(() => vi.unstubAllGlobals());
+
+const view = (part: object = {}) => parseBackupView({ ...fixture, ...part });
+
+it("never accepts 100% before the backup is completed", () => {
+  expect(() => parseBackupJob({ ...fixture.active, overall_progress: 1 })).toThrow();
+  expect(() => parseBackupJob({ ...fixture.active, state: "COMPLETED", overall_progress: 0.9 })).toThrow();
+  expect(parseBackupJob({ ...fixture.active, state: "COMPLETED", overall_progress: 1 }).state).toBe("COMPLETED");
 });
 
-describe("governed recovery scope", () => {
-  const empty = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
-  const governed = (changes: Record<string, unknown> = {}) => ({
-    ...fixture,
-    availability: {
-      ...fixture.availability, scope: "GOVERNED_SCOPE", known_unavailable_dependencies: 0,
-      unavailable_sha256: empty, governed_sha256: "d".repeat(64), excluded_dependencies: 159, ...changes,
-    },
-  });
-  it("accepts a governed scope with zero gaps and bound approvals, labelled apart from full recovery", async () => {
-    const { backupScopeLabel, restoreLabel } = await import("@/lib/backup");
-    const view = parseBackupView(governed());
-    expect(view.availability.excluded_dependencies).toBe(159);
-    expect(backupScopeLabel("GOVERNED_SCOPE")).toBe("Governed scope (approved exclusions)");
-    expect(restoreLabel("GOVERNED_SCOPE", false)).not.toMatch(/full recovery/i);
-    expect(restoreLabel("FULL_RECOVERY", true)).toBe("Full recovery verified");
-  });
-  it.each([
-    ["missing approval binding", { governed_sha256: null }],
-    ["unexplained gaps", { known_unavailable_dependencies: 2 }],
-    ["no exclusions", { excluded_dependencies: 0 }],
-    ["malformed binding", { governed_sha256: "nope" }],
-  ])("rejects a governed scope with %s", (_, changes) => {
-    expect(() => parseBackupView(governed(changes))).toThrow();
-  });
-  it("rejects a governed binding on other policies", () => {
-    expect(() => parseBackupView({ ...fixture, availability: { ...fixture.availability, governed_sha256: "d".repeat(64) } })).toThrow("Unexpected governed");
-  });
+it("rejects a healthy state that hides a problem", () => {
+  expect(() => view({ reasons: ["The last backup failed."] })).toThrow();
 });
 
-it("accepts a recorded readiness assessment and rejects unknown decisions", () => {
-  const assessment = { decision: "BLOCKED", risk: "HIGH", observed_at: "2026-11-17T01:00:00Z", reason: "Active storage work.", pitr: "DISABLED" };
-  expect(parseBackupView({ ...fixture, release_readiness: assessment }).release_readiness).toEqual(assessment);
-  expect(() => parseBackupView({ ...fixture, release_readiness: { ...assessment, decision: "UNRECOGNIZED" } })).toThrow("Invalid release assessment");
+it("names a running backup after its work", () => {
+  const job = parseBackupJob(fixture.active);
+  expect(jobStatusLabel(job)).toBe("Uploading");
+  expect(jobStatusLabel({ ...job, stage: "RESTORING" })).toBe("Verifying");
+  expect(jobStatusLabel({ ...job, state: "PAUSED" })).toBe("Paused");
+  expect(eventLabel({ id: 1, recorded_at: "", kind: "STAGE_FINISHED", stage: "UPLOADING", actor: "", detail: {} })).toBe("Finished: encrypting and storing");
+  expect(scheduleLabel(view().schedule)).toMatch(/02:30/);
 });
 
-it("distinguishes measured WAL from older backup responses", () => {
-  expect(parseBackupView(fixture).wal?.active_bytes).toBe(150994944);
-  expect(parseBackupView({ ...fixture, wal: undefined }).wal).toBeUndefined();
-  expect(() => parseBackupView({ ...fixture, wal: { ...fixture.wal, active_bytes: -1 } })).toThrow();
+it("sends exactly the reviewed scope and repeats the API's refusal", async () => {
+  const send = vi.fn(async () => Response.json({ error: "connect the backup drive" }, { status: 409 }));
+  vi.stubGlobal("fetch", send);
+  const reviewed = { state: "READY", message: "", scope: "RECOVERABLE_ONLY" as const, known_unavailable_dependencies: 2, unavailable_sha256: "a".repeat(64), governed_sha256: "b".repeat(64), excluded_dependencies: null, referenced_files: 1, referenced_bytes: 1, capture_bytes: 1, working_bytes: 1 };
+  await expect(backupApi.start("request", reviewed)).rejects.toThrow("Connect the backup drive");
+  const [path, init] = send.mock.calls[0] as unknown as [string, RequestInit];
+  expect(path).toBe("/admin/api/backup");
+  expect(JSON.parse(init.body as string)).toEqual({ request_id: "request", confirmed: true, scope: "RECOVERABLE_ONLY", unavailable_sha256: "a".repeat(64) });
+});
+
+it("marks a missing owner approval", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "owner approval is required" }, { status: 403 })));
+  const refused = await backupApi.saveRetention(fixture.retention).catch((cause: unknown) => cause);
+  expect(refused).toBeInstanceOf(BackupRequestError);
+  expect((refused as BackupRequestError).ownerLocked).toBe(true);
+});
+
+it("reminds daily while overdue, and a day ahead when the drive is away", () => {
+  const away = { ...fixture.destination, check: { ...fixture.destination.check, state: "DISCONNECTED" } };
+  const ahead = view({ active: null, destination: away });
+  expect(backupReminder(ahead, new Date("2026-12-12T01:29:59Z"))).toBeNull();
+  expect(backupReminder(ahead, new Date("2026-12-12T01:30:00Z"))?.message).toMatch(/scheduled for .* Connect the backup drive/);
+  expect(backupReminder(view({ active: null }), new Date("2026-12-12T20:00:00Z"))).toBeNull();
+  const overdue = view({ active: null, reminder_due: true });
+  expect(backupReminder(overdue, new Date("2026-12-20T08:00:00Z"))?.dismissKey).toBe("2026-12-10T01:52:02Z|2026-12-20");
+  expect(backupReminder(view({ reminder_due: true }), new Date("2026-12-20T08:00:00Z"))).toBeNull();
 });

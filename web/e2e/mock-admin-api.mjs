@@ -3,12 +3,16 @@
 // tests. The Next server (not the browser) calls it, exactly as it calls the Go
 // API. Special search terms trigger classified failures. Real-backend journeys
 // set MATCHFORGE_REMEDIATION_BACKEND and never use this server.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const port = Number(process.env.MOCK_ADMIN_PORT ?? 58097);
 const origin = process.env.MOCK_ADMIN_ORIGIN ?? "http://127.0.0.1:3009";
 const digest = "a".repeat(64);
 const log = [];
+
+// The page's first render has no backup running. Browser tests drive the rest themselves.
+const backupOverview = { ...JSON.parse(readFileSync(new URL("../test-fixtures/backup-status.json", import.meta.url), "utf8")), active: null };
 
 const releaseDate = "2026-11-18T02:16:31Z";
 const releaseGates = { ci: "PASS", backup: "PASS", migration: "PASS", service: "PASS", recovery: "NOT_REQUIRED" };
@@ -288,6 +292,7 @@ createServer(async (request, response) => {
   if (url.pathname === "/healthz") return send(response, 200, { status: "ok" });
   log.push(`${request.method} ${url.pathname}${url.search}`);
   if (request.headers.origin !== origin) return send(response, 403, { error: "administrative access denied" });
+  if (request.method === "GET" && url.pathname === "/v1/admin/backup") return send(response, 200, backupOverview);
   const handled = sourceRoutes(request, response, url);
   if (handled !== null) return handled;
   if (request.method === "GET" && /^\/v1\/admin\/external-sources(?:\/registry)?$/.test(url.pathname)) {
