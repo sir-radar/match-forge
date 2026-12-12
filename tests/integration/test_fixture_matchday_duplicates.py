@@ -278,13 +278,14 @@ def _file_under_another_competition(c: Connection[Any], fixture: UUID, name: str
                    '{}'::jsonb,%s)""",
         (OTHER_LEAGUE, name, SATURDAY),
     )
-    for table in ("product_fixtures", "matches"):
-        key = "id" if table == "matches" else "fixture_id"
-        c.execute(
-            f"UPDATE football.{table} SET competition_id=%s WHERE {key}=%s",
-            (OTHER_LEAGUE, fixture),
-        )
-    c.execute("UPDATE football.matches SET season_id=%s WHERE id=%s", (OTHER_SEASON, fixture))
+    c.execute(
+        "UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+        (OTHER_LEAGUE, fixture),
+    )
+    c.execute(
+        "UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+        (OTHER_LEAGUE, OTHER_SEASON, fixture),
+    )
 
 
 @pytest.mark.parametrize("split", [False, True])
