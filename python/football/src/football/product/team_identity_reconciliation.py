@@ -2056,12 +2056,16 @@ def snapshot(connection: Connection[Any], teams: Sequence[UUID] | None = None) -
             )
         ]
         settlements = _settlements(connection, predictions)
-    return {
+    result: dict[str, Any] = {
         "cutoff": row[0],
         "forecast_ids": forecasts,
         "forecasts": _forecast_digest(connection, forecasts),
         "settlements": settlements,
     }
+    if teams is not None:
+        fixtures = [item[0] for item in connection.execute(_SCOPE_FIXTURES, scope)]
+        result |= {"evidence_fixtures": fixtures, "evidence": result_evidence(connection, fixtures)}
+    return result
 
 
 _HIDDEN = """
@@ -2091,9 +2095,44 @@ FROM hidden h
 JOIN football.product_fixtures m ON m.fixture_id=h.member
 JOIN football.product_fixtures p ON p.fixture_id=h.served
 WHERE m.status='FINISHED' AND m.home_score IS NOT NULL
-  AND (p.status<>'FINISHED' OR p.home_score IS NULL
-       OR (p.home_score,p.away_score) IS DISTINCT FROM (m.home_score,m.away_score))
+  AND (p.home_score IS NULL
+       OR (p.home_score,p.away_score) IS DISTINCT FROM (m.home_score,m.away_score)
+       OR (p.status<>'FINISHED' AND NOT (p.status='AWARDED' AND EXISTS (
+           -- #1163: an AWARDED served copy with the same score keeps the FINISHED copy's
+           -- claim when the served fixture's result review case lists it, attributed to
+           -- its source. Without that record the claim is lost, and still hidden.
+           SELECT 1 FROM football.product_result_review_cases rc
+           CROSS JOIN LATERAL (
+               SELECT rv.evidence FROM football.product_result_review_revisions rv
+               WHERE rv.case_id=rc.case_id AND rv.origin='DETECTED'
+               ORDER BY rv.recorded_at DESC,rv.revision_id DESC LIMIT 1) detected
+           CROSS JOIN LATERAL jsonb_array_elements(detected.evidence->'conflicts') claim
+           WHERE rc.fixture_id=p.fixture_id
+             AND claim->>'kind'='RESULT_STATUS_CONFLICT'
+             AND claim->>'fixture_id'=m.fixture_id::text AND claim->>'status'='FINISHED'
+             AND (claim->>'home')::int=m.home_score AND (claim->>'away')::int=m.away_score
+             AND claim->>'provider'<>'unattributed' AND claim->>'snapshot_id' IS NOT NULL))))
 """
+
+# The final-result evidence a merge must keep (#1163): each provider observation of a
+# final, with the fixture it is attached to and its source, and each fixture copy that
+# states a final. Corrections are governed elsewhere; a merge only adds resolutions.
+_EVIDENCE = """
+SELECT 'observation:'||o.observation_id||':'||o.canonical_fixture_id||':'
+       ||o.canonical_status||':'||coalesce(o.source_snapshot_id::text,'')
+FROM football.product_provider_fixture_observations o
+WHERE o.canonical_fixture_id=ANY(%(fixtures)s::uuid[])
+  AND o.canonical_status IN ('FINISHED','AWARDED','ABANDONED','CANCELLED')
+UNION ALL
+SELECT 'copy:'||f.fixture_id FROM football.product_fixtures f
+WHERE f.fixture_id=ANY(%(fixtures)s::uuid[])
+  AND f.status IN ('FINISHED','AWARDED','ABANDONED','CANCELLED')
+"""
+
+
+def result_evidence(connection: Connection[Any], fixtures: Sequence[UUID]) -> frozenset[str]:
+    """Final-result evidence attached to ``fixtures``; a merge may only add to it."""
+    return frozenset(row[0] for row in connection.execute(_EVIDENCE, {"fixtures": list(fixtures)}))
 
 
 def hidden(connection: Connection[Any], *teams: UUID) -> dict[str, frozenset[str]]:
@@ -2538,6 +2577,10 @@ def _unit_failures(
     ]
     if unit[0].closure:
         failures.extend(_closure_unsettled(connection, unit))
+    if "evidence" in before:
+        lost = before["evidence"] - result_evidence(connection, before["evidence_fixtures"])
+        if lost:
+            failures.append(f"RESULT_EVIDENCE_LOST:{len(lost)}")
     return failures
 
 

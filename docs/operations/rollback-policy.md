@@ -965,12 +965,48 @@ merge. It lets the next plan judge the pair afresh under every gate and the
 after-merge checks. If the merge fails again, the new reversal quarantines the
 pair again.
 
-The `RESULTS_HIDDEN` reversal of 12 December 2026 came from a gap between the
-plan gate and the after-merge check. The gate compared only scores, so it
-resolved a `FINISHED` 3–0 copy into the served `AWARDED` 3–0 copy. The
-after-merge check counts that as a hidden result. The gate now holds such a pair
-as `RESULT_STATUS_CONFLICT:<fixture>`. An `AWARDED` copy can still be resolved
-into a `FINISHED` copy, because no result is hidden that way.
+##### Copies that state different final statuses
+
+The `RESULTS_HIDDEN` reversal of 12 December 2026 involved one match stored as two
+copies:
+
+- football-data.co.uk: FINISHED 3–0
+- FotMob: AWARDED 3–0
+
+The merge served the AWARDED copy and resolved the FINISHED copy into it. The
+after-merge check then counted the FINISHED result as hidden, because nothing
+recorded its claim against the served fixture.
+
+Since #1163, MatchForge keeps one canonical fixture and every source's claim:
+
+- **Each copy keeps its claim.** The resolved copy keeps its own row, score,
+  status and source evidence. A merge only adds a resolution, and nothing is
+  rewritten to make the statuses agree.
+- **The disagreement is a review case.** The served fixture's result review case
+  lists the copy's claim as `RESULT_STATUS_CONFLICT`. The item carries the copy's
+  `fixture_id`, its provider, source snapshot and score. Admins see the case in
+  the Resolution Center next to the conflicts from the fixture's own provider
+  observations.
+  - The case is opened or updated when a resolution or successor starts or stops
+    serving a copy, and when a copy's result changes.
+  - The migration recorded the claims of copies that were already resolved.
+- **The served status is MatchForge's interpretation.** A case changes no
+  result, history eligibility or settlement by itself.
+  - An AWARDED fixture stays out of played-match history.
+  - External predictions settle only against FINISHED fixtures.
+  - An owner decision on the case is the governed correction.
+- **The after-merge check accepts a recorded claim, and nothing less.** A FINISHED
+  copy served by an AWARDED copy with the same score passes only when the served
+  fixture's case lists that claim, attributed to a source. Otherwise the result
+  still counts as hidden.
+- **Lost evidence still fails the merge.** The check also compares the final-result
+  evidence of the merge's fixtures before and after: each final observation with
+  its fixture and source, and each copy that states a final. Anything missing is
+  reported as `RESULT_EVIDENCE_LOST`.
+- **The plan gate still holds pairs that would hide a result.** It holds a
+  FINISHED copy whose served copy would state no final (for example ABANDONED) as
+  `FINAL_RESULT_UNSERVED:<fixture>`. Score conflicts, side conflicts and every
+  other gate are unchanged.
 
 #### The operations service
 

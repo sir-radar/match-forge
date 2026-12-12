@@ -394,10 +394,15 @@ def _pair_conflicts(
     return failures
 
 
-def _status_conflict(pair: dict[str, Any], representative: Any, member: Any) -> bool:
-    """A FINISHED copy would be resolved into one that is not FINISHED (an AWARDED
-    copy, say): the served match no longer states the result that was played. This is
-    the after-merge check's RESULTS_HIDDEN rule, applied before the merge."""
+def _final_unserved(pair: dict[str, Any], representative: Any, member: Any) -> bool:
+    """A FINISHED copy would be resolved into one that states no final result (for
+    example ABANDONED): the served match would no longer show the result that was
+    played. The after-merge check counts that as a hidden result.
+
+    A served AWARDED copy with the same score does state the result. The FINISHED copy
+    keeps its row and source evidence through its resolution, and its claim becomes a
+    RESULT_STATUS_CONFLICT of the served fixture's result review case, so the merge
+    goes ahead (#1163, 30 April 2023: FINISHED 3-0 against AWARDED 3-0)."""
     statuses = {
         pair["absorbed_fixture"]: pair["absorbed_status"],
         pair["survivor_fixture"]: pair["survivor_status"],
@@ -405,8 +410,12 @@ def _status_conflict(pair: dict[str, Any], representative: Any, member: Any) -> 
     return (
         statuses.get(member) == "FINISHED"
         and representative in statuses
-        and statuses[representative] != "FINISHED"
+        and statuses[representative] not in SERVED_FINALS
     )
+
+
+# Served statuses that state a FINISHED copy's final result (with the same score).
+SERVED_FINALS = frozenset({"FINISHED", "AWARDED"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,8 +496,8 @@ def _classify_pair(
     # copy resolved into an AWARDED one serves a different final result; the after-merge
     # check counts it as hidden and reverses the merge, so the gate holds it first
     # (12 December 2026: a group merge was reversed with RESULTS_HIDDEN:1).
-    if _status_conflict(pair, representative, member):
-        failures.append(f"RESULT_STATUS_CONFLICT:{fixture}")
+    if _final_unserved(pair, representative, member):
+        failures.append(f"FINAL_RESULT_UNSERVED:{fixture}")
     record = {
         "absorbed_fixture_id": str(fixture),
         "survivor_fixture_id": str(pair["survivor_fixture"]),

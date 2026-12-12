@@ -1172,3 +1172,144 @@ def test_a_resolution_never_strands_the_only_final(connection: psycopg.Connectio
     connection.commit()
     _resolve_into(connection, member, representative)
     _refused(connection, "RESULT_STRANDED")
+
+
+def _awarded_survivor_copy(
+    c: psycopg.Connection[Any], status: str = "AWARDED"
+) -> tuple[UUID, UUID]:
+    """The 30 April 2023 shape: the absorbed copy FINISHED but not eligible history (here
+    unverified), the survivor copy AWARDED with the same score, so the merge serves the
+    AWARDED copy and resolves the FINISHED one into it."""
+    absorbed, survivor = _fixture_id("historical", 0), _fixture_id("operational", 0)
+    _unverify(c, absorbed)
+    c.execute(
+        "UPDATE football.product_fixtures SET status=%s WHERE fixture_id=%s", (status, survivor)
+    )
+    _record_history(c)
+    c.commit()
+    return absorbed, survivor
+
+
+def _review_claims(c: psycopg.Connection[Any], fixture: UUID) -> tuple[str | None, list[Any]]:
+    row = c.execute(
+        """SELECT s.status, coalesce(d.evidence->'conflicts','[]')
+           FROM football.product_result_review_status s
+           CROSS JOIN LATERAL (
+               SELECT evidence FROM football.product_result_review_revisions r
+               WHERE r.case_id=s.case_id AND r.origin='DETECTED'
+               ORDER BY recorded_at DESC, revision_id DESC LIMIT 1) d
+           WHERE s.fixture_id=%s""",
+        (fixture,),
+    ).fetchone()
+    return (row[0], row[1]) if row else (None, [])
+
+
+def _verify_merge(c: psycopg.Connection[Any]) -> list[str]:
+    """R08's after-merge checks for merging HISTORICAL into OPERATIONAL."""
+    from football.product import team_identity_reconciliation as reconciliation
+
+    before = reconciliation.snapshot(c, [OPERATIONAL, HISTORICAL]) | {
+        "hidden": {HISTORICAL: hidden(c, OPERATIONAL, HISTORICAL)}
+    }
+    applied = team_merge.apply_merge(
+        c, OPERATIONAL, HISTORICAL, 3, "owner-decision:test", confirm=True
+    )
+    assert applied["status"] == "APPLIED", applied
+    failures = reconciliation.verify(c, OPERATIONAL, HISTORICAL, before)
+    lost = before["evidence"] - reconciliation.result_evidence(c, before["evidence_fixtures"])
+    return failures + ([f"RESULT_EVIDENCE_LOST:{len(lost)}"] if lost else [])
+
+
+def test_a_finished_copy_served_by_an_awarded_copy_merges_and_keeps_both_claims(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """#1163: the merge goes ahead; the FINISHED claim stays on its own copy, attributed
+    to its source, and the served fixture's result review case lists it. Nothing is
+    rewritten to make the statuses agree, and a reversal clears the claim again."""
+    absorbed, survivor = _awarded_survivor_copy(connection)
+    pair = next(
+        p
+        for p in preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["pairs"]
+        if p["absorbed_fixture_id"] == str(absorbed)
+    )
+    assert pair["status"] == ["FINISHED", "AWARDED"]
+    assert pair["representative_fixture_id"] == str(survivor)
+    assert _verify_merge(connection) == []
+    connection.commit()
+    # Both claims are kept, each on its own copy with its own source.
+    assert connection.execute(
+        """SELECT fixture_id, status, home_score, away_score FROM football.product_fixtures
+           WHERE fixture_id=ANY(%s) ORDER BY fixture_id""",
+        ([absorbed, survivor],),
+    ).fetchall() == [(absorbed, "FINISHED", 2, 0), (survivor, "AWARDED", 2, 0)]
+    status, claims = _review_claims(connection, survivor)
+    assert status == "NEEDS_ADMIN_REVIEW"
+    assert claims == [
+        {"kind": "RESULT_STATUS_CONFLICT", "provider": "hist_test", "provider_match_id": None,
+         "fixture_id": str(absorbed), "status": "FINISHED", "score_basis": "REGULATION_90",
+         "home": 2, "away": 0, "snapshot_id": str(SNAPSHOT),
+         "observed_at": claims[0]["observed_at"]}
+    ]  # fmt: skip
+    # The AWARDED interpretation is served, and stays out of played-match history.
+    assert connection.execute(
+        """SELECT count(*) FROM football.product_eligible_team_history_at(
+               statement_timestamp(), ARRAY[%s]::uuid[]) WHERE fixture_id=ANY(%s)""",
+        (OPERATIONAL, [absorbed, survivor]),
+    ).fetchone() == (0,)
+    # Repeated synchronisation records nothing twice.
+    for fixture in (survivor, absorbed):
+        assert connection.execute(
+            "SELECT football.refresh_result_review(%s)", (fixture,)
+        ).fetchone() == ("UNCHANGED",)
+    connection.execute(
+        "UPDATE football.product_fixtures SET updated_at=now() WHERE fixture_id=%s", (absorbed,)
+    )
+    assert _review_claims(connection, survivor)[1] == claims
+    # A reversal ends the shared identity, and with it the claim on the served fixture.
+    team_merge.reverse_merge(connection, HISTORICAL, "owner-decision:test", confirm=True)
+    assert _review_claims(connection, survivor) == ("NO_LONGER_CONFLICTING", [])
+
+
+def test_a_lost_claim_or_an_unserved_final_still_fails_the_merge(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """#1163: the after-merge check passes only on a recorded, attributed claim."""
+    _absorbed, survivor = _awarded_survivor_copy(connection)
+    # Without the review record the FINISHED claim is not kept: the result is hidden.
+    for table, trigger in (
+        ("fixture_identity_resolutions", "detect_result_review_resolution"),
+        ("product_fixture_successors", "detect_result_review_successor"),
+        ("product_fixtures", "detect_result_review_fixture"),
+    ):
+        connection.execute(f"ALTER TABLE football.{table} DISABLE TRIGGER {trigger}")
+    assert _verify_merge(connection) == ["RESULTS_HIDDEN:1"]
+    connection.rollback()
+    # Evidence that disappears is reported even when no result is hidden.
+    from football.product import team_identity_reconciliation as reconciliation
+
+    fixtures = [survivor]
+    before = reconciliation.result_evidence(connection, fixtures)
+    connection.execute(
+        """UPDATE football.product_fixtures SET status='SCHEDULED',home_score=NULL,
+               away_score=NULL,result_score_basis='UNKNOWN' WHERE fixture_id=%s""",
+        (survivor,),
+    )
+    assert before - reconciliation.result_evidence(connection, fixtures) == {f"copy:{survivor}"}
+    connection.rollback()
+
+
+@pytest.mark.parametrize(
+    ("status", "survivor_score", "failure"),
+    [("ABANDONED", None, "FINAL_RESULT_UNSERVED"), ("AWARDED", 3, "SCORE_CONFLICT")],
+)
+def test_a_status_difference_never_excuses_an_unserved_final_or_a_score_conflict(
+    connection: psycopg.Connection[Any], status: str, survivor_score: int | None, failure: str
+) -> None:
+    absorbed, survivor = _awarded_survivor_copy(connection, status)
+    if survivor_score is not None:
+        connection.execute(
+            "UPDATE football.product_fixtures SET home_score=%s WHERE fixture_id=%s",
+            (survivor_score, survivor),
+        )
+    gate = preview(connection, OPERATIONAL, HISTORICAL, 3)["evidence"]["gate"]
+    assert f"{failure}:{absorbed}" in gate["failures"] and not gate["passed"]
