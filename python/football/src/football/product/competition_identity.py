@@ -265,6 +265,13 @@ _DEMONYMS = {
 }  # fmt: skip
 
 
+# National associations whose acronym sources print before a competition's own name.
+# "FA" is deliberately absent: in England it is part of the name ("FA Cup").
+_ASSOCIATIONS = {
+    "faw": "wales", "fai": "ireland", "ifa": "northern-ireland", "sfa": "scotland",
+}  # fmt: skip
+
+
 def competition_name_variants(name: str | None, country: str = "") -> set[CompetitionNameKey]:
     """Keys of the ways a source may print one competition's name: without its
     season label, without a validated "Country:" or "Country |" prefix, without the country
@@ -283,6 +290,13 @@ def competition_name_variants(name: str | None, country: str = "") -> set[Compet
         variants.add(" ".join(words[len(country_words) :]))
     if country and words and _DEMONYMS.get(words[0]) == country:
         variants.add(" ".join(words[1:]))
+    # A national association's acronym some sources print before the name ("FAW Welsh
+    # Cup" for the Welsh Cup). Dropped only for that association's own country and
+    # only when the remainder still names something beyond generic words, so "FAI Cup"
+    # never becomes a bare "Cup" that any Irish cup would agree with.
+    rest = words[1:]
+    if country and words and _ASSOCIATIONS.get(words[0]) == country and set(rest) - _GENERIC_WORDS:
+        variants.add(" ".join(rest))
     return {
         key
         for variant in variants

@@ -138,6 +138,26 @@ def test_names_agree_isolates_confederations_and_categories() -> None:
     assert not any(names_agree(a, b) for a in women for b in men)
 
 
+def test_names_agree_drops_a_national_association_prefix_only_in_its_country() -> None:
+    # Soccerway prints "FAW Welsh Cup" for API-Football's "Welsh Cup" (the 11 December
+    # 2026 duplicate). The prefix is only an alias in its own country, and never leaves
+    # a bare generic name that every cup there would agree with.
+    from football.product.competition_identity import competition_name_variants, names_agree
+
+    def agree(left: str, left_country: str, right: str, right_country: str) -> bool:
+        return any(
+            names_agree(a, b)
+            for a in competition_name_variants(left, left_country)
+            for b in competition_name_variants(right, right_country)
+        )
+
+    assert agree("FAW Welsh Cup", "wales", "Welsh Cup", "wales")
+    assert not agree("FAW Welsh Cup", "wales", "Welsh Premier League", "wales")
+    assert not agree("FAW Welsh Cup", "england", "Welsh Cup", "england")
+    assert not agree("FAI Cup", "ireland", "League Cup", "ireland")
+    assert not agree("FA Cup", "england", "League Cup", "england")
+
+
 def test_competition_name_key_normalizes_number_words_and_redirect_phase_words() -> None:
     from football.product.competition_identity import competition_name_key
     from football.product.competition_redirects import _words
