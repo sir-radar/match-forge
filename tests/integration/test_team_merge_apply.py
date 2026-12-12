@@ -12,6 +12,12 @@ from uuid import UUID
 import psycopg
 import pytest
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.team_identity_reconciliation import (
+    _team_history,
+    duplicate_dates,
+    snapshot,
+    verify,
+)
 from football.product.team_merge import apply_merge, census, reverse_merge
 from football.providers.fotmob import FotmobLiveScore
 from psycopg.conninfo import make_conninfo
@@ -101,6 +107,46 @@ def test_history_is_eligible_before_any_merge(connection: psycopg.Connection[Any
     assert {fixture for fixture, _ in operational} == {
         _fixture_id("operational", n) for n in range(4)
     }
+
+
+def _whole_history(c: psycopg.Connection[Any], team: UUID) -> list[tuple[Any, ...]]:
+    return c.execute(
+        """SELECT competition_id, kickoff_at::date, count(*)
+           FROM football.product_eligible_history_at(statement_timestamp())
+           WHERE %s IN (home_team_id,away_team_id) GROUP BY 1,2""",
+        (team,),
+    ).fetchall()
+
+
+def test_merge_checks_read_the_same_history_as_the_whole_history(
+    connection: psycopg.Connection[Any],
+) -> None:
+    c = connection
+    # A later decision moves one match onto another's day: a slot the team holds twice.
+    c.execute(
+        """INSERT INTO football.product_match_history_decisions
+           SELECT r.* FROM (SELECT d.*, lead(d.kickoff_at) OVER (ORDER BY d.kickoff_at) AS next
+                            FROM football.product_match_history_decisions d
+                            WHERE d.eligible AND %s IN (d.home_team_id,d.away_team_id)
+                            ORDER BY d.kickoff_at LIMIT 1) moved,
+                LATERAL jsonb_populate_record(
+                    NULL::football.product_match_history_decisions,
+                    to_jsonb(moved) || jsonb_build_object('decision_id', gen_random_uuid(),
+                        'kickoff_at', moved.next + interval '1 minute')) r""",
+        (OPERATIONAL,),
+    )
+    c.commit()
+    for team in (OPERATIONAL, HISTORICAL):
+        whole = _whole_history(c, team)
+        slots = {(row[0], row[1]) for row in whole if row[2] > 1}
+        assert whole and duplicate_dates(c, team) == slots
+        assert bool(slots) == (team == OPERATIONAL)
+        assert _team_history(c, team)[0] == sum(row[2] for row in whole)
+        # ``verify`` names history left on a team that should have been absorbed.
+        before = snapshot(c, [team])
+        assert f"ABSORBED_HISTORY_LEFT:{sum(row[2] for row in whole)}" in verify(
+            c, team, team, before
+        )
 
 
 def test_plan_writes_nothing_and_apply_is_idempotent(connection: psycopg.Connection[Any]) -> None:

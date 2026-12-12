@@ -533,8 +533,8 @@ def post_merge_checks(
                        SELECT 1 FROM football.product_eligible_team_history_at(
                            statement_timestamp(),ARRAY[%(s)s]::uuid[])
                        GROUP BY competition_id,kickoff_at HAVING count(*)>1) twice),
-                  (SELECT count(*) FROM football.product_eligible_history_at(statement_timestamp())
-                   WHERE %(a)s IN (home_team_id,away_team_id))""",
+                  (SELECT count(*) FROM football.product_eligible_team_history_at(
+                       statement_timestamp(),ARRAY[%(a)s]::uuid[]))""",
         {"s": survivor, "a": absorbed},
     ).fetchone() or (None, None)
     form = connection.execute(
