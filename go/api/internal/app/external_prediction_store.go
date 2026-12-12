@@ -630,28 +630,31 @@ func (store *PostgresProductStore) cachedExternalSourceAggregates(ctx context.Co
 	return aggregates, json.Unmarshal(raw, &aggregates)
 }
 
-func readExternalSourceSummaries(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters) ([]ExternalSourceSummary, error) {
+func readExternalSourceCounts(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters) (map[string]int, error) {
 	filters.Archive = true
 	query, args := filteredExternalPredictionsLight(filters)
-	countRows, err := reader.Query(ctx, "SELECT ep.source_code,count(*)::int"+query+" GROUP BY ep.source_code", args...)
+	rows, err := reader.Query(ctx, "SELECT ep.source_code,count(*)::int"+query+" GROUP BY ep.source_code", args...)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	counts := map[string]int{}
-	for countRows.Next() {
+	for rows.Next() {
 		var code string
 		var total int
-		if err := countRows.Scan(&code, &total); err != nil {
-			countRows.Close()
+		if err := rows.Scan(&code, &total); err != nil {
 			return nil, err
 		}
 		counts[code] = total
 	}
-	if err := countRows.Err(); err != nil {
-		countRows.Close()
+	return counts, rows.Err()
+}
+
+func readExternalSourceSummaries(ctx context.Context, reader externalSourceReader, filters ExternalPredictionFilters) ([]ExternalSourceSummary, error) {
+	counts, err := readExternalSourceCounts(ctx, reader, filters)
+	if err != nil {
 		return nil, err
 	}
-	countRows.Close()
 
 	sourceArgs := []any{}
 	statement := `SELECT source.source_code,source.name

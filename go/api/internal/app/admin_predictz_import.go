@@ -18,6 +18,25 @@ type predictZHTMLImportRequest struct {
 	HTML string `json:"html"`
 }
 
+// stagePredictZHTML writes the upload to a temporary file the caller removes. It
+// returns the public failure message when it cannot, leaving no file behind.
+func stagePredictZHTML(html string) (path, failure string) {
+	tmp, err := os.CreateTemp("", "predictz-import-*.html")
+	if err != nil {
+		return "", "Failed to stage PredictZ HTML file"
+	}
+	if _, err := tmp.WriteString(html); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return "", "Failed to write staged PredictZ HTML file"
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", "Failed to finalize staged PredictZ HTML file"
+	}
+	return tmp.Name(), ""
+}
+
 func (application *App) importPredictZHTML(response http.ResponseWriter, request *http.Request) {
 	response.Header().Set("Cache-Control", "private, no-store")
 	request.Body = http.MaxBytesReader(response, request.Body, predictZHTMLMaxBytes)
@@ -35,21 +54,12 @@ func (application *App) importPredictZHTML(response http.ResponseWriter, request
 		application.publicError(response, http.StatusServiceUnavailable, "PredictZ HTML importer is unavailable")
 		return
 	}
-	tmp, err := os.CreateTemp("", "predictz-import-*.html")
-	if err != nil {
-		application.publicError(response, http.StatusInternalServerError, "Failed to stage PredictZ HTML file")
+	staged, failure := stagePredictZHTML(input.HTML)
+	if failure != "" {
+		application.publicError(response, http.StatusInternalServerError, failure)
 		return
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.WriteString(input.HTML); err != nil {
-		_ = tmp.Close()
-		application.publicError(response, http.StatusInternalServerError, "Failed to write staged PredictZ HTML file")
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		application.publicError(response, http.StatusInternalServerError, "Failed to finalize staged PredictZ HTML file")
-		return
-	}
+	defer func() { _ = os.Remove(staged) }()
 
 	ctx, cancel := context.WithTimeout(request.Context(), 30*time.Second)
 	defer cancel()
@@ -57,7 +67,7 @@ func (application *App) importPredictZHTML(response http.ResponseWriter, request
 		ctx,
 		filepath.Join(runner.repoRoot, ".tools/bin/uv"),
 		"run", "--locked", "python", "-m", "football.product.cli",
-		"external-predictions", "--source", "predictz", "--import-html-file", tmp.Name(),
+		"external-predictions", "--source", "predictz", "--import-html-file", staged,
 	)
 	command.Dir = runner.repoRoot
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

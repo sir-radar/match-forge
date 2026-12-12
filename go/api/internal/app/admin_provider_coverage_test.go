@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,7 +23,7 @@ func (f *fakeProviderCoverageRunner) ProviderCoverage(
 	return f.response, nil
 }
 
-func TestProviderCoverageSyncCommandArgsAndProviderPermission(t *testing.T) {
+func TestProviderCoverageSyncCommandArgs(t *testing.T) {
 	auditArgs, err := syncCommandArgs(SyncRequest{
 		Type:            SyncProviderCoverageAudit,
 		HistoryProvider: "soccerway",
@@ -55,6 +56,9 @@ func TestProviderCoverageSyncCommandArgsAndProviderPermission(t *testing.T) {
 		t.Fatalf("unexpected retry args: %v err=%v", retryArgs, err)
 	}
 
+}
+
+func TestProviderCoverageSyncProviderPermission(t *testing.T) {
 	if got := syncProvider(SyncRequest{Type: SyncProviderCoverageAudit, HistoryProvider: "openfootball"}); got != "openfootball" {
 		t.Fatalf("expected openfootball provider, got %q", got)
 	}
@@ -63,6 +67,23 @@ func TestProviderCoverageSyncCommandArgsAndProviderPermission(t *testing.T) {
 	}
 	if _, ok := syncSchemaProbes[SyncProviderCoverageAudit]; !ok {
 		t.Fatal("expected schema probe for SyncProviderCoverageAudit")
+	}
+}
+
+func TestDatabaseProviderCoverageReadsEverySection(t *testing.T) {
+	pool := servingDatabasePool(t)
+	runner := NewCommandSyncRunner(t.Context(), pool, t.TempDir(), slog.New(slog.DiscardHandler))
+	for _, sort := range []string{"", "matchday_asc", "attempts_desc"} {
+		got, err := runner.ProviderCoverage(t.Context(), ProviderCoverageFilter{
+			Provider: "all", FromDate: "2026-12-01", ToDate: "2026-12-10", Sort: sort, Page: 1, PageSize: 25,
+		})
+		if err != nil {
+			t.Fatalf("sort %q: %v", sort, err)
+		}
+		listed, totals := len(got.Providers), got.Overview.AllProviders
+		if listed == 0 || len(got.Overview.Providers) != listed || totals.ProvidersCount != listed {
+			t.Fatalf("sort %q: %d providers, overview = %+v", sort, listed, got.Overview)
+		}
 	}
 }
 
