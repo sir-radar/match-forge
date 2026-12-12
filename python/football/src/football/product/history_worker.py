@@ -173,6 +173,12 @@ class HistorySyncWorker(ProductSync):
         self._result = super()._sync_history_job(league_id, season)
         return self._result
 
+    def _has_fresh_standings_snapshot(self, league_id: int, season: int) -> bool:
+        fresh = super()._has_fresh_standings_snapshot(league_id, season)
+        # The standings request follows: end the transaction this read opened.
+        self._before_io()
+        return fresh
+
     def _api_football_history(
         self, league_id: int, season: int
     ) -> tuple[UUID, datetime, int] | None:
