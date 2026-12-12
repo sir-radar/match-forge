@@ -806,3 +806,76 @@ def test_scoped_backfill_retains_full_evidence_and_only_writes_selected_utc_date
            WHERE provider_code='soccerway' AND provider_match_id=%s""",
         (rows[-2][0],),
     ).fetchall() == [(None,)]
+
+
+def test_change_polls_keep_their_schedule_while_housekeeping_runs_between_them(
+    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1162: slow discovery used to add its time to every poll interval."""
+    from football.product import soccerway_live
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, _target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    client = LiveClient(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    clock = FakeClock(now)
+    discover = soccerway_live._discover_live_fixtures
+
+    def slow_discovery(session: Any, at: datetime) -> None:
+        clock.sleep(8)
+        discover(session, at)
+
+    monkeypatch.setattr(soccerway_live, "_discover_live_fixtures", slow_discovery)
+    summary = run_soccerway_live(sync, client, seconds=600, clock=clock, sleep=clock.sleep)
+
+    assert summary["ended"] == "SESSION_LIMIT" and summary["retargets"] >= 9
+    # Discovery ran in the slack before each due poll, so polls stayed 15 s apart.
+    assert summary["poll_interval_target_seconds"] == 15.0
+    assert summary["poll_interval_p95_seconds"] == 15
+    assert summary["poll_interval_max_seconds"] == 15
+    assert summary["cadence_breach"] is False and summary["housekeeping_deferred"] == 0
+    assert summary["step_max_seconds"]["discovery"] == 8.0
+
+
+def test_polls_without_slack_defer_housekeeping_but_never_starve_it(
+    connection: psycopg.Connection[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from football.product import soccerway_live
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    sync, _target, match, kickoff, rows = live_fixture(connection, tmp_path, now)
+    clock = FakeClock(now)
+
+    class SlowFeed(LiveClient):
+        def live_changes(self) -> SoccerwayResponse:
+            clock.sleep(13)  # 2 s of slack is less than housekeeping needs
+            return replace(super().live_changes(), fetched_at=clock())
+
+    client = SlowFeed(now, [(match, rows[0][1], rows[0][2], kickoff, 0, 0)])
+    discoveries: list[datetime] = []
+    discover = soccerway_live._discover_live_fixtures
+
+    def counted(session: Any, at: datetime) -> None:
+        discoveries.append(at)
+        discover(session, at)
+
+    monkeypatch.setattr(soccerway_live, "_discover_live_fixtures", counted)
+    summary = run_soccerway_live(sync, client, seconds=900, clock=clock, sleep=clock.sleep)
+
+    assert summary["housekeeping_deferred"] > 0
+    # The first pass, then at least one forced pass once deferral reached five minutes.
+    assert len(discoveries) >= 2
+    gaps = [later - earlier for earlier, later in zip(discoveries, discoveries[1:], strict=False)]
+    assert max(gaps) <= timedelta(minutes=6)
+    assert summary["cadence_breach"] is False
+
+
+def test_cadence_breach_is_reported_when_polls_fall_behind() -> None:
+    from football.product.soccerway_live import LiveCounts
+
+    counts = LiveCounts()
+    counts.target_intervals = [15.0] * 20
+    counts.poll_intervals = [15.0] * 10 + [75.0] * 10
+    cadence = counts.to_dict()
+    assert cadence["poll_interval_p95_seconds"] == 75 and cadence["cadence_breach"] is True
+    counts.poll_intervals = [15.0] * 20
+    assert counts.to_dict()["cadence_breach"] is False

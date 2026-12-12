@@ -108,7 +108,11 @@ SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'max_discovery_candidates', max((s.summary->>'discovery_candidates')::int),
         'newly_mapped', sum((s.summary->>'newly_mapped')::int),
         'change_lag_p50_seconds', percentile_cont(0.5) WITHIN GROUP (ORDER BY (s.summary->>'change_lag_p50_seconds')::numeric),
-        'change_lag_p95_seconds', max((s.summary->>'change_lag_p95_seconds')::int)) END
+        'change_lag_p95_seconds', max((s.summary->>'change_lag_p95_seconds')::int),
+        'poll_interval_target_seconds', max((s.summary->>'poll_interval_target_seconds')::numeric),
+        'poll_interval_p95_seconds', max((s.summary->>'poll_interval_p95_seconds')::int),
+        'cadence_breaches', count(*) FILTER (WHERE (s.summary->>'cadence_breach')::boolean),
+        'housekeeping_deferred', sum(COALESCE((s.summary->>'housekeeping_deferred')::int, 0))) END
       FROM football.product_sync_runs s
       WHERE s.sync_type = 'SOCCERWAY_LIVE' AND s.requested_at >= since.at
         AND jsonb_typeof(s.summary) = 'object' AND s.summary ? 'change_requests') END,

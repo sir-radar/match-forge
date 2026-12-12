@@ -90,6 +90,18 @@ MAX_OBSERVATION_ATTEMPTS = 4
 # longer than this margin may have lost one, so the listing is read again.
 CHANGE_FEED_RETENTION = timedelta(seconds=240)
 MAX_CONSECUTIVE_FAILURES = 8
+# Change polls run on a fixed start-to-start schedule. Identity reconciliation
+# and discovery run only in the slack before the next poll (#1162); after this
+# long without slack they run once anyway so they are never starved.
+HOUSEKEEPING_MIN_SLACK = 3.0
+MAX_HOUSEKEEPING_DEFERRAL = timedelta(minutes=5)
+# Fixtures bound from the live listing per discovery pass, earliest kickoff first.
+# Unbound fixtures stay due and the next pass continues with them.
+MAX_DISCOVERY_FIXTURES = 8
+# A session whose observed p95 poll interval exceeds its configured interval by
+# more than this factor (plus the request allowance) reports a cadence breach.
+CADENCE_TOLERANCE = 1.5
+CADENCE_ALLOWANCE_SECONDS = 5.0
 MAX_FAILURE_INTERVAL = 120.0
 _OPEN = ("SCHEDULED", "LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
 _IN_PLAY = ("LIVE", "HALF_TIME", "SUSPENDED", "INTERRUPTED")
@@ -130,6 +142,12 @@ class LiveCounts:
     covered_fixtures: set[str] = field(default_factory=set)
     mapped_competitions: set[str] = field(default_factory=set)
     change_lags: list[int] = field(default_factory=list)
+    # Start-to-start seconds between change polls and the interval each one targeted.
+    poll_intervals: list[float] = field(default_factory=list)
+    target_intervals: list[float] = field(default_factory=list)
+    step_seconds: dict[str, float] = field(default_factory=dict)
+    step_max_seconds: dict[str, float] = field(default_factory=dict)
+    housekeeping_deferred: int = 0
     session_seconds: float = 0.0
     ended: str = "NO_TARGETS"
     errors: dict[str, str] = field(default_factory=dict)
@@ -161,9 +179,34 @@ class LiveCounts:
             "max_change_lag_seconds": lags[-1] if lags else None,
             "change_lag_p50_seconds": _percentile(lags, 50),
             "change_lag_p95_seconds": _percentile(lags, 95),
+            **self._cadence(),
             "session_seconds": round(self.session_seconds, 1),
             "ended": self.ended,
             "errors": dict(sorted(self.errors.items())),
+        }
+
+    def timed(self, step: str, seconds: float) -> None:
+        self.step_seconds[step] = self.step_seconds.get(step, 0.0) + seconds
+        self.step_max_seconds[step] = max(self.step_max_seconds.get(step, 0.0), seconds)
+
+    def _cadence(self) -> dict[str, object]:
+        intervals = sorted(round(value) for value in self.poll_intervals)
+        p95 = _percentile(intervals, 95)
+        target = max(self.target_intervals, default=None)
+        breach = (
+            p95 is not None
+            and target is not None
+            and p95 > target * CADENCE_TOLERANCE + CADENCE_ALLOWANCE_SECONDS
+        )
+        return {
+            "poll_interval_target_seconds": target,
+            "poll_interval_p50_seconds": _percentile(intervals, 50),
+            "poll_interval_p95_seconds": p95,
+            "poll_interval_max_seconds": intervals[-1] if intervals else None,
+            "cadence_breach": breach,
+            "housekeeping_deferred": self.housekeeping_deferred,
+            "step_seconds": {k: round(v, 1) for k, v in sorted(self.step_seconds.items())},
+            "step_max_seconds": {k: round(v, 1) for k, v in sorted(self.step_max_seconds.items())},
         }
 
 
@@ -264,6 +307,18 @@ class _Session:
     unclocked_at: dict[str, datetime] = field(default_factory=dict)
     last_change_at: datetime | None = None
     failures: int = 0
+    clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    # Housekeeping should finish by this time so the next change poll starts on schedule.
+    deadline: datetime | None = None
+    housekeeping_at: datetime | None = None
+
+    def timed(self, step: str, started: datetime) -> None:
+        self.counts.timed(step, (self.clock() - started).total_seconds())
+
+    def has_slack(self) -> bool:
+        if self.deadline is None:
+            return True
+        return (self.deadline - self.clock()).total_seconds() >= HOUSEKEEPING_MIN_SLACK
 
 
 def run_soccerway_live(
@@ -284,7 +339,7 @@ def run_soccerway_live(
     if mode not in LIVE_MODES:
         raise ValueError("Soccerway live mode must be primary or fallback")
     counts = LiveCounts(mode=mode)
-    session = _Session(sync, client, counts, mode, fallback_after, dates)
+    session = _Session(sync, client, counts, mode, fallback_after, dates, clock=clock)
     sync.progress("Selecting fixtures in the current live window")
     start = clock()
     if dates is not None and not (
@@ -297,33 +352,41 @@ def run_soccerway_live(
             "dates must fall in the current live window (UTC). "
             "Use historical backfill for older dates."
         )
-    retarget_at = start
+    retarget_at = start + retarget_every
+    last_poll: datetime | None = None
     with suppress(HistoryDeferred):
-        while True:
-            now = clock()
-            if now >= retarget_at:
-                retarget_at = now + retarget_every
-                if not _retarget(session, now):
-                    break
-            if session.last_change_at and now - session.last_change_at > CHANGE_FEED_RETENTION:
-                # The feed may have dropped a change while it was unreachable.
-                counts.listing_rereads += 1
-                session.listed.clear()
-                session.listing_attempts.clear()
-                session.listing_coverage.clear()
-                session.matches.clear()
-                session.unobserved.clear()
-                session.last_change_at = None
-                _read_listings(session, now)
-            _poll_changes(session, clock())
+        live = _retarget(session, start)
+        while live:
+            _reread_after_feed_gap(session, clock())
+            polled_at = clock()
+            if last_poll is not None:
+                counts.poll_intervals.append((polled_at - last_poll).total_seconds())
+            last_poll = polled_at
+            _poll_changes(session, polled_at)
+            session.timed("change_poll", polled_at)
             if session.failures >= MAX_CONSECUTIVE_FAILURES:
                 counts.ended = "SOCCERWAY_LIVE_FAILING"
                 break
             interval = _interval(session, clock(), poll_interval, idle_interval)
-            if (clock() - start).total_seconds() + interval > seconds:
+            counts.target_intervals.append(interval)
+            # The next poll is due one interval after this one started, however long
+            # the poll and its writes took; housekeeping fits in what remains.
+            session.deadline = polled_at + timedelta(seconds=interval)
+            if (session.deadline - start).total_seconds() > seconds:
                 counts.ended = "SESSION_LIMIT"
                 break
-            sleep(interval)
+            if session.deadline >= retarget_at:
+                # Retarget on its own schedule inside this interval, after the poll,
+                # so its work uses the slack instead of delaying the next poll.
+                wait = (retarget_at - clock()).total_seconds()
+                if wait > 0:
+                    sleep(wait)
+                now = clock()
+                retarget_at = now + retarget_every
+                live = _retarget(session, now)
+            slack = (session.deadline - clock()).total_seconds()
+            if live and slack > 0:
+                sleep(slack)
     counts.session_seconds = (clock() - start).total_seconds()
     polled = session.polled.keys()
     covered = set().union(*session.listing_coverage.values())
@@ -331,6 +394,22 @@ def run_soccerway_live(
         polled & (session.unobserved | session.unretained | session.unclocked_at.keys())
     )
     return {**counts.to_dict(), "remaining_fixtures": len(remaining)}
+
+
+def _reread_after_feed_gap(session: _Session, now: datetime) -> None:
+    """Read the listings again when the feed may have dropped a change while unreachable."""
+    if not session.last_change_at or now - session.last_change_at <= CHANGE_FEED_RETENTION:
+        return
+    session.counts.listing_rereads += 1
+    session.listed.clear()
+    session.listing_attempts.clear()
+    session.listing_coverage.clear()
+    session.matches.clear()
+    session.unobserved.clear()
+    session.last_change_at = None
+    started = session.clock()
+    _read_listings(session, now)
+    session.timed("feed_gap_listing", started)
 
 
 def _reconcile_live_identities(session: _Session, now: datetime) -> None:
@@ -341,7 +420,7 @@ def _reconcile_live_identities(session: _Session, now: datetime) -> None:
         outcome = reconcile_urgent_identities(
             session.sync.connection,
             now=now,
-            budget=timedelta(seconds=5),
+            budget=_budget(session, timedelta(seconds=5)),
             max_fixtures=32,
             max_merges=4,
         )
@@ -353,13 +432,37 @@ def _reconcile_live_identities(session: _Session, now: datetime) -> None:
     session.counts.identity_scores_published += outcome["scores_published"]
 
 
+def _budget(session: _Session, limit: timedelta) -> timedelta:
+    """At most limit, and no more than the slack left before the next poll."""
+    if session.deadline is None:
+        return limit
+    slack = session.deadline - session.clock() - timedelta(seconds=HOUSEKEEPING_MIN_SLACK)
+    return max(timedelta(seconds=1), min(limit, slack))
+
+
 def _retarget(session: _Session, now: datetime) -> bool:
     """Refresh the targets and read listings for new ones; False ends the session."""
     counts = session.counts
     counts.retargets += 1
-    _reconcile_live_identities(session, now)
-    _discover_live_fixtures(session, now)
+    overdue = (
+        session.housekeeping_at is not None
+        and now - session.housekeeping_at >= MAX_HOUSEKEEPING_DEFERRAL
+    )
+    if session.has_slack() or overdue:
+        session.housekeeping_at = now
+        started = session.clock()
+        _reconcile_live_identities(session, now)
+        session.timed("identity_reconciliation", started)
+        started = session.clock()
+        _discover_live_fixtures(session, now)
+        session.timed("discovery", started)
+    else:
+        counts.housekeeping_deferred += 1
+        if session.housekeeping_at is None:
+            session.housekeeping_at = now
+    started = session.clock()
     targets = live_targets(session.sync.connection, now, fallback_after=session.fallback_after)
+    session.timed("targets", started)
     if session.dates is not None:
         first, last = session.dates
         targets = [
@@ -389,7 +492,9 @@ def _retarget(session: _Session, now: datetime) -> bool:
         day = polled[match].kickoff_at.astimezone(UTC).date()
         if session.listing_attempts.get(day) != now:
             session.listing_attempts.pop(day, None)
+    started = session.clock()
     listing_failed = _read_listings(session, now)
+    session.timed("listings", started)
     session.unobserved |= new & set(session.matches)
     if any(match in session.matches for match in polled):
         return True
@@ -438,12 +543,21 @@ def _unmapped_live_fixtures(
 def _discover_live_fixtures(session: _Session, now: datetime) -> None:
     by_day: dict[date, dict[UUID, datetime]] = defaultdict(dict)
     since = now - CHANGE_FEED_RETENTION
-    for fixture_id, kickoff in _unmapped_live_fixtures(session.sync.connection, now):
+    due = sorted(
+        _unmapped_live_fixtures(session.sync.connection, now), key=lambda item: (item[1], item[0])
+    )
+    for fixture_id, kickoff in due:
         day = kickoff.astimezone(UTC).date()
         if session.dates is not None and not session.dates[0] <= day <= session.dates[1]:
             continue
+        if sum(map(len, by_day.values())) >= MAX_DISCOVERY_FIXTURES:
+            # The rest stay due and are taken by the next pass.
+            break
         by_day[day][fixture_id] = kickoff
-    for day, fixtures in sorted(by_day.items()):
+    for index, (day, fixtures) in enumerate(sorted(by_day.items())):
+        if index and not session.has_slack():
+            # Keep the next change poll on schedule; later days stay due.
+            break
         response = session.listed.get(day)
         if response is None or response.fetched_at < since:
             response = _read_live_listing(session, day, now)
