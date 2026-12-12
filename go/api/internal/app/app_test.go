@@ -431,7 +431,7 @@ func TestConfigFromEnvReadsAPIDatabasePoolSize(t *testing.T) {
 	}
 }
 
-func TestNewDatabasePoolAppliesAPIPoolSize(t *testing.T) {
+func TestNewDatabasePoolAppliesAPISettings(t *testing.T) {
 	// pgxpool connects lazily, so no database is needed.
 	pool, err := NewDatabasePool(context.Background(), Config{DatabaseURL: "postgres://user:secret@127.0.0.1:1/db?sslmode=disable", DatabaseMaxConns: 20})
 	if err != nil {
@@ -440,5 +440,8 @@ func TestNewDatabasePoolAppliesAPIPoolSize(t *testing.T) {
 	defer pool.Close()
 	if pool.Config().MaxConns != 20 {
 		t.Fatalf("max conns %d", pool.Config().MaxConns)
+	}
+	if jit := pool.Config().ConnConfig.RuntimeParams["jit"]; jit != "off" {
+		t.Fatalf("jit %q", jit)
 	}
 }
