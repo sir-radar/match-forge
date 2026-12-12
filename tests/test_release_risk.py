@@ -605,6 +605,112 @@ def test_release_sql_extracts_target_tables() -> None:
     assert analysis.describe()["target_tables"] == ["football.fixtures", "football.audit_log"]
 
 
+def test_claims_backfill_migration_has_no_invented_targets() -> None:
+    from scripts import release_sql
+
+    sql = (
+        (ROOT / "infrastructure/migrations/20261212214649_merged_copy_result_claims.sql")
+        .read_text()
+        .split("-- +goose Down")[0]
+    )
+    analysis = release_sql.analyze(sql)
+    # Its backfill runs a function, so no table list can be complete.
+    assert analysis.target_tables == ()
+    assert analysis.immediate_data_change and analysis.target_gaps
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TRIGGER t AFTER INSERT OR UPDATE OF active ON football.a"
+        " FOR EACH ROW EXECUTE FUNCTION football.f();",
+        "CREATE TRIGGER t AFTER INSERT OR UPDATE ON football.a"
+        " FOR EACH ROW EXECUTE FUNCTION football.f();",
+        "CREATE TRIGGER t BEFORE UPDATE OR DELETE ON football.a"
+        " FOR EACH STATEMENT EXECUTE FUNCTION football.f();",
+        "CREATE OR REPLACE TRIGGER t INSTEAD OF UPDATE ON football.v"
+        " FOR EACH ROW EXECUTE PROCEDURE football.f();",
+        "CREATE CONSTRAINT TRIGGER t AFTER UPDATE OF a, b OR INSERT ON football.a"
+        " DEFERRABLE FOR EACH ROW WHEN (OLD.a IS DISTINCT FROM NEW.a)"
+        " EXECUTE FUNCTION football.f();",
+        "CREATE POLICY p ON football.a FOR UPDATE USING (true);",
+        "GRANT INSERT, UPDATE ON football.a TO reader;",
+        "CREATE TABLE football.b (a_id bigint REFERENCES football.a (id) ON UPDATE CASCADE);",
+    ],
+)
+def test_update_clauses_are_not_target_tables(sql: str) -> None:
+    from scripts import release_sql
+
+    analysis = release_sql.analyze(sql)
+    assert analysis.target_tables == () and analysis.target_gaps == ()
+
+
+@pytest.mark.parametrize(
+    ("sql", "tables"),
+    [
+        ("INSERT INTO football.a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2", ["a"]),
+        ("UPDATE ONLY football.a AS x SET n = y.n FROM football.b y WHERE y.id = x.id", ["a"]),
+        (
+            "WITH gone AS (DELETE FROM football.a RETURNING id), kept AS ("
+            " UPDATE football.b SET n = 1 RETURNING id)"
+            " INSERT INTO football.c (id) SELECT id FROM gone",
+            ["a", "b", "c"],
+        ),
+        ("WITH x AS (SELECT 1) UPDATE football.a SET n = 1", ["a"]),
+        (
+            "WITH x AS (SELECT id FROM football.b FOR UPDATE OF b) DELETE FROM football.a"
+            " USING x WHERE a.id = x.id",
+            ["a"],
+        ),
+        (
+            "MERGE INTO football.a USING football.b ON a.id = b.id"
+            " WHEN MATCHED THEN UPDATE SET n = b.n",
+            ["a"],
+        ),
+        ('UPDATE "football"."a" SET n = 1', ["a"]),
+        ("ALTER TABLE football.a ALTER COLUMN n TYPE bigint", ["a"]),
+        ("CREATE TABLE football.n (id int); INSERT INTO football.n SELECT 1", []),
+        ("CREATE TEMP TABLE n AS SELECT 1 AS id; UPDATE football.a SET n = 1", ["a"]),
+        ("CREATE TABLE IF NOT EXISTS football.a (id int); DELETE FROM football.a WHERE 1=1", ["a"]),
+    ],
+)
+def test_every_written_table_is_a_target(sql: str, tables: list[str]) -> None:
+    from scripts import release_sql
+
+    analysis = release_sql.analyze(sql)
+    assert sorted(analysis.target_tables) == [f"football.{name}" for name in tables]
+    assert analysis.target_gaps == ()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT football.refresh_all();",
+        "UPDATE football.a SET n = football.next_value();",
+        "ALTER TABLE football.a ADD COLUMN n int DEFAULT football.next_value();",
+        "DO $$ BEGIN UPDATE football.a SET n = 1; END $$;",
+        "COPY football.a FROM '/tmp/rows';",
+        "UPDATE a SET n = 1;",
+        'DELETE FROM football."Mixed Case" WHERE true;',
+        "SET search_path = other; UPDATE football.a SET n = 1;",
+        "TRUNCATE football.a, football.b;",
+        "REFRESH MATERIALIZED VIEW football.v;",
+    ],
+)
+def test_unprovable_targets_are_reported_as_gaps(sql: str) -> None:
+    from scripts import release_sql
+
+    assert release_sql.analyze(sql).target_gaps
+
+
+def test_no_repository_migration_targets_a_keyword() -> None:
+    from scripts import release_sql
+
+    for path in sorted((ROOT / "infrastructure/migrations").glob("*.sql")):
+        analysis = release_sql.analyze(path.read_text().split("-- +goose Down")[0])
+        assert all("." in table for table in analysis.target_tables), path.name
+
+
 def test_pinned_correction_still_obeys_added_migration_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
