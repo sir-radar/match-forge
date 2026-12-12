@@ -565,6 +565,12 @@
       "kind": "derived",
       "writer": "routine"
     },
+    "native_latest_fixture_observations": {
+      "direct_writes": false,
+      "domain": "identity",
+      "kind": "derived",
+      "writer": "routine"
+    },
     "native_latest_mapping_decisions": {
       "direct_writes": false,
       "domain": "identity",
