@@ -906,7 +906,7 @@ exceeded the configured soft checkpoint target.
 
 The proposal is [pgbackrest.conf.example](../infrastructure/pitr/pgbackrest.conf.example)
 and [storage-policy.example.json](../infrastructure/pitr/storage-policy.example.json).
-Nothing schedules them, and no backup or release step consults the guard yet.
+They stay inactive until [PITR activation](#pitr-activation-not-approved).
 
 Sizes use measurements of the operating cluster on 13 December 2026: 28.9 GB of
 data files, 15.1 GB of WAL a day over 27 hours (11.6 GB since 22 November, at most
@@ -951,13 +951,103 @@ and a full backup to it. pgBackRest then archives to both. Remove `repo1` only a
 the Mac's internal SSD and does not protect against its loss.
 
 The [disposable test](../tests/test_pitr_rehearsal.py) runs this
-configuration on a simulated clock. Activation still needs a restore of the
-full-size cluster, timed and checked against the operating database.
+configuration on a simulated clock.
+
+Archive synchronously and keep an init process as the container's process 1. With
+asynchronous archiving and PostgreSQL as process 1, a failing archive restarted every
+database session about every 10 seconds in a disposable container on 13 December 2026,
+and each restart reset the archive failure counters.
+
+### Full-size restore rehearsal
+
+`make pitr-rehearsal` is an owner command. It copies the operating cluster once with
+`pg_basebackup`, which only reads and needs no restart, at 100 MB/s or less. On the
+copy it turns archiving on with the proposed configuration, takes a full backup,
+writes for 15 minutes, kills the server without warning and restores twice from the
+archive alone: to its end, and to a point in time. It counts every row of every table
+in the copy and in both restores.
+
+It passes only when both restores match and:
+
+- each restore, including the row counts, takes at most 60 minutes;
+- at most five minutes of writes are lost;
+- the projected recovery with a whole day of WAL to replay (15.1 GB) also takes at
+  most 60 minutes.
+
+It refuses to start unless Docker's disk stays under 85% with about 2.5 times the
+cluster size plus 10 GB added. Its report always lists the seven-day window as not
+proven: only seven days of archiving on the operating cluster can show it.
 
 A physical restore keeps the operating cluster's `system_identifier`, so an identity
-check cannot tell the copy from the original. Restore into a container with no network,
-its own data directory and `archive_mode=off`, so it can neither serve clients nor write
-to the archive.
+check cannot tell the copy from the original. Each rehearsal server therefore has no
+network, no published port and no writable mount except its own volumes. The tool
+checks this on the created container and does not start one that fails. Restored
+servers run with archiving off. Only the copying step joins the operating container's
+network, and it runs no server.
+
+### PITR activation (not approved)
+
+With `"pitr": {"enabled": true}` in the release agent's configuration, two launchd
+jobs run [pitr_archive.py](../scripts/pitr_archive.py). `com.matchforge.pitr-monitor`
+reads the archive every minute and shows alerts in Admin → Releases.
+`com.matchforge.pitr-maintain` takes the daily full backup and then runs the guarded
+expiration, under the same lock as the other backups. A failure is retried after an
+hour and alerted.
+
+Releases and post-deployment operations read that status:
+
+| Archive state | Migration release | New operation backup | Code-only release |
+| --- | --- | --- | --- |
+| Usable | Takes its own backup as before | As before | Proceeds |
+| Failing, incomplete or unread | Takes its own backup as before; alert | As before | Proceeds |
+| Storage at 85% or more | Waits | Waits | Proceeds |
+
+Each migration release also records whether the archive would have covered it
+(`backup_decision.pitr`). Nothing relies on that record. Reducing the existing backups
+needs a separate owner decision after the archive is proven on the operating cluster.
+
+**Approvals needed first**, recorded in `docs/project-status.json`:
+
+1. enabling PITR with a seven-day window, a five-minute recovery point and a 60-minute
+   recovery time;
+2. the archive's location. On the internal SSD it does not survive loss of the Mac;
+3. disk space. On 13 December 2026 the Mac's disk was 76% used, including a temporary
+   67 GB release dump. The archive's 128 GB ceiling would take it to about 89%, which
+   makes migrations wait;
+4. a PostgreSQL restart window, and a second one if activation is rolled back.
+
+**Procedure.** Stop at the first step that fails.
+
+1. Run `make pitr-rehearsal` and keep its passing report.
+2. Confirm a verified restore point from the last 24 hours and no release or operation
+   in progress.
+3. Create the archive directory, readable only by its owner. Copy
+   `pgbackrest.conf.example` to an owner-only file outside every checkout, add a
+   generated `repo1-cipher-pass`, and store that key in the owner's password manager.
+   Without it the archive cannot be read. Copy the storage policy beside it.
+4. Run `make pitr-image`.
+5. In the operating settings file set `MATCHFORGE_PITR_ARCHIVE=on`,
+   `MATCHFORGE_PITR_IMAGE`, `MATCHFORGE_PITR_REPOSITORY` and `MATCHFORGE_PITR_CONFIG`.
+   Keep them there: without them the next `up` recreates PostgreSQL without archiving.
+6. Run `make services-stop`, then `./scripts/compose.sh up -d --wait postgres`. **This
+   restarts PostgreSQL.** Check that `SHOW archive_mode` returns `on`.
+7. In the PostgreSQL container run `pgbackrest --stanza=operating stanza-create`, then
+   `pgbackrest --stanza=operating check`. Run `make services-start`.
+8. Add the `pitr` block (`enabled`, `policy`, `database_user`) to the release agent's
+   configuration, write the launchd jobs with `python -m scripts.release_agent
+   --config <file> render-launchd --output <directory>`, and load the two PITR jobs.
+9. Run `python -m scripts.pitr_archive maintain <agent configuration>` for the first
+   full backup. `NO_FULL_BACKUP` and `ARCHIVE_FAILING` must clear.
+10. Restore the operating archive with `python -m scripts.pitr_restore archive` and
+    write its report to `pitr/restore-evidence.json` in the agent's state directory.
+    `RESTORE_UNPROVEN` clears. Repeat it at least every 31 days.
+11. After seven days `WINDOW_BUILDING` must clear by itself. Restore to a target almost
+    seven days old. Only then is the window proven.
+
+**Rollback.** Unload the two PITR jobs, set `enabled` to `false`, remove
+`MATCHFORGE_PITR_ARCHIVE`, and run step 6 again. Keep the archive until the owner
+decides. Every existing backup runs throughout, so recovery never depends on the
+archive.
 
 ### Official kickoff corrections
 
