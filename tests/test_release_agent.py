@@ -2750,6 +2750,63 @@ def test_maintain_artifacts_prunes_unreferenced_and_preserves_rollback(harness: 
     assert not abandoned_staging.exists()
 
 
+def test_maintain_release_dirs_keeps_protected_newest_and_young(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from scripts import release_agent as module
+    from scripts.release_agent import point_symlink
+
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    now = agent.clock().timestamp()
+    old = now - 10 * 86400
+
+    def release(index: int, mtime: float) -> str:
+        sha = f"{index:040x}"
+        directory = root / sha
+        (directory / "web").mkdir(parents=True)
+        (directory / "web" / "file.txt").write_text(sha)
+        os.utime(directory, (mtime, mtime))
+        return sha
+
+    current, previous, running_job, pending, ops_open = (release(i, old) for i in range(1, 6))
+    point_symlink(root / "current", root / current)
+    point_symlink(root / "previous", root / previous)
+    agent.state["running"] = {"sha": current}
+    pending_record = agent.new_record(pending) | {"state": "PREPARING"}
+    ops_record = agent.new_record(ops_open) | {"state": "SUCCEEDED", "operation_ids": ["op"]}
+    agent.state["releases"] = [pending_record, ops_record]
+    # Directories the harness already prepared stay out of the count.
+    existing = {path.name for path in root.iterdir() if module.SHA.fullmatch(path.name)}
+    monkeypatch.setattr(agent, "live_release_shas", lambda: {running_job} | existing)
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 2)
+    # Unprotected: two newest kept by count, one young kept by age, three old removed.
+    newest = [release(10 + i, old + 1000 - i) for i in range(2)]
+    young = release(20, now - 3600)
+    stale = [release(30 + i, old - i) for i in range(3)]
+    leftover = root / ".pruning-release-abandoned"
+    leftover.mkdir()
+    (root / ".superseded").mkdir()
+
+    assert agent.maintain_release_dirs(idle=False) == {}
+    assert all((root / sha).exists() for sha in stale)
+
+    summary = agent.maintain_release_dirs(idle=True)
+    # The young directory is among the newest by mtime, so only one old one is kept by count.
+    kept = {current, previous, running_job, pending, ops_open, young, newest[0]}
+    assert [sha for sha in kept if not (root / sha).is_dir()] == []
+    assert not any((root / sha).exists() for sha in stale)
+    assert not (root / newest[1]).exists()
+    assert not leftover.exists()
+    assert (root / ".superseded").is_dir()
+    assert summary["removed_count"] == 4
+    assert summary["freed_bytes"] > 0
+    assert (root / "current").resolve() == root / current
+
+
 def test_idle_maintenance_skips_redundant_state_saves(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
