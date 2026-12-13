@@ -158,6 +158,14 @@ _WORKER_SOURCE_CONTRACTS = {
         "runner.Start(ctx, SyncRequest{",
         "Type: SyncManualBackup,",
     ),
+    # The daily SoccerVital retrieval starts only through the sync runner, once its run
+    # ledger says today's cycle is due.
+    "go/api/internal/app/daily_schedules.go": (
+        "application.syncRunner.(*CommandSyncRunner)",
+        "soccerVitalPostMatchIsDue(ctx, runner.pool)",
+        "runner.Start(ctx, SyncRequest{",
+        "Type: SyncSoccerVital,",
+    ),
     "go/api/internal/app/app.go": (
         "syncRunner.Start(ctx, SyncRequest{",
         "application.startLiveRecoveryWatch(ctx)",
