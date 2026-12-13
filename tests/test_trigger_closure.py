@@ -86,6 +86,23 @@ def test_dynamic_sql_and_unread_languages_are_gaps() -> None:
     assert gaps, "an UPDATE whose table cannot be read is a gap"
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "TRUNCATE football.queue, football.audit",
+        "TRUNCATE football.queue CASCADE",
+        "DROP TABLE football.audit",
+        "ALTER TABLE football.audit DISABLE TRIGGER ALL",
+        "REFRESH MATERIALIZED VIEW football.audit",
+    ],
+)
+def test_statements_reaching_unnamed_tables_are_gaps(statement: str) -> None:
+    assert run(fn(1, f"BEGIN {statement}; RETURN NULL; END"))[1]
+    # The same words in a later statement do not turn a plain TRUNCATE into a gap.
+    body = "BEGIN TRUNCATE football.queue; PERFORM f(1, 2); RETURN NULL; END"
+    assert run(fn(1, body)) == ({"football.queue"}, [])
+
+
 def test_called_project_functions_are_followed_recursively() -> None:
     tables, gaps = run(
         fn(1, "BEGIN PERFORM football.enqueue(NEW.id); RETURN NULL; END"),

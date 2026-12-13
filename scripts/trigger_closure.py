@@ -43,6 +43,14 @@ _WRITE = re.compile(
 )
 # A bare write keyword whose table could not be read (for example "UPDATE (...)").
 _WRITE_KEYWORD = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|COPY)\b", re.IGNORECASE)
+# TRUNCATE of several tables or with CASCADE reaches tables the pattern above does not name,
+# and DDL changes tables without a write keyword.
+_UNNAMED_WRITE = re.compile(
+    r"\bTRUNCATE\b[^;]*?(?:,|\bCASCADE\b)"
+    r"|\b(?:DROP|ALTER)\s+(?:FOREIGN\s+)?(?:TABLE|MATERIALIZED|SCHEMA|SEQUENCE|VIEW)\b"
+    r"|\bREFRESH\s+MATERIALIZED\b",
+    re.IGNORECASE,
+)
 _DYNAMIC = re.compile(r"\bEXECUTE\b", re.IGNORECASE)
 _CALL = re.compile(rf"({_NAME})\s*\(")
 
@@ -123,6 +131,9 @@ def body_effects(
     gaps: list[str] = []
     if function.language == "plpgsql" and _DYNAMIC.search(code):
         gaps.append(f"{where} runs dynamic SQL (EXECUTE).")
+    if unnamed := _UNNAMED_WRITE.search(code):
+        statement = " ".join(unnamed.group(0).split()[:2]).upper()
+        gaps.append(f"{where} has a {statement} that may reach tables it does not name.")
     code = _NOT_WRITES.sub(" ", code)
     tables = _writes(function, code, relations, gaps)
     calls: set[int] = set()
