@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -34,13 +35,15 @@ from psycopg import Connection, Error
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
+from football.identity.names import normalize_team_name
+from football.identity.resolver import IdentityResolver
 from football.product import pair_failures
 from football.product.competition_geography import infer_competition_geography
-from football.product.domain import normalize_team_name
+from football.product.competition_identity import competition_scope
 from football.product.external_prediction_association import (
     CURRENT_CONTEXT,
-    TEAM_ALIAS_ENTRY,
     ContextualCatalogueCache,
+    canonical_alias_entries,
     contextual_refresh_hold,
     load_countries,
     load_known_team_index,
@@ -343,63 +346,11 @@ WITH held AS MATERIALIZED (
       AND o.provider_home_team_name IS NOT NULL
       AND o.provider_away_team_name IS NOT NULL
     ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC, o.observation_id DESC
-), mapped AS MATERIALIZED (
-    SELECT held.*, competition.competition_id, competition.name AS competition_name,
-           CASE WHEN competition.country = 'Unknown' THEN competition.geographic_scope
-                ELSE competition.country END AS country,
-           competition.competition_type, competition.division,
-           home.team_id AS home_team_id, away.team_id AS away_team_id
-    FROM held
-    LEFT JOIN LATERAL (
-        SELECT c.* FROM football.competition_provider_mappings m
-        JOIN football.product_competitions c
-          ON c.competition_id = football.product_competition_root(m.competition_id)
-        WHERE m.provider_id = held.provider_id AND m.valid_to IS NULL
-          AND m.provider_competition_id = held.provider_competition_id
-          AND m.mapping_confidence = 1
-        LIMIT 1
-    ) competition ON true
-    LEFT JOIN LATERAL ({TEAM_HOME}) home ON true
-    LEFT JOIN LATERAL ({TEAM_AWAY}) away ON true
-), teams AS MATERIALIZED (
-    SELECT DISTINCT team_id FROM mapped
-    CROSS JOIN LATERAL unnest(ARRAY[home_team_id, away_team_id]) side(team_id)
-    WHERE team_id IS NOT NULL
-), names AS MATERIALIZED (
-    SELECT team.team_id,
-           team.name || coalesce(array_agg(DISTINCT n.normalized_name)
-                                 FILTER (WHERE n.normalized_name IS NOT NULL), '{}') AS names
-    FROM teams JOIN football.product_teams team USING (team_id)
-    LEFT JOIN football.product_effective_team_aliases n ON n.team_id = team.team_id
-    GROUP BY team.team_id, team.name
-), aliases AS MATERIALIZED (
-    SELECT a.team_id, jsonb_agg({TEAM_ALIAS_ENTRY} ORDER BY a.alias_id) AS aliases
-    FROM football.canonical_team_aliases a
-    WHERE a.active AND a.team_id IN (SELECT team_id FROM teams)
-    GROUP BY a.team_id
 )
-SELECT mapped.*, home_names.names AS home_names, home_aliases.aliases AS home_aliases,
-       away_names.names AS away_names, away_aliases.aliases AS away_aliases
-FROM mapped
-LEFT JOIN names home_names ON home_names.team_id = mapped.home_team_id
-LEFT JOIN aliases home_aliases ON home_aliases.team_id = mapped.home_team_id
-LEFT JOIN names away_names ON away_names.team_id = mapped.away_team_id
-LEFT JOIN aliases away_aliases ON away_aliases.team_id = mapped.away_team_id
+SELECT * FROM held
 """
-_TEAM = """
-    SELECT team.team_id
-    FROM football.team_provider_mappings m
-    JOIN football.product_teams team
-      ON team.team_id = football.product_team_merge_at(m.team_id, statement_timestamp())
-    WHERE m.provider_id = held.provider_id AND m.valid_to IS NULL
-      AND m.provider_team_id = held.provider_{side}_team_id
-    LIMIT 1
-"""
-_RETAINED = (
-    _RETAINED.replace("{TEAM_HOME}", _TEAM.format(side="home"))
-    .replace("{TEAM_AWAY}", _TEAM.format(side="away"))
-    .replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY)
-)
+# Provider teams and competitions resolve through IdentityResolver bindings
+# (``_identify``), and each team's names through ``team_names``.
 # The columns ``reconcile_retained_observation`` replays, in its order.
 _REPLAY = (
     "provider_match_id", "provider_competition_id", "provider_home_team_id",
@@ -483,6 +434,7 @@ class _Admission:
                 rows = cursor.execute(
                     _RETAINED, {"providers": self.allowed, "start": start, "end": end}
                 ).fetchall()
+                _identify(cursor, rows)
             for item in rows:
                 item["country"] = item["country"] or self._provider_country(item)
             self._held[day] = rows
@@ -665,3 +617,66 @@ def _scalar(connection: Connection[Any], query: str, values: tuple[Any, ...]) ->
     with connection.transaction():
         row = connection.execute(query, values).fetchone()
     return row[0] if row else None
+
+
+_COMPETITIONS = """SELECT competition_id, name AS competition_name,
+       CASE WHEN country = 'Unknown' THEN geographic_scope ELSE country END AS country,
+       competition_type, division
+FROM football.product_competitions WHERE competition_id = ANY(%s)"""
+
+
+def _competition_key(row: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        row["provider_code"],
+        row["provider_competition_id"],
+        competition_scope(row["provider_competition_name"]),
+    )
+
+
+def _identify(cursor: Any, rows: list[dict[str, Any]]) -> None:
+    """Each held row's competition, teams, names and reviewed aliases, as the resolver
+    gives them: the in-force mapping after corrections and merges. A competition with
+    full-confidence mappings to more than one identity stays unresolved."""
+    resolver = IdentityResolver(cursor.connection)
+    teams: dict[tuple[str, str], UUID] = {}
+    competitions: dict[tuple[str, str, str], UUID | None] = {}
+    by_provider: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        by_provider[row["provider_code"]].update(
+            native for native in (row["provider_home_team_id"], row["provider_away_team_id"])
+            if native
+        )  # fmt: skip
+        key = _competition_key(row)
+        if key not in competitions:
+            # The mapping for the row's scope (its competition name), as ingestion reads it.
+            found = {
+                binding.canonical_id
+                for binding in resolver.provider_competition_bindings(key[0], key[1], scope=key[2])
+                if binding.confidence == 1
+            }
+            competitions[key] = next(iter(found)) if len(found) == 1 else None
+    for provider, natives in by_provider.items():
+        for native, binding in resolver.provider_team_bindings(provider, natives).items():
+            teams[(provider, native)] = binding.canonical_id
+    found_teams = set(teams.values())
+    names = resolver.team_names(found_teams)
+    aliases = canonical_alias_entries(cursor, found_teams)
+    details = {
+        row["competition_id"]: row
+        for row in cursor.execute(
+            _COMPETITIONS, ([c for c in competitions.values() if c is not None],)
+        ).fetchall()
+    }
+    for row in rows:
+        competition = competitions[_competition_key(row)]
+        row.update(
+            details.get(competition)
+            or dict.fromkeys(
+                ("competition_id", "competition_name", "country", "competition_type", "division")
+            )
+        )
+        for side in ("home", "away"):
+            team = teams.get((row["provider_code"], row[f"provider_{side}_team_id"]))
+            row[f"{side}_team_id"] = team
+            row[f"{side}_names"] = sorted(names[team]) if team else None
+            row[f"{side}_aliases"] = aliases.get(team) if team else None
