@@ -34,6 +34,8 @@ import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name
+from football.identity.resolver import IdentityResolver
 from football.product.competition_identity import (
     CompetitionNameKey,
     competition_markers,
@@ -45,7 +47,6 @@ from football.product.competition_identity import (
 )
 from football.product.competition_identity_aliases import CompetitionAliases
 from football.product.competition_language import translated_names_agree
-from football.product.domain import normalize_team_name
 from football.product.external_match_context import name_form
 from football.product.schedule_corroboration import (
     MIN_COMPETITION_FIXTURES,
@@ -184,11 +185,7 @@ _FIXTURES = """
 SELECT f.fixture_id, f.competition_id, f.kickoff_at,
        football.product_team_merge_at(f.home_team_id, statement_timestamp()),
        football.product_team_merge_at(f.away_team_id, statement_timestamp()),
-       h.name, a.name,
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = f.home_team_id),
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = f.away_team_id)
+       h.name, a.name
 FROM football.product_fixtures f
 JOIN football.product_teams h ON h.team_id = f.home_team_id
 JOIN football.product_teams a ON a.team_id = f.away_team_id
@@ -404,8 +401,8 @@ def _archive_overlap(
 
 
 # The root's schedule as its provider competition's newest retained listing of each
-# match, in the shape of ``_FIXTURES``. A provider team with a trusted mapping
-# stands as its (merged) team; any other as a stand-in ID no team carries.
+# match. A provider team with an admitted full-confidence mapping stands as its
+# (merged) team; any other as a stand-in ID no team carries (``_archive_rows``).
 _ARCHIVE_ROWS = """
 WITH provider AS (SELECT id FROM football.providers WHERE code = %(provider)s),
 latest AS (
@@ -420,27 +417,8 @@ latest AS (
     ORDER BY o.provider_match_id, o.observed_at DESC, o.observation_id DESC
 )
 SELECT l.provider_match_id, l.kickoff_at, l.provider_home_team_id, l.provider_home_team_name,
-       l.provider_away_team_id, l.provider_away_team_name, h.team_id, a.team_id,
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = h.team_id),
-       ARRAY(SELECT x.normalized_name FROM football.product_team_aliases x
-             WHERE x.team_id = a.team_id)
+       l.provider_away_team_id, l.provider_away_team_name
 FROM latest l
--- A listed team with a trusted mapping stands as its (merged) team.
-LEFT JOIN LATERAL (
-    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
-    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
-    WHERE m.provider_team_id = l.provider_home_team_id AND m.valid_to IS NULL
-      AND m.mapping_confidence = 1
-      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
-    LIMIT 1) h ON true
-LEFT JOIN LATERAL (
-    SELECT football.product_team_merge_at(m.effective_team_id, statement_timestamp()) AS team_id
-    FROM football.product_effective_team_mappings m JOIN provider p ON p.id = m.provider_id
-    WHERE m.provider_team_id = l.provider_away_team_id AND m.valid_to IS NULL
-      AND m.mapping_confidence = 1
-      AND football.product_mapping_trusted('team', m.id, m.effective_team_id)
-    LIMIT 1) a ON true
 """
 
 
@@ -454,21 +432,20 @@ def _archive_rows(
     """The root's archived schedule as ``_FIXTURES`` rows, and the real team IDs in it."""
     rows: list[tuple[Any, ...]] = []
     real: set[UUID] = set()
-    for (
-        match,
-        kickoff,
-        home,
-        home_name,
-        away,
-        away_name,
-        h,
-        a,
-        h_alias,
-        a_alias,
-    ) in connection.execute(
+    listed = connection.execute(
         _ARCHIVE_ROWS,
         {"provider": ARCHIVE_PROVIDER, "native": native, "lo": lo, "hi": hi},
-    ).fetchall():
+    ).fetchall()
+    identity = IdentityResolver(connection)
+    bindings = identity.provider_team_bindings(
+        ARCHIVE_PROVIDER, {team for row in listed for team in (row[2], row[4])}
+    )
+    mapped = {native_id: b.canonical_id for native_id, b in bindings.items() if b.full}
+    names = identity.team_names(mapped.values())
+    for match, kickoff, home, home_name, away, away_name in listed:
+        h, a = mapped.get(home), mapped.get(away)
+        h_alias = names[h] if h is not None else frozenset()
+        a_alias = names[a] if a is not None else frozenset()
         real.update(team for team in (h, a) if team is not None)
         rows.append(
             (
@@ -525,10 +502,13 @@ def _load(
     """A competition's fixtures in a window. The copy aligns with its verified fixtures
     only; the root's provider fixtures still awaiting identity admission are evidence
     of its schedule too (a quarantined fixture never is)."""
-    return connection.execute(
+    rows = connection.execute(
         _FIXTURES,
         {"competition": competition, "lo": lo, "hi": hi, "statuses": list(statuses)},
     ).fetchall()
+    # Each side's names: every name of every identity of the (merged) team.
+    names = IdentityResolver(connection).team_names({t for row in rows for t in (row[3], row[4])})
+    return [(*row, list(names[row[3]]), list(names[row[4]])) for row in rows]
 
 
 ROOT_STATUSES = ("VERIFIED", "PROVISIONAL")
