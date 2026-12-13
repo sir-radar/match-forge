@@ -20,7 +20,7 @@ const (
 
 // recentFinishedRuns lists the newest finished runs of a sync type.
 const recentFinishedRuns = `
-SELECT finished_at, status = 'FAILED' AND coalesce(error_message, '') ~ '(http_status=|PitchAPI HTTP )(401|403)'
+SELECT finished_at, status = 'FAILED' AND coalesce(error_message, '') ~ '(http_status=|PitchAPI HTTP )(401|403)|SoccerVital refused'
 FROM football.product_sync_runs
 WHERE sync_type = $1 AND finished_at IS NOT NULL AND status IN ('SUCCEEDED', 'FAILED')
 ORDER BY finished_at DESC

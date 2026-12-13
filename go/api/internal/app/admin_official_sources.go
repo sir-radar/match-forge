@@ -214,9 +214,11 @@ func (application *App) officialSourceStore() (*PostgresProductStore, *CommandSy
 }
 
 // officialScopeRuns adds the latest acquisition run, consecutive failures and
-// the next scheduled time to each scope row aliased s. Failures back off from
-// 15 minutes, doubling, but never wait longer than the configured interval.
-const officialScopeRuns = `
+// the next scheduled time to each scope row aliased s. Every scope shares one daily
+// slot (officialDailySlot): a success closes the scope until a later day's slot, and
+// only a scope that failed in today's slot is retried, twice, before tomorrow.
+// schedule_interval_hours above 24 skips whole days.
+var officialScopeRuns = `
 	LEFT JOIN LATERAL (
 		SELECT run_id, status, requested_at, finished_at, error_message
 		FROM football.product_sync_runs r
@@ -235,13 +237,23 @@ const officialScopeRuns = `
 		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
 		  AND r.status IN ('FAILED','CANCELLED')
 		  AND r.requested_at > coalesce(last_success.requested_at, '-infinity')) failed ON true
+	CROSS JOIN LATERAL (SELECT ` + officialDailySlot("statement_timestamp()") + ` AS opened_at,
+		` + officialDailySlot("last_success.requested_at") + `
+			+ make_interval(days => greatest(1, ceil(s.schedule_interval_hours / 24.0)::int)) AS after_success) slot
+	LEFT JOIN LATERAL (
+		SELECT count(*)::int AS failures
+		FROM football.product_sync_runs r
+		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='sync'
+		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+		  AND r.status IN ('FAILED','CANCELLED')
+		  AND r.requested_at >= greatest(slot.opened_at, last_success.requested_at)) today ON true
 	CROSS JOIN LATERAL (SELECT CASE
 		WHEN s.status<>'ENABLED' THEN NULL
-		WHEN failed.failures > 0 THEN failed.requested_at + least(
-			make_interval(hours => s.schedule_interval_hours),
-			interval '15 minutes' * power(2, least(failed.failures, 10) - 1))
-		WHEN last_success.requested_at IS NULL THEN s.updated_at
-		ELSE last_success.requested_at + make_interval(hours => s.schedule_interval_hours)
+		WHEN slot.after_success > statement_timestamp() THEN slot.after_success
+		WHEN today.failures >= 3 THEN slot.opened_at + interval '1 day'
+		WHEN today.failures > 0 THEN failed.requested_at + interval '30 minutes' * power(4, today.failures - 1)
+		WHEN last_success.requested_at IS NULL AND failed.failures = 0 THEN s.updated_at
+		ELSE slot.opened_at
 	END AS next_due_at) due
 	CROSS JOIN LATERAL (SELECT EXISTS (
 		SELECT 1 FROM football.product_sync_run_lane_claims claim
@@ -1506,6 +1518,40 @@ func officialOutcome(engine string) string {
 // officialAutomation summarises what automation achieved and what is left:
 // scopes per outcome, exceptions per diagnosis, the next automatic attempt,
 // how far the current engine has got, and fixtures and results acquired.
+// officialDailyCycle reports today's reconciliation over the ENABLED scopes: the latest
+// scheduled or manual sync of each since the slot opened, and what its results did.
+// "pending" scopes have not run yet; "failed" ones are retried before tomorrow's slot.
+func officialDailyCycle() string {
+	return `WITH slot AS (SELECT ` + officialDailySlot("statement_timestamp()") + ` AS opened_at),
+	runs AS (
+		SELECT s.scope_code, s.competition_id, r.status, r.finished_at, r.summary->'official_results' AS results
+		FROM football.official_source_scopes s CROSS JOIN slot
+		LEFT JOIN LATERAL (
+			SELECT status, finished_at, summary FROM football.product_sync_runs r
+			WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='sync'
+			  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
+			  AND r.requested_at >= slot.opened_at
+			ORDER BY (r.status='SUCCEEDED') DESC, r.requested_at DESC LIMIT 1) r ON true
+		WHERE s.status='ENABLED')
+	SELECT jsonb_build_object('opened_at', max(slot.opened_at), 'scopes', count(scope_code),
+		'succeeded', count(*) FILTER (WHERE status='SUCCEEDED'),
+		'failed', count(*) FILTER (WHERE status IN ('FAILED','CANCELLED')),
+		'pending', count(*) FILTER (WHERE scope_code IS NOT NULL AND (status IS NULL OR status IN ('QUEUED','RUNNING'))),
+		'competitions', count(DISTINCT competition_id) FILTER (WHERE status='SUCCEEDED'),
+		'records_checked', coalesce(sum((results->>'decisions')::int + (results->>'replayed')::int), 0),
+		'corrections_applied', coalesce(sum((results->>'applied')::int), 0),
+		'corrections_found', coalesce(sum(coalesce((results->'outcomes'->>'CORRECT')::int, 0)
+			+ coalesce((results->'outcomes'->>'RECOVER')::int, 0)), 0),
+		'conflicts', coalesce(sum(coalesce((results->'outcomes'->>'HELD')::int, 0)
+			+ coalesce((results->'outcomes'->>'AMBIGUOUS')::int, 0)
+			+ coalesce((results->'outcomes'->>'BASIS_MISMATCH')::int, 0)), 0),
+		'completed_at', CASE WHEN count(scope_code) > 0 AND bool_and(status IS NOT DISTINCT FROM 'SUCCEEDED')
+			THEN max(finished_at) END,
+		'last_success_at', (SELECT max(finished_at) FROM football.product_sync_runs
+			WHERE sync_type='OFFICIAL_SOURCES' AND parameters->>'source_operation'='sync' AND status='SUCCEEDED'))
+	FROM slot LEFT JOIN runs ON true`
+}
+
 func (store *PostgresProductStore) officialAutomation(ctx context.Context, engine string) (json.RawMessage, error) {
 	var summary json.RawMessage
 	err := store.pool.QueryRow(ctx, `WITH scoped AS (
@@ -1530,6 +1576,7 @@ func (store *PostgresProductStore) officialAutomation(ctx context.Context, engin
 		WHERE w.outcome='WORKING')
 	SELECT jsonb_build_object(
 		'engine', $1::text,
+		'daily_cycle', (`+officialDailyCycle()+`),
 		'outcomes', coalesce((SELECT jsonb_object_agg(outcome, n) FROM (
 			SELECT outcome, count(*) AS n FROM scoped GROUP BY outcome) o), '{}'),
 		'exceptions', coalesce((SELECT jsonb_agg(jsonb_build_object('diagnosis', diagnosis, 'scopes', n)
