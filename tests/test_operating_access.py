@@ -49,6 +49,13 @@ GUARD_PRIMARY = access.Guard(HOME / ".config/matchforge", PRIMARY, PRIMARY, "554
             "Edit",
             {"file_path": "x.py", "new_string": "Path.home()/'.config/matchforge/operating.env'"},
         ),
+        (
+            "Bash",
+            {
+                "command": "curl -X POST -H 'Origin: http://127.0.0.1:3000' "
+                "http://127.0.0.1:8080/v1/admin/sync/all -d '{}'"
+            },
+        ),
     ],
 )
 def test_worktree_session_is_refused(tool: str, tool_input: dict[str, object]) -> None:
@@ -68,6 +75,8 @@ def test_worktree_session_is_refused(tool: str, tool_input: dict[str, object]) -
         # A template port written into a file opens nothing.
         ("Write", {"file_path": "t.py", "content": "POSTGRES_PORT=55433"}),
         ("WebFetch", {"url": "https://example.com/.config/matchforge"}),
+        ("Bash", {"command": 'make -s operating-task TASK=result-recovery REASON="x"'}),
+        ("Bash", {"command": "curl -s http://127.0.0.1:21080/v1/admin/sync/all"}),
     ],
 )
 def test_ordinary_work_is_allowed(tool: str, tool_input: dict[str, object]) -> None:
@@ -163,7 +172,7 @@ PRIMARY_ENV = (
     "POSTGRES_DB=football\nPOSTGRES_USER=football\nPOSTGRES_PASSWORD=supersecret\n"
     "POSTGRES_PORT=55433\nPOSTGRES_ADDR=127.0.0.1:55433\n"
     'DATABASE_URL="postgresql://football:supersecret@127.0.0.1:55433/football?sslmode=disable"\n'
-    "PITCHAPI_KEY=keep\n"
+    "PITCHAPI_KEY=keep\nMATCHFORGE_ADMIN_CLI_TOKEN=owner-secret-value\n"
 )
 
 
@@ -182,6 +191,11 @@ def test_migrate_env_moves_secrets_once_and_is_idempotent(tmp_path: Path) -> Non
     assert moved["DATABASE_URL"].startswith("postgresql://football:supersecret@")
     remaining = primary.read_text()
     assert "supersecret" not in remaining
+    # The owner credential leaves the checkout; a separate agent credential is minted.
+    assert moved["MATCHFORGE_ADMIN_CLI_TOKEN"] == "owner-secret-value"
+    assert "owner-secret-value" not in remaining
+    assert len(moved[access.AGENT_TOKEN]) >= 32
+    assert moved[access.AGENT_TOKEN] != moved["MATCHFORGE_ADMIN_CLI_TOKEN"]
     assert "PITCHAPI_KEY=keep" in remaining and "POSTGRES_PORT=55433" in remaining
     assert stat.S_IMODE(primary.stat().st_mode) == 0o600
     runtime = (tmp_path / ".config/matchforge/runtime.env").read_text().splitlines()
@@ -252,3 +266,98 @@ def test_loader_reads_operating_env_only_in_the_operating_checkout(tmp_path: Pat
     loaded = _loaded(worktree, home)
     assert "operating-secret" not in loaded.get("DATABASE_URL", "")
     assert loaded.get("POSTGRES_PASSWORD") != "operating-secret"
+
+
+RUN_ID = "10000000-0000-4000-8000-000000000001"
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "error"),
+    [
+        ("sync-all", {}, "unknown task"),
+        ("retry-sync-run", {}, "needs run_id"),
+        ("retry-sync-run", {"run_id": "../../owner-session"}, "not valid"),
+        ("retry-sync-run", {"run_id": RUN_ID, "path": "/v1/admin/backup"}, "does not take"),
+        ("result-recovery", {"date": "yesterday"}, "not valid"),
+        ("retry-release-operation", {"operation_id": "x"}, "needs request_id"),
+    ],
+)
+def test_task_catalogue_refuses_anything_unlisted(
+    name: str, values: dict[str, str], error: str
+) -> None:
+    with pytest.raises(access.AccessError, match=error):
+        access.task_request(name, values)
+
+
+def test_task_catalogue_has_no_owner_only_route() -> None:
+    owner_only = ("resolution/apply", "submit", "reverse", "storage/actions", "backup", "owner-")
+    for template, _ in access.TASKS.values():
+        assert template.startswith("/v1/admin/")
+        assert not any(part in template for part in owner_only), template
+
+
+def test_task_needs_a_reason_and_dry_run_sends_nothing(tmp_path: Path) -> None:
+    with pytest.raises(access.AccessError, match="reason"):
+        access.run_task("retry-sync-run", {"run_id": RUN_ID}, " ")
+    plan = access.run_task("retry-sync-run", {"run_id": RUN_ID}, "verify", dry_run=True)
+    assert plan["dry_run"] and plan["path"] == f"/v1/admin/sync-runs/{RUN_ID}/retry"
+
+
+class _Response:
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status, self._body = status, body
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._body
+
+
+def test_task_sends_the_agent_credential_never_the_owner(tmp_path: Path) -> None:
+    agent = "a" * 43
+    environment = _home(
+        tmp_path,
+        f"MATCHFORGE_ADMIN_CLI_TOKEN=owner-secret-value\n{access.AGENT_TOKEN}={agent}\n"
+        "API_ADDR=127.0.0.1:8080\n",
+    )
+    sent = []
+
+    def send(request: object) -> _Response:
+        sent.append(request)
+        return _Response(202, b'{"id": "run"}')
+
+    result = access.run_task(
+        "result-recovery",
+        {"date": "2026-12-12"},
+        "lease expired",
+        environment=environment,
+        send=send,
+    )
+    request = sent[0]
+    assert result["status"] == 202
+    assert request.full_url == "http://127.0.0.1:8080/v1/admin/sync/result-recovery"
+    assert request.get_header("Authorization") == f"Bearer {agent}"
+    assert request.get_header("X-matchforge-agent-reason") == "lease expired"
+    assert request.data == b'{"date": "2026-12-12"}'
+
+
+def test_task_fails_closed_without_agent_credential_or_on_refusal(tmp_path: Path) -> None:
+    environment = _home(tmp_path, "MATCHFORGE_ADMIN_CLI_TOKEN=owner-secret-value\n")
+    with pytest.raises(access.AccessError, match="not configured"):
+        access.run_task("rivalry-maintenance", {}, "r", environment=environment, send=None)
+    (tmp_path / ".config/matchforge/runtime.env").write_text(
+        f"{access.AGENT_TOKEN}={'a' * 43}\nAPI_ADDR=0.0.0.0:8080\n"
+    )
+    with pytest.raises(access.AccessError, match="loopback"):
+        access.run_task("rivalry-maintenance", {}, "r", environment=environment, send=None)
+    (tmp_path / ".config/matchforge/runtime.env").write_text(f"{access.AGENT_TOKEN}={'a' * 43}\n")
+
+    def refused(request: object) -> _Response:
+        raise access.urllib.error.HTTPError("u", 403, "denied", None, None)  # type: ignore[arg-type]
+
+    with pytest.raises(access.AccessError, match="refused"):
+        access.run_task("rivalry-maintenance", {}, "r", environment=environment, send=refused)

@@ -34,6 +34,8 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,7 +51,12 @@ MAX_TIMEOUT_SECONDS = 300
 DEFAULT_ROW_LIMIT = 500
 # The operating settings moved out of the checkout. POSTGRES_DB, _USER and _PORT
 # stay in .env too: they are not secret and worktree stacks start from them.
-MOVED_KEYS = ("POSTGRES_PASSWORD", "DATABASE_URL")
+# MATCHFORGE_ADMIN_CLI_TOKEN is the owner credential: with it any local client
+# can mint an owner session, so it leaves the checkout as well.
+MOVED_KEYS = ("POSTGRES_PASSWORD", "DATABASE_URL", "MATCHFORGE_ADMIN_CLI_TOKEN")
+AGENT_TOKEN = "MATCHFORGE_AGENT_OPERATIONS_TOKEN"
+# The operating API listens here (go/api/internal/app/config.go defaultAPIAddress).
+OPERATING_API_PORT = "8080"
 OPERATING_KEYS = ("POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PORT", "POSTGRES_ADDR", *MOVED_KEYS)
 CREDENTIAL_FILES = (
     "operating.env",
@@ -184,6 +191,18 @@ class Guard:
             )
         if re.search(r"compose\.sh\b[^\n;|&]*\bexec\b", command) and self.checkout == self.primary:
             return "Running commands inside the operating stack's containers is not for agents."
+        # The operating Admin API admits a forged browser Origin from any local
+        # process, so a hand-built request could reach owner-free mutations. Agents
+        # start those through `make operating-task`, which uses the scoped credential.
+        if (
+            re.search(r"/v1/admin/", command)
+            and re.search(r"\b(?:curl|wget|http|xh|httpie)\b|urllib|requests\.|fetch\(", command)
+            and re.search(rf"(?:127\.0\.0\.1|localhost|\[::1\]):{OPERATING_API_PORT}\b", command)
+        ):
+            return (
+                "Hand-built requests to the operating Admin API are not for agents. Read state "
+                "with `make operating-sql`; start a listed repair with `make operating-task`."
+            )
         if self.port and re.search(
             rf"(?:@[\w.\-\[\]:]*:{self.port}\b|(?:^|\s)(?:-p|--port)[ =]?{self.port}\b"
             rf"|\bport={self.port}\b|PGPORT={self.port}\b)",
@@ -424,6 +443,17 @@ def migrate_env(primary_env: Path, environment: Mapping[str, str] | None = None)
         )
         done.append(f"wrote {target}")
     owner_only(target)
+    operating_text = target.read_text()
+    owner = re.search(r"^MATCHFORGE_ADMIN_CLI_TOKEN=", operating_text, re.MULTILINE)
+    if moved.get("MATCHFORGE_ADMIN_CLI_TOKEN") and not owner:
+        operating_text += (
+            f"MATCHFORGE_ADMIN_CLI_TOKEN={_quote(moved['MATCHFORGE_ADMIN_CLI_TOKEN'])}\n"
+        )
+        write_owner_only(target, operating_text)
+        done.append(f"moved MATCHFORGE_ADMIN_CLI_TOKEN to {target}")
+    if not re.search(rf"^{AGENT_TOKEN}=", operating_text, re.MULTILINE):
+        write_owner_only(target, operating_text + f"{AGENT_TOKEN}={secrets.token_urlsafe(32)}\n")
+        done.append(f"generated {AGENT_TOKEN} in {target}")
     if any(
         re.match(rf"\s*(?:export\s+)?{key}=", line)
         for line in text.splitlines()
@@ -525,6 +555,110 @@ def rotate_bootstrap(
 # --- command line -----------------------------------------------------------
 
 
+# Operational tasks an agent may start without the owner. Each one calls an
+# Admin route that the API admits for the agent credential
+# (go/api/internal/app/admin_agent_operations.go); the API, not this script,
+# is the authorization boundary. Every route is idempotent or guarded by the run
+# ledger, so a repeated or concurrent request joins or refuses the active run.
+# Approvals, resolution apply, duplicate submit/reverse, storage, backup and
+# release controls stay owner-only and are not listed.
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+DATE = r"\d{4}-\d{2}-\d{2}"
+TASKS: dict[str, tuple[str, tuple[tuple[str, str], ...]]] = {
+    "retry-sync-run": ("/v1/admin/sync-runs/{run_id}/retry", (("run_id", UUID),)),
+    "retry-work": ("/v1/admin/work/{work_id}/retry", (("work_id", UUID),)),
+    "retry-release-operation": (
+        "/v1/admin/releases/operations/retry",
+        (("operation_id", r"[a-z][a-z0-9-]{0,79}"), ("request_id", r"[0-9a-f]{32}")),
+    ),
+    "result-recovery": ("/v1/admin/sync/result-recovery", (("date", DATE),)),
+    "settle-external-predictions": ("/v1/admin/sync/settle-external-predictions", ()),
+    "retry-recoverable-mappings": ("/v1/admin/sync/retry-recoverable-mappings", ()),
+    "forecast-refresh": ("/v1/admin/sync/forecast-refresh", (("date", DATE),)),
+    "coverage-audit": ("/v1/admin/sync/coverage-audit", (("date", DATE),)),
+    "rivalry-maintenance": ("/v1/admin/sync/rivalry-maintenance", ()),
+}
+REASON_LIMIT = 500
+
+
+def task_request(name: str, values: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """The fixed route and JSON body of a listed task; anything else is refused."""
+    if name not in TASKS:
+        raise AccessError(f"unknown task {name!r}; listed tasks: {', '.join(sorted(TASKS))}")
+    template, fields = TASKS[name]
+    unknown = set(values) - {field for field, _ in fields}
+    if unknown:
+        raise AccessError(f"{name} does not take {', '.join(sorted(unknown))}")
+    path_values: dict[str, str] = {}
+    body: dict[str, str] = {}
+    for field, pattern in fields:
+        value = values.get(field, "")
+        in_path = "{" + field + "}" in template
+        if not value:
+            if in_path or name == "retry-release-operation":
+                raise AccessError(f"{name} needs {field}")
+            continue
+        if not re.fullmatch(pattern, value):
+            raise AccessError(f"{field} {value!r} is not valid")
+        (path_values if in_path else body)[field] = value
+    return template.format(**path_values), body
+
+
+def api_base(environment: Mapping[str, str]) -> str:
+    address = environment.get("API_ADDR") or "127.0.0.1:8080"
+    host, _, port = address.rpartition(":")
+    if host.strip("[]") not in {"127.0.0.1", "localhost", "::1"} or not port.isdigit():
+        raise AccessError("the API must listen on a loopback address")
+    return f"http://{address}"
+
+
+def run_task(
+    name: str,
+    values: Mapping[str, str],
+    reason: str,
+    *,
+    dry_run: bool = False,
+    environment: Mapping[str, str] | None = None,
+    send: Any = None,
+) -> dict[str, Any]:
+    """Starts one listed task through the API with the agent credential."""
+    if not reason.strip():
+        raise AccessError("give --reason: it is recorded in the API audit log")
+    path, body = task_request(name, values)
+    plan: dict[str, Any] = {"task": name, "method": "POST", "path": path, "body": body}
+    if dry_run:
+        return {**plan, "dry_run": True}
+    runtime = runtime_environment(environment)
+    token = runtime.get(AGENT_TOKEN, "")
+    if len(token) < 32:
+        raise AccessError(f"{AGENT_TOKEN} is not configured; run migrate-env as the owner")
+    request = urllib.request.Request(
+        api_base(runtime) + path,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-MatchForge-Agent-Reason": reason.strip()[:REASON_LIMIT],
+        },
+    )
+    opener = send or (lambda prepared: urllib.request.urlopen(prepared, timeout=30))
+    try:
+        with opener(request) as response:
+            status, payload = response.status, response.read()
+    except urllib.error.HTTPError as error:
+        status, payload = error.code, error.read()
+    except urllib.error.URLError as error:
+        raise AccessError(f"the API is not reachable: {error.reason}") from error
+    try:
+        result: Any = json.loads(payload or b"null")
+    except ValueError:
+        result = payload.decode(errors="replace")[:2000]
+    if status == 403:
+        raise AccessError(f"the API refused {name} for the agent credential")
+    return {**plan, "status": status, "response": result}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     commands = parser.add_subparsers(dest="action", required=True)
@@ -542,6 +676,11 @@ def main(argv: list[str] | None = None) -> int:
         "migrate-env", help="move operating settings out of the primary .env"
     )
     migrate.add_argument("--primary-env", type=Path, required=True)
+    task = commands.add_parser("task", help="start one listed operational task through the API")
+    task.add_argument("name", choices=sorted(TASKS))
+    task.add_argument("values", nargs="*", metavar="FIELD=VALUE")
+    task.add_argument("--reason", required=True)
+    task.add_argument("--dry-run", action="store_true")
     rotate = commands.add_parser("rotate-bootstrap", help="rotate the bootstrap superuser password")
     rotate.add_argument("--no-restart", action="store_true")
     args = parser.parse_args(argv)
@@ -554,6 +693,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "sql":
             sys.stdout.write(run_sql(sys.stdin.read(), args.timeout, args.rows))
             return 0
+        if args.action == "task":
+            values = dict(item.split("=", 1) for item in args.values if "=" in item)
+            if len(values) != len(args.values):
+                raise AccessError("task values are FIELD=VALUE")
+            result = run_task(args.name, values, args.reason, dry_run=args.dry_run)
+            print(json.dumps(result, indent=2, default=str))
+            return 0 if result.get("dry_run") or int(result["status"]) < 400 else 1
         if args.action == "migrate-env":
             print("\n".join(migrate_env(args.primary_env)))
             return 0

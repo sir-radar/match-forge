@@ -282,6 +282,11 @@ AGENT_DELIVERY := $(TOOL_ENV); CI_WINDOW_STATE="$(CI_WINDOW_STATE)" uv run --loc
 operating-sql:
 	@$(TOOL_ENV); uv run python -m scripts.operating_access sql
 
+# One listed operational task through the API (TASK=name ARGS="field=value" REASON="...").
+.PHONY: operating-task
+operating-task:
+	@$(TOOL_ENV); uv run python -m scripts.operating_access task "$(TASK)" $(ARGS) --reason "$(REASON)" $(if $(DRY_RUN),--dry-run,)
+
 agent-status:
 	@$(AGENT_TASKS) status
 agent-start:
