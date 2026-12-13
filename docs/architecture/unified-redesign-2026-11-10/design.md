@@ -269,8 +269,16 @@ its first population.
 - **Survivor of a duplicate** (#1184). Published predictions follow only a verified
   fixture, so an unverified copy never survives over a verified one that holds them,
   even when only the unverified copy has a match-history row: that row is not a model
-  input. Consolidation then admits the verified copy's own final to history. A database
-  guard that refuses one pair leaves that pair in `cluster_errors`; the day continues.
+  input. Consolidation then admits the verified copy's own final to history.
+- **Failure isolation** (#1194). Every Resolve Duplicates stage (orphans, same day,
+  cross kickoff, candidates, team prerequisites, reschedules, retained scores) writes each
+  pair in its own transaction; `pair_failures.contain` rolls back only the pair that
+  failed, classifies it (`PERMISSION_REFUSED` with the provider and level,
+  `DATABASE_REJECTED`, `EVIDENCE_CONFLICT`, `INELIGIBLE`, `UNEXPECTED`) in `failures`, and
+  the day continues; a stage whose scan fails is recorded the same way and the other
+  stages still run. A lost connection is never contained. Nothing is forced: a held pair
+  resolves on a later run, and the history sweep registers it as `FAILED` with its
+  failure so a run after the provider's access returns can retry it.
 
 ### Provider control and integrity (R14–R16, G4)
 
