@@ -6,6 +6,7 @@ canonical results and observation storage run against the real schema.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -37,6 +38,7 @@ class Site:
         self.listed: dict[int, tuple[str, str]] = {}
         self.live: dict[int, tuple[str, str]] = {}
         self.results: dict[int, tuple[str, str]] = {}
+        self.deltas: list[dict[str, str]] = []
         self.broken: set[int] = set()
         self.refuse_after: int | None = None
         self.requests: Counter[str] = Counter()
@@ -60,7 +62,7 @@ class Site:
         if self.refuse_after is not None and self.requests.total() > self.refuse_after:
             raise SoccervitalRefusedError("SoccerVital refused: HTTP 429")
         if kind == "scoresgo":
-            return b"[]", "application/json"
+            return json.dumps(self.deltas).encode(), "application/json"
         if kind in {"livescores", "livescores/live"}:
             shown = self._table(self.live if kind.endswith("live") else self.listed)
             return shown.encode(), "text/html"
@@ -146,6 +148,15 @@ def test_live_scores_update_the_existing_fixture_and_departed_matches_get_their_
     world.site.live = {701: ("61 ´", "1 - 0"), 702: ("60 ´", "0 - 0")}
     first = run_soccervital_live(world.sync, world.client)
     assert first["live_matches"] == 2
+    # The score-change feed wraps the clock in markup; an unreadable value changes nothing.
+    clock = '<span class="red">62</span><span class="islive">´</span>'
+    world.site.deltas = [
+        {"fixture_id": "701", "value": clock, "goalsgame": "1 - 0"},
+        {"fixture_id": "702", "value": "<b>new wording</b>", "goalsgame": "0 - 0"},
+    ]
+    merged = run_soccervital_live(world.sync, world.client)
+    assert merged["live_matches"] == 2 and not merged["deferred_reasons"]
+    world.site.deltas = []
     assert world.canonical(701) == ("LIVE", 1, 0)
 
     # 701 left the live page: its own result page decides, never an assumption.
@@ -158,6 +169,9 @@ def test_live_scores_update_the_existing_fixture_and_departed_matches_get_their_
     assert world.count("product_fixtures") == fixtures
     # The day's full list is read once, not on every poll.
     assert world.site.requests["livescores"] == 1
+    world.site.live = {702: ("new wording", "0 - 1")}
+    with pytest.raises(ProviderFetchError, match="no status"):
+        run_soccervital_live(world.sync, world.client)
     assert (
         world.count(
             "match_provider_mappings m JOIN football.providers p ON p.id=m.provider_id",
