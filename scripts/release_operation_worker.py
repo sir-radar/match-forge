@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -84,6 +85,7 @@ HOLD_BATCH_BUDGET = timedelta(minutes=20)
 # One planning transaction loads every candidate fixture for a batch's prediction
 # days; on a busy host that takes up to a minute. SET LOCAL ends with the transaction.
 PLANNING_STATEMENT_TIMEOUT = "SET LOCAL statement_timeout = '5min'"
+TIMEOUT_SETTING = re.compile(r"[1-9][0-9]*(ms|s|min)")
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
 TEAM_STAGES = ("prepare", "plan", "backup", "batch")
@@ -629,11 +631,12 @@ class Worker:
             return spent > self.timeout - PLAN_TIME_RESERVE.total_seconds()
 
         with contextlib.ExitStack() as stack:
-            db = stack.enter_context(self.connect())
-            lanes = [stack.enter_context(self.connect()) for _ in range(max(PLAN_LANES, 1))]
+            db = stack.enter_context(self.connect(statement_timeout="45min"))
+            lanes = [
+                stack.enter_context(self.connect(statement_timeout="45min"))
+                for _ in range(max(PLAN_LANES, 1))
+            ]
             cancelled = stack.enter_context(self.cancel_on_cutover(db, cancellable, lanes))
-            for connection in (db, *lanes):
-                connection.execute("SET statement_timeout = '45min'")
             checkpoint.stop = lambda: cancelled.is_set() or out_of_time()
             checkpoint.lanes = team_identity.PlanLanes(
                 lanes, lambda: self.plan_lanes_allowed(key, db, lanes)
@@ -1345,12 +1348,29 @@ class Worker:
                 status="RETRY_SCHEDULED", next_attempt_at=iso(self.now() + timedelta(seconds=delay))
             )
 
-    def connect(self, *, read_only: bool = True) -> psycopg.Connection[Any]:
+    def connect(
+        self,
+        *,
+        read_only: bool = True,
+        statement_timeout: str = "15s",
+        lock_timeout: str = "1s",
+    ) -> psycopg.Connection[Any]:
+        """Open a worker connection whose limits hold for the whole session.
+
+        Limits are connection options, never a ``SET`` inside the first transaction:
+        a rollback (a lock wait retried, a refused day) reverted such a ``SET`` to the
+        15 s / 1 s defaults, and R08's 45-minute batch then failed on a 15 s
+        statement timeout (QueryCanceled, 13 December 2026).
+        """
+        if not TIMEOUT_SETTING.fullmatch(statement_timeout) or not TIMEOUT_SETTING.fullmatch(
+            lock_timeout
+        ):
+            raise ValueError("Timeouts are a number with an ms, s or min unit.")
         return psycopg.connect(
             self.environment["DATABASE_URL"],
             connect_timeout=CONNECT_TIMEOUT_SECONDS,
             options=(
-                "-c statement_timeout=15000 -c lock_timeout=1000 "
+                f"-c statement_timeout={statement_timeout} -c lock_timeout={lock_timeout} "
                 f"-c default_transaction_read_only={'on' if read_only else 'off'}"
             ),
             application_name="matchforge-release-operations",
@@ -1997,9 +2017,7 @@ class Worker:
                 remaining=len(eligible) - count,
             )
 
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
-            db.execute("SET lock_timeout = '30s'")
+        with self.connect(read_only=False, statement_timeout="45min", lock_timeout="30s") as db:
             if operating_identity(db) != cycle["identity"]:
                 raise Block("The operating database changed after the team identity plan.")
             result = team_identity.run_batch(
@@ -2112,10 +2130,9 @@ class Worker:
         teams = progress.get("duplicate_teams")
         if not teams:
             return
-        with self.connect() as db:
-            # The lookup scans every fixture of the merged teams; under host load it
-            # outlived the 15-second default (8 December 2026).
-            db.execute("SET statement_timeout = '10min'")
+        # The lookup scans every fixture of the merged teams; under host load it
+        # outlived the 15-second default (8 December 2026).
+        with self.connect(statement_timeout="10min") as db:
             found = matchday_duplicates.days_for_teams(db, [UUID(team) for team in teams])
         # The history sweep operation reassesses them at its next step.
         self.request_duplicate_days(day.isoformat() for day in found)
@@ -2203,10 +2220,9 @@ class Worker:
                 self.save(key, progress)
                 sweep["name_refold"] = self.refold_names()
                 sweep["season_identity"] = self.reconcile_seasons()
-                with self.connect() as db:
-                    # Full-history candidate discovery scans every fixture; under host
-                    # load it outlived the 15-second default (9 December 2026).
-                    db.execute("SET statement_timeout = '10min'")
+                # Full-history candidate discovery scans every fixture; under host
+                # load it outlived the 15-second default (9 December 2026).
+                with self.connect(statement_timeout="10min") as db:
                     found = matchday_duplicates.history_candidate_days(db)
                     recreated = self.recreated_duplicates(db)
                 # Days with an unresolved or failed pair are swept again even when the
@@ -2285,9 +2301,7 @@ class Worker:
         register = self.duplicate_directory() / "duplicate-unresolved.json"
         totals: dict[str, int] = dict(sweep.get("totals") or {})
         attempts: dict[str, int] = dict(sweep.get("attempts") or {})
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '15min'")
-            db.execute("SET lock_timeout = '30s'")
+        with self.connect(read_only=False, statement_timeout="15min", lock_timeout="30s") as db:
             # A waiting release cutover ends the sweep after a committed, saved day.
             while (
                 queue
@@ -2633,13 +2647,11 @@ class Worker:
     def prepare_team_identities(self, key: str, progress: dict[str, Any]) -> None:
         """Phase 1a: redirects, fixture moves and admission, each committed and saved."""
         self.team_stage(key, progress, "prepare", "Preparing: recording competition redirects.")
-        with self.connect(read_only=False) as db:
-            db.execute("SET statement_timeout = '45min'")
+        # Identity writers share the admission fence; wait for it rather than
+        # failing on the worker's default one-second lock timeout.
+        with self.connect(read_only=False, statement_timeout="45min", lock_timeout="60s") as db:
             # Duplicate competition IDs first (COMP-01): the team gates compare
             # competitions by root.
-            # Identity writers share the admission fence; wait for it rather than
-            # failing on the worker's default one-second lock timeout.
-            db.execute("SET lock_timeout = '60s'")
             progress["competition_standardization"] = (
                 competition_standardization.standardize_metadata(db, dry_run=False)
                 | {"at": iso(self.now())}
