@@ -632,7 +632,7 @@ def _verified_teams(sync: OperationalProviderSync, match: _Match) -> dict[str, s
            WHERE fixture_id=%s""",
         (match.target.fixture,),
     ).fetchone()
-    mapped = tuple(sync._mapped_or_scoped_team(key) for key in match.detail.teams)
+    mapped = tuple(sync._canonical_or_scoped_team(key) for key in match.detail.teams)
     if canonical is None or mapped != canonical:
         return None
     return dict(zip(match.detail.teams, map(str, mapped), strict=True))

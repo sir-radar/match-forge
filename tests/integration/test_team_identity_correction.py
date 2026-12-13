@@ -1054,6 +1054,11 @@ def test_populated_replaced_native_upgrade_is_prospective_and_idempotent(tmp_pat
                 "CREATE FUNCTION football.product_team_merge_at(uuid, timestamptz) "
                 "RETURNS uuid LANGUAGE sql STABLE AS 'SELECT $1'"
             )
+            # Competition redirects (20261130091501) likewise: no redirect exists yet.
+            c.execute(
+                "CREATE FUNCTION football.product_competition_root(uuid) "
+                "RETURNS uuid LANGUAGE sql STABLE AS 'SELECT $1'"
+            )
             # The official-kickoff guard reads kickoff corrections (20261206120004); an
             # empty seeding-only table means no correction exists.
             c.execute(
@@ -1063,6 +1068,7 @@ def test_populated_replaced_native_upgrade_is_prospective_and_idempotent(tmp_pat
             request = seed_replaced_native(c, tmp_path)
             c.execute("DROP TABLE football.fixture_kickoff_corrections")
             c.execute("DROP FUNCTION football.product_team_merge_at(uuid, timestamptz)")
+            c.execute("DROP FUNCTION football.product_competition_root(uuid)")
             c.execute(
                 "ALTER TABLE football.competition_provider_mappings "
                 "DROP COLUMN provider_competition_scope"
