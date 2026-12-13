@@ -47,6 +47,7 @@ PROVIDER_ASSESSMENT_HANDLER = "provider-integrity-assessment@1"
 # Same holds; the reviewed manifest is config/provider-integrity/<operation id>.json.
 DECLARED_PROVIDER_HOLD_HANDLER = "provider-integrity-holds@2"
 GLOBAL_RECONCILIATION_HANDLER = "global-fixture-reconciliation@1"
+DUPLICATE_SWEEP_HANDLER = "duplicate-history-sweep@1"
 # Reviewed wrong provider kickoffs, in config/provider-integrity/<operation id>.json.
 PROVIDER_KICKOFF_HANDLER = "provider-kickoff-corrections@1"
 
@@ -350,6 +351,26 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="BOUNDED_STEP",
+    ),
+    # AUTONOMOUS_DUPLICATE_PREREQUISITES_V1 history sweep: Resolve Duplicates on every
+    # candidate day every 24 hours and on the days R08 merges settle, independent of
+    # R08's own state. Standing: it never completes, it waits for the next sweep.
+    DUPLICATE_SWEEP_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/fixture_matchday_duplicates.py",
+            "python/football/src/football/product/pair_failures.py",
+        ),
+        1,
+        "Every candidate day was reassessed this sweep; each held or failed pair is in"
+        " duplicate-unresolved.json with its reason until it settles.",
+        "Committed days stay resolved. A failed day or pair is retried by the next sweep;"
+        " investigate a recurring one from the register.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="COOPERATIVE",
     ),
 }
 

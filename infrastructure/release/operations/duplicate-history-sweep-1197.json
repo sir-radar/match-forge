@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "duplicate-history-sweep",
+      "handler": "duplicate-history-sweep@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Run the daily Resolve Duplicates history sweep as its own standing operation, independent of R08, keeping every failed or held pair visible until it settles.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": []
+    }
+  ]
+}
