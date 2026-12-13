@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -15,10 +14,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.product.competition_identity_aliases import CompetitionAliases
-from football.product.domain import (
-    normalize_team_name,
-    sha256_json,
-)
+from football.product.domain import sha256_json
 from football.product.sync_progress import ProgressReporter, no_progress
 from football.providers.fotmob import (
     FotmobLiveScore,
@@ -248,15 +244,6 @@ def _detail_priority(item: FixtureObservation, fixture_id: UUID | None) -> tuple
     else:
         rank = 5
     return rank, abs((item.kickoff_at - item.observed_at).total_seconds()), item.provider_match_id
-
-
-def _normalize_competition_name(value: str) -> str:
-    normalized = normalize_team_name(value)
-    normalized = re.sub(r"\blaliga\b", "la liga", normalized)
-    normalized = re.sub(r"\bj league 2\b", "j2 league", normalized)
-    normalized = re.sub(r"\bj league\b", "j1 league", normalized)
-    normalized = re.sub(r"\bliga nacional apertura\b", "liga nacional", normalized)
-    return normalized
 
 
 def _fixture_observation_digests(

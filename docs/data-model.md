@@ -31,7 +31,7 @@ Some providers reuse one native competition ID for several real competitions and
 | --- | --- |
 | `identity.names` | The one name fold, `normalize_team_name`, `similar_names` and `team_category` (senior, women's, youth, reserve). |
 | `identity.countries` | Country keys: spelling variants, UK nations, clubs in a neighbour's league. |
-| `identity.resolver` | `IdentityResolver`: the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). Batched and cached per resolver; create one per unit of work. |
+| `identity.resolver` | `IdentityResolver`: batched provider bindings (`TeamBinding`, `CompetitionBinding`: mapped team, team after merges, confidence, admission); the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). Batched and cached per resolver; create one per unit of work. |
 | `identity.evidence` | Rule `same-identity-v1`: whether two stored team IDs are one team, from a merge in force or settled duplicate fixtures, with the refusals below. |
 | `identity.decisions` | `Decision`: outcome, basis, reason, evidence and rule version. |
 | `identity.audit` | Read-only diagnostics, `uv run python -m scripts.identity_audit` on the operating database. |
@@ -40,6 +40,8 @@ Evidence ranks, strongest first: operator decision (an Admin binding, a manual m
 
 A team is never its club: a club's women's, youth and reserve sides are different teams, and `same-identity-v1` never joins different kinds of side, teams that played each other, teams whose known countries disagree, or a pair whose merge was reversed. A competition is never its season or stage: competitions resolve through `competition_identity_redirects`, season rows through `season_redirects`, and competition names are read by `product.competition_identity`, which keeps season labels, stages, markers and confederations apart.
 
+A new row stores a provider team's mapped team (after identity corrections, before merges), so reversing a merge restores it; comparisons with stored fixtures use the team after merges, as `product_effective_fixtures` does. A competition name proposes a candidate competition and binds only when the row's teams already play in it: a mapped team of the row, or both clubs by name or alias. One club's name or a shared kickoff time never does. The rule applies when a binding is made: a stored full-confidence mapping is read first and is never re-evaluated, retired or retargeted by it. Stored bindings made under the earlier rule are listed in the [13 December census](evidence/identity-competition-bindings-2026-12-13.json); those without enough evidence go to Admin review (stage 4), never to automatic retirement.
+
 Consumers move onto the resolver in stages ([plan and status](#identity-consumer-migration)).
 
 ### Identity consumer migration
@@ -47,7 +49,7 @@ Consumers move onto the resolver in stages ([plan and status](#identity-consumer
 | Stage | Consumers | Status |
 | --- | --- | --- |
 | 1 | Derby links (`rivalries.identity`, `bindings`, `linking`), API-Football and football-data.org sync (`product.sync_identity`) | On the resolver |
-| 2 | Operational provider sync (`operational_identity`, `operational_support`), season and team admission | Pending |
+| 2 | Operational provider sync (`operational_identity`, `operational_support`, `soccerway_details`): provider team and competition bindings, candidate comparison, name matching and competition corroboration | On the resolver |
 | 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_same_event`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`), results, statistics and standings recovery | Pending |
 | 4 | External predictions (`external_prediction_matching`, `external_match_context`, `external_predictions`), Resolution Center and identity correction | Pending |
 | 5 | Reconciliation of existing records: read-only dry run first; no merge without an owner decision | Pending |

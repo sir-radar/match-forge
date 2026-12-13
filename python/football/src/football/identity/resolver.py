@@ -17,7 +17,8 @@ later merge or reversal is seen by the next one.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -28,25 +29,92 @@ from football.identity.decisions import Basis, Decision, Outcome
 
 # Bindings an operator made or corrected; a sync never replaces them.
 OPERATOR_METHODS = frozenset({"manual"})
-_TEAM_MAPPING_SQL = """SELECT football.product_team_merge_at(
+_TEAM_BINDINGS_SQL = """SELECT DISTINCT ON (m.provider_team_id)
+       m.provider_team_id, m.id, m.team_id, m.effective_team_id,
+       football.product_team_merge_at(
            m.effective_team_id, coalesce(%(at)s::timestamptz, statement_timestamp())),
-       m.team_id, m.effective_team_id, m.mapping_method, m.mapping_confidence
+       m.mapping_method, m.mapping_confidence,
+       football.product_mapping_trusted('team', m.id, m.effective_team_id)
 FROM football.product_effective_team_mappings m
 JOIN football.providers p ON p.id = m.provider_id
-WHERE p.code = %(provider)s AND m.provider_team_id = %(native)s AND m.valid_to IS NULL
-ORDER BY m.mapping_confidence DESC, m.first_seen_at"""
+WHERE p.code = %(provider)s AND m.provider_team_id = ANY(%(natives)s) AND m.valid_to IS NULL
+ORDER BY m.provider_team_id, m.mapping_confidence DESC, m.first_seen_at"""
 _TEAM_ALIAS_SQL = """SELECT football.product_team_merge_at(
            team_id, coalesce(%(at)s::timestamptz, statement_timestamp())), team_id
 FROM football.product_team_aliases
 WHERE provider_code = %(provider)s AND provider_team_id = %(native)s"""
-_COMPETITION_MAPPING_SQL = """SELECT DISTINCT football.product_competition_root(m.competition_id),
-       m.mapping_method
+_COMPETITION_BINDINGS_SQL = """SELECT m.id, m.competition_id,
+       football.product_competition_root(m.competition_id), m.provider_competition_scope,
+       m.mapping_method, m.mapping_confidence,
+       football.product_mapping_trusted('competition', m.id, m.competition_id)
 FROM football.competition_provider_mappings m
 JOIN football.providers p ON p.id = m.provider_id
 WHERE p.code = %(provider)s AND m.provider_competition_id = %(native)s
   AND m.valid_to IS NULL
   AND (%(scope)s::text IS NULL OR m.provider_competition_scope IN ('', %(scope)s))
-  AND (NOT %(full)s OR m.mapping_confidence = 1)"""
+ORDER BY m.mapping_confidence DESC, m.first_seen_at, m.id"""
+
+
+@dataclass(frozen=True)
+class TeamBinding:
+    """A provider team ID's mapping in force.
+
+    ``effective_team_id`` is the team the mapping binds after identity corrections: what
+    a new fixture row stores, so reversing a later merge still restores it.
+    ``canonical_id`` is that team through merges in force: what comparisons use.
+    """
+
+    native_id: str
+    mapping_id: UUID
+    team_id: UUID
+    effective_team_id: UUID
+    canonical_id: UUID
+    method: str
+    confidence: float
+    trusted: bool
+
+    @property
+    def full(self) -> bool:
+        """Full confidence and admitted: what ingestion may act on."""
+        return self.confidence == 1 and self.trusted
+
+    @property
+    def operator(self) -> bool:
+        return self.method in OPERATOR_METHODS or self.effective_team_id != self.team_id
+
+    def decision(self, provider: str) -> Decision:
+        return Decision(
+            "team",
+            f"{provider}:{self.native_id}",
+            Outcome.CONFIRMED if self.operator else Outcome.RESOLVED,
+            self.canonical_id,
+            Basis.ADMIN_DECISION if self.operator else Basis.PROVIDER_MAPPING,
+            evidence={
+                "mapping_id": str(self.mapping_id),
+                "mapped_team_id": str(self.team_id),
+                "effective_team_id": str(self.effective_team_id),
+                "mapping_method": self.method,
+                "mapping_confidence": self.confidence,
+                "trusted": self.trusted,
+            },
+        )
+
+
+@dataclass(frozen=True)
+class CompetitionBinding:
+    """One mapping in force of a provider competition ID (one per scope it carries)."""
+
+    mapping_id: UUID
+    competition_id: UUID
+    canonical_id: UUID
+    scope: str
+    method: str
+    confidence: float
+    trusted: bool
+
+    @property
+    def full(self) -> bool:
+        return self.confidence == 1 and self.trusted
 
 
 class IdentityResolver:
@@ -55,6 +123,10 @@ class IdentityResolver:
         self._teams: dict[tuple[UUID, datetime | None], UUID] = {}
         self._competitions: dict[UUID, UUID] = {}
         self._seasons: dict[UUID, UUID] = {}
+        self._team_bindings: dict[tuple[str, datetime | None], dict[str, TeamBinding | None]] = {}
+        self._competition_bindings: dict[
+            tuple[str, str, str | None], tuple[CompetitionBinding, ...]
+        ] = {}
 
     # --- stored identities --------------------------------------------------------
 
@@ -101,6 +173,46 @@ class IdentityResolver:
 
     # --- provider identities ------------------------------------------------------
 
+    def provider_team_bindings(
+        self, provider: str, native_ids: Iterable[str | None], *, at: datetime | None = None
+    ) -> dict[str, TeamBinding]:
+        """The mapping in force of each provider team ID that has one (batched)."""
+        natives = sorted({native for native in native_ids if native})
+        cache = self._team_bindings.setdefault((provider, at), {})
+        missing = [native for native in natives if native not in cache]
+        if missing:
+            found = {
+                row[0]: TeamBinding(
+                    row[0], row[1], row[2], row[3], row[4], row[5], float(row[6]), bool(row[7])
+                )
+                for row in self._connection.execute(
+                    _TEAM_BINDINGS_SQL, {"provider": provider, "natives": missing, "at": at}
+                )
+            }
+            for native in missing:
+                cache[native] = found.get(native)
+        return {native: binding for native in natives if (binding := cache[native]) is not None}
+
+    def provider_competition_bindings(
+        self, provider: str, native_id: str, *, scope: str | None = None
+    ) -> Sequence[CompetitionBinding]:
+        """Every mapping in force of a provider competition ID, strongest first.
+
+        ``scope`` keeps unscoped mappings and those carrying that scope; None keeps all.
+        """
+        key = (provider, native_id, scope)
+        if key not in self._competition_bindings:
+            self._competition_bindings[key] = tuple(
+                CompetitionBinding(
+                    row[0], row[1], row[2], row[3], row[4], float(row[5]), bool(row[6])
+                )
+                for row in self._connection.execute(
+                    _COMPETITION_BINDINGS_SQL,
+                    {"provider": provider, "native": native_id, "scope": scope},
+                )
+            )
+        return self._competition_bindings[key]
+
     def provider_team(
         self,
         provider: str,
@@ -118,23 +230,9 @@ class IdentityResolver:
         """
         subject = f"{provider}:{native_id}"
         params = {"provider": provider, "native": native_id, "at": at}
-        mapping = self._connection.execute(_TEAM_MAPPING_SQL, params).fetchone()
-        if mapping is not None:
-            canonical, mapped, effective, method, confidence = mapping
-            operator = method in OPERATOR_METHODS or effective != mapped
-            return Decision(
-                "team",
-                subject,
-                Outcome.CONFIRMED if operator else Outcome.RESOLVED,
-                canonical,
-                Basis.ADMIN_DECISION if operator else Basis.PROVIDER_MAPPING,
-                evidence={
-                    "mapped_team_id": str(mapped),
-                    "effective_team_id": str(effective),
-                    "mapping_method": method,
-                    "mapping_confidence": float(confidence),
-                },
-            )
+        binding = self.provider_team_bindings(provider, (native_id,), at=at).get(native_id)
+        if binding is not None:
+            return binding.decision(provider)
         alias = self._connection.execute(_TEAM_ALIAS_SQL, params).fetchone()
         if alias is not None:
             return Decision(
@@ -180,11 +278,12 @@ class IdentityResolver:
         resolve to nothing.
         """
         subject = f"{provider}:{native_id}" + (f"|{scope}" if scope else "")
-        rows = self._connection.execute(
-            _COMPETITION_MAPPING_SQL,
-            {"provider": provider, "native": native_id, "scope": scope, "full": full_confidence},
-        ).fetchall()
-        roots = sorted({row[0] for row in rows}, key=str)
+        bindings = [
+            binding
+            for binding in self.provider_competition_bindings(provider, native_id, scope=scope)
+            if not full_confidence or binding.confidence == 1
+        ]
+        roots = sorted({binding.canonical_id for binding in bindings}, key=str)
         if len(roots) > 1:
             return Decision(
                 "competition",
@@ -194,7 +293,7 @@ class IdentityResolver:
                 evidence={"competition_ids": [str(root) for root in roots]},
             )
         if roots:
-            methods = {row[1] for row in rows}
+            methods = {binding.method for binding in bindings}
             operator = bool(methods & OPERATOR_METHODS)
             return Decision(
                 "competition",

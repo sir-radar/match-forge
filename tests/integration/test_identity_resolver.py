@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +14,7 @@ import pytest
 from football.identity.audit import read_database, report
 from football.identity.decisions import Basis, Outcome
 from football.identity.resolver import IdentityResolver
+from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import FALLBACK_PROVIDER_CODE
 from psycopg.types.json import Jsonb
@@ -79,25 +81,51 @@ def _seed(c: psycopg.Connection[Any]) -> None:
     )
 
 
-def _team_mapping(c: psycopg.Connection[Any], team: UUID, native: str, method: str) -> None:
-    c.execute(
+def _team_mapping(c: psycopg.Connection[Any], team: UUID, native: str, method: str) -> UUID:
+    row = c.execute(
         """INSERT INTO football.team_provider_mappings (team_id,provider_id,provider_team_id,
                first_seen_at,last_seen_at,mapping_method,mapping_confidence,source_snapshot_id)
-           VALUES (%s,%s,%s,%s,%s,%s,1,%s)""",
+           VALUES (%s,%s,%s,%s,%s,%s,1,%s) RETURNING id""",
         (team, PROVIDER, native, NOW, NOW, method, SNAPSHOT),
-    )
+    ).fetchone()
+    assert row is not None
+    return UUID(str(row[0]))
+
+
+def _admit(c: psycopg.Connection[Any], kind: str, mapping: UUID, canonical: UUID) -> None:
+    """Admit a mapping with validated source evidence, as identity admission does."""
+    resource = c.execute(
+        """INSERT INTO football.source_resources (source_snapshot_id,provider_path,sha256,
+               size_bytes,media_type,parse_status,validation_status,acquired_at)
+           VALUES (%s,%s,%s,5,'application/json','parsed','valid',%s) RETURNING id""",
+        (SNAPSHOT, f"{kind}-{mapping}.json", "a" * 64, NOW),
+    ).fetchone()
+    assert resource is not None
+    c.execute(
+        """INSERT INTO football.product_identity_admissions (entity_type,mapping_id,canonical_id,
+               provider_code,provider_entity_id,disposition,reason,source_snapshot_id,
+               source_observed_at,evidence,evidence_sha256)
+           VALUES (%s,%s,%s,'identity_test','native','CROSSWALK','test',%s,%s,%s,%s)""",
+        (
+            kind, mapping, canonical, SNAPSHOT, NOW,
+            Jsonb({"source_resource_id": str(resource[0]), "sha256": "a" * 64,
+                   "provider_entity_id": "native"}), "b" * 64,
+        ),
+    )  # fmt: skip
 
 
 def _competition_mapping(
     c: psycopg.Connection[Any], competition: UUID, native: str, scope: str
-) -> None:
-    c.execute(
+) -> UUID:
+    row = c.execute(
         """INSERT INTO football.competition_provider_mappings (competition_id,provider_id,
                provider_competition_id,provider_competition_scope,first_seen_at,last_seen_at,
                mapping_method,mapping_confidence,source_snapshot_id)
-           VALUES (%s,%s,%s,%s,%s,%s,'deterministic',1,%s)""",
+           VALUES (%s,%s,%s,%s,%s,%s,'deterministic',1,%s) RETURNING id""",
         (competition, PROVIDER, native, scope, NOW, NOW, SNAPSHOT),
-    )
+    ).fetchone()
+    assert row is not None
+    return UUID(str(row[0]))
 
 
 def _merge(c: psycopg.Connection[Any], survivor: UUID, absorbed: UUID) -> UUID:
@@ -208,3 +236,91 @@ def test_audit_runs_read_only_on_the_schema(connection: psycopg.Connection[Any])
     result = report(rows, columns)
     assert result["totals"]["team_records"] >= 4
     assert {"team_duplicates", "competition_duplicates"} <= result.keys()
+
+
+def _fixture(
+    c: psycopg.Connection[Any], number: int, home: UUID, away: UUID, kickoff: datetime
+) -> UUID:
+    fixture = UUID(int=7500 + number)
+    c.execute(
+        "INSERT INTO football.matches (id,competition_id,season_id) VALUES (%s,%s,%s)",
+        (fixture, SERIE_A, SEASON),
+    )
+    c.execute(
+        """INSERT INTO football.product_fixtures (fixture_id,competition_id,home_team_id,
+               away_team_id,kickoff_at,status,result_score_basis,forecast_availability,
+               updated_at,identity_status)
+           VALUES (%s,%s,%s,%s,%s,'SCHEDULED','UNKNOWN','NOT_ENOUGH_HISTORY',%s,'VERIFIED')""",
+        (fixture, SERIE_A, home, away, kickoff, kickoff),
+    )
+    return fixture
+
+
+def test_ingestion_stores_the_mapped_team_and_compares_the_merged_one(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """A new row keeps the mapped team (a reversed merge restores it); comparisons with
+    stored fixtures, which read merges, use the team it now is."""
+    mapping = _team_mapping(connection, LAZIO, "487", "deterministic")
+    _admit(connection, "team", mapping, LAZIO)
+    _merge(connection, SS_LAZIO, LAZIO)
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="identity_test")
+    assert sync._mapped_or_scoped_team("487") == LAZIO
+    assert sync._canonical_or_scoped_team("487") == SS_LAZIO
+    binding = IdentityResolver(connection).provider_team_bindings("identity_test", ["487"])["487"]
+    assert (binding.effective_team_id, binding.canonical_id, binding.full) == (
+        LAZIO,
+        SS_LAZIO,
+        True,
+    )
+    unknown = sync._canonical_or_scoped_team("999")
+    assert unknown == sync._provider_scoped_identity("team_provider_mappings", "999")
+
+
+def test_competition_bindings_keep_scopes_and_redirects_apart(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    connection.execute(
+        "SELECT football.record_competition_redirect(%s,%s,'crosswalk_successor_v1',%s,%s)",
+        (SERIE_A_COPY, SERIE_A, Jsonb({"test": True}), "c" * 64),
+    )
+    group_a = _competition_mapping(connection, SERIE_A_COPY, "147", "serie c group a")
+    _admit(connection, "competition", group_a, SERIE_A_COPY)
+    _competition_mapping(connection, OTHER, "147", "serie c group b")
+    resolver = IdentityResolver(connection)
+    scoped = resolver.provider_competition_bindings("identity_test", "147", scope="serie c group a")
+    assert [(b.competition_id, b.canonical_id, b.full) for b in scoped] == [
+        (SERIE_A_COPY, SERIE_A, True)
+    ]
+    assert len(resolver.provider_competition_bindings("identity_test", "147")) == 2
+
+
+def test_a_competition_name_binds_only_when_the_rows_teams_play_in_it(
+    connection: psycopg.Connection[Any], tmp_path: Path
+) -> None:
+    """Regression: one club's name or a shared kickoff time corroborated a name match."""
+    kickoff = NOW + timedelta(days=3)
+    _fixture(connection, 1, SS_LAZIO, ROMA, kickoff)
+    sync = OperationalProviderSync(connection, tmp_path, provider_code="identity_test")
+
+    def row(home: str, away: str, home_id: str = "h", away_id: str = "a") -> Any:
+        return type(
+            "Row",
+            (),
+            {
+                "home_team_name": home,
+                "away_team_name": away,
+                "provider_home_team_id": home_id,
+                "provider_away_team_id": away_id,
+                "kickoff_at": kickoff,
+            },
+        )()
+
+    assert not sync._competition_corroborated(row("Unknown FC", "Other FC"), SERIE_A)
+    assert not sync._competition_corroborated(row("SS Lazio", "Other FC"), SERIE_A)
+    assert sync._competition_corroborated(row("SS Lazio", "AS Roma"), SERIE_A)
+    mapping = _team_mapping(connection, SS_LAZIO, "lazio-native", "deterministic")
+    _admit(connection, "team", mapping, SS_LAZIO)
+    assert sync._competition_corroborated(
+        row("Lazio Roma", "Other FC", home_id="lazio-native"), SERIE_A
+    )

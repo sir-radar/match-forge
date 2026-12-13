@@ -69,6 +69,13 @@ _SYNONYMS = {
     "second": "2",
     "third": "3",
 }
+# Spellings providers print for one competition name, read before comparing words.
+_SPELLINGS = (
+    (re.compile(r"\blaliga\b"), "la liga"),
+    (re.compile(r"\bj league 2\b"), "j2 league"),
+    (re.compile(r"\bj league\b"), "j1 league"),
+    (re.compile(r"\bliga nacional apertura\b"), "liga nacional"),
+)
 # Words that never distinguish one competition from another.
 _FILLER = frozenset({"the", "of", "de", "del", "clubs", "s", "fc"})
 
@@ -123,9 +130,12 @@ def competition_name_key(
     """
     markers = competition_markers(name or "")
     resolved_conf = confederation if confederation is not None else extract_confederation(name)
+    text = " ".join(re.findall(r"[a-z0-9]+", fold(name or "")))
+    for spelling, canonical in _SPELLINGS:
+        text = spelling.sub(canonical, text)
     words = frozenset(
         _SYNONYMS.get(word, word)
-        for word in re.findall(r"[a-z0-9]+", fold(name or ""))
+        for word in text.split()
         if word not in WOMEN_WORDS
         and word not in _FILLER
         and not re.fullmatch(r"(?:u|sub)(1[5-9]|2[0-3])|under|sub", word)
@@ -350,6 +360,21 @@ def _name_texts(name: str | None, country: str) -> set[str]:
     if country and words and _ASSOCIATIONS.get(words[0]) == country and set(rest) - _GENERIC_WORDS:
         variants.add(" ".join(rest))
     return variants
+
+
+def competition_names_match(
+    provider_name: str, canonical_name: str, *, scope_prefixed: bool = False
+) -> bool:
+    """A provider's printed competition name reads as the canonical competition's name.
+
+    ``scope_prefixed`` reads a "COUNTRY: Name" print (Soccerway) without its prefix too.
+    Like every name rule, a match only proposes a candidate.
+    """
+    canonical = competition_name_key(canonical_name)
+    printed = [provider_name]
+    if scope_prefixed and ": " in provider_name:
+        printed.append(provider_name.partition(": ")[2].strip())
+    return any(text and names_agree(competition_name_key(text), canonical) for text in printed)
 
 
 def names_agree(left: CompetitionNameKey, right: CompetitionNameKey) -> bool:

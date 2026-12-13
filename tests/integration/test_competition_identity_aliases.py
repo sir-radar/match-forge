@@ -150,7 +150,13 @@ def test_an_unresolved_prediction_resolves_once_the_name_is_verified(database: s
 
 def test_admission_binds_one_competition_for_every_provider(database: str, tmp_path: Path) -> None:
     def resolve(c: Any, provider: str, name: str, country: str = "Germany", away: str = "Away"):
-        row = SimpleNamespace(home_team_name="Home", away_team_name=away, kickoff_at=KICKOFF + DAY)
+        row = SimpleNamespace(
+            home_team_name="Home",
+            away_team_name=away,
+            provider_home_team_id=None,
+            provider_away_team_id=None,
+            kickoff_at=KICKOFF + DAY,
+        )
         sync = OperationalProviderSync(c, tmp_path, provider_code=provider)
         normalized = normalize_canonical_competition("", name, country)
         return sync._resolve_verified_competition(row, normalized)  # type: ignore[arg-type]

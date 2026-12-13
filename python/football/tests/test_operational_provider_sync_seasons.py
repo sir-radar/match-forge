@@ -180,14 +180,20 @@ def test_nearby_verified_fixture_does_not_record_season_unavailable(
 
 
 def test_competition_and_team_names_match_boundaries() -> None:
-    from football.product.operational_identity import _competition_names_match, _team_names_match
+    from football.identity.names import team_names_match
+    from football.product.competition_identity import competition_names_match
 
-    assert _competition_names_match("soccerway", "ENGLAND: National League", "National League")
-    assert not _competition_names_match("fotmob", "ENGLAND: National League", "National League")
-    assert _team_names_match("Real Madrid", "Real Madrid CF", frozenset())
-    assert _team_names_match("Man Utd", "Manchester United", frozenset({"man united"}))
-    assert not _team_names_match("Arsenal U19", "Arsenal", frozenset({"arsenal u19"}))
-    assert not _team_names_match("Arsenal W", "Arsenal", frozenset({"arsenal w"}))
+    national = "ENGLAND: National League"
+    assert competition_names_match(national, "National League", scope_prefixed=True)
+    assert not competition_names_match(national, "National League")
+    assert competition_names_match("LaLiga", "La Liga")
+    assert competition_names_match("J League 2", "J2 League")
+    assert not competition_names_match("Premier League", "Premier League U21")
+    assert not competition_names_match("Serie A", "Serie A Women")
+    assert team_names_match("Real Madrid", "Real Madrid CF", frozenset())
+    assert team_names_match("Man Utd", "Manchester United", frozenset({"man united"}))
+    assert not team_names_match("Arsenal U19", "Arsenal", frozenset({"arsenal u19"}))
+    assert not team_names_match("Arsenal W", "Arsenal", frozenset({"arsenal w"}))
 
 
 def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> None:
@@ -215,11 +221,17 @@ def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> 
         )
     ]
     connection.execute.return_value.fetchall.side_effect = [
-        [(competition_id,)],  # _trusted_competitions_for_row
-        [],  # _trusted_teams_for_row
         [],  # _team_aliases_for_candidates
     ]
     sync = OperationalProviderSync(connection, tmp_path, provider_code="soccerway")
+    sync._trusted_competitions_for_row = MagicMock(  # type: ignore[method-assign]
+        return_value={competition_id}
+    )
+    sync._trusted_teams_for_row = MagicMock(return_value={})  # type: ignore[method-assign]
+    identity = MagicMock()
+    identity.teams.side_effect = lambda ids: {team: team for team in ids}
+    identity.competitions.side_effect = lambda ids: {item: item for item in ids}
+    sync._identity = MagicMock(return_value=identity)  # type: ignore[method-assign]
     sync._candidate_mapping_conflict = MagicMock(return_value=None)  # type: ignore[method-assign]
     sync._fixture_parent = MagicMock(return_value=fixture_id)  # type: ignore[method-assign]
     sync._record_mapping_decision = MagicMock()  # type: ignore[method-assign]
