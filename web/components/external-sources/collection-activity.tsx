@@ -69,13 +69,13 @@ export async function CollectionActivity({ day, source, page, asOf }: { day: str
     {source && <Link href={`${basePath}?view=activity&date=${day}`} className="underline">Show all sources</Link>}
     <CollectionJobs activity={activity} source={source} />
     {activity.recovery.length > 0 && <section aria-labelledby="external-recovery-heading">
-      <h3 id="external-recovery-heading">Automatic recovery</h3>
+      <h3 id="external-recovery-heading">Dates to collect again</h3>
       <ul className="space-y-1">
         {activity.recovery.map((item) => <li key={`${item.source_code}:${item.prediction_date}`}>
           {item.source_code} · {item.prediction_date} · {describeIssue(item.status)?.title ?? item.status}
           {" · "}{item.retry_count} retries · {Date.parse(item.retry_at) <= Date.parse(activity.read_at)
             ? "Ready to retry"
-            : <>Next check <time dateTime={item.retry_at}>{item.retry_at}</time></>}
+            : <>Retry available from <time dateTime={item.retry_at}>{item.retry_at}</time></>}
         </li>)}
       </ul>
       {!source && activity.recovery.some((item) => item.prediction_date === day &&

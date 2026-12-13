@@ -6,6 +6,8 @@ import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
+import { FullSyncPanel } from "@/components/full-sync-panel";
+import { Metric } from "@/components/sync-metric";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
@@ -23,7 +25,6 @@ type Action = {
 
 // Bulk and maintenance operations stay available but collapsed.
 const ADVANCED_ACTIONS: Action[] = [
-  { type: "ALL_DATA", title: "Full data sync", description: "API-Football fixtures first, then the other providers at once, predictions as soon as their inputs are in, and finally FotMob. Refresh predictions again afterwards to use fixtures only FotMob had.", button: "Run full sync", start: api.startAllDataSync },
   { type: "MVP_SYNC", title: "API-Football fixtures", description: "Backfill the selected fixture range, update scores, then refresh history and standings.", button: "Sync API-Football", start: api.startMvpSync },
   { type: "FORECAST_REFRESH", title: "Forecast refresh", description: "Generate missing forecasts from stored history.", button: "Refresh forecasts", start: api.startForecastRefresh },
   { type: "EXTERNAL_PREDICTIONS", title: "External prediction collection", description: "Collect predictions from enabled public sources.", button: "Collect predictions", start: api.startExternalPredictionsSync },
@@ -45,6 +46,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
   const now = useMinuteClock(clock);
   const recovery = runs.find((run) => run.sync_type === "RESULT_RECOVERY" && !["QUEUED", "RUNNING"].includes(run.status));
   const revision = runs.filter((run) => run.status === "QUEUED" || run.status === "RUNNING").length + runs.length;
+  const fullSync = runs.find((run) => run.sync_type === "ALL_DATA");
   const failures = Object.entries(actionErrors).filter(([, message]) => message);
   const runFailures = failures.flatMap(([key, message]) => runs.filter((run) => run.run_id === key).map((run) => ({ run, message })));
 
@@ -55,13 +57,20 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       {!loading && <LiveUpdateStatus available={state.checkpoint !== null} onRefresh={() => void reload()} />}
     </div></header>
     {error && <div className="sync-error" role="alert"><strong>Sync status unavailable</strong><span>{error}</span><button type="button" onClick={() => void reload()}>Retry status</button></div>}
-    {failures.filter(([key]) => key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key)).map(([key, message]) => <div key={key} className="sync-error" role="alert">
+    {failures.filter(([key]) => key !== "SOCCERWAY_BACKFILL" && key !== "ALL_DATA" && !key.includes("/") && !runs.some((run) => run.run_id === key)).map(([key, message]) => <div key={key} className="sync-error" role="alert">
       <strong>{syncTypeLabel(key as SyncType) ?? "Sync"} request failed</strong><span>{message}</span></div>)}
+    <FullSyncPanel latest={fullSync} schedule={state.fullSyncSchedule} now={now} loading={loading} blockedReason={blockedReason("ALL_DATA")} busy={submitting.ALL_DATA !== undefined}
+      error={actionErrors.ALL_DATA} stopping={fullSync !== undefined && submitting[fullSync.run_id] === "STOP"} retryBlocked={fullSync !== undefined && state.retryBlocked(fullSync)}
+      stepState={(step) => {
+        const key = fullSync ? state.stepKey(fullSync, step) : "";
+        return { busy: submitting[key] !== undefined, blocked: loading || laneBusy(step.sync_type as SyncType), error: actionErrors[key] };
+      }}
+      onStart={() => void start("ALL_DATA", api.startAllDataSync)} onStop={(run) => void stop(run)} onRetry={(run) => void retry(run)} onRetryStep={(run, step) => void state.retryStep(run, step)} />
     <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
     <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} now={now} />
     <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Official sources">
-      <span>Official publishers: add or discover sources, admit them and schedule acquisition.</span>
+      <span>Official publishers: add or discover sources and admit them. Full Sync acquires the ones that are due.</span>
       <Link className="font-semibold underline" prefetch={false} href="/admin/data-sync/official-sources">Official Sources</Link>
     </nav>
     <nav className="coverage-panel flex flex-wrap items-center justify-between gap-3 p-3" aria-label="Detailed diagnostics">
@@ -73,7 +82,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       controls={{ runs, canStop: stoppable, stopping: (run) => submitting[run.run_id] !== undefined, onStop: (run) => void stop(run) }}>
       {runFailures.map(({ run, message }) => <div key={run.run_id} className="sync-error" role="alert"><strong>{runLabel(run)} request failed</strong><span>{message}</span></div>)}
     </SyncAuditLog>
-    <AdvancedOperations filters={filters} setFilters={setFilters} configuration={providerConfiguration} coverage={coverage} coverageState={coverageState} loading={loading}
+    <AdvancedOperations filters={filters} setFilters={setFilters} coverage={coverage} coverageState={coverageState} loading={loading}
       busy={(action) => submitting[action.type] === (action.historyProvider ?? action.type)}
       blocked={(action) => loading || laneBusy(action.type) || (action.historyProvider !== undefined && !providerConfiguration[`${action.historyProvider}_enabled`])}
       onStart={(action) => void start(action.type, action.start, action.historyProvider)} runs={runs}
@@ -116,7 +125,7 @@ type OverviewProps = { runs: SyncRun[]; coverage: HistoricalCoverage | null; ope
 function Overview({ runs, coverage, operations, configuration, recovery }: OverviewProps) {
   const overdue = typeof recovery?.summary.overdue === "number" ? recovery.summary.overdue : null;
   return <section className="coverage-panel" aria-label="Operational overview"><dl className="lg:grid-cols-4!">
-    <Metric term="Automatic updates" value={configuration.operational_sync_interval === "0s" ? "Off" : `Every ${configuration.operational_sync_interval}`} detail={`Last success ${formatTime(lastSuccess(runs, LIVE_TYPES)?.finished_at)}`} />
+    <Metric term="Live score updates" value={configuration.operational_sync_interval === "0s" ? "Off" : `Every ${configuration.operational_sync_interval}`} detail={`Last success ${formatTime(lastSuccess(runs, LIVE_TYPES)?.finished_at)}`} />
     <Metric term="Live matches without a score" value={coverage ? countLabel(coverage.missing_live_scores) : "Unknown"} detail="In-play fixtures with no verified score" />
     <Metric term="Results awaiting recovery" value={countLabel(overdue)} detail={recovery ? `Checked ${formatTime(recovery.finished_at)}` : "No recovery run loaded"} />
     <Metric term="Operations in the last 24 hours" value={operations ? `${countLabel(operations.succeeded)} succeeded · ${countLabel(operations.failed)} failed` : "Unknown"}
@@ -148,15 +157,15 @@ function Attention({ runs, coverage, operations, recovery, now }: AttentionProps
 }
 
 type AdvancedProps = {
-  filters: Filters; setFilters: Dispatch<SetStateAction<Filters>>; configuration: ProviderConfiguration; coverage: HistoricalCoverage | null; coverageState: CoverageState; loading: boolean; runs: SyncRun[];
+  filters: Filters; setFilters: Dispatch<SetStateAction<Filters>>; coverage: HistoricalCoverage | null; coverageState: CoverageState; loading: boolean; runs: SyncRun[];
   soccerway: React.ReactNode; blockedReason: (action: Action) => string | undefined;
   busy: (action: Action) => boolean; blocked: (action: Action) => boolean; onStart: (action: Action) => void;
 };
 
-function AdvancedOperations({ filters, setFilters, configuration, coverage, coverageState, loading, runs, busy, blocked, blockedReason, onStart, soccerway }: AdvancedProps) {
+function AdvancedOperations({ filters, setFilters, coverage, coverageState, loading, runs, busy, blocked, blockedReason, onStart, soccerway }: AdvancedProps) {
   return <details className="coverage-panel">
     <summary className="cursor-pointer p-3 font-semibold">Advanced operations</summary>
-    <p className="px-3 pb-2 text-sm">Bulk synchronization, history acquisition and forecast maintenance. Routine updates run automatically.</p>
+    <p className="px-3 pb-2 text-sm">Bulk synchronization, history acquisition and forecast maintenance. Each button runs only its own operation; none of them has a schedule.</p>
     <div className="sync-controls flex-wrap">
       <label>Through date<input type="date" value={filters.date} onChange={(event) => setFilters({ ...filters, date: event.target.value })} /></label>
       <label>From date<input type="date" max={filters.date} value={filters.from_date} onChange={(event) => setFilters({ ...filters, from_date: event.target.value })} /></label>
@@ -173,16 +182,15 @@ function AdvancedOperations({ filters, setFilters, configuration, coverage, cove
         <button type="button" disabled={blocked(action)} aria-busy={busy(action)} onClick={() => onStart(action)}>{busy(action) ? "Starting…" : action.button}</button>
       </article>;
     })}{soccerway}</div>
-    <TechnicalCoverage coverage={coverage} state={coverageState} configuration={configuration} loading={loading} />
+    <TechnicalCoverage coverage={coverage} state={coverageState} loading={loading} />
   </details>;
 }
 
-type CoverageProps = { coverage: HistoricalCoverage | null; state: CoverageState; configuration: ProviderConfiguration; loading: boolean };
+type CoverageProps = { coverage: HistoricalCoverage | null; state: CoverageState; loading: boolean };
 
-function TechnicalCoverage({ coverage, state, configuration, loading }: CoverageProps) {
+function TechnicalCoverage({ coverage, state, loading }: CoverageProps) {
   if (loading) return <p className="p-3">Loading coverage…</p>;
   if (!coverage) return <p className="p-3" role="status">{state.status === "COMPUTING" ? "Coverage is being calculated. It appears with the next status update." : "Coverage is unavailable."}</p>;
-  const schedule = configuration.history_sync_enabled === undefined ? "Unknown" : configuration.history_sync_enabled ? `Every ${configuration.history_sync_interval ?? "unknown interval"}` : "Off";
   const metrics: [string, number | string | undefined][] = [
     ["Historical matches", coverage.historical_matches], ["Competitions with history", coverage.competitions_with_history],
     ["Teams with at least 10 matches", coverage.teams_with_10_matches], ["Teams below 10", coverage.teams_below_10_matches],
@@ -192,15 +200,10 @@ function TechnicalCoverage({ coverage, state, configuration, loading }: Coverage
     ["Source conflicts", coverage.source_conflicts], ["Eligible / excluded history", `${countLabel(coverage.eligible_history)} / ${countLabel(coverage.excluded_history)}`],
     ["Verified provider matches", coverage.verified_provider_matches], ["Provisional fixtures", coverage.provisional_fixtures],
     ["Quarantined identity rows", coverage.identity_conflicts], ["FotMob / PitchAPI history", `${countLabel(coverage.fotmob_history)} / ${countLabel(coverage.pitchapi_history)}`],
-    ["Automatic history schedule", schedule],
   ];
   return <details className="p-3"><summary className="cursor-pointer font-semibold">Historical coverage</summary>
     <p className="py-2 text-sm">Provisional, duplicate, quarantined and not-yet-known history does not count towards the ten-match forecast requirement.
       {state.computedAt && ` Calculated ${formatTime(state.computedAt)}${state.status === "REFRESHING" ? "; a newer calculation is running" : ""}.`}</p>
     <dl>{metrics.filter(([, value]) => value !== undefined).map(([term, value]) => <Metric key={term} term={term} value={typeof value === "number" ? countLabel(value) : String(value)} />)}</dl>
   </details>;
-}
-
-function Metric({ term, value, detail }: { term: string; value: string; detail?: string }) {
-  return <div><dt>{term}</dt><dd>{value}</dd>{detail && <dd className="text-xs text-mf-muted">{detail}</dd>}</div>;
 }

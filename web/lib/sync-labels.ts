@@ -124,6 +124,11 @@ export const FULL_SYNC_STATUS_LABELS: Record<string, string> = {
   TIMED_OUT: "Timed out", SKIPPED: "Skipped", DEFERRED: "Deferred",
 };
 
+/** Why a step did not run, when that is a setting or the provider and not a fault. */
+export const FULL_SYNC_REASON_LABELS: Record<string, string> = {
+  DISABLED: "Disabled", SUSPENDED: "Suspended", UNAVAILABLE: "Provider unavailable",
+};
+
 const FULL_SYNC_UNFINISHED = new Set(["PENDING", "RUNNING", "WAITING", "RETRYING"]);
 
 /** How many of a Full Sync's steps have ended, whatever their outcome. */

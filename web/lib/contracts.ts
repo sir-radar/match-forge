@@ -450,7 +450,15 @@ export type FullSyncStep = {
   attempts: number;
   next_retry_at: string | null;
   last_succeeded_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  records: { acquired: number | null; processed: number | null } | null;
+  /** DISABLED, SUSPENDED or UNAVAILABLE when the step did not run for that reason. */
+  reason: string | null;
+  /** The provider's own sync; a step without one cannot be retried alone. */
+  sync_type: string | null;
 };
+export type FullSyncSchedule = { enabled: boolean; timezone: string; next_run_at: string | null };
 export type FullSyncPipeline = {
   outcome: string;
   stages: { name: string; label: string; status: string; started_at: string | null; finished_at: string | null; steps: FullSyncStep[] }[];
@@ -557,8 +565,6 @@ export type ProviderMatchdayCoverage = {
   stats_coverage_pct?: number | null;
 };
 export type ProviderConfiguration = {
-  history_sync_enabled?: boolean;
-  history_sync_interval?: string;
   fotmob_enabled: boolean;
   pitchapi_enabled: boolean;
   operational_sync_interval: string;
@@ -566,10 +572,8 @@ export type ProviderConfiguration = {
   soccerway_live_enabled?: boolean;
   soccerway_automatic_backfill_enabled?: boolean;
   soccerway_manual_backfill_enabled?: boolean;
-  soccerway_fixtures_enabled?: boolean;
   soccervital_enabled?: boolean;
   soccervital_live_enabled?: boolean;
-  soccervital_sync_interval_seconds?: number;
 };
 export type ProviderHistoryProgress = {
   provider: "fotmob" | "pitchapi";
@@ -592,6 +596,7 @@ export type SyncRunsResponse = {
   eligibility?: SyncEligibility;
   runs: SyncRun[]; coverage: HistoricalCoverage | null; coverage_status?: CoverageStatus; coverage_computed_at?: string | null;
   operations_24h?: SyncOperationCounts; provider_configuration: ProviderConfiguration; checkpoint?: string;
+  full_sync_schedule?: FullSyncSchedule;
 };
 export type FixtureDay = { groups: FixtureGroup[]; checkpoint: string | null };
 
@@ -1106,6 +1111,20 @@ function parseSoccerwayRichDetails(value: unknown): SoccerwayRichDetails | undef
   }
 }
 
+function parseStepRecords(value: unknown): FullSyncStep["records"] {
+  const records = object(value, "step.records");
+  const count = (key: string) => records[key] == null ? null : numeric(records[key], `step.records.${key}`);
+  return { acquired: count("acquired"), processed: count("processed") };
+}
+
+function parseFullSyncSchedule(value: unknown): FullSyncSchedule {
+  const schedule = object(value, "full_sync_schedule");
+  return {
+    enabled: boolean(schedule.enabled, "full_sync_schedule.enabled"), timezone: text(schedule.timezone, "full_sync_schedule.timezone"),
+    next_run_at: nullableText(schedule.next_run_at, "full_sync_schedule.next_run_at"),
+  };
+}
+
 function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
   if (value === undefined) return undefined;
   try {
@@ -1127,6 +1146,11 @@ function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
               attempts: step.attempts == null ? 0 : numeric(step.attempts, "step.attempts"),
               next_retry_at: step.next_retry_at == null ? null : text(step.next_retry_at, "step.next_retry_at"),
               last_succeeded_at: step.last_succeeded_at == null ? null : text(step.last_succeeded_at, "step.last_succeeded_at"),
+              started_at: step.started_at == null ? null : text(step.started_at, "step.started_at"),
+              finished_at: step.finished_at == null ? null : text(step.finished_at, "step.finished_at"),
+              records: step.records == null ? null : parseStepRecords(step.records),
+              reason: step.reason == null ? null : text(step.reason, "step.reason"),
+              sync_type: step.sync_type == null ? null : text(step.sync_type, "step.sync_type"),
             };
           }),
         };
@@ -1210,21 +1234,18 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
     ...(envelope.coverage_computed_at === undefined ? {} : { coverage_computed_at: nullableText(envelope.coverage_computed_at, "coverage_computed_at") }),
     ...(envelope.eligibility === undefined ? {} : { eligibility: parseSyncEligibility(envelope.eligibility) }),
     ...(envelope.operations_24h === undefined ? {} : { operations_24h: parseOperationCounts(envelope.operations_24h) }),
+    ...(envelope.full_sync_schedule === undefined ? {} : { full_sync_schedule: parseFullSyncSchedule(envelope.full_sync_schedule) }),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),
       pitchapi_enabled: boolean(providerConfiguration.pitchapi_enabled, "pitchapi_enabled"),
       operational_sync_interval: text(providerConfiguration.operational_sync_interval, "operational_sync_interval"),
-      history_sync_enabled: providerConfiguration.history_sync_enabled === undefined ? undefined : boolean(providerConfiguration.history_sync_enabled, "history_sync_enabled"),
-      history_sync_interval: providerConfiguration.history_sync_interval === undefined ? undefined : text(providerConfiguration.history_sync_interval, "history_sync_interval"),
       ...(providerConfiguration.soccerway_enabled === undefined ? {} : { soccerway_enabled: boolean(providerConfiguration.soccerway_enabled, "soccerway_enabled") }),
       ...(providerConfiguration.soccerway_live_enabled === undefined ? {} : { soccerway_live_enabled: boolean(providerConfiguration.soccerway_live_enabled, "soccerway_live_enabled") }),
       ...(providerConfiguration.soccerway_automatic_backfill_enabled === undefined ? {} : { soccerway_automatic_backfill_enabled: boolean(providerConfiguration.soccerway_automatic_backfill_enabled, "soccerway_automatic_backfill_enabled") }),
       ...(providerConfiguration.soccerway_manual_backfill_enabled === undefined ? {} : { soccerway_manual_backfill_enabled: boolean(providerConfiguration.soccerway_manual_backfill_enabled, "soccerway_manual_backfill_enabled") }),
-      ...(providerConfiguration.soccerway_fixtures_enabled === undefined ? {} : { soccerway_fixtures_enabled: boolean(providerConfiguration.soccerway_fixtures_enabled, "soccerway_fixtures_enabled") }),
       ...(providerConfiguration.soccervital_enabled === undefined ? {} : { soccervital_enabled: boolean(providerConfiguration.soccervital_enabled, "soccervital_enabled") }),
       ...(providerConfiguration.soccervital_live_enabled === undefined ? {} : { soccervital_live_enabled: boolean(providerConfiguration.soccervital_live_enabled, "soccervital_live_enabled") }),
-      ...(providerConfiguration.soccervital_sync_interval_seconds === undefined ? {} : { soccervital_sync_interval_seconds: integer(providerConfiguration.soccervital_sync_interval_seconds, "soccervital_sync_interval_seconds", 0) }),
     } : { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" },
     coverage: envelope.coverage === null ? null : parseHistoricalCoverage(envelope.coverage),
   };
@@ -1620,7 +1641,7 @@ export type LiveEventDelivery = {
   p50_seconds: number | null; p95_seconds: number | null; max_seconds: number | null;
   pending: number; oldest_pending_seconds: number | null;
 };
-export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; delivery: LiveEventDelivery | null; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; soccerway_automatic_backfill_enabled?: boolean; soccerway_manual_backfill_enabled?: boolean; soccerway_fixtures_enabled?: boolean; soccervital_enabled?: boolean; soccervital_live_enabled?: boolean; soccervital_sync_interval_seconds?: number; operational_sync_interval: string }; providers: LiveProvider[] };
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; delivery: LiveEventDelivery | null; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; soccerway_automatic_backfill_enabled?: boolean; soccerway_manual_backfill_enabled?: boolean; soccervital_enabled?: boolean; soccervital_live_enabled?: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
 
 function countRecord(value: unknown, field: string): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
@@ -1718,10 +1739,8 @@ export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
       soccerway_live_enabled: configuration.soccerway_live_enabled === undefined ? false : boolean(configuration.soccerway_live_enabled, "soccerway_live_enabled"),
       ...(configuration.soccerway_automatic_backfill_enabled === undefined ? {} : { soccerway_automatic_backfill_enabled: boolean(configuration.soccerway_automatic_backfill_enabled, "soccerway_automatic_backfill_enabled") }),
       ...(configuration.soccerway_manual_backfill_enabled === undefined ? {} : { soccerway_manual_backfill_enabled: boolean(configuration.soccerway_manual_backfill_enabled, "soccerway_manual_backfill_enabled") }),
-      ...(configuration.soccerway_fixtures_enabled === undefined ? {} : { soccerway_fixtures_enabled: boolean(configuration.soccerway_fixtures_enabled, "soccerway_fixtures_enabled") }),
       ...(configuration.soccervital_enabled === undefined ? {} : { soccervital_enabled: boolean(configuration.soccervital_enabled, "soccervital_enabled") }),
       ...(configuration.soccervital_live_enabled === undefined ? {} : { soccervital_live_enabled: boolean(configuration.soccervital_live_enabled, "soccervital_live_enabled") }),
-      ...(configuration.soccervital_sync_interval_seconds === undefined ? {} : { soccervital_sync_interval_seconds: integer(configuration.soccervital_sync_interval_seconds, "soccervital_sync_interval_seconds", 0) }),
       operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval"),
     },
     providers: array(envelope.providers, "providers").map(parseLiveProvider),

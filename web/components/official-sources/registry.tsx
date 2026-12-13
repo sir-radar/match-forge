@@ -52,7 +52,7 @@ function Automation({ automation, query }: { automation: OfficialAutomation | nu
   if (!automation) return null;
   const count = (outcome: keyof typeof OUTCOME_TEXT) => automation.outcomes[outcome] ?? 0;
   const tiles = [
-    ["WORKING", "Admitted, scheduled and acquired without a click"],
+    ["WORKING", "Admitted and acquired by Full Sync when due"],
     ["REPAIRING", "Queued for the current repair engine: URL discovery, mapping inference and competition matching"],
     ["EXCEPTION", "Inspected by the current engine and not repairable automatically yet; retried on backoff"],
   ] as const;
@@ -97,7 +97,7 @@ function Gate({ data, catalogPending }: { data: OfficialOverview; catalogPending
       {(["ENABLED", "PAUSED", "ADMITTED", "EXTRACTABLE", "MAPPING_REQUIRED", "DISCOVERED", "INSPECTION_REQUIRED", "ADAPTER_REQUIRED", "ACCESS_RESTRICTED", "BLOCKED"] as const)
         .map((status) => <div key={status}><dt>{STATUS_TEXT[status]}</dt><dd className="text-xl font-semibold tabular-nums">{data.counts[status] ?? 0}</dd></div>)}
     </dl>
-    {catalogPending && <p className="mf-muted">This build carries a newer seed catalog. The scheduler loads it automatically; you can also load it now.</p>}
+    {catalogPending && <p className="mf-muted">This build carries a newer seed catalog. The API loads it automatically; you can also load it now.</p>}
   </section>;
 }
 
@@ -107,7 +107,7 @@ function DiscoveryStatus({ data }: { data: OfficialOverview }) {
   return <dl className="grid gap-1 text-sm sm:grid-cols-3">
     <div><dt className="font-semibold">Schedule</dt><dd>{data.settings.discovery_enabled ? `Every ${data.settings.discovery_interval_hours} h, up to ${data.settings.discovery_max_candidates} candidates` : "Off (manual only)"}</dd></div>
     <div><dt className="font-semibold">Last run</dt><dd>{last ? <>{last.status.toLowerCase()} · {when(last.finished_at ?? last.requested_at)}{typeof nominated === "number" && ` · ${nominated} nominated`}{last.error_message && ` · ${last.error_message}`}</> : "Never"}</dd></div>
-    <div><dt className="font-semibold">Next run</dt><dd>{data.settings.discovery_enabled ? when(data.settings.discovery_next_due_at) : "—"}</dd></div>
+    <div><dt className="font-semibold">Next due</dt><dd>{data.settings.discovery_enabled ? when(data.settings.discovery_next_due_at) : "—"}</dd></div>
     {last && <DiscoveryLookup summary={last.summary} />}
   </dl>;
 }
@@ -144,11 +144,11 @@ function ScopeList({ data, query }: { data: OfficialOverview; query: OfficialQue
       {filtered && <Link prefetch={false} href={OFFICIAL_PATH} className="underline">Clear filters</Link>}
     </Form>
     {!data.scopes.length ? <EmptyMessage title={filtered ? "No sources match the filters" : "No official sources registered yet"}
-      detail={filtered ? undefined : "The scheduler loads the seed catalog shortly after the API starts."}>
+      detail={filtered ? undefined : "The API loads the seed catalog shortly after the API starts."}>
       {filtered && <Link prefetch={false} href={OFFICIAL_PATH}>Clear filters</Link>}
     </EmptyMessage> : <div role="region" aria-label="Official sources table" tabIndex={0} className="contain-paint overflow-x-auto">
       <table className="w-full min-w-max text-left text-sm [&_td]:p-2 [&_th]:p-2 [&_tr]:border-b">
-        <thead><tr>{["Publisher / scope", "Status", "Competition", "Schedule", "Last run", "Next run", ""].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+        <thead><tr>{["Publisher / scope", "Status", "Competition", "Schedule", "Last run", "Next due", ""].map((heading) => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
         <tbody>{data.scopes.map((scope) => <ScopeRow key={`${scope.publisher_code}/${scope.scope_code}`} scope={scope} query={query} />)}</tbody>
       </table>
     </div>}
@@ -173,13 +173,13 @@ function ScopeRow({ scope, query }: { scope: OfficialScope; query: OfficialQuery
         ? <div className="text-xs">Latest: {scope.latest_acquisition.fixtures} fixtures, {scope.latest_acquisition.results} results · {when(scope.latest_acquisition.acquired_at)}</div>
         : scope.outcome === "WORKING" && <div className="text-xs">Awaiting its first successful acquisition</div>}
       {scope.repair_failures > 1 && scope.outcome === "EXCEPTION" && <div className="mf-muted text-xs">{scope.repair_failures} repair attempts with the same outcome</div>}
-      {scope.outcome === "EXCEPTION" && scope.next_attempt_at && <div className="mf-muted text-xs">Next automatic attempt {when(scope.next_attempt_at)}</div>}
+      {scope.outcome === "EXCEPTION" && scope.next_attempt_at && <div className="mf-muted text-xs">Inspected again by Full Sync after {when(scope.next_attempt_at)}</div>}
       {scope.outcome === "REPAIRING" && <div className="mf-muted text-xs">Queued for automatic repair</div>}</td>
     <td>{scope.competition_name ?? "Not mapped"}{scope.score_basis && <div className="mf-muted text-xs">{scope.score_basis}</div>}</td>
     <td>{scope.schedule_interval_hours ? `Every ${scope.schedule_interval_hours} h${scope.status === "PAUSED" ? " (paused)" : ""}` : "On demand"}</td>
     <td>{scope.last_run ? <>{scope.last_run.status.toLowerCase()}<div className="text-xs">{when(scope.last_run.finished_at ?? scope.last_run.requested_at)}</div>
       {scope.last_run.error_message && <div className="max-w-56 whitespace-normal text-xs">{scope.last_run.error_message}</div>}</> : "Never"}
-      {scope.consecutive_failures > 0 && <div className="text-xs">{scope.consecutive_failures} failed in a row; retrying with backoff</div>}</td>
+      {scope.consecutive_failures > 0 && <div className="text-xs">{scope.consecutive_failures} failed in a row; retried by the next Full Sync</div>}</td>
     <td>{scope.status === "ENABLED" ? when(scope.next_due_at) : "—"}</td>
     <td><Link prefetch={false} className="underline" aria-current={query.open === id ? "true" : undefined}
       href={href(query, { open: id })}>Manage<span className="sr-only"> {id}</span></Link></td>

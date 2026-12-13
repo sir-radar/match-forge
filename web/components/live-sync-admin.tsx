@@ -114,13 +114,12 @@ function EventDelivery({ delivery }: { delivery: LiveEventDelivery }) {
   </section>;
 }
 
-// Background provider history acquisition, moved from Data Sync. Throughput
+// Provider history acquisition, started by an Admin. Throughput
 // stays unavailable until a full scheduling interval has been measured.
 function HistoryQueue({ sync }: { sync: SyncState }) {
-  const { coverage, loading, providerConfiguration } = sync;
-  const schedule = providerConfiguration.history_sync_enabled === undefined ? "Unknown" : providerConfiguration.history_sync_enabled ? `Every ${providerConfiguration.history_sync_interval ?? "unknown interval"}` : "Off";
+  const { coverage, loading } = sync;
   return <details className="coverage-panel">
-    <summary className="cursor-pointer p-3 font-semibold">Provider history queue · schedule {schedule}</summary>
+    <summary className="cursor-pointer p-3 font-semibold">Provider history queue</summary>
     {loading ? <p className="p-3">Loading history acquisition…</p> : !coverage?.provider_history ? <p className="p-3">History queue diagnostics are unavailable.</p>
       : coverage.provider_history.map((item) => <div key={item.provider}><h3 className="px-3 pt-2 font-semibold">{PROVIDER_LABELS[item.provider] ?? item.provider}</h3><dl>
         <Metric term="Pending / running / completed" value={`${item.pending} / ${item.running} / ${item.completed}`} />

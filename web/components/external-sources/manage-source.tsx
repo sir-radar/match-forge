@@ -11,7 +11,6 @@ const controls = "flex flex-wrap items-end gap-3";
 const field = "grid gap-1 text-sm";
 const select = "h-9 rounded-sm border border-mf-highest bg-mf-lowest px-2";
 const DEFAULT_TIMEZONE = "Africa/Lagos";
-const DEFAULT_HOUR = 9;
 
 // Add Source: one submission creates the draft, checks the website, detects a
 // mapping and previews the predictions it finds.
@@ -94,7 +93,7 @@ function setupSummary(source: ManagedSourceData) {
   if (source.lifecycle === "ACTIVE" && source.engine === "DECLARATIVE" && source.candidate_version !== source.approved_version) {
     return `Collecting with approved revision ${source.approved_version}. A changed mapping is waiting for approval.`;
   }
-  if (source.lifecycle === "ACTIVE") return "Active. Predictions are collected on schedule.";
+  if (source.lifecycle === "ACTIVE") return "Active. Every Full Sync collects its predictions.";
   if (source.lifecycle === "PAUSED") return "Paused. No predictions are collected until it resumes.";
   if (!source.configuration && source.engine === "DECLARATIVE") return "Setup is not finished. Check the website to detect its predictions.";
   return "Ready for review. Check the preview, then approve to start collecting.";
@@ -155,7 +154,7 @@ export function ManageExternalSource({ source, day, initialRun }: { source: Mana
 
     {preview && <PredictionPreview preview={preview} />}
     {awaitingApproval(source) && <ApprovalCard key={`${source.candidate_version}:${source.rights_review}`} source={source} day={day} preview={preview} />}
-    {(declarative || source.engine === "CUSTOM") && source.lifecycle !== "RETIRED" && <AdvancedSettings key={`settings:${source.candidate_version}:${source.schedule_hour}`} source={source} day={day} />}
+    {(declarative || source.engine === "CUSTOM") && source.lifecycle !== "RETIRED" && <AdvancedSettings key={`settings:${source.candidate_version}`} source={source} day={day} />}
     <SourceHistory source={source} />
     <div className={controls}>
       {source.lifecycle !== "RETIRED" && source.engine !== "MANUAL" &&
@@ -172,12 +171,11 @@ export function ManageExternalSource({ source, day, initialRun }: { source: Mana
 function ApprovalCard({ source, day, preview }: { source: ManagedSourceData; day: string; preview: Preview | null }) {
   const [declared, setDeclared] = useState(false);
   const [note, setNote] = useState("");
-  const [hour, setHour] = useState(String(source.schedule_hour ?? DEFAULT_HOUR));
   const timezone = typeof source.configuration?.timezone === "string" ? source.configuration.timezone : DEFAULT_TIMEZONE;
   const markets = [...new Set((preview?.rows ?? []).map((row) => readable(row.market)).filter(Boolean))];
   const perform = () => postSourceAction(source.code, source.activation_ready
     ? { action: "activate", version: source.candidate_version, confirmed: true, note }
-    : { action: "approve", version: source.candidate_version, confirmed: true, note, date: day, timezone, schedule_hour: hour === "" ? null : Number(hour) });
+    : { action: "approve", version: source.candidate_version, confirmed: true, note, date: day, timezone, schedule_hour: source.schedule_hour });
   return <section aria-labelledby="approval-heading" className="space-y-3 rounded border border-mf-primary p-4">
     <h3 id="approval-heading">Review &amp; activate</h3>
     <dl className="grid gap-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-x-4">
@@ -189,12 +187,6 @@ function ApprovalCard({ source, day, preview }: { source: ManagedSourceData; day
         : "MatchForge records your access decision, tests two dates, and activates only if both pass and at least one has predictions."}</dd>
     </dl>
     <div className={controls}>
-      {!source.activation_ready && <label className={field}>Daily collection time ({timezone})
-        <select className={select} value={hour} onChange={(event) => setHour(event.target.value)}>
-          <option value="">No schedule</option>
-          {Array.from({ length: 24 }, (_, value) => <option key={value} value={value}>{String(value).padStart(2, "0")}:00</option>)}
-        </select>
-      </label>}
       <label className={`${field} min-w-0 flex-1 basis-60`}>Note (optional)<Input value={note} maxLength={500} onChange={(event) => setNote(event.target.value)} /></label>
     </div>
     <label className="flex items-start gap-2 text-sm">
@@ -246,7 +238,6 @@ function changedMapping(configuration: Record<string, unknown> | null, original:
 // is previewed straight away; the approved revision keeps collecting.
 function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: string }) {
   const [configuration, setConfiguration] = useState<Record<string, unknown> | null>(source.configuration);
-  const [hour, setHour] = useState(source.schedule_hour?.toString() ?? "");
   const [aliasText, setAliasText] = useState(() => aliasLines(source.configuration));
   const [problem, setProblem] = useState("");
   const [previewRun, setPreviewRun] = useState<string | null>(null);
@@ -262,7 +253,7 @@ function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: str
       return;
     }
     const result = await postSourceAction(source.code, {
-      action: "save", version: source.candidate_version, schedule_hour: hour === "" ? null : Number(hour),
+      action: "save", version: source.candidate_version, schedule_hour: source.schedule_hour,
       ...(changed ? { configuration: changed } : {}),
     });
     if (changed) {
@@ -279,12 +270,6 @@ function AdvancedSettings({ source, day }: { source: ManagedSourceData; day: str
     <div className="mt-3 space-y-3">
       <p className="mf-muted text-sm">Changing the mapping creates a new revision and previews it. The approved revision keeps collecting until you approve the change.</p>
       <div className={controls}>
-        <label className={field}>Daily collection hour
-          <select className={select} value={hour} onChange={(event) => setHour(event.target.value)}>
-            <option value="">No schedule</option>
-            {Array.from({ length: 24 }, (_, value) => <option key={value} value={value}>{String(value).padStart(2, "0")}:00</option>)}
-          </select>
-        </label>
         {configuration && declarative && <label className={field}>Website timezone<Input value={String(configuration.timezone ?? "")} maxLength={100} onChange={(event) => update("timezone", event.target.value)} /></label>}
       </div>
       {declarative && !configuration && <button type="button" className="mf-button" onClick={() => setConfiguration(EMPTY_MAPPING)}>Start manual mapping</button>}

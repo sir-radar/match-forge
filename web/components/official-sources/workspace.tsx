@@ -13,6 +13,8 @@ import { SourceEditor, type DetectedTable } from "./source-editor";
 // first, then configuration, extraction, acquisition and history as tabs that
 // are plain links, so every view is a shareable URL that works without script.
 
+const INITIATORS: Record<string, string> = { FULL_SYNC: "Full Sync", OFFICIAL_SOURCE_SCHEDULE: "scheduled" };
+
 type Tab = (typeof WORKSPACE_TABS)[number][0];
 const OVERVIEW_ACTIONS = ["inspect", "reopen", "admit", "map", "timezone", "reject", "retire"] as const;
 const ACQUISITION_ACTIONS = ["enable", "schedule", "pause", "resume", "run", "backfill"] as const;
@@ -205,7 +207,7 @@ function Acquisition({ detail }: { detail: OfficialDetail }) {
   return <div className="grid gap-4">
     <dl className="grid gap-1 text-sm sm:grid-cols-2">
       <div><dt className="inline font-semibold">Schedule </dt><dd className="inline">{scope.schedule_interval_hours ? `Every ${scope.schedule_interval_hours} h${scope.status === "ENABLED" ? "" : " (not active)"}` : "On demand"}</dd></div>
-      <div><dt className="inline font-semibold">Next run </dt><dd className="inline">{scope.status === "ENABLED" ? when(scope.next_due_at) : "—"}</dd></div>
+      <div><dt className="inline font-semibold">Next due </dt><dd className="inline">{scope.status === "ENABLED" ? when(scope.next_due_at) : "—"}</dd></div>
       <div><dt className="inline font-semibold">Last run </dt><dd className="inline">{scope.last_run ? <>{scope.last_run.status.toLowerCase()} · {when(scope.last_run.finished_at ?? scope.last_run.requested_at)}</> : "Never"}</dd></div>
       <div><dt className="inline font-semibold">Last success </dt><dd className="inline">{when(scope.last_success_at)}</dd></div>
       {scope.consecutive_failures > 0 && <div className="sm:col-span-2">{scope.consecutive_failures} failed in a row; retrying with backoff</div>}
@@ -215,7 +217,7 @@ function Acquisition({ detail }: { detail: OfficialDetail }) {
     <section aria-labelledby="runs"><h3 id="runs" className="font-semibold">Runs ({history.runs.length})</h3>
       <ul className="grid gap-1 text-sm">{history.runs.map((run) => <li key={run.run_id}>
         {when(run.requested_at)} · {String(run.parameters.source_operation ?? "")} · {run.status.toLowerCase()}
-        {typeof run.parameters.initiator === "string" && ` · ${run.parameters.initiator === "OFFICIAL_SOURCE_SCHEDULE" ? "scheduled" : run.parameters.initiator.toLowerCase()}`}
+        {typeof run.parameters.initiator === "string" && ` · ${INITIATORS[run.parameters.initiator] ?? run.parameters.initiator.toLowerCase()}`}
         {run.error_message && ` · ${run.error_message}`} · <code>{run.run_id}</code></li>)}</ul></section>
   </div>;
 }

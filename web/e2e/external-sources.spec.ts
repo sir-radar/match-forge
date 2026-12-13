@@ -83,9 +83,9 @@ test("explains collection outcomes and keeps empty days distinct from failures",
 test("shows durable recovery and retries only the requested day", async ({ page, baseURL }) => {
   await unlockOwner(page, baseURL);
   await page.goto("/admin/external-sources?view=activity&date=2026-11-14");
-  const recovery = page.getByRole("region", { name: "Automatic recovery" });
+  const recovery = page.getByRole("region", { name: "Dates to collect again" });
   await expect(recovery.getByText(/2 retries.*Ready to retry/)).toBeVisible();
-  await expect(recovery.getByText(/Awaiting publication.*Next check/)).toBeVisible();
+  await expect(recovery.getByText(/Awaiting publication.*Retry available from/)).toBeVisible();
   const retry = recovery.getByRole("button", { name: "Retry failed sources" });
   await retry.focus();
   await page.keyboard.press("Enter");

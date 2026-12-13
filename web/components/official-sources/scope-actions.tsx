@@ -150,7 +150,7 @@ function ScheduleForm({ scope, action, send }: { scope: OfficialScope; action: O
     <label className="grid gap-1 text-sm">Run every (hours)<Input inputMode="numeric" value={hours} onChange={(event) => setHours(event.target.value)} className="w-24" /></label>
     <ActionButton label={action.label} owner={action.requires_owner_approval} primary disabled={!valid}
       perform={() => send(action.action, { interval_hours: Number(hours) })} />
-    <p className="mf-muted w-full text-sm">The API schedules runs itself; no browser needs to stay open.</p>
+    <p className="mf-muted w-full text-sm">The daily Full Sync acquires this scope once it is due; a shorter interval than a day needs a manual run.</p>
   </fieldset>;
 }
 
