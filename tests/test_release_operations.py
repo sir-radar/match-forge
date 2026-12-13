@@ -7,6 +7,7 @@ import subprocess
 import threading
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2348,3 +2349,60 @@ def test_owner_releases_a_quarantined_merge_only_with_a_named_review(tmp_path: P
     kinds = [kind for kind, _ in worker.agent.events]  # type: ignore[attr-defined]
     assert kinds == ["TEAM_MERGE_QUARANTINED", "TEAM_MERGE_RELEASED"]
     assert progress["quarantine"]["held"] == 1 and progress["quarantine"]["released"] == 1
+
+
+def test_a_refused_pair_is_retried_once_each_time_its_provider_regains_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR D (#1201): no daily wait once access returns, and no retry while still refused."""
+    module, worker, operation, state = _sweep_worker(tmp_path, monkeypatch)
+    refused = {**PERMISSION, "operation": "CANONICAL", "level": "NONE"}
+    entry = {"fixture_ids": ["f3", "f4"], "disposition": "FAILED",
+             "refusal": "PERMISSION_REFUSED", "blockers": [], "failure": refused,
+             "attempts": 1, "first_seen_at": module.iso(NOW)}  # fmt: skip
+    module.write_private(
+        worker.duplicate_directory() / "duplicate-unresolved.json", {"2026-12-06": [entry]}
+    )
+    # A sweep finished an hour ago: only the retry can bring the day back before tomorrow.
+    progress: dict[str, Any] = {"status": "WAITING_FOR_PREREQUISITES", "duplicate_sweep": {
+        "history_started_at": module.iso(NOW - timedelta(hours=1)),
+        "completed_at": module.iso(NOW - timedelta(minutes=30))}}  # fmt: skip
+    access = {"level": "NONE", "seq": 7}
+    asked: list[tuple[str, str]] = []
+
+    def permission(db: object, provider: str, operation_name: str) -> Any:
+        asked.append((provider, operation_name))
+        return module.provider_admission.ProviderPermission(
+            provider, operation_name, access["level"], (), access["seq"]
+        )
+
+    monkeypatch.setattr(module.provider_admission, "provider_permission", permission)
+    resolved: list[date] = []
+    outcome: dict[str, Any] = {"failures": [refused]}
+
+    def resolve(db: object, day: date, zone: str, *, prerequisites: bool) -> dict[str, Any]:
+        resolved.append(day)
+        return {"dispositions": {}, "remaining": [], **outcome}
+
+    monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
+    sweep = partial(worker.sweep_duplicate_history, operation, progress, state["running"])
+
+    sweep()  # still suspended: nothing is retried
+    assert asked == [("fotmob", "CANONICAL")] and resolved == []
+
+    access.update(level="FULL", seq=8)  # the owner restores FotMob
+    sweep()
+    assert resolved == [date(2026, 12, 6)]
+    held = _register(worker)["2026-12-06"][0]
+    assert (held["disposition"], held["attempts"], held["retried_at_seq"]) == ("FAILED", 2, 8)
+    assert progress["duplicate_sweep"]["permission_retry"]["pairs"] == {"fotmob": 1}
+    assert "Last permission retry" in progress["reason"]
+
+    sweep()  # refused again under the same decision: it waits for the next one
+    assert resolved == [date(2026, 12, 6)]
+
+    access.update(seq=9)
+    outcome["failures"] = []  # the next decision lets it through
+    sweep()
+    assert resolved == [date(2026, 12, 6)] * 2
+    assert "2026-12-06" not in _register(worker)
