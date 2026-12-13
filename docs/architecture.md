@@ -1755,7 +1755,7 @@ selections alone cannot supply a calibrated probability or a return estimate.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V7` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V8` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
@@ -1790,6 +1790,18 @@ decisions:
   category or cup-or-league facts conflict. A name that only translates to the
   competition's name adds the `COMPETITION_TRANSLATED` tag and decides nothing
   alone.
+- A reviewed team alias cites its source and the pick's opponent, competition and
+  day. A label that another club also uses, or that one source misprints, applies
+  to that source only. A label that still fits two fixtures stays in review.
+- Every team alias has a scope, and the narrowest one decides: the fixture's
+  competition, then its country, then global (only with a recorded
+  `global_review`). An alias without a scope never applies. Country and global
+  aliases need a pick whose competition or country is known, and are held when
+  another club claims the name or an unreviewed catalogue team holds it (for a
+  country alias, unless that team is known to be from another country). An alias
+  matches its full name only and must agree with the team's category.
+- Copies that a fixture review declared equivalent (`reviewed-fixture:`) count as
+  one fixture, as owner and same-event duplicates do.
 - One exact team on the source's day in the named (or translated) competition
   leaves one opponent. A differently spelled opponent is accepted as `VARIANT`
   with provenance `COMPETITION_DAY_OPPONENT` when the fixture is verified, the
