@@ -8,6 +8,8 @@ from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
+from football.identity.decisions import Decision, Outcome
+from football.identity.resolver import IdentityResolver
 from football.product.api_football import inferred_division
 from football.product.competition_geography import db_geographic_scope
 from football.product.competition_identity import normalize_canonical_competition
@@ -28,35 +30,20 @@ class ProductIdentityMixin(ProductSyncBase):
     """Resolve provider competitions, teams and matches to canonical identifiers."""
 
     def _mapped_competition_id(self, provider_competition_id: str) -> UUID | None:
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT football.product_competition_root(cpm.competition_id)
-                FROM football.competition_provider_mappings cpm
-                JOIN football.providers p ON p.id = cpm.provider_id
-                WHERE p.code = %s AND cpm.provider_competition_id = %s
-                  AND cpm.valid_to IS NULL
-                ORDER BY cpm.first_seen_at LIMIT 1
-                """,
-                (PROVIDER_CODE, provider_competition_id),
+        return _competition(
+            IdentityResolver(self.connection).provider_competition(
+                PROVIDER_CODE, provider_competition_id
             )
-            found = cursor.fetchone()
-        return None if found is None else cast(UUID, found[0])
+        )
 
     def _existing_competition_id(self, provider_competition_id: str) -> UUID | None:
-        found = self._mapped_competition_id(provider_competition_id)
-        if found is not None:
-            return found
-        stable_comp = stable_id("competition", PROVIDER_CODE, provider_competition_id)
-        with self.connection.cursor() as cursor:
-            existing_row = cursor.execute(
-                """SELECT football.product_competition_root(id)
-                   FROM football.competitions WHERE id = %s""",
-                (stable_comp,),
-            ).fetchone()
-        if existing_row is not None and existing_row[0] is not None:
-            return cast(UUID, existing_row[0])
-        return None
+        return _competition(
+            IdentityResolver(self.connection).provider_competition(
+                PROVIDER_CODE,
+                provider_competition_id,
+                origin_id=stable_id("competition", PROVIDER_CODE, provider_competition_id),
+            )
+        )
 
     def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
         found = self._mapped_competition_id(provider_competition_id)
@@ -99,47 +86,15 @@ class ProductIdentityMixin(ProductSyncBase):
     ) -> UUID | None:
         provider_team_id = str(_integer(row, "id"))
         normalized_name = normalize_team_name(str(row["name"]))
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT football.product_team_merge_at(mapping.effective_team_id, %s)
-                FROM football.product_effective_team_mappings mapping
-                JOIN football.providers provider ON provider.id = mapping.provider_id
-                WHERE provider.code = %s AND mapping.provider_team_id = %s
-                  AND mapping.valid_to IS NULL
-                ORDER BY mapping.mapping_confidence DESC, mapping.first_seen_at
-                LIMIT 1
-                """,
-                (observed_at, PROVIDER_CODE, provider_team_id),
-            )
-            found = cursor.fetchone()
-            if found is None:
-                cursor.execute(
-                    """
-                    SELECT football.product_team_merge_at(team_id, %s)
-                    FROM football.product_team_aliases
-                    WHERE provider_code = %s AND provider_team_id = %s
-                    """,
-                    (observed_at, PROVIDER_CODE, provider_team_id),
-                )
-                found = cursor.fetchone()
-            if found is None:
-                stable_team = stable_id("team", PROVIDER_CODE, provider_team_id)
-                cursor.execute(
-                    """
-                    SELECT football.product_team_merge_at(id, %s)
-                    FROM football.teams WHERE id = %s
-                    """,
-                    (observed_at, stable_team),
-                )
-                found = cursor.fetchone()
+        origin = stable_id("team", PROVIDER_CODE, provider_team_id)
+        found = (
+            IdentityResolver(self.connection)
+            .provider_team(PROVIDER_CODE, provider_team_id, at=observed_at, origin_id=origin)
+            .canonical_id
+        )
         if found is None and not create_missing:
             return None
-        team_id = (
-            cast(UUID, found[0])
-            if found is not None
-            else stable_id("team", PROVIDER_CODE, provider_team_id)
-        )
+        team_id = found if found is not None else origin
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -257,20 +212,16 @@ class ProductIdentityMixin(ProductSyncBase):
     ) -> UUID:
         provider_team_id = str(_integer(row, "id"))
         normalized_name = normalize_team_name(str(row["name"]))
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT team_id FROM football.product_team_aliases
-                WHERE provider_code = %s AND provider_team_id = %s
-                """,
-                (FALLBACK_PROVIDER_CODE, provider_team_id),
+        # Read like every other provider: mapping, alias, then origin, through merges.
+        origin = stable_id("team", FALLBACK_PROVIDER_CODE, provider_team_id)
+        found = (
+            IdentityResolver(self.connection)
+            .provider_team(
+                FALLBACK_PROVIDER_CODE, provider_team_id, at=observed_at, origin_id=origin
             )
-            found = cursor.fetchone()
-        team_id = (
-            cast(UUID, found[0])
-            if found is not None
-            else stable_id("team", FALLBACK_PROVIDER_CODE, provider_team_id)
+            .canonical_id
         )
+        team_id = found if found is not None else origin
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -463,3 +414,10 @@ class ProductIdentityMixin(ProductSyncBase):
                     db_geographic_scope(normalized_comp.geographic_scope),
                 ),
             )
+
+
+def _competition(decision: Decision) -> UUID | None:
+    """A mapped competition, refusing mappings that name two competitions."""
+    if decision.outcome is Outcome.CONFLICTING:
+        raise ValueError(f"conflicting competition mappings for {decision.subject}")
+    return decision.canonical_id

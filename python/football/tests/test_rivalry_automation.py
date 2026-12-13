@@ -287,7 +287,7 @@ def test_binding_refresh_links_retires_and_respects_decisions() -> None:
                 lambda: [(ARSENAL, "Arsenal"), (ARSENAL_W, "Arsenal W")],
             ),
             ("FROM football.product_team_aliases", lambda: [(ARSENAL_W, "arsenal", "England")]),
-            ("unnest(%s::uuid[])", lambda: [(ARSENAL, "England"), (ARSENAL_W, "England")]),
+            ("t.team_id = ANY(%(teams)s)", lambda: [(ARSENAL, "England"), (ARSENAL_W, "England")]),
             (
                 "SELECT club_key,team_id,status,method",
                 lambda: [("arsenal", STALE, "ACTIVE", "NAME_COUNTRY")],

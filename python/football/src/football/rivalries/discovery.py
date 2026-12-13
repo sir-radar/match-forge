@@ -29,8 +29,8 @@ from typing import Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.countries import country_keys
 from football.product.domain import normalize_team_name
-from football.rivalries.bindings import country_keys
 from football.storage.raw import ImmutableFileStore
 
 WIKIDATA_ENDPOINT = "https://query.wikidata.org/sparql"

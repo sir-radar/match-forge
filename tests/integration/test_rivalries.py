@@ -648,7 +648,7 @@ def test_a_team_that_played_the_club_is_not_the_club(connection: psycopg.Connect
     _served(connection, 144, "ss_lazio", "lazio_label")
     summary = link_same_identities(connection, ACTOR)
     assert summary.linked == 0
-    assert [item["reason"] for item in summary.held] == ["PLAYED_THE_CLUB"]
+    assert [item["reason"] for item in summary.held] == ["PLAYED_EACH_OTHER"]
 
 
 def test_merges_extend_a_rivalry_and_reversals_withdraw_it(
