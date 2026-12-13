@@ -41,6 +41,8 @@ from football.product.competition_identity import (
     names_agree,
     normalize_canonical_competition,
 )
+from football.product.competition_identity_aliases import CompetitionAliases
+from football.product.competition_language import translated_names_agree
 from football.product.domain import normalize_team_name
 from football.product.external_match_context import name_form
 from football.product.schedule_corroboration import (
@@ -64,6 +66,8 @@ FIXTURELESS_DUPLICATE_RULE = "fixtureless_duplicate_copy_v1"
 # The schedule corroboration competition thresholds (schedule_corroboration.py).
 MIN_ALIGNED_FIXTURES = 5
 MAX_CONFLICT_SHARE = 0.2
+# Matches a copy must share with a root whose name agrees only in translation.
+MIN_TRANSLATED_FIXTURES = 2
 
 
 def _sha256(value: Any) -> str:
@@ -224,7 +228,8 @@ def _words(name: str, country: str) -> frozenset[str]:
 
 def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple[Any, ...]]]:
     """Names only propose: same country scope and markers, one name's words inside the
-    other's, overlapping fixture dates. The schedule decides."""
+    other's or the same meaning in the country's languages, overlapping fixture dates.
+    The schedule decides."""
     proposed = []
     for index, left in enumerate(rows):
         for right in rows[index + 1 :]:
@@ -234,9 +239,11 @@ def _proposals(rows: list[tuple[Any, ...]]) -> list[tuple[tuple[Any, ...], tuple
             if competition_markers(left[1]) != competition_markers(right[1]):
                 continue
             lw, rw = _words(left[1], left[2]), _words(right[1], right[2])
-            if not lw or not rw or not (lw <= rw or rw <= lw):
+            if not lw or not rw or left[5] < right[4] or right[5] < left[4]:
                 continue
-            if left[5] < right[4] or right[5] < left[4]:
+            if not (lw <= rw or rw <= lw) and not translated_names_agree(
+                left[1], right[1], country_slug(left[2]) or country_slug(right[2])
+            ):
                 continue
             proposed.append((left, right))
     return proposed
@@ -954,13 +961,17 @@ def _corroborated_small_overlap(connection: Connection[Any], copy_id: UUID, root
 def _verified_roots_by_slug(
     connection: Connection[Any], *, require_fixtures: bool = False
 ) -> dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]]:
+    """Verified roots by country with every reading of their names and verified aliases."""
     by_slug: dict[str, list[tuple[UUID, str, str, int, bool, set[Any]]]] = defaultdict(list)
+    aliases = CompetitionAliases.load(connection).names()
     for vid, vname, vgeo, vfix, has_sw in connection.execute(_VERIFIED_ROOTS).fetchall():
         if require_fixtures and int(vfix) <= 0:
             continue
         norm = normalize_canonical_competition("", vname, vgeo)
         slug = country_slug(norm.geographic_scope or vgeo)
-        variants = competition_name_variants(norm.name, slug)
+        variants = competition_name_variants(norm.name, slug).union(
+            *(competition_name_variants(alias, slug) for alias in aliases.get(vid, ()))
+        )
         if variants:
             by_slug[slug].append((vid, norm.name, vgeo, int(vfix), bool(has_sw), variants))
     return by_slug
@@ -982,6 +993,15 @@ def _provisional_redirect(
         for item in by_slug.get(slug, ())
         if any(names_agree(a, b) for a in cvariants for b in item[5])
     ]
+    # A translated name needs shared matches, not only shared clubs.
+    minimum = 1
+    if not matching_roots and int(cfix) > 0:
+        minimum = MIN_TRANSLATED_FIXTURES
+        matching_roots = [
+            item
+            for item in by_slug.get(slug, ())
+            if translated_names_agree(norm.name, item[1], slug)
+        ]
     if not matching_roots:
         return None
     if int(cfix) == 0:
@@ -1003,7 +1023,8 @@ def _provisional_redirect(
     corroborated = [
         (root_id, root_name, rfix, has_sw, overlap)
         for root_id, root_name, _, rfix, has_sw, _ in matching_roots
-        if rfix > 0 and (overlap := _corroborated_small_overlap(connection, cid, root_id)) > 0
+        if rfix > 0
+        and (overlap := _corroborated_small_overlap(connection, cid, root_id)) >= minimum
     ]
     if len(corroborated) != 1:
         return None

@@ -21,6 +21,8 @@ from football.product.competition_identity import (
     names_agree,
     normalize_canonical_competition,
 )
+from football.product.competition_identity_aliases import CompetitionAliases
+from football.product.competition_language import translated_names_agree
 from football.product.domain import (
     fixture_identity,
     normalize_team_name,
@@ -1816,16 +1818,26 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                      AND NOT football.product_competition_retired(c.competition_id)"""
             ).fetchall()
         candidates = self._verified_competitions
-        matched: list[UUID] = []
-        for cid, cname, cgeo in candidates:
-            cslug = country_slug(cgeo)
-            if cslug != target_slug:
-                continue
-            cvariants = competition_name_variants(cname, cslug)
-            if any(names_agree(a, b) for a in row_variants for b in cvariants):
-                matched.append(cid)
-        if len(matched) != 1:
+        local = [
+            (cid, cname) for cid, cname, cgeo in candidates if country_slug(cgeo) == target_slug
+        ]
+        # A verified alias names the competition; its own name is compared otherwise.
+        if self._competition_aliases is None:
+            self._competition_aliases = CompetitionAliases.load(self.connection)
+        aliased = self._competition_aliases.roots(normalized.name, target_slug, self.provider_code)
+        matched = [cid for cid, _ in local if cid in aliased] or [
+            cid
+            for cid, cname in local
+            if any(
+                names_agree(a, b)
+                for a in row_variants
+                for b in competition_name_variants(cname, target_slug)
+            )
+        ]
+        if len(aliased) > 1 or len(matched) > 1:
             return None
+        if not matched:
+            return self._translated_competition(row, normalized.name, target_slug, local)
         candidate_id = matched[0]
         # Corroborate with at least one matching club or exact kickoff fixture in candidate_id
         # so normalization alone never binds unrelated competitions.
@@ -1852,6 +1864,27 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 (candidate_id, home_norm, away_norm),
             ).fetchone()
         return candidate_id if corroborated is not None else None
+
+    def _translated_competition(
+        self, row: FixtureObservation, name: str, slug: str, local: Sequence[tuple[UUID, str]]
+    ) -> UUID | None:
+        """The one competition whose name means the same in the country's languages, when
+        both of the row's clubs already play in it. Translation alone binds nothing."""
+        matched = [cid for cid, cname in local if translated_names_agree(name, cname, slug)]
+        clubs = [normalize_team_name(row.home_team_name), normalize_team_name(row.away_team_name)]
+        if len(matched) != 1 or not all(clubs) or clubs[0] == clubs[1]:
+            return None
+        found = self.connection.execute(
+            """SELECT count(DISTINCT side.club) FROM (
+                   SELECT DISTINCT team_id FROM football.product_fixtures f
+                   CROSS JOIN LATERAL (VALUES (f.home_team_id),(f.away_team_id)) s(team_id)
+                   WHERE f.competition_id=%s AND f.identity_status='VERIFIED'
+               ) member
+               JOIN football.product_team_aliases a USING (team_id)
+               JOIN unnest(%s::text[]) side(club) ON side.club=a.normalized_name""",
+            (matched[0], clubs),
+        ).fetchone()
+        return matched[0] if found is not None and found[0] == len(clubs) else None
 
     def _admission_season_label(
         self,

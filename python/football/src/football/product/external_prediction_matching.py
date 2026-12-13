@@ -12,10 +12,13 @@ from zoneinfo import ZoneInfo
 
 from football.product.competition_identity import (
     CompetitionNameKey,
+    competition_alias_keys,
     competition_markers,
     competition_name_key,
+    country_slug,
 )
-from football.product.domain import normalize_team_name
+from football.product.competition_language import translated_names_agree
+from football.product.domain import normalize_team_name, similar_names
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,
@@ -29,7 +32,7 @@ from football.product.external_match_context import (
     scoped_name_form,
 )
 
-POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6"
+POLICY_VERSION = "EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V7"
 
 Classification = Literal["VERIFIED", "CONTEXTUAL_MATCH", "NEEDS_REVIEW", "UNMATCHED"]
 DateRelation = Literal[
@@ -120,6 +123,15 @@ class TeamAliasEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class CompetitionAliasEntry:
+    """A verified name of the fixture's competition, for every source or one of them."""
+
+    normalized_name: str
+    provider_code: str | None
+    provenance: str
+
+
+@dataclass(frozen=True, slots=True)
 class CandidateFixture:
     """A catalogue fixture near the prediction date; no status or score fields."""
 
@@ -144,6 +156,7 @@ class CandidateFixture:
     schedule_changes: tuple[ScheduleChange, ...] = ()
     home_aliases: tuple[TeamAliasEntry, ...] = ()
     away_aliases: tuple[TeamAliasEntry, ...] = ()
+    competition_aliases: tuple[CompetitionAliasEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +173,8 @@ class Assessment:
     schedule_change: ScheduleChange | None = None
     home_alias_provenance: str | None = None
     away_alias_provenance: str | None = None
+    competition_alias_provenance: str | None = None
+    competition_translated: bool = False
 
     @property
     def paired(self) -> bool:
@@ -206,6 +221,8 @@ class Assessment:
             tags.append("AWAY_CANONICAL_ALIAS")
         if self.competition in {"MATCH", "COMPATIBLE"}:
             tags.append(f"COMPETITION_{self.competition}")
+        tags += ["COMPETITION_CANONICAL_ALIAS"] * bool(self.competition_alias_provenance)
+        tags += ["COMPETITION_TRANSLATED"] * self.competition_translated
         if self.date in ACCEPTED_DATES:
             tags.append(f"DATE_{self.date}")
         if self.fixture.identity_status == "VERIFIED" and not self.unresolved:
@@ -272,6 +289,11 @@ class Assessment:
             **(
                 {"away_alias_provenance": self.away_alias_provenance}
                 if self.away_alias_provenance
+                else {}
+            ),
+            **(
+                {"competition_alias_provenance": self.competition_alias_provenance}
+                if self.competition_alias_provenance
                 else {}
             ),
             **(
@@ -353,7 +375,8 @@ def decide(
     for fixture in fixtures:
         scoped = concacaf and _is_concacaf(fixture)
         if _mentions(source, home, fixture, scoped) or _mentions(source, away, fixture, scoped):
-            assessments.append(_assess(source, home, away, context, fixture, scoped))
+            item = _assess(source, home, away, context, fixture, scoped)
+            assessments.append(_infer_opponent(item, source, (home, away), known_teams))
     paired = _ranked(item for item in assessments if item.paired)
     if source.native_contradicted or source.conflicting_evidence:
         reason = (
@@ -372,7 +395,10 @@ def decide(
         named = source_key in {_PREMIER_LEAGUE_CUP, _CONCACAF_NATIONS_LEAGUE} or (
             bool(source_key.words)
             and any(
-                _competition_key(fixture.competition_name) == source_key
+                (
+                    _competition_key(fixture.competition_name) == source_key
+                    or _competition_alias(source, context, fixture) is not None
+                )
                 and competition_relation(
                     context,
                     name=fixture.competition_name,
@@ -611,6 +637,79 @@ def _eligible_alias_entries(
     return tuple(entry for entry in aliases if entry.applies_to(source_code, reference_date))
 
 
+def _competition_alias(
+    source: SourcePrediction, context: CompetitionContext, fixture: CandidateFixture
+) -> str | None:
+    """Provenance of the verified alias the source printed for the fixture's competition."""
+    if not fixture.competition_aliases:
+        return None
+    printed = _printed_names(
+        source.competition, " ".join(context.name), _slug(fixture.competition_country)
+    )
+    return next(
+        (
+            alias.provenance
+            for alias in fixture.competition_aliases
+            if alias.normalized_name in printed
+            and alias.provider_code in {None, source.source_code}
+        ),
+        None,
+    )
+
+
+@lru_cache(maxsize=65536)
+def _printed_names(text: str, name: str, country: str) -> frozenset[str]:
+    return competition_alias_keys(text, country) | competition_alias_keys(name, country)
+
+
+@lru_cache(maxsize=1024)
+def _slug(country: str) -> str:
+    return country_slug(country)
+
+
+def _infer_opponent(
+    item: Assessment,
+    source: SourcePrediction,
+    forms: tuple[NameForm, NameForm],
+    known_teams: Mapping[str, tuple[UUID, ...]] | None,
+) -> Assessment:
+    """Read a differently spelled opponent from its exact team and named competition.
+
+    A club plays one match a day in a competition, so an exact team on the source day in
+    the competition the source names leaves one opponent. Its printed name must still
+    resemble that opponent, carry the same category, and belong to no other known club.
+    """
+    fixture = item.fixture
+    if (
+        known_teams is None
+        or item.reversed
+        or (item.home is None) == (item.away is None)
+        or "EXACT" not in (item.home, item.away)
+        or item.date not in {"EXACT_KICKOFF", "SAME_DAY"}
+        or not (item.competition == "MATCH" or item.competition_translated)
+        or item.season_relation in {"CONFLICT", "UNKNOWN"}
+        or item.unresolved
+        or fixture.identity_status != "VERIFIED"
+    ):
+        return item
+    at_home = item.home is None
+    printed = source.home_team if at_home else source.away_team
+    names = fixture.home_names if at_home else fixture.away_names
+    team = fixture.home_team_id if at_home else fixture.away_team_id
+    normalized = normalize_team_name(printed)
+    canonical = _team_forms(names, item.competition_markers, False)[0]
+    form = _with_markers(forms[0] if at_home else forms[1], item.competition_markers)
+    if (
+        any(owner != team for owner in known_teams.get(normalized, ()))
+        or form.markers != canonical.markers
+        or not similar_names({normalized}, {normalize_team_name(name) for name in names})
+    ):
+        return item
+    if at_home:
+        return replace(item, home="VARIANT", home_alias_provenance="COMPETITION_DAY_OPPONENT")
+    return replace(item, away="VARIANT", away_alias_provenance="COMPETITION_DAY_OPPONENT")
+
+
 def _assess(
     source: SourcePrediction,
     home: NameForm,
@@ -625,6 +724,18 @@ def _assess(
         country=fixture.competition_country,
         competition_type=fixture.competition_type,
         division=fixture.division,
+    )
+    alias = _competition_alias(source, context, fixture) if relation != "CONFLICT" else None
+    if alias is not None:
+        relation = "MATCH"
+    translated = (
+        relation in {"COMPATIBLE", "UNKNOWN"}
+        and bool(context.name)
+        and (
+            translated_names_agree(
+                " ".join(context.name), fixture.competition_name, _slug(fixture.competition_country)
+            )
+        )
     )
     markers = competition_markers(fixture.competition_name)
     scoped_u21 = (
@@ -680,6 +791,8 @@ def _assess(
         schedule_change=_schedule_change(source, fixture) if date_rel == "RESCHEDULED" else None,
         home_alias_provenance=home_prov,
         away_alias_provenance=away_prov,
+        competition_alias_provenance=alias,
+        competition_translated=translated,
     )
 
 

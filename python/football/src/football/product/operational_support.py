@@ -14,6 +14,7 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.product.competition_identity_aliases import CompetitionAliases
 from football.product.domain import (
     normalize_team_name,
     sha256_json,
@@ -309,4 +310,5 @@ class OperationalProviderSyncBase:
         self.pacer = RequestPacer(minimum_interval_seconds)
         self._geographic_scopes: dict[str, str | None] | None = None
         self._verified_competitions: list[tuple[UUID, str, str]] | None = None
+        self._competition_aliases: CompetitionAliases | None = None
         self.progress: ProgressReporter = no_progress
