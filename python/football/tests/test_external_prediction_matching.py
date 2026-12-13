@@ -15,6 +15,7 @@ from football.product.external_match_context import (
 from football.product.external_prediction_matching import (
     POLICY_VERSION,
     CandidateFixture,
+    CompetitionAliasEntry,
     Decision,
     ScheduleChange,
     SourcePrediction,
@@ -1102,3 +1103,72 @@ def test_distinct_club_conflict_diagnosis_blocks_auto_merge_and_validates_schema
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     jsonschema.validate(decision.evidence(prediction), schema)
+
+
+GERMAN = CompetitionAliasEntry("regional league north", None, "MULTILINGUAL:test")
+NORD = {"competition": "Regionalliga Nord", "country": "Germany", "division": 4}
+
+
+def test_a_verified_alias_names_the_competition() -> None:
+    aliased = replace(fixture(**NORD), competition_aliases=(GERMAN,))  # type: ignore[arg-type]
+    printed = source(competition="Germany Regional League North")
+    decision = decide(printed, [aliased], COUNTRIES)
+    (candidate,) = decision.evidence(printed)["candidates"]
+    assert decision.fixture_id == aliased.fixture_id
+    assert candidate["competition_relation"] == "MATCH"
+    assert candidate["competition_alias_provenance"] == "MULTILINGUAL:test"
+    assert "COMPETITION_CANONICAL_ALIAS" in candidate["supporting_evidence"]
+
+    # Another source's private label, another country and another category say nothing.
+    for entry, competition in (
+        (replace(GERMAN, provider_code="predictz"), "Germany Regional League North"),
+        (GERMAN, "Spain Regional League North"),
+        (GERMAN, "Germany Regional League North Women"),
+    ):
+        refused = decide(
+            source(competition=competition),
+            [replace(aliased, competition_aliases=(entry,))],
+            COUNTRIES,
+        )
+        assert all(item.competition_alias_provenance is None for item in refused.candidates)
+
+
+def test_a_translated_name_is_tagged_but_is_not_a_match() -> None:
+    target = fixture(**NORD)  # type: ignore[arg-type]
+    decision = decide(source(competition="Germany Regional League North"), [target], COUNTRIES)
+    (item,) = decision.candidates
+    assert item.competition_translated and item.competition != "MATCH"
+    assert "COMPETITION_TRANSLATED" in item.supporting_evidence()
+
+
+def test_an_opponent_is_read_from_its_exact_team_day_and_competition() -> None:
+    target = fixture("Ferencvarosi TC", "Chelsea")
+    printed = source("Ferencvaros", "Chelsea")
+    assert decide(printed, [target], COUNTRIES).fixture_id is None  # no team index, no reading
+    decision = decide(printed, [target], COUNTRIES, known_teams={})
+    (item,) = decision.candidates
+    assert decision.fixture_id == target.fixture_id
+    assert (item.home, item.home_alias_provenance) == ("VARIANT", "COMPETITION_DAY_OPPONENT")
+
+
+@pytest.mark.parametrize(
+    "case", ["known_club", "category", "dissimilar", "competition", "day", "provisional"]
+)
+def test_an_opponent_is_not_read_when_any_fact_is_missing(case: str) -> None:
+    target = fixture("Ferencvarosi TC", "Chelsea")
+    printed = source("Ferencvaros", "Chelsea")
+    known: dict[str, tuple[UUID, ...]] = {}
+    if case == "known_club":
+        known = {"ferencvaros": (UUID(int=77),)}
+    elif case == "category":
+        printed = replace(printed, home_team="Ferencvaros U19")
+    elif case == "dissimilar":
+        printed = replace(printed, home_team="Honved")
+    elif case == "competition":
+        printed = replace(printed, competition="England FA Cup")
+    elif case == "day":
+        target = replace(target, kickoff_at=target.kickoff_at + timedelta(days=2))
+    else:
+        target = replace(target, identity_status="PROVISIONAL")
+    decision = decide(printed, [target], COUNTRIES, known_teams=known)
+    assert decision.classification != "CONTEXTUAL_MATCH"

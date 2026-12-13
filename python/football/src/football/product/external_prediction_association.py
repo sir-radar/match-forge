@@ -19,6 +19,7 @@ from football.product.external_match_context import country_key
 from football.product.external_prediction_matching import (
     POLICY_VERSION,
     CandidateFixture,
+    CompetitionAliasEntry,
     Decision,
     ScheduleChange,
     SourcePrediction,
@@ -167,6 +168,15 @@ WITH selected AS (
     )) AS member(team_id)
     JOIN football.canonical_team_aliases a ON a.team_id=member.team_id AND a.active
     GROUP BY target.team_id
+), competition_aliases AS (
+    SELECT football.product_competition_root(a.competition_id) AS competition_root,
+           jsonb_agg(jsonb_build_object(
+               'name', a.normalized_name, 'provider_code', a.provider_code,
+               'provenance', a.alias_kind || ':' || a.provenance
+           ) ORDER BY a.normalized_name, coalesce(a.provider_code, '')) AS entries
+    FROM football.canonical_competition_aliases a
+    WHERE a.active
+    GROUP BY 1
 ), earlier AS (
     SELECT o.canonical_fixture_id AS fixture_id,
         array_agg(DISTINCT o.kickoff_at ORDER BY o.kickoff_at) AS kickoffs
@@ -224,7 +234,8 @@ SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competi
     coalesce(earlier.kickoffs,'{}') AS earlier_kickoffs,
     coalesce(schedule_changes.proofs,'[]') AS schedule_changes,
     coalesce(home_canonical.entries,'[]') AS home_canonical_aliases,
-    coalesce(away_canonical.entries,'[]') AS away_canonical_aliases
+    coalesce(away_canonical.entries,'[]') AS away_canonical_aliases,
+    coalesce(competition_aliases.entries,'[]') AS competition_aliases
 FROM fixtures f
 JOIN football.product_teams home ON home.team_id=f.home_team_id
 JOIN football.product_teams away ON away.team_id=f.away_team_id
@@ -235,6 +246,7 @@ LEFT JOIN aliases home_alias ON home_alias.team_id=f.home_team_id
 LEFT JOIN aliases away_alias ON away_alias.team_id=f.away_team_id
 LEFT JOIN canonical_aliases home_canonical ON home_canonical.team_id=f.home_team_id
 LEFT JOIN canonical_aliases away_canonical ON away_canonical.team_id=f.away_team_id
+LEFT JOIN competition_aliases ON competition_aliases.competition_root=f.competition_root
 LEFT JOIN earlier ON earlier.fixture_id=f.fixture_id
 LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
@@ -391,6 +403,10 @@ def _candidate(row: dict[str, Any]) -> CandidateFixture:
         season_end=row["season_end"],
         home_aliases=_alias_entries(row.get("home_canonical_aliases")),
         away_aliases=_alias_entries(row.get("away_canonical_aliases")),
+        competition_aliases=tuple(
+            CompetitionAliasEntry(item["name"], item["provider_code"], item["provenance"])
+            for item in row["competition_aliases"]
+        ),
         schedule_changes=tuple(
             ScheduleChange(
                 datetime.fromisoformat(prior),

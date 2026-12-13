@@ -1755,7 +1755,7 @@ selections alone cannot supply a calibrated probability or a return estimate.
 
 #### Contextual association
 
-`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V6` links a pick without a verified
+`EXTERNAL_PREDICTION_CONTEXTUAL_MATCHING_V7` links a pick without a verified
 native ID to one existing fixture for external settlement only. It never
 creates provider mappings, identity admissions, duplicate resolutions or
 history rows, and verified bindings always take precedence. The policy reads
@@ -1785,6 +1785,16 @@ decisions:
   competition. An explicitly supplied edition must agree with the fixture's
   edition text or canonical season bounds. The competition's catalogue
   display season is independent of the fixture's season ID.
+- A verified alias in `football.canonical_competition_aliases` (any source's, or
+  this source's own) names the fixture's competition unless country, tier,
+  category or cup-or-league facts conflict. A name that only translates to the
+  competition's name adds the `COMPETITION_TRANSLATED` tag and decides nothing
+  alone.
+- One exact team on the source's day in the named (or translated) competition
+  leaves one opponent. A differently spelled opponent is accepted as `VARIANT`
+  with provenance `COMPETITION_DAY_OPPONENT` when the fixture is verified, the
+  printed name resembles that opponent, the category agrees and no other known
+  club holds the name. The spelling is not recorded as an alias.
 - The kickoff must fall on the source's publication day in its timezone
   (R2Bet UTC+01:00; others UTC or the collector's day), or within three hours
   of that day's midnight. A kickoff on the neighbouring day also qualifies
