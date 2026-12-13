@@ -69,6 +69,12 @@ dev-services-restart:
 dev-reset:
 	@$(TOOL_ENV); python3 scripts/dev_services.py reset
 
+# Retirement of merged worktrees and their databases (scripts/worktree_cleanup.py). It
+# runs by itself; ACTION is status (default), audit (changes nothing) or reconcile (now).
+.PHONY: worktree-cleanup
+worktree-cleanup:
+	@$(TOOL_ENV); uv run --locked python -m scripts.worktree_cleanup "$(or $(ACTION),status)"
+
 migrate: up
 	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; \
 	uv run --locked python -m scripts.v3_roles migration-guard --operating && \
