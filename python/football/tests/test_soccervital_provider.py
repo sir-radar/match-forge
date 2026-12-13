@@ -1,14 +1,17 @@
 from datetime import UTC, date, datetime
 
 import pytest
+from football.product.live_resources import feed_family, independent_providers
 from football.product.result_recovery import (
     RECOVERY_PROVIDERS,
     CanonicalResult,
     ReturnedResult,
     classify,
 )
+from football.product.shared_feed_identity import same_published_name
 from football.providers.base import ProviderFetchError
 from football.providers.normalization.soccervital import (
+    map_status,
     normalize_events,
     normalize_events_payload,
     normalize_livescores,
@@ -72,7 +75,16 @@ def test_parse_and_normalize_livescores_and_scoresgo() -> None:
         raw=html.encode("utf-8"),
         content_type="text/html",
     )
-    obs = normalize_livescores(resp, match_date=date(2026, 12, 10))
+    # A started match shows no kickoff: without a known one the row is left out.
+    assert normalize_livescores(resp, match_date=date(2026, 12, 10)) == ()
+    kickoff = datetime(2026, 12, 10, 15, 0, tzinfo=UTC)
+    obs = normalize_livescores(
+        resp,
+        match_date=date(2026, 12, 10),
+        known_kickoffs={"1653979": kickoff, "1653980": kickoff},
+    )
+    assert {o.kickoff_at for o in obs} == {kickoff}
+    assert {o.source_updated_at for o in obs} == {None}
     assert (obs[0].status, obs[0].result_score_basis, obs[0].home_score, obs[0].away_score) == (
         "FINISHED",
         "REGULATION_90",
@@ -273,3 +285,48 @@ def test_soccervital_schedule_match_page_and_extended_events() -> None:
     assert client.fetch_schedule_by_date(
         date(2026, 12, 11), today=date(2026, 12, 10)
     ).resource_url.endswith("date=11-12-2026")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("70 ´", ("LIVE", "UNKNOWN", 70, None)),
+        ("45 + 2 ´", ("LIVE", "UNKNOWN", 45, 2)),
+        ("HT", ("HALF_TIME", "UNKNOWN", 45, None)),
+        ("FT", ("FINISHED", "REGULATION_90", None, None)),
+        ("AET", ("FINISHED", "UNKNOWN", None, None)),
+        ("Pen (2 - 4)", ("FINISHED", "UNKNOWN", None, None)),
+        ("PST", ("POSTPONED", "UNKNOWN", None, None)),
+        ("TDB", ("SCHEDULED", "UNKNOWN", None, None)),
+        ("19:45", ("SCHEDULED", "UNKNOWN", None, None)),
+        ("something new", None),
+    ],
+)
+def test_statuses_served_by_the_site(text: str, expected: object) -> None:
+    assert map_status(text) == expected
+
+
+def test_predicted_score_is_never_read_as_a_result() -> None:
+    """The dated listing shows a correct-score prediction ("2:2") and no result."""
+    html = """<table class="main"><tr class="twom">
+      <td><a href="/fulham-vs-brentford-soccer-prediction-jggaag98g.html" class="timegame">15:00</a>
+      </td><td><div class="hometeam">Fulham</div></td><td><div class="awayteam">Brentford</div></td>
+      <td class="center32"><strong>X2</strong></td><td class="center32">2:2</td></tr></table>"""
+    (row,) = parse_schedule_html(html)
+    assert (row.home_score, row.away_score, row.status_text) == (None, None, "15:00")
+
+
+def test_soccervital_and_api_football_are_one_feed() -> None:
+    assert not independent_providers("soccervital", "api_football")
+    assert not independent_providers("api_football", "soccervital")
+    assert independent_providers("soccervital", "soccerway")
+    assert not independent_providers("soccerway", "flashscore")
+    assert feed_family("soccervital") == ["api_football", "soccervital"]
+    assert feed_family("fotmob") == ["fotmob"]
+
+
+def test_published_names_ignore_only_dropped_punctuation() -> None:
+    assert same_published_name("Queens Park", "Queen's Park")
+    assert same_published_name("Istiklal Spor", " Istiklal Spor")
+    assert not same_published_name("Arsenal", "Arsenal W")
+    assert not same_published_name("", "")

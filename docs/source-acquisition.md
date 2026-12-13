@@ -226,6 +226,30 @@ oriented team names and score, and pass the existing same-event contradiction
 checks. The resolution retains the provider mappings and historical forecasts.
 
 
+### Daily official reconciliation
+
+All enabled official scopes share one cycle per day, opening at 07:00 Africa/Lagos (06:00
+UTC): matches in the Americas have ended, and the nightly result retrieval has run. Each
+scope is read once, compared with the canonical results and
+[decided field by field](#official-result-authority).
+
+- A success closes the scope until the next day's slot. Repeating it changes nothing.
+- A failed scope alone is retried after 30 minutes and again after 2 hours, then waits for
+  the next day. Scopes that succeeded are not read again.
+- `schedule_interval_hours` counts whole days: 24 or less is daily, 168 is weekly.
+- Unresolved scopes are inspected automatically at most once per cycle, however many
+  builds are deployed that day. Discovery keeps its own interval.
+- Run now, backfill, inspection and recovery stay available at any time.
+
+Admin → Official Sources shows the cycle: sources reconciled, failed and waiting,
+competitions covered, records checked, corrections found and applied, and conflicts held.
+Corrections reach canonical results only while G1 and G2 allow it
+([project status](project-status.json)); until then they are recorded as planned.
+
+Before 13 December 2026 each scope ran 24 hours after its own last success, so the twenty
+scopes ran throughout the day, 3 to 13 syncs failed each day, and every deploy
+re-inspected the unresolved scopes (100 to 350 inspections a day).
+
 ## Hybrid provider acquisition standard
 
 Hybrid acquisition is the default permanent standard for all existing and future
@@ -329,8 +353,8 @@ sync runner, audit log and stop/retry controls.
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
 | Edit source | Owner (preview needs no session) | Corrects an existing scope instead of adding a duplicate: resource URLs with a purpose and one primary resource, metadata, publisher details, mapping, kickoff timezone and extraction mapping. See [Editing a source](#editing-a-source). |
 | Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
-| Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A scope is mapped automatically by fixture identity (`AUTO_MAPPED`, see below), or, for a discovered scope, when at least four, and half, of its parsed teams are teams of the discovered competition; a league defaults to `REGULATION_90`. A resource on the publisher's own domain is its own provenance evidence. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
-| Enable / pause / resume | Automatic, owner can change | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
+| Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled daily (`AUTO_ADMITTED`). A scope is mapped automatically by fixture identity (`AUTO_MAPPED`, see below), or, for a discovered scope, when at least four, and half, of its parsed teams are teams of the discovered competition; a league defaults to `REGULATION_90`. A resource on the publisher's own domain is its own provenance evidence. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
+| Enable / pause / resume | Automatic, owner can change | [One reconciliation cycle per day](#daily-official-reconciliation). The API scheduler runs due scopes without a browser, at most three at a time. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
 
@@ -1275,6 +1299,45 @@ verified availability is kept apart from untested assumptions.
 | FotMob | Premier League corners 2010-2024 samples, statistics-block yellow cards from 2018; three sampled competitions without statistics | Unsampled competitions and seasons |
 | API-Football, official sources | Nothing measured | All depth (no statistics capability port; budget owned by R12) |
 
+### SoccerVital live scores and daily results
+
+SoccerVital republishes API-Football: its numeric match IDs are API-Football fixture IDs
+(1,043 of 1,043 shared IDs named the same teams on 13 December 2026). The two are one feed,
+never two sources: neither confirms the other (`live_resources.FEEDS`,
+`football.same_provider_feed()`). A match binds only to the verified fixture API-Football's
+accepted mapping serves, after both team names and the kickoff agree
+(`shared_feed_identity.py`). SoccerVital never creates a fixture, and the predicted scores
+on its schedule pages are never read as results.
+
+| Job | Run type | Schedule | What it does |
+| --- | --- | --- | --- |
+| Live scores | `SOCCERVITAL_LIVE` | Every operational tick (`MATCHFORGE_OPERATIONAL_SYNC_INTERVAL`); off with `MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=false`, which also turns the daily job off | Reads the live page and its score changes, stores scores, status, minute and up to 10 matches' events, and reads the result page of each match that left the live page (at most 20 per poll). The first poll of a UTC day stores the day's full match list. |
+| Daily results | `SOCCERVITAL_SYNC`, mode `post_match` | Once a day from 03:30 Africa/Lagos (02:30 UTC) | Reads every listed match that has no final, no events or is due its one recheck, by its own ID, in kickoff order |
+| Manual | either, from Admin or `soccervital-sync --mode …` | On demand | Unchanged, plus `post_match` |
+
+**Why 03:30.** The site dates its list in UTC and drops a day's list at 00:00 UTC, so the
+list must be kept before then; result pages stay readable by ID for at least 30 days. A
+match that kicked off at 23:30 UTC has ended by 02:30 UTC. Matches finish in every hour, so
+no time catches them all: an unfinished match stays in the queue for 7 days and is then
+counted as expired.
+
+**Recovery.** The retained observations are the queue. A match leaves it when its final and
+events are stored, so an interrupted or failed run continues where it stopped and repeats
+nothing. One failed page leaves only that match waiting. The run stops after 8 failures in
+a row, at 3 hours, or at once when the site refuses access (401, 403, 429); it is then
+recorded as failed and retried after 30 minutes, at most 4 failed runs per day. A final is
+read once more 12 to 48 hours later, so a correction is kept as a new observation.
+
+**What the site has.** Scores, status, goals, cards, substitutions and penalties. It has no
+lineups or match statistics; half-time scores are not shown, and a shootout score appears
+only as status text. Admin → Live Sync shows both jobs' last success, matchday,
+competitions, matches found, processed, incomplete and failed, events, and the backlog.
+
+**Before 13 December 2026.** SoccerVital was enabled but contributed nothing: staging only,
+no live run ever, one manual sync, and 1,893 stored observations bound to no fixture. Otherwise
+only Full Sync read it. Its finals agreed with every independent
+provider that had one (Soccerway 382 of 382, PitchAPI 35 of 35, FotMob 19 of 19).
+
 ### Full Sync order
 
 Full Sync (`ALL_DATA`, `sync-all`) schedules steps by what each one needs
@@ -1288,7 +1351,7 @@ outcome:
 3. **External predictions**, after the providers whose fixtures they are matched to, and
    after SoccerVital, whose site serves both.
 4. **MatchForge predictions**, after the providers admitted to `CANONICAL` data. They do not
-   wait for SoccerVital (staging only) or external predictions.
+   wait for a staging-only provider or external predictions.
 5. **FotMob**, after everything else: retained mapping repair, acquisition, then mapping
    convergence.
 

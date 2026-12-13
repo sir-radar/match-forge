@@ -1,8 +1,9 @@
+import type { ReactNode } from "react";
 import Form from "next/form";
 import Link from "next/link";
 import { EmptyMessage, SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
-import { OFFICIAL_OUTCOMES, OFFICIAL_STATUSES, OUTCOME_TEXT, STATUS_TEXT, diagnosisText, parseOfficialOverview, type OfficialAutomation, type OfficialOverview, type OfficialScope } from "@/lib/official-sources";
+import { OFFICIAL_OUTCOMES, OFFICIAL_STATUSES, OUTCOME_TEXT, STATUS_TEXT, diagnosisText, parseOfficialOverview, scheduleText, type OfficialAutomation, type OfficialDailyCycle, type OfficialOverview, type OfficialScope } from "@/lib/official-sources";
 import { AddOfficialSource } from "./add-source";
 import { DiscoveryControls } from "./discovery-controls";
 import { OFFICIAL_PATH, href, strict, when, type OfficialQuery } from "./shared";
@@ -48,6 +49,21 @@ export async function OfficialSources({ query }: { query: OfficialQuery }) {
   </>;
 }
 
+function DailyCycle({ cycle }: { cycle: OfficialDailyCycle }) {
+  const rows: [string, ReactNode][] = [
+    ["Opened", when(cycle.opened_at)],
+    ["Completed", cycle.completed_at ? when(cycle.completed_at) : <>Not yet; last successful source {when(cycle.last_success_at)}</>],
+    ["Sources", `${cycle.succeeded} of ${cycle.scopes} reconciled · ${cycle.failed} failed · ${cycle.pending} waiting`],
+    ["Competitions covered", String(cycle.competitions)],
+    ["Records checked", String(cycle.records_checked)],
+    ["Corrections", `${cycle.corrections_applied} applied of ${cycle.corrections_found} found`],
+    ["Conflicts held", String(cycle.conflicts)],
+  ];
+  return <dl className="grid gap-1 text-sm sm:grid-cols-2" aria-label="Daily reconciliation">
+    {rows.map(([term, value]) => <div key={term}><dt className="inline font-semibold">{term} </dt><dd className="inline">{value}</dd></div>)}
+  </dl>;
+}
+
 function Automation({ automation, query }: { automation: OfficialAutomation | null; query: OfficialQuery }) {
   if (!automation) return null;
   const count = (outcome: keyof typeof OUTCOME_TEXT) => automation.outcomes[outcome] ?? 0;
@@ -71,6 +87,7 @@ function Automation({ automation, query }: { automation: OfficialAutomation | nu
       <div><dt>Fixtures only</dt><dd className="text-xl font-semibold tabular-nums">{automation.working.fixtures_only}</dd></div>
       <div><dt>Scheduled retries</dt><dd className="text-xl font-semibold tabular-nums">{automation.scheduled_retries}</dd></div>
     </dl>}
+    {automation.daily_cycle && <DailyCycle cycle={automation.daily_cycle} />}
     <dl className="grid gap-1 text-sm sm:grid-cols-2">
       <div><dt className="inline font-semibold">Acquired </dt><dd className="inline">{automation.fixtures} fixtures and {automation.results} results from {automation.scopes_with_snapshots} sources{automation.last_acquired_at && <>, latest {when(automation.last_acquired_at)}</>}</dd></div>
       <div><dt className="inline font-semibold">Repaired automatically </dt><dd className="inline">{automation.repaired} sources (URL, mapping or competition)</dd></div>
@@ -176,10 +193,10 @@ function ScopeRow({ scope, query }: { scope: OfficialScope; query: OfficialQuery
       {scope.outcome === "EXCEPTION" && scope.next_attempt_at && <div className="mf-muted text-xs">Next automatic attempt {when(scope.next_attempt_at)}</div>}
       {scope.outcome === "REPAIRING" && <div className="mf-muted text-xs">Queued for automatic repair</div>}</td>
     <td>{scope.competition_name ?? "Not mapped"}{scope.score_basis && <div className="mf-muted text-xs">{scope.score_basis}</div>}</td>
-    <td>{scope.schedule_interval_hours ? `Every ${scope.schedule_interval_hours} h${scope.status === "PAUSED" ? " (paused)" : ""}` : "On demand"}</td>
+    <td>{scope.schedule_interval_hours ? `${scheduleText(scope.schedule_interval_hours)}${scope.status === "PAUSED" ? " (paused)" : ""}` : "On demand"}</td>
     <td>{scope.last_run ? <>{scope.last_run.status.toLowerCase()}<div className="text-xs">{when(scope.last_run.finished_at ?? scope.last_run.requested_at)}</div>
       {scope.last_run.error_message && <div className="max-w-56 whitespace-normal text-xs">{scope.last_run.error_message}</div>}</> : "Never"}
-      {scope.consecutive_failures > 0 && <div className="text-xs">{scope.consecutive_failures} failed in a row; retrying with backoff</div>}</td>
+      {scope.consecutive_failures > 0 && <div className="text-xs">{scope.consecutive_failures} failed in a row; retried today, then daily</div>}</td>
     <td>{scope.status === "ENABLED" ? when(scope.next_due_at) : "—"}</td>
     <td><Link prefetch={false} className="underline" aria-current={query.open === id ? "true" : undefined}
       href={href(query, { open: id })}>Manage<span className="sr-only"> {id}</span></Link></td>

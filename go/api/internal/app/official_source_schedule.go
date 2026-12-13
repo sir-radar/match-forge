@@ -25,8 +25,9 @@ const (
 // A scope is due when it was never inspected, when a newer repair engine ($2)
 // may fix it, or when its backoff (next_attempt_at, written by the inspection
 // from its unchanged-failure count) has passed. Older inspections without a
-// backoff are retried weekly.
-const officialDueInspection = `SELECT s.publisher_code, s.scope_code
+// backoff are retried weekly. A scope is inspected automatically at most once per
+// daily slot, however many builds are deployed that day.
+var officialDueInspection = `SELECT s.publisher_code, s.scope_code
 	FROM football.official_source_scopes s
 	WHERE s.status IN ('DISCOVERED','INSPECTION_REQUIRED','ACCESS_RESTRICTED','ADAPTER_REQUIRED',
 		'MAPPING_REQUIRED','EXTRACTABLE')
@@ -39,9 +40,16 @@ const officialDueInspection = `SELECT s.publisher_code, s.scope_code
 	  AND NOT EXISTS (SELECT 1 FROM football.product_sync_runs r
 		WHERE r.sync_type='OFFICIAL_SOURCES' AND r.parameters->>'source_operation'='inspect'
 		  AND r.parameters->>'source'=s.publisher_code AND r.parameters->>'official_scope'=s.scope_code
-		  AND r.requested_at > statement_timestamp() - interval '1 hour')
+		  AND r.requested_at >= ` + officialDailySlot("statement_timestamp()") + `)
 	ORDER BY s.inspected_at NULLS FIRST, s.publisher_code, s.scope_code
 	LIMIT $1`
+
+// officialDailySlot is the opening of the daily official cycle at or before at (a
+// timestamptz expression): 07:00 Africa/Lagos, which is 06:00 UTC all year. Matches
+// in the Americas have ended by then, and the nightly result retrieval ran before it.
+func officialDailySlot(at string) string {
+	return `((date_trunc('day', (` + at + ` AT TIME ZONE 'UTC') - interval '6 hours') + interval '6 hours') AT TIME ZONE 'UTC')`
+}
 
 // officialRepairEngineFiles are the Python modules whose digest identifies the
 // repair engine; football.product.official_source_repair.engine_digest hashes the

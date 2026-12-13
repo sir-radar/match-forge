@@ -2,7 +2,7 @@ import Link from "next/link";
 import { JobProgress } from "@/components/external-sources/owner-actions";
 import { SectionFailure } from "@/components/resolution/section-state";
 import { adminGet } from "@/lib/admin-server";
-import { STATUS_TEXT, parseOfficialDetail, type OfficialDetail, type OfficialScope, type OfficialWorkspace } from "@/lib/official-sources";
+import { STATUS_TEXT, parseOfficialDetail, scheduleText, type OfficialDetail, type OfficialScope, type OfficialWorkspace } from "@/lib/official-sources";
 import { safeHttpUrl } from "@/lib/url";
 import { OFFICIAL_PATH, WORKSPACE_TABS, href, strict, when, type OfficialQuery } from "./shared";
 import { RestoreRevision } from "./restore-revision";
@@ -204,7 +204,7 @@ function Acquisition({ detail }: { detail: OfficialDetail }) {
   const { scope, history } = detail;
   return <div className="grid gap-4">
     <dl className="grid gap-1 text-sm sm:grid-cols-2">
-      <div><dt className="inline font-semibold">Schedule </dt><dd className="inline">{scope.schedule_interval_hours ? `Every ${scope.schedule_interval_hours} h${scope.status === "ENABLED" ? "" : " (not active)"}` : "On demand"}</dd></div>
+      <div><dt className="inline font-semibold">Schedule </dt><dd className="inline">{scope.schedule_interval_hours ? `${scheduleText(scope.schedule_interval_hours)}${scope.status === "ENABLED" ? "" : " (not active)"}` : "On demand"}</dd></div>
       <div><dt className="inline font-semibold">Next run </dt><dd className="inline">{scope.status === "ENABLED" ? when(scope.next_due_at) : "—"}</dd></div>
       <div><dt className="inline font-semibold">Last run </dt><dd className="inline">{scope.last_run ? <>{scope.last_run.status.toLowerCase()} · {when(scope.last_run.finished_at ?? scope.last_run.requested_at)}</> : "Never"}</dd></div>
       <div><dt className="inline font-semibold">Last success </dt><dd className="inline">{when(scope.last_success_at)}</dd></div>

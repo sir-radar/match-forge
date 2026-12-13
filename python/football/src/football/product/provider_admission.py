@@ -199,6 +199,8 @@ class ProviderDecision:
     canonical_level: str | None = None
     model_input_level: str | None = None
     approved_revision: str | None = None
+    # The completed assessment that admits a provider registered after rollout.
+    assessment_id: str | None = None
 
     def validate(self) -> None:
         """Refuse a malformed decision before it reaches the ledger, which checks again."""
@@ -257,7 +259,12 @@ class ProviderDecision:
             "evidence": dict(self.evidence),
             "expected_control_seq": self.expected_control_seq,
         }
-        for key in ("canonical_level", "model_input_level", "approved_revision"):
+        for key in (
+            "canonical_level",
+            "model_input_level",
+            "approved_revision",
+            "assessment_id",
+        ):
             if (value := getattr(self, key)) is not None:
                 decision[key] = value
         return decision
