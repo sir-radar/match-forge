@@ -47,7 +47,9 @@ MAX_LIVE_FINALS = 20
 CARRY_FORWARD = timedelta(days=7)
 # A final is read once more on a later run, so a correction published after it is kept.
 RECHECK_WINDOW = timedelta(hours=48)
-RECHECK_AFTER = timedelta(hours=12)
+# Short enough that the nightly run rereads a final live polling stored that evening: the
+# site can show a wrong score for minutes after full time.
+RECHECK_AFTER = timedelta(hours=3)
 # No regulation match ends sooner after kickoff than this.
 SHORTEST_MATCH = timedelta(minutes=105)
 # This many failures in a row mean the site is down, not that a match page is bad.
@@ -375,7 +377,9 @@ def _merge_scoresgo_deltas(
         if delta is None:
             merged.append(row)
             continue
-        new_status = delta.get("value") or row.status_text
+        # A status this parser cannot read never replaces the one the live page shows.
+        value = delta.get("value", "")
+        new_status = value if value and map_status(value) is not None else row.status_text
         raw_score = delta.get("goalsgame", "")
         parts = raw_score.split("-") if "-" in raw_score else []
         if len(parts) == 2 and parts[0].strip().isdigit() and parts[1].strip().isdigit():
@@ -480,6 +484,8 @@ def run_soccervital_live(
     parsed_rows = _merge_scoresgo_deltas(
         parse_livescores_html(html, base_url=response.resource_url), deltas
     )
+    if parsed_rows and all(map_status(row.status_text) is None for row in parsed_rows):
+        raise ProviderFetchError("SoccerVital live page shows no status this parser can read")
     today = response.fetched_at.astimezone(UTC).date()
     known = known_kickoffs(sync.connection, PROVIDER, [r.provider_match_id for r in parsed_rows])
     observations = rows_to_fixtures(parsed_rows, response, match_date=today, known_kickoffs=known)

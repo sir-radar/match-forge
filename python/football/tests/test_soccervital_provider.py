@@ -95,6 +95,16 @@ def test_parse_and_normalize_livescores_and_scoresgo() -> None:
 
     delta = parse_scoresgo_json('[{"fixture_id":"1653980","value":"71´","goalsgame":"2 - 1"}]')
     assert delta == ({"fixture_id": "1653980", "value": "71´", "goalsgame": "2 - 1"},)
+    # The served feed wraps a running match's clock in markup.
+    for served, shown in (
+        ('<span class=\\"red\\">43</span><span class=\\"islive\\">´</span>', "43 ´"),
+        ('<span class=\\"red\\">HT</span>', "HT"),
+        ("FT", "FT"),
+    ):
+        (row,) = parse_scoresgo_json(
+            f'[{{"fixture_id":1653980,"value":"{served}","goalsgame":"1 - 0"}}]'
+        )
+        assert row["value"] == shown and map_status(shown) is not None
     with pytest.raises(ProviderFetchError):
         parse_scoresgo_json("not-json")
 
