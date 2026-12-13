@@ -295,6 +295,20 @@ migrations. New manifests include the Next.js build ID alongside the Go
 binaries and build timestamp. An invalid candidate is rebuilt while the
 serving release stays in place.
 
+Between releases, the agent removes release directories that nothing still
+needs, then frees the shared web and Python artifacts that only those
+directories referenced (#1241). A directory is kept if it is any of these:
+
+- the target of `current` or `previous`;
+- the running or previous running release;
+- a release that has not reached a terminal state;
+- a release whose post-deployment operations are still open;
+- named in the command line of a running process.
+
+Of the rest, the ten newest are kept, and no directory younger than two days
+is removed. `.superseded` and `.incomplete` builds are untouched.
+`state.json` records each pass under `release_dir_gc`.
+
 Skipping final builds on documentation-only and component-only merges
 requires cross-commit reuse. The Go binary embeds the commit and dependency
 lock hash. The Next.js build ID and version route embed the commit too.
