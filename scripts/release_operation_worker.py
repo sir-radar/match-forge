@@ -25,6 +25,7 @@ from football.product import (
     competition_rehoming,
     competition_standardization,
     pair_failures,
+    provider_admission,
     provider_integrity_holds,
     provider_kickoff_corrections,
     result_review,
@@ -2196,6 +2197,7 @@ class Worker:
         )
         started = sweep.get("history_started_at")
         try:
+            requested |= self.requeue_restored_permissions(register, unresolved, sweep)
             if not started or self.now() - parse_time(started) > DUPLICATE_RESWEEP_AFTER:
                 progress.update(status="RUNNING", reason="Discovering duplicate fixture days.")
                 self.save(key, progress)
@@ -2392,6 +2394,10 @@ class Worker:
                 "last_failed_at": now,
                 "first_seen_at": prior.get("first_seen_at") or now,
             }
+            if failed_before and "retried_at_seq" in prior:
+                # Retried after a permission decision that failed again: the next retry
+                # waits for another decision, not the next check.
+                entries[ids]["retried_at_seq"] = prior["retried_at_seq"]
         covered = {fixture for ids in entries for fixture in ids}
         for ids, prior in previous.items():
             if ids in entries:
@@ -2434,6 +2440,74 @@ class Worker:
             ),
             "unconfirmed_failed_pairs": sum("unconfirmed_since" in entry for entry in failed),
         }
+
+    def requeue_restored_permissions(
+        self, register: Path, unresolved: dict[str, Any], sweep: dict[str, Any]
+    ) -> set[str]:
+        restored = self.restored_permission_days(unresolved, sweep)
+        if restored:
+            write_private(register, unresolved)
+        return restored
+
+    def restored_permission_days(
+        self, unresolved: dict[str, Any], sweep: dict[str, Any]
+    ) -> set[str]:
+        """Days of permission-refused pairs whose provider may write again (PR D, #1201).
+
+        A refusal records the provider, operation (CANONICAL when the suspension
+        check raised it) and the level the guard refused; access has returned when the
+        provider's effective permission for that operation is now above that level.
+
+        Checked at every step, so a pair refused during a suspension is retried within
+        ``DUPLICATE_IDLE_CHECK`` of the decision that restores access, not at the next
+        daily sweep. A pair is retried once per provider decision (``control_seq``): one
+        refused again waits for the next decision. Nothing is forced; the retry is an
+        ordinary Resolve Duplicates run under the database guards.
+        """
+        refused = [
+            (day, entry)
+            for day, entries in unresolved.items()
+            for entry in entries
+            if entry.get("disposition") == "FAILED"
+            and entry.get("refusal") == pair_failures.PERMISSION_REFUSED
+            and (entry.get("failure") or {}).get("provider")
+        ]
+        if not refused:
+            return set()
+        permissions: dict[tuple[str, str], Any] = {}
+        with self.connect() as db:
+            for _, entry in refused:
+                failure = entry["failure"]
+                key = (str(failure["provider"]), str(failure.get("operation") or "CANONICAL"))
+                if key not in permissions and key[1] in provider_admission.OPERATIONS:
+                    permissions[key] = provider_admission.provider_permission(db, *key)
+        now = iso(self.now())
+        days: set[str] = set()
+        providers: Counter[str] = Counter()
+        for day, entry in refused:
+            failure = entry["failure"]
+            key = (str(failure["provider"]), str(failure.get("operation") or "CANONICAL"))
+            permission = permissions.get(key)
+            refused = str(failure.get("level") or "NONE")
+            if (
+                permission is None
+                or refused not in provider_admission.LEVEL_RANK
+                or permission.level == refused
+                or not permission.allows(refused)
+            ):
+                # Still at (or below) the refused level: the guard would refuse again.
+                continue
+            seq = permission.control_seq or 0
+            if entry.get("retried_at_seq") == seq:
+                continue
+            entry.update(retried_at_seq=seq, permission_restored_at=now)
+            days.add(day)
+            providers[key[0]] += 1
+        if days:
+            sweep["permission_retry"] = {
+                "at": now, "days": len(days), "pairs": dict(sorted(providers.items())),
+            }  # fmt: skip
+        return days
 
     @staticmethod
     def recreated_duplicates(db: psycopg.Connection[Any]) -> int | None:
@@ -2514,6 +2588,13 @@ class Worker:
             f"{sweep.get('failed_pairs', 0)} failed "
             f"({sweep.get('permission_refused_pairs', 0)} refused by provider permission), "
             f"{len(sweep.get('failed_days') or {})} days failed."
+            + (
+                f" Last permission retry {retry['at']}: {retry['days']} days for "
+                + ", ".join(f"{code} ({n})" for code, n in retry["pairs"].items())
+                + "."
+                if (retry := sweep.get("permission_retry"))
+                else ""
+            )
         )
 
     def adopt_r08_register(self, register: Path) -> None:
