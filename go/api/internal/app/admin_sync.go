@@ -646,6 +646,7 @@ func syncParameters(request SyncRequest) map[string]interface{} {
 		"storage_schedule_slot": request.StorageScheduleSlot,
 		"fixture_id":            request.FixtureID,
 		"competition":           request.Competition, "country": request.Country,
+		"mode":            request.SoccerVitalMode,
 		"retry_of_run_id": request.RetryOf, "provider": request.HistoryProvider,
 		"assessment_kind": request.AssessmentKind,
 		"initiator":       request.Initiator,
@@ -1010,7 +1011,7 @@ func syncSummaryFailed(summary map[string]interface{}, request SyncRequest) bool
 func syncFailureMessage(summary map[string]interface{}, request SyncRequest) string {
 	switch request.Type {
 	case SyncOfficialSources, SyncExternalPredictions, SyncSoccerwayLive, SyncSoccerwayBackfill,
-		SyncSoccerwayFixtures:
+		SyncSoccerwayFixtures, SyncSoccerVital:
 		if issue, ok := summary["issue"].(string); ok && issue != "" {
 			return issue
 		}
@@ -1238,6 +1239,7 @@ func syncRequestFromRun(run SyncRun) SyncRequest {
 		request.Date = *run.RequestedDate
 	}
 	request.FromDate = stringParameter(run.Parameters, "from_date")
+	request.SoccerVitalMode = stringParameter(run.Parameters, "mode")
 	request.FixtureID = stringParameter(run.Parameters, "fixture_id")
 	request.Season = stringParameter(run.Parameters, "season")
 	request.HistoryProvider = stringParameter(run.Parameters, "provider")
@@ -2593,8 +2595,8 @@ func (input *syncInput) validateSoccerVital(syncType SyncType) error {
 		if syncType != SyncSoccerVital {
 			return errors.New("mode is only supported for SoccerVital sync")
 		}
-		if !slices.Contains([]string{"all", "fixtures", "results", "events"}, input.Mode) {
-			return errors.New("mode must be all, fixtures, results, or events")
+		if !slices.Contains([]string{"all", "fixtures", "results", "events", soccerVitalPostMatchMode}, input.Mode) {
+			return errors.New("mode must be all, fixtures, results, events, or post_match")
 		}
 	}
 	if input.DetailsLimit != 0 {

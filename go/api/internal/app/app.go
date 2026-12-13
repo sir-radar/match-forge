@@ -285,6 +285,9 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 	if application.config.SoccerVitalEnabled && application.config.SoccerVitalSyncInterval > 0 {
 		go application.runSoccerVitalSyncSchedule(ctx)
 	}
+	if application.config.SoccerVitalLiveEnabled {
+		go application.runSoccerVitalPostMatchSchedule(ctx)
+	}
 }
 
 func (application *App) serve(ctx context.Context, server *http.Server, listener net.Listener) error {

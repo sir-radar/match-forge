@@ -65,6 +65,9 @@ def add_provider_control_arguments(commands: Any) -> None:
     decision.add_argument("--canonical-level", choices=LEVELS)
     decision.add_argument("--model-input-level", choices=MODEL_INPUT_LEVELS)
     decision.add_argument("--approved-revision")
+    decision.add_argument(
+        "--assessment-id", help="the completed assessment that admits a new provider"
+    )
     decision.add_argument("--cause", choices=CAUSES, required=True)
     decision.add_argument("--actor", required=True, help="agent:<name> or operation:<id>")
     decision.add_argument("--reason", required=True)
@@ -112,6 +115,7 @@ def _run_decision(args: argparse.Namespace) -> int:
         canonical_level=args.canonical_level,
         model_input_level=args.model_input_level,
         approved_revision=args.approved_revision,
+        assessment_id=args.assessment_id,
     )
     try:
         decision.validate()

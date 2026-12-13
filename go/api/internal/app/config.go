@@ -312,7 +312,7 @@ func soccerVitalConfigFromEnv() (bool, bool, time.Duration, int, error) {
 	if !enabled {
 		return false, false, 0, defaultSoccerVitalDetailsLimit, nil
 	}
-	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED")) == "true"
+	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED")) != "false"
 	var interval time.Duration
 	rawInterval := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL"))
 	if rawInterval == "" || rawInterval == "0" {

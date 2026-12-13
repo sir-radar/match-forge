@@ -35,8 +35,11 @@ class LiveUpdate:
 # between otherwise equivalent evidence from different providers; a source clock,
 # a match clock or a score that cannot go back always decides first (#505).
 LIVE_PROVIDER_PREFERENCE = ("soccerway", "fotmob", "pitchapi", "soccervital")
-# Soccerway and Flashscore are one Livesport feed: they never corroborate each other.
+# Providers that publish one upstream feed never corroborate each other. Soccerway and
+# Flashscore are one Livesport feed; SoccerVital republishes API-Football under
+# API-Football's own match and team IDs.
 SAME_FEED = frozenset({"soccerway", "flashscore"})
+FEEDS = (SAME_FEED, frozenset({"api_football", "soccervital"}))
 # Provider clocks and MatchForge receipts are compared across providers only
 # beyond this margin (source clocks seen 6-16 s behind receipt, #492).
 CROSS_PROVIDER_SKEW = timedelta(seconds=30)
@@ -46,7 +49,12 @@ _TERMINAL = frozenset({"FINISHED", "CANCELLED", "ABANDONED", "AWARDED"})
 
 def independent_providers(first: str, second: str) -> bool:
     """Whether two providers' agreement is corroboration rather than one feed twice."""
-    return bool(first and second) and first != second and not {first, second} <= SAME_FEED
+    return bool(first and second) and second not in feed_family(first)
+
+
+def feed_family(provider: str) -> list[str]:
+    """The provider and every other provider that publishes the same upstream feed."""
+    return sorted(next((feed for feed in FEEDS if provider in feed), {provider}))
 
 
 def _football_clock_order(current: LiveUpdate, incoming: LiveUpdate) -> int | None:

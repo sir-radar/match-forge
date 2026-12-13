@@ -24,9 +24,13 @@ func TestSoccerVitalConfigFromEnv(t *testing.T) {
 		}
 		return settings{config.SoccerVitalEnabled, config.SoccerVitalLiveEnabled, config.SoccerVitalSyncInterval, config.SoccerVitalDetailsLimit}
 	}
-	// Safe defaults: provider enabled for manual triggers, no unintended background polling.
-	if got := read(); !got.enabled || got.live || got.interval != 0 {
-		t.Fatalf("expected safe manual-only defaults, got %+v", got)
+	// Live polling and the daily post-match cycle run unless turned off.
+	if got := read(); !got.enabled || !got.live || got.interval != 0 {
+		t.Fatalf("unexpected defaults %+v", got)
+	}
+	t.Setenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED", "false")
+	if got := read(); !got.enabled || got.live {
+		t.Fatalf("expected manual-only SoccerVital, got %+v", got)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "true")
