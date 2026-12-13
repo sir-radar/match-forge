@@ -112,6 +112,10 @@ TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 LOCK_NOT_AVAILABLE = "55P03"
 LOCK_WAIT_SECONDS = 120
 LOCK_WAIT_LIMIT = 24
+# Worker connections wait this long for the database to accept them. A verified
+# backup and its restore rehearsal load the host, and 5 seconds was exceeded
+# (R08_ID backup stage, 13 December 2026).
+CONNECT_TIMEOUT_SECONDS = 20
 # A standing operation that failed is restarted once by each later serving release, at
 # most this many times in a row without progress; then it waits for the owner.
 AUTO_RECOVERY_LIMIT = 3
@@ -238,6 +242,12 @@ def retryable(error: psycopg.Error) -> bool:
         or code.startswith("08")
         or (not code and isinstance(error, psycopg.OperationalError))
     )
+
+
+def connection_failure(error: psycopg.Error) -> bool:
+    """The connection could not be opened or dropped; no statement was refused."""
+    code = error.sqlstate or ""
+    return code.startswith("08") or (not code and isinstance(error, psycopg.OperationalError))
 
 
 def declaration_digest(operation: dict[str, Any], activation: dict[str, Any]) -> str:
@@ -817,6 +827,7 @@ class Worker:
             changed = progress.pop("failure", None) is not None
             # A successful step ends the run of automatic restarts after failures.
             changed = progress.pop("auto_recoveries", None) is not None or changed
+        changed = progress.pop("connection_waits", None) is not None or changed
         if "lock_waits" in progress and progress["status"] not in WAITING_AGAIN:
             progress.pop("lock_waits")
             changed = True
@@ -1132,6 +1143,28 @@ class Worker:
         reason = str(error) if isinstance(error, (Block, Retry)) else type(error).__name__
         if isinstance(error, psycopg.Error) and error.sqlstate:
             reason += f" ({error.sqlstate})"
+        waiting_job = (
+            self.live_detached_job(key)
+            if isinstance(error, psycopg.Error) and connection_failure(error)
+            else None
+        )
+        if waiting_job is not None:
+            # A detached job (the verified backup and its restore rehearsal) loads the
+            # host for an hour; a step only checks on it, so a connection that times
+            # out meanwhile is waited for, not counted. Every step during the job ends
+            # as a prerequisite and never clears attempts, so such timeouts added up to
+            # FAILED (R08_ID backup stage, 13 December 2026). The job's own time limit
+            # bounds the wait; once it ends, connection failures count again.
+            waits = progress.get("connection_waits", 0) + 1
+            progress.update(
+                status="WAITING_FOR_PREREQUISITES",
+                reason=f"The database did not accept a connection while job "
+                f"{waiting_job['job_id']} runs ({reason}, {waits} in a row); "
+                "checking again on the next run.",
+                connection_waits=waits,
+            )
+            self.save(key, progress)
+            return
         if isinstance(error, Prerequisite):
             progress.update(status="WAITING_FOR_PREREQUISITES", reason=reason)
         elif isinstance(error, ReviewRequired):
@@ -1289,7 +1322,7 @@ class Worker:
     def connect(self, *, read_only: bool = True) -> psycopg.Connection[Any]:
         return psycopg.connect(
             self.environment["DATABASE_URL"],
-            connect_timeout=5,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
             options=(
                 "-c statement_timeout=15000 -c lock_timeout=1000 "
                 f"-c default_transaction_read_only={'on' if read_only else 'off'}"
@@ -2626,7 +2659,7 @@ class Worker:
             data_root = self.agent.config.workspace / data_root
         with psycopg.connect(
             self.environment["DATABASE_URL"],
-            connect_timeout=5,
+            connect_timeout=CONNECT_TIMEOUT_SECONDS,
             options="-c statement_timeout=1800000 -c lock_timeout=1000",
             application_name="matchforge-release-operations",
         ) as db:
@@ -2690,6 +2723,15 @@ class Worker:
 
     def job_directory(self, key: str) -> Path:
         return self.directory / "operation-jobs" / key
+
+    def live_detached_job(self, key: str) -> dict[str, Any] | None:
+        """This operation's detached job, or its backup job, if one is running."""
+        for name in (key, f"{key}.backup"):
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                job = self.current_job(name)
+                if job is not None and self.job_alive(job):
+                    return job
+        return None
 
     def current_job(self, key: str) -> dict[str, Any] | None:
         try:
