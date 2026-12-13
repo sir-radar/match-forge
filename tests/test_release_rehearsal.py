@@ -39,6 +39,15 @@ GIB = 1024**3
 needs_restic = pytest.mark.skipif(not RESTIC.exists(), reason="pinned Restic is not installed")
 
 
+REQUIRE_DUMP_CLUSTER = ResticBackups.require_dump_cluster
+
+
+@pytest.fixture(autouse=True)
+def _operating_dump_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests replace pg_dump; the source cluster check has its own tests."""
+    monkeypatch.setattr(ResticBackups, "require_dump_cluster", lambda self, database: None)
+
+
 def restic(repo: Path, password: Path, *args: str, stdin: bytes | None = None) -> str:
     return subprocess.run(
         [str(RESTIC), "--repo", str(repo), "--password-file", str(password), "--no-cache", *args],
@@ -608,3 +617,39 @@ def test_real_point_capture_verify_and_rehearsal(
         print(json.dumps(resources | {"bytes": size, **point["timings"]}, sort_keys=True))
     finally:
         docker("rm", "-f", "--volumes", source)
+
+
+def completed(stdout: str, returncode: int = 0) -> Callable[..., Any]:
+    return lambda command, **_: subprocess.CompletedProcess(command, returncode, stdout, "")
+
+
+def test_capture_refuses_a_dump_source_on_another_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, target, _, _ = setup(tmp_path, database_system_identifier="1")
+    monkeypatch.setattr(ResticBackups, "require_dump_cluster", REQUIRE_DUMP_CLUSTER)
+    monkeypatch.setattr(backups, "compose", lambda program, *args: [program, *args])
+
+    def refuse_dump(*_: Any, **__: Any) -> None:
+        raise AssertionError("nothing may be dumped from another cluster")
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.Popen", refuse_dump)
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("2\n"))
+    with pytest.raises(Block, match="backup connection reaches cluster 2.*Nothing was backed up"):
+        backups.capture(target, "football", "p.dump", "r1")
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("1\n"))
+    backups.require_dump_cluster("football")
+
+
+def test_rehearsal_refuses_a_container_on_the_operating_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, _, _, _ = setup(tmp_path, database_system_identifier="1")
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("1\n"))
+    with pytest.raises(Block, match="reaches the operating cluster 1"):
+        backups.rehearse_migrations("c", "u", "football", [tmp_path / "1_x.sql"])
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("", 1))
+    with pytest.raises(Retry, match="cluster identity"):
+        backups.rehearse_migrations("c", "u", "football", [tmp_path / "1_x.sql"])
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("2\n"))
+    backups.require_rehearsal_cluster("c", "u", "football")

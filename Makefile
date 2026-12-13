@@ -59,6 +59,7 @@ clean:
 
 migrate: up
 	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; \
+	uv run --locked python -m scripts.cluster_identity refuse-operating && \
 	uv run --locked python -m scripts.v3_roles migration-guard --operating && \
 	goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
 
