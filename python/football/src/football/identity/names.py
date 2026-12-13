@@ -191,3 +191,15 @@ def same_team_category(left: str, right: str) -> bool:
     different categories never stand for one team.
     """
     return team_category(left) == team_category(right)
+
+
+def team_names_match(provider_name: str, canonical_name: str, aliases: frozenset[str]) -> bool:
+    """A provider's printed team name reads as the canonical team's name or a stored alias.
+
+    Never across women's, youth and reserve sides. A match only proposes a candidate:
+    it is never by itself evidence that two identities are one team.
+    """
+    if team_category(provider_name) != team_category(canonical_name):
+        return False
+    printed = normalize_team_name(provider_name)
+    return printed == normalize_team_name(canonical_name) or printed in aliases
