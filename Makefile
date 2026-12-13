@@ -301,11 +301,6 @@ AGENT_DELIVERY := $(TOOL_ENV); CI_WINDOW_STATE="$(CI_WINDOW_STATE)" uv run --loc
 operating-sql:
 	@$(TOOL_ENV); uv run python -m scripts.operating_access sql
 
-# Read-only identity diagnostics on the operating database (football.identity.audit).
-.PHONY: identity-audit
-identity-audit:
-	@$(TOOL_ENV); uv run python -m scripts.identity_audit
-
 # PostgreSQL's pinned image plus pgBackRest (inactive; docs/recovery.md, PITR activation).
 PITR_IMAGE ?= matchforge-pitr:18.6-2.60.0
 .PHONY: pitr-image

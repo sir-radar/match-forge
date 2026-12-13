@@ -7,8 +7,8 @@ differ (they played each other, are different kinds of side, or their countries
 disagree). Nothing is written; proposed groups are evidence for review, not merges.
 
 Locally: ``python -m football.identity.audit --database-url URL``. On the operating
-database: ``make identity-audit``, which runs the same queries through the bounded
-read-only path of ``make operating-sql``.
+database: ``uv run python -m scripts.identity_audit``, which runs the same queries
+through the bounded read-only path of ``make operating-sql``.
 """
 
 from __future__ import annotations

@@ -34,7 +34,7 @@ Some providers reuse one native competition ID for several real competitions and
 | `identity.resolver` | `IdentityResolver`: the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). Batched and cached per resolver; create one per unit of work. |
 | `identity.evidence` | Rule `same-identity-v1`: whether two stored team IDs are one team, from a merge in force or settled duplicate fixtures, with the refusals below. |
 | `identity.decisions` | `Decision`: outcome, basis, reason, evidence and rule version. |
-| `identity.audit` | Read-only diagnostics, `make identity-audit` on the operating database. |
+| `identity.audit` | Read-only diagnostics, `uv run python -m scripts.identity_audit` on the operating database. |
 
 Evidence ranks, strongest first: operator decision (an Admin binding, a manual mapping or an identity correction), provider mapping, provider alias, provider origin ID, team merge, settled duplicate fixtures. A name is never a basis: similar names only propose candidates in background or Admin work. Outcomes are `CONFIRMED` (an operator decided), `RESOLVED` (evidence in force), `AMBIGUOUS` (held by a safety rule), `CONFLICTING` (equal evidence names several entities) and `NO_MATCH`. Only `CONFIRMED` and `RESOLVED` carry a canonical ID; an automatic decision records its rule, so a later run can withdraw it when its evidence goes.
 
