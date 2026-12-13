@@ -9,7 +9,7 @@
       "purpose": "Recheck open external predictions under the competition-alias contextual matching policy (V7).",
       "environment": "operating",
       "database": "football",
-      "migrations": ["20261212234535"],
+      "migrations": ["20261201015741", "20261202172513", "20261212234535"],
       "depends_on": ["v3-external-superseded-schedule"],
       "issues": [1185]
     }
