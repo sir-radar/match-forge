@@ -77,6 +77,10 @@ EXEMPTABLE_DECLARATION_CODES = {
 }
 BACKUP_CAPTURE_TIMEOUT_SECONDS = 3600
 HISTORY_LIMIT = 100
+# Release directories beyond the protected set: keep this many newest, and never
+# remove one younger than the minimum age (#1241).
+RELEASE_DIR_KEEP = 10
+RELEASE_DIR_MIN_AGE = timedelta(days=2)
 WAL_SAMPLE_SECONDS = 900
 WAL_SAMPLE_LIMIT = 96
 APPLIED_ONLY_PATH = "infrastructure/release/applied-only-migrations.json"
@@ -3065,6 +3069,7 @@ class Agent:
                 or not any(r["state"] != "CI_FAILED" for r in self.open_records())
             )
             self.maintain_build_cache(idle)
+            self.maintain_release_dirs(idle)
             self.maintain_artifacts(idle)
             self.maintain_backups(idle)
             return "OK"
@@ -3910,6 +3915,105 @@ class Agent:
         self.state["artifact_gc"] = summary
         if removed_total or staging_total or not previous:
             self.save()
+        return summary
+
+    def live_release_shas(self) -> set[str]:
+        """Return release SHAs named in any running process's command line."""
+        listing = subprocess.run(
+            ["ps", "-axww", "-o", "command="], capture_output=True, text=True, check=False
+        ).stdout
+        root = re.escape(str(self.config.releases_root))
+        return set(re.findall(rf"{root}/([0-9a-f]{{40}})", listing))
+
+    def _retained_release_shas(self) -> set[str]:
+        """SHAs whose directories release, rollback or operations may still need."""
+        root = self.config.releases_root
+        keep: set[str] = set()
+        for link_name in ("current", "previous"):
+            link = root / link_name
+            with contextlib.suppress(OSError):
+                if link.is_symlink() or link.exists():
+                    keep.add(link.resolve().name)
+        for key in ("running", "previous_running", "previous"):
+            if isinstance(sha := (self.state.get(key) or {}).get("sha"), str):
+                keep.add(sha)
+        for record in self.state.get("releases", []):
+            unfinished = record.get("state") not in TERMINAL
+            operations_open = record.get("operation_ids") and not record.get(
+                "operations_completed_at"
+            )
+            if (unfinished or operations_open) and isinstance(record.get("sha"), str):
+                keep.add(record["sha"])
+        return keep | self.live_release_shas()
+
+    def _release_dir_candidates(
+        self, retained: set[str]
+    ) -> tuple[list[tuple[float, Path]], list[Path]]:
+        """Unprotected SHA directories, newest first, and interrupted removals."""
+        candidates: list[tuple[float, Path]] = []
+        leftovers: list[Path] = []
+        for entry in self.config.releases_root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name.startswith(".pruning-release-"):
+                leftovers.append(entry)
+            elif SHA.fullmatch(entry.name) and entry.name not in retained:
+                with contextlib.suppress(OSError):
+                    candidates.append((entry.stat().st_mtime, entry))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates, leftovers
+
+    @staticmethod
+    def _remove_release_dirs(doomed: list[Path], leftovers: list[Path]) -> tuple[list[str], int]:
+        """Rename each directory aside, then delete it; return removed names and bytes."""
+        removed: list[str] = []
+        freed = 0
+        for path in doomed + leftovers:
+            try:
+                size = directory_bytes(path)
+                target = path
+                if not path.name.startswith(".pruning-release-"):
+                    target = path.with_name(f".pruning-release-{path.name}-{secrets.token_hex(4)}")
+                    path.rename(target)
+                    removed.append(path.name)
+                remove_tree(target)
+            except OSError:
+                continue
+            freed += size
+        return removed, freed
+
+    def maintain_release_dirs(self, idle: bool) -> dict[str, Any]:
+        """Remove old release directories nothing serves, rolls back to or runs from.
+
+        Runs only while idle, before artifact collection, so shared artifacts that
+        only the removed releases referenced are freed in the same cycle.
+        """
+        previous = self.state.get("release_dir_gc") or {}
+        root = self.config.releases_root
+        if not idle or not root.is_dir():
+            return previous
+        retained = self._retained_release_shas()
+        candidates, leftovers = self._release_dir_candidates(retained)
+        cutoff = (self.clock() - RELEASE_DIR_MIN_AGE).timestamp()
+        doomed = [path for mtime, path in candidates[RELEASE_DIR_KEEP:] if mtime < cutoff]
+        removed, freed = self._remove_release_dirs(doomed, leftovers)
+        summary = {
+            "observed_at": iso(self.clock()),
+            "retained_count": len(candidates) - len(doomed),
+            "protected_count": len(retained),
+            "removed_count": len(removed),
+            "removed": removed[:50],
+            "freed_bytes": freed,
+        }
+        self.state["release_dir_gc"] = summary
+        if removed or leftovers or not previous:
+            self.save()
+            if removed:
+                self.event(
+                    None,
+                    "RELEASE_DIRS_PRUNED",
+                    f"Removed {len(removed)} old release directories.",
+                )
         return summary
 
     def maintain_backups(self, idle: bool) -> None:
