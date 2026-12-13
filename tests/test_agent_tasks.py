@@ -897,3 +897,20 @@ def test_post_merge_cleanup_removes_the_worktree_with_its_compose_stack(
     report = agent(world, 1).clean("fix/merged")
     assert calls.read_text() == "down --volumes --remove-orphans\n"
     assert not tree.exists() and any("Compose stack" in line for line in report)
+
+
+def test_a_new_task_gets_its_database_and_a_failure_never_blocks_it(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    clone, tree = world["clones"][1], tmp_path / "task"
+    git(clone, "worktree", "add", "-q", "--detach", str(tree))
+    assert at.provision(tree) == ""  # a base without shared development servers
+    (tree / "scripts").mkdir(exist_ok=True)
+    (tree / "scripts/dev_services.py").touch()
+    (tree / "Makefile").write_text("up:\n\t@echo starting; echo database mf_dev_task\n")
+    assert at.provision(tree) == "\ndatabase mf_dev_task"
+    (tree / "Makefile").write_text("up:\n\t@echo Docker is stopped >&2; exit 1\n")
+    assert "Docker is stopped" in at.provision(tree) and "run make up" in at.provision(tree)
+    (clone / "scripts").mkdir(exist_ok=True)
+    (clone / "scripts/dev_services.py").touch()
+    assert at.provision(clone) == ""  # never the primary checkout
