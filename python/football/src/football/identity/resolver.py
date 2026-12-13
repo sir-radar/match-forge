@@ -26,6 +26,7 @@ from uuid import UUID
 from psycopg import Connection
 
 from football.identity.decisions import Basis, Decision, Outcome
+from football.identity.names import normalize_team_name
 
 # Bindings an operator made or corrected; a sync never replaces them.
 OPERATOR_METHODS = frozenset({"manual"})
@@ -39,6 +40,22 @@ FROM football.product_effective_team_mappings m
 JOIN football.providers p ON p.id = m.provider_id
 WHERE p.code = %(provider)s AND m.provider_team_id = ANY(%(natives)s) AND m.valid_to IS NULL
 ORDER BY m.provider_team_id, m.mapping_confidence DESC, m.first_seen_at"""
+# Every identity of each team: itself, the team it is merged into, and every team merged
+# into that one, with their stored names and provider aliases.
+_TEAM_NAMES_SQL = """WITH wanted AS (
+    SELECT t, football.product_team_merge_at(t, statement_timestamp()) AS root
+    FROM unnest(%s::uuid[]) t
+), members AS (
+    SELECT t, t AS member FROM wanted
+    UNION SELECT t, root FROM wanted
+    UNION SELECT w.t, d.absorbed_team_id FROM wanted w
+    JOIN football.product_team_merge_decisions d ON d.survivor_team_id = w.root
+    WHERE football.product_team_merge_at(d.absorbed_team_id, statement_timestamp()) = w.root
+)
+SELECT m.t, pt.name FROM members m JOIN football.product_teams pt ON pt.team_id = m.member
+UNION
+SELECT m.t, a.normalized_name FROM members m
+JOIN football.product_team_aliases a ON a.team_id = m.member"""
 _TEAM_ALIAS_SQL = """SELECT football.product_team_merge_at(
            team_id, coalesce(%(at)s::timestamptz, statement_timestamp())), team_id
 FROM football.product_team_aliases
@@ -123,6 +140,7 @@ class IdentityResolver:
         self._teams: dict[tuple[UUID, datetime | None], UUID] = {}
         self._competitions: dict[UUID, UUID] = {}
         self._seasons: dict[UUID, UUID] = {}
+        self._team_names: dict[UUID, frozenset[str]] = {}
         self._team_bindings: dict[tuple[str, datetime | None], dict[str, TeamBinding | None]] = {}
         self._competition_bindings: dict[
             tuple[str, str, str | None], tuple[CompetitionBinding, ...]
@@ -142,6 +160,24 @@ class IdentityResolver:
             ):
                 self._teams[(team, at)] = root
         return {team: self._teams[(team, at)] for team in ids}
+
+    def team_names(self, team_ids: Iterable[UUID]) -> dict[UUID, frozenset[str]]:
+        """The names each team is known by, normalized (``normalize_team_name``).
+
+        Every stored name and provider alias of every identity of the team as merges in
+        force make it: the team, the team it is merged into, and every team merged into
+        that one. Names only propose candidates; they never decide that two identities
+        are one team.
+        """
+        wanted = set(team_ids)
+        missing = [team for team in wanted if team not in self._team_names]
+        if missing:
+            found: dict[UUID, set[str]] = {team: set() for team in missing}
+            for team, name in self._connection.execute(_TEAM_NAMES_SQL, (missing,)):
+                if name and (form := normalize_team_name(name)):
+                    found[team].add(form)
+            self._team_names.update({team: frozenset(names) for team, names in found.items()})
+        return {team: self._team_names[team] for team in wanted}
 
     def team(self, team_id: UUID, at: datetime | None = None) -> UUID:
         return self.teams((team_id,), at)[team_id]

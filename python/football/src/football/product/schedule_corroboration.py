@@ -35,7 +35,8 @@ from uuid import UUID
 from psycopg import Error
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name, team_category
+from football.identity.names import normalize_team_name, team_category
+from football.identity.resolver import IdentityResolver
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -710,29 +711,22 @@ def _replay_held(
 
 
 def _trusted_teams(sync: OperationalProviderSync, observed: Sequence[Observed]) -> dict[str, UUID]:
-    rows = sync.connection.execute(
-        """SELECT m.provider_team_id,m.effective_team_id
-           FROM football.product_effective_team_mappings m
-           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
-           WHERE m.valid_to IS NULL AND m.mapping_confidence=1
-             AND m.provider_team_id=ANY(%s)
-             AND football.product_mapping_trusted('team',m.id,m.effective_team_id)""",
-        (sync.provider_code, sorted({t for o in observed for t in (o.home, o.away) if t})),
-    ).fetchall()
-    return dict(rows)
+    """Each listed team with an admitted full-confidence mapping, as the team it is now:
+    canonical fixtures compare by merged team (``_canonical``)."""
+    bindings = IdentityResolver(sync.connection).provider_team_bindings(
+        sync.provider_code, {t for o in observed for t in (o.home, o.away) if t}
+    )
+    sync.connection.commit()
+    return {native: binding.canonical_id for native, binding in bindings.items() if binding.full}
 
 
 def _trusted_competitions(sync: OperationalProviderSync, native: str) -> set[UUID]:
-    rows = sync.connection.execute(
-        """SELECT m.competition_id FROM football.competition_provider_mappings m
-           JOIN football.providers p ON p.id=m.provider_id AND p.code=%s
-           WHERE m.provider_competition_id=%s AND m.valid_to IS NULL
-             AND m.provider_competition_scope='' AND m.mapping_confidence=1
-             AND football.product_mapping_trusted('competition',m.id,m.competition_id)""",
-        (sync.provider_code, native),
-    ).fetchall()
+    """Competitions an admitted full-confidence unscoped mapping of ``native`` names."""
+    bindings = IdentityResolver(sync.connection).provider_competition_bindings(
+        sync.provider_code, native
+    )
     sync.connection.commit()
-    return {item[0] for item in rows}
+    return {binding.competition_id for binding in bindings if binding.full and not binding.scope}
 
 
 def _include_trusted_fixtures(
@@ -1205,61 +1199,34 @@ def _canonical(
                           AS home_team_id,
                       football.product_team_merge_at(f.away_team_id,statement_timestamp())
                           AS away_team_id,
-                      f.kickoff_at,
-                      fh.name AS raw_home_name,fa.name AS raw_away_name
+                      f.kickoff_at
                FROM k
                JOIN football.product_fixtures f
                  ON f.kickoff_at BETWEEN k.kickoff-%s AND k.kickoff+%s
                JOIN football.product_competitions c ON c.competition_id=f.competition_id
-               JOIN football.product_teams fh ON fh.team_id=f.home_team_id
-               JOIN football.product_teams fa ON fa.team_id=f.away_team_id
                WHERE f.identity_status='VERIFIED' AND c.metadata_status='VERIFIED'
                  AND NOT EXISTS (
                      SELECT 1 FROM football.fixture_identity_resolutions r
                      WHERE r.member_fixture_id=f.fixture_id AND r.active
                        AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
                             OR r.representative_fixture_id<>f.fixture_id))
-           ),
-           eff_teams AS MATERIALIZED (
-               SELECT home_team_id AS team_id FROM eff
-               UNION
-               SELECT away_team_id FROM eff
-           ),
-           aliases AS MATERIALIZED (
-               SELECT x.eff_id,array_agg(DISTINCT x.normalized_name) AS names
-               FROM (
-                   SELECT football.product_team_merge_at(a.team_id,statement_timestamp())
-                              AS eff_id,
-                          a.normalized_name
-                   FROM football.product_team_aliases a
-               ) x
-               JOIN eff_teams et ON et.team_id=x.eff_id
-               GROUP BY 1
            )
-           SELECT e.fixture_id,e.competition_id,e.home_team_id,e.away_team_id,
-                  e.kickoff_at,h.name,a.name,
-                  coalesce(ha.names,ARRAY[]::text[]) || ARRAY[e.raw_home_name],
-                  coalesce(aa.names,ARRAY[]::text[]) || ARRAY[e.raw_away_name]
-           FROM eff e
-           JOIN football.product_teams h ON h.team_id=e.home_team_id
-           JOIN football.product_teams a ON a.team_id=e.away_team_id
-           LEFT JOIN aliases ha ON ha.eff_id=e.home_team_id
-           LEFT JOIN aliases aa ON aa.eff_id=e.away_team_id""",
+           SELECT e.fixture_id,e.competition_id,e.home_team_id,e.away_team_id,e.kickoff_at
+           FROM eff e""",
         (kickoffs, window, window),
     ).fetchall()
+    # Every name of every identity of each (merged) team.
+    names = IdentityResolver(sync.connection).team_names(
+        {team for record in records for team in (record[2], record[3])}
+    )
     sync.connection.commit()
     return [
         Canonical(
-            record[0],
-            record[1],
-            record[2],
-            frozenset({normalize_team_name(n) for n in (record[5], *record[7]) if n}),
-            record[3],
-            frozenset({normalize_team_name(n) for n in (record[6], *record[8]) if n}),
+            record[0], record[1], record[2], names[record[2]], record[3], names[record[3]],
             record[4],
         )
         for record in records
-    ]
+    ]  # fmt: skip
 
 
 # Reasons that mean the evidence points at more than one identity, not too little.

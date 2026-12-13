@@ -14,7 +14,9 @@ import pytest
 from football.identity.audit import read_database, report
 from football.identity.decisions import Basis, Outcome
 from football.identity.resolver import IdentityResolver
+from football.product.derived_standings import calculate_standings
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.schedule_corroboration import _trusted_teams
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import FALLBACK_PROVIDER_CODE
 from psycopg.types.json import Jsonb
@@ -128,17 +130,24 @@ def _competition_mapping(
     return UUID(str(row[0]))
 
 
-def _merge(c: psycopg.Connection[Any], survivor: UUID, absorbed: UUID) -> UUID:
+def _merge(
+    c: psycopg.Connection[Any],
+    survivor: UUID,
+    absorbed: UUID,
+    reverses: UUID | None = None,
+) -> UUID:
     row = c.execute(
         """INSERT INTO football.product_team_merge_decisions
                (disposition,survivor_team_id,absorbed_team_id,evidence,evidence_sha256,
-                approval_reference)
-           VALUES ('MERGED',%s,%s,%s,%s,'test') RETURNING decision_id""",
+                approval_reference,reverses_decision_id)
+           VALUES (%s,%s,%s,%s,%s,'test',%s) RETURNING decision_id""",
         (
+            "REVERSED" if reverses else "MERGED",
             survivor,
             absorbed,
             Jsonb({"contract": "ProductTeamMergeV1", "gate": {"passed": True}, "thresholds": {}}),
             "b" * 64,
+            reverses,
         ),
     ).fetchone()
     assert row is not None
@@ -324,3 +333,78 @@ def test_a_competition_name_binds_only_when_the_rows_teams_play_in_it(
     assert sync._competition_corroborated(
         row("Lazio Roma", "Other FC", home_id="lazio-native"), SERIE_A
     )
+
+
+def test_a_team_is_known_by_every_name_of_every_identity_merged_into_it(
+    connection: psycopg.Connection[Any],
+) -> None:
+    connection.execute(
+        "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+        "normalized_name,team_id) VALUES ('identity_test','x','lazio roma',%s)",
+        (LAZIO,),
+    )
+    merge = _merge(connection, SS_LAZIO, LAZIO)
+    names = IdentityResolver(connection).team_names([SS_LAZIO, LAZIO, ROMA])
+    # The survivor and the absorbed team share one name set; Roma stays apart.
+    assert names[SS_LAZIO] == names[LAZIO] == {"ss lazio", "lazio", "lazio roma"}
+    assert names[ROMA] == {"as roma"}
+    _merge(connection, SS_LAZIO, LAZIO, reverses=merge)
+    reversed_ = IdentityResolver(connection).team_names([SS_LAZIO, LAZIO])
+    assert (reversed_[SS_LAZIO], reversed_[LAZIO]) == ({"ss lazio"}, {"lazio", "lazio roma"})
+
+
+def test_derived_standings_count_a_merged_away_teams_results_for_its_team(
+    connection: psycopg.Connection[Any],
+) -> None:
+    for number, (home, away, goals) in enumerate(
+        ((LAZIO, ROMA, (2, 0)), (ROMA, SS_LAZIO, (1, 1))), start=1
+    ):
+        fixture = _fixture(connection, number, home, away, NOW - timedelta(days=number))
+        connection.execute(
+            """INSERT INTO football.product_match_history_decisions
+               (fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,
+                home_goals,away_goals,source_provider_code,source_snapshot_id,
+                source_kickoff_precision,eligible,reason,source_known_at)
+               SELECT fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,%s,%s,
+                      'identity_test',%s,'EXACT',true,'test result',
+                      statement_timestamp() - interval '1 day'
+               FROM football.product_fixtures WHERE fixture_id=%s""",
+            (*goals, SNAPSHOT, fixture),
+        )
+
+    def table() -> dict[UUID, int]:
+        return dict(
+            connection.execute(
+                "SELECT team_id, points FROM football.product_standings WHERE competition_id=%s",
+                (SERIE_A,),
+            ).fetchall()
+        )
+
+    merge = _merge(connection, SS_LAZIO, LAZIO)
+    assert calculate_standings(connection, SERIE_A, SEASON, NOW) == 2
+    assert table() == {SS_LAZIO: 4, ROMA: 1}
+    # Reversed, each result returns to the team it was played under; none is lost.
+    _merge(connection, SS_LAZIO, LAZIO, reverses=merge)
+    assert calculate_standings(connection, SERIE_A, SEASON, NOW) == 3
+    assert table() == {LAZIO: 3, SS_LAZIO: 1, ROMA: 1}
+
+
+def test_schedule_corroboration_compares_trusted_teams_as_they_are_now(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """Regression: a trusted mapping to a merged-away team never matched its fixtures."""
+    mapping = _team_mapping(connection, LAZIO, "487", "deterministic")
+    _admit(connection, "team", mapping, LAZIO)
+    _merge(connection, SS_LAZIO, LAZIO)
+
+    class InTransaction:
+        """The test's connection, whose rolled-back transaction a commit must not end."""
+
+        execute = connection.execute
+
+        def commit(self) -> None:
+            pass
+
+    sync = type("Sync", (), {"connection": InTransaction(), "provider_code": "identity_test"})()
+    observed = [type("Observed", (), {"home": "487", "away": "unknown"})()]
+    assert _trusted_teams(sync, observed) == {"487": SS_LAZIO}

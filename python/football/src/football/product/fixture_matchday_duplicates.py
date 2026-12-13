@@ -41,6 +41,7 @@ import os
 import time as clock
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from itertools import combinations
@@ -52,6 +53,8 @@ from psycopg import Connection
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
+from football.identity.names import normalize_team_name, similar_names
+from football.identity.resolver import IdentityResolver
 from football.product import (
     competition_redirects,
     fixture_reschedule,
@@ -61,7 +64,6 @@ from football.product import (
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
-from football.product.domain import normalize_team_name, similar_names
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_same_day import SERVED
 from football.product.fixture_same_event import clusters
@@ -92,11 +94,7 @@ SELECT f.fixture_id,f.kickoff_at,f.competition_id,m.season_id,
        f.status,f.identity_status,f.home_score,f.away_score,
        football.product_competition_root(f.competition_id) AS root,
        {home} AS home,{away} AS away,f.home_team_id,f.away_team_id,
-       home.name AS home_name,away.name AS away_name,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id IN (f.home_team_id,{home})),'{{}}') AS home_aliases,
-       coalesce((SELECT array_agg(DISTINCT a.normalized_name) FROM football.product_team_aliases a
-                 WHERE a.team_id IN (f.away_team_id,{away})),'{{}}') AS away_aliases
+       home.name AS home_name,away.name AS away_name
 FROM football.product_fixtures f
 JOIN football.matches m ON m.id=f.fixture_id
 JOIN football.product_teams home ON home.team_id=f.home_team_id
@@ -150,7 +148,8 @@ ORDER BY f.fixture_id
 )
 
 
-def _names(name: str, aliases: Sequence[str]) -> set[str]:
+def _names(name: str, aliases: AbstractSet[str]) -> set[str]:
+    """The side's printed name with every name its team is known by (``team_names``)."""
     return {n for n in (normalize_team_name(name), *aliases) if n}
 
 
@@ -476,7 +475,7 @@ def _candidate_rows(
     anchor_teams: list[UUID],
 ) -> list[dict[str, Any]]:
     with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-        return cursor.execute(
+        rows = cursor.execute(
             _FIXTURES,
             {
                 "start": scan[0],
@@ -485,6 +484,13 @@ def _candidate_rows(
                 "anchor_teams": anchor_teams,
             },
         ).fetchall()
+        names = IdentityResolver(connection).team_names(
+            {row[side] for row in rows for side in ("home_team_id", "away_team_id")}
+        )
+    for row in rows:
+        row["home_aliases"] = names[row["home_team_id"]]
+        row["away_aliases"] = names[row["away_team_id"]]
+    return rows
 
 
 def resolve_matchday(

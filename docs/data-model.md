@@ -31,7 +31,7 @@ Some providers reuse one native competition ID for several real competitions and
 | --- | --- |
 | `identity.names` | The one name fold, `normalize_team_name`, `similar_names` and `team_category` (senior, women's, youth, reserve). |
 | `identity.countries` | Country keys: spelling variants, UK nations, clubs in a neighbour's league. |
-| `identity.resolver` | `IdentityResolver`: batched provider bindings (`TeamBinding`, `CompetitionBinding`: mapped team, team after merges, confidence, admission); the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). Batched and cached per resolver; create one per unit of work. |
+| `identity.resolver` | `IdentityResolver`: batched provider bindings (`TeamBinding`, `CompetitionBinding`: mapped team, team after merges, confidence, admission); the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). `team_names`: the names a team is known by, every stored name and provider alias of every identity merges join to it. Batched and cached per resolver; create one per unit of work. |
 | `identity.evidence` | Rule `same-identity-v1`: whether two stored team IDs are one team, from a merge in force or settled duplicate fixtures, with the refusals below. |
 | `identity.decisions` | `Decision`: outcome, basis, reason, evidence and rule version. |
 | `identity.audit` | Read-only diagnostics, `uv run python -m scripts.identity_audit` on the operating database. |
@@ -50,9 +50,17 @@ Consumers move onto the resolver in stages ([plan and status](#identity-consumer
 | --- | --- | --- |
 | 1 | Derby links (`rivalries.identity`, `bindings`, `linking`), API-Football and football-data.org sync (`product.sync_identity`) | On the resolver |
 | 2 | Operational provider sync (`operational_identity`, `operational_support`, `soccerway_details`): provider team and competition bindings, candidate comparison, name matching and competition corroboration | On the resolver |
-| 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_same_event`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`), results, statistics and standings recovery | Pending |
+| 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`) and standings: one team-names rule, trusted provider teams after merges, derived standings per merged team, provider standings served as the merged team. `fixture_same_event` and result recovery already compare through the database identity functions | On the resolver |
 | 4 | External predictions (`external_prediction_matching`, `external_match_context`, `external_predictions`), Resolution Center and identity correction | Pending |
 | 5 | Reconciliation of existing records: read-only dry run first; no merge without an owner decision | Pending |
+
+Team statistics follow one path through merges and their reversals. Recording a merge or a `REVERSED` decision re-records the eligible history of both teams (`record_product_team_merge_change`). The new append-only decisions name each side's team as it is then, and readers take each fixture's latest decision. That history feeds:
+
+- form, results and goals in fixture context;
+- head-to-head, clean-sheet and other forecast inputs;
+- derived standings, which the re-recorded history queues for recalculation.
+
+So no total is split across a merged pair, none is counted twice, and a reversal returns each match to the team it was played under. Recent form (`product_official_team_results_at`) reads every member of a merged team directly. One reader still matches stored team IDs: the pending and upcoming fixtures in fixture context (`public_context_source`, `public_context_source_v2`). A match stored under a merged-away team is not listed there until that reader moves onto the merge functions.
 
 Until its stage lands, a pending consumer keeps its own matching code, but its name rules already come from `identity.names` through re-exports in `product.domain`. Those re-exports are removed in stage 4.
 
