@@ -52,6 +52,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from itertools import combinations
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -63,6 +64,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import pair_failures
 from football.product.competition_identity import competition_markers
 from football.product.domain import normalize_team_name, sha256_json, similar_names
 from football.product.fixture_lineage import canonical_pairing
@@ -2236,6 +2238,7 @@ def resolve_cross_kickoff(
     end: datetime | None = None,
     competition_root: UUID | None = None,
     apply: bool = True,
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Consolidate served copies of one match listed at different kickoffs.
 
@@ -2244,6 +2247,9 @@ def resolve_cross_kickoff(
     no alias candidate and no reversed decision is consolidated and its kickoff
     corrected (or recorded as unresolved). Returns one report per cluster. Inside a
     caller's transaction each cluster is a savepoint of it.
+    With ``failures``, any other containable failure of one cluster (a database guard
+    such as a provider permission or the dependents backstop) is classified there
+    (``pair_failures``) and the cluster gets no report; the others still resolve.
     """
     owned = connection.info.transaction_status == TransactionStatus.IDLE
     rows = connection.execute(
@@ -2263,11 +2269,26 @@ def resolve_cross_kickoff(
         if len(ids) > MAX_FIXTURES:
             reports.append({"fixture_ids": [str(i) for i in ids], "refusal": "TOO_MANY_COPIES"})
             continue
-        try:
-            reports.append(_automatic(connection, ids, apply))
-        except (ValueError, ResolutionError) as error:
-            reports.append({"fixture_ids": [str(i) for i in ids], "refusal": f"ERROR:{error}"})
+        if failures is None:
+            reports.append(_cross_kickoff_cluster(connection, ids, apply))
+            continue
+        done, report = pair_failures.contain(
+            connection, failures, "cross_kickoff", ids,
+            partial(_cross_kickoff_cluster, connection, ids, apply),
+        )  # fmt: skip
+        if done and report is not None:
+            reports.append(report)
     return reports
+
+
+def _cross_kickoff_cluster(
+    connection: Connection[Any], ids: list[UUID], apply: bool
+) -> dict[str, Any]:
+    """A refused assessment is reported and passed on to the matchday candidates."""
+    try:
+        return _automatic(connection, ids, apply)
+    except (ValueError, ResolutionError) as error:
+        return {"fixture_ids": [str(i) for i in ids], "refusal": f"ERROR:{error}"}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

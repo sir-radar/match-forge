@@ -2205,6 +2205,19 @@ class Worker:
                             "fixture_ids", "disposition", "refusal", "blockers")}
                         for cluster in result.get("remaining", [])
                     ]  # fmt: skip
+                    # A pair that failed (a provider permission refusal, a lock timeout) is
+                    # recorded with its classified failure, so a run after the cause is gone
+                    # can retry it; a stage that failed leaves the day partly assessed.
+                    left_over += [
+                        {"fixture_ids": item["fixture_ids"], "disposition": "FAILED",
+                         "refusal": item["class"], "blockers": [], "failure": item}
+                        for item in result.get("failures", []) if item["fixture_ids"]
+                    ]  # fmt: skip
+                    failed = (failed + [
+                        {"date": day, "error": f"{item['stage']}: {item['class']}: "
+                                               f"{item['reason']}"[:300]}
+                        for item in result.get("failures", []) if not item["fixture_ids"]
+                    ])[-50:]  # fmt: skip
                     if left_over:
                         unresolved[day] = left_over
                     else:

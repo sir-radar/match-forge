@@ -39,6 +39,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import batched
 from typing import Any
 from uuid import UUID
@@ -48,6 +49,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.product import pair_failures
 from football.product.competition_structure import normalize_round
 from football.product.domain import sha256_json
 from football.product.fixture_same_event import FINAL_STATUSES, round_number
@@ -475,12 +477,15 @@ def resolve_reschedules(
     *,
     fixture_ids: Sequence[UUID] | None = None,
     limit: int = SCAN_LIMIT,
+    failures: list[dict[str, Any]] | None = None,
 ) -> int:
     """Resolve eligible reschedule twins; returns the number of rows written.
 
     The scan runs without locks; only its eligible copies are re-assessed and written
     in one short transaction under the identity locks, so a concurrent mapping or
-    resolution change cannot slip between check and write.
+    resolution change cannot slip between check and write. With ``failures``, a batch
+    that fails is rolled back and its copies are written one by one, so only the copy
+    that fails is held; its failure is classified there (``pair_failures``).
     """
     with connection.transaction():
         eligible = [
@@ -490,14 +495,38 @@ def resolve_reschedules(
         ]
     written = 0
     for batch in batched(eligible, BATCH, strict=False):
-        with connection.transaction():
-            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-            written += sum(
-                _write(connection, decision)
-                for decision in assess(connection, fixture_ids=batch, limit=len(batch))
-                if decision.representative is not None
-            )
+        if failures is None:
+            written += _write_batch(connection, batch)
+            continue
+        whole: list[dict[str, Any]] = []
+        done, count = pair_failures.contain(
+            connection,
+            whole,
+            "reschedule",
+            batch,
+            partial(_write_batch, connection, batch),
+        )
+        if done:
+            written += count or 0
+            continue
+        # The batch rolled back as a whole: isolate the copy that fails.
+        for member in batch:
+            done, count = pair_failures.contain(
+                connection, failures, "reschedule", (member,),
+                partial(_write_batch, connection, (member,)),
+            )  # fmt: skip
+            written += count or 0
     return written
+
+
+def _write_batch(connection: Connection[Any], batch: Sequence[UUID]) -> int:
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        return sum(
+            _write(connection, decision)
+            for decision in assess(connection, fixture_ids=list(batch), limit=len(batch))
+            if decision.representative is not None
+        )
 
 
 def reverse(connection: Connection[Any], fixture_ids: Sequence[UUID]) -> int:

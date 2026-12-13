@@ -41,6 +41,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -51,6 +52,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import pair_failures
 from football.product.domain import sha256_json
 from football.product.fixture_lineage import canonical_pairing as _canonical
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
@@ -335,13 +337,16 @@ def resolve_same_day(
     end: datetime | None = None,
     competition_root: UUID | None = None,
     apply: bool = True,
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Resolve eligible same-day clusters; returns one record per cluster.
 
     The scan runs without locks; each eligible cluster is re-assessed and written in its
     own transaction (a savepoint of a caller's) under the identity locks, with the
     dependents backstop checked at once, so a refusal is recorded for that cluster and
-    the others still resolve.
+    the others still resolve. With ``failures``, any other containable failure of one
+    cluster (a lock timeout, a provider permission refusal) is classified there instead
+    of raised (``pair_failures``) and the cluster gets no record.
     """
     with connection.transaction():
         decisions = assess(
@@ -361,14 +366,25 @@ def resolve_same_day(
     # One cluster per locked transaction: a batch of 100 held the identity locks for
     # about 50 seconds and stalled ingestion and convergence behind it (#931).
     for item in eligible:
-        with connection.transaction():
-            acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
-            current = assess_cluster(connection, item.members)
-            if current is None or current.representative is None:
-                records.append(_record(current or item, 0))
-                continue
-            records.append(_apply(connection, current))
+        if failures is None:
+            records.append(_resolve_cluster(connection, item))
+            continue
+        done, record = pair_failures.contain(
+            connection, failures, "same_day", item.members,
+            partial(_resolve_cluster, connection, item),
+        )  # fmt: skip
+        if done and record is not None:
+            records.append(record)
     return records
+
+
+def _resolve_cluster(connection: Connection[Any], item: Decision) -> dict[str, Any]:
+    with connection.transaction():
+        acquire_locks(connection, (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK))
+        current = assess_cluster(connection, item.members)
+        if current is None or current.representative is None:
+            return _record(current or item, 0)
+        return _apply(connection, current)
 
 
 def _settle_kickoff(connection: Connection[Any], decision: Decision) -> dict[str, Any] | None:

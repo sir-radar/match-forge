@@ -1200,8 +1200,14 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
             raise psycopg.errors.LockNotAvailable("lock timeout")
         remaining = [{"fixture_ids": ["f1", "f2"], "disposition": "AWAITING_EVIDENCE",
                       "refusal": None, "blockers": ["OCCURRENCE_UNPROVEN"]}]  # fmt: skip
+        six = day.year == 2026 and day.day == 6
+        failures = [{"stage": "cross_kickoff", "class": "PERMISSION_REFUSED", "fixture_ids":
+                     ["f3", "f4"], "provider": "fotmob", "reason": "suspended", "retryable": True},
+                    {"stage": "retained_scores", "class": "UNEXPECTED", "fixture_ids": [],
+                     "reason": "broke", "retryable": True}]  # fmt: skip
         return {"dispositions": {"RESOLVED": 1, "AWAITING_EVIDENCE": 1},
-                "remaining": remaining if day.year == 2026 and day.day == 6 else []}  # fmt: skip
+                "remaining": remaining if six else [],
+                "failures": failures if six else []}  # fmt: skip
 
     monkeypatch.setattr(module.matchday_duplicates, "resolve_matchday", resolve)
     progress: dict[str, Any] = {}
@@ -1211,11 +1217,20 @@ def test_duplicate_days_are_reassessed_between_batches_and_after_merges(
     assert resolved == [(day, False) for day in [*days, date(2026, 12, 7)]]
     sweep = progress["duplicate_sweep"]
     assert sweep["totals"] == {"RESOLVED": 2, "AWAITING_EVIDENCE": 2}
-    assert [item["date"] for item in sweep["failed"]] == ["2020-01-01"]
+    # A failed stage leaves its day partly assessed: listed with the failed days.
+    assert [item["date"] for item in sweep["failed"]] == ["2026-12-06", "2020-01-01"]
+    assert sweep["failed"][0]["error"] == "retained_scores: UNEXPECTED: broke"
     assert sweep["completed_at"] and "attempts" not in sweep
     directory = worker.directory / "operation-evidence" / operation["id"]
     register = json.loads((directory / "duplicate-unresolved.json").read_text())
     assert list(register) == ["2026-12-06"] and sweep["unresolved_days"] == 1
+    # A failed pair is registered with its classified failure, for a retry once allowed.
+    failed_pair = register["2026-12-06"][-1]
+    assert (failed_pair["disposition"], failed_pair["refusal"]) == ("FAILED", "PERMISSION_REFUSED")
+    assert (
+        failed_pair["fixture_ids"] == ["f3", "f4"]
+        and failed_pair["failure"]["provider"] == "fotmob"
+    )
     assert progress["duplicate_days"] == []
 
     # A planned batch is never interrupted by the sweep; its merges queue their days.

@@ -1856,7 +1856,11 @@ paths:
         IDs, fixtures, blockers, refusal, disposition AWAITING_EVIDENCE or OWNER_DECISION)
         for Mark as Duplicate, dismissed candidates proven to be separate matches,
         dispositions (counts), team_identity (seeds, evaluated, eligible, merged),
-        unexamined_clusters, cluster_errors, duration_ms and affected_dates.
+        unexamined_clusters, cluster_errors, failures (each failed pair or stage with its
+        class: PERMISSION_REFUSED, DATABASE_REJECTED, EVIDENCE_CONFLICT, INELIGIBLE or
+        UNEXPECTED, its reason, whether a later run can retry it and, for a permission
+        refusal, the provider, operation and level), failure_counts by class,
+        permission_refusals, duration_ms and affected_dates.
       security: [ { AdminCLI: [] }, { AdminBrowserOrigin: [] } ]
       parameters:
         - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
