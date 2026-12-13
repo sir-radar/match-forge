@@ -291,6 +291,12 @@ its first population.
   in this sweep; pairs held now (awaiting evidence, owner decision, failed, refused by
   provider permission by provider, unconfirmed) with their reasons; pairs held since an
   earlier sweep; and pairs a reversed or superseded decision left served twice again.
+  A pair refused by provider permission is retried as soon as access returns (#1201):
+  at every check (at most 15 minutes apart) the sweep reads `provider_permission` for
+  each refused pair's provider and operation, and requeues its day when the level is now
+  above the one refused. It retries once per provider decision (`control_seq`), so a pair
+  refused again waits for the next decision; the retry is an ordinary run under the same
+  database guards, never a bypass.
 
 ### Provider control and integrity (R14–R16, G4)
 
