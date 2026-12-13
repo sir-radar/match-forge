@@ -26,6 +26,9 @@ type Config struct {
 	AdminCLIToken   string
 	PostgresAddress string
 	RedisAddress    string
+	RedisUsername   string
+	RedisPassword   string
+	RedisKeyPrefix  string
 	Version         string
 	DeployedAt      string
 	// ReleaseID, MigrationVersion, and CodeCommitSHA identify the release agent's
@@ -145,6 +148,9 @@ func ConfigFromEnv(version string) (Config, error) {
 		AdminCLIToken:              os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
 		PostgresAddress:            postgresAddress,
 		RedisAddress:               redisAddress,
+		RedisUsername:              os.Getenv("REDIS_USERNAME"),
+		RedisPassword:              os.Getenv("REDIS_PASSWORD"),
+		RedisKeyPrefix:             os.Getenv("REDIS_KEY_PREFIX"),
 		Version:                    version,
 		DeployedAt:                 os.Getenv("MATCHFORGE_DEPLOYED_AT"),
 		ReleaseID:                  os.Getenv("MATCHFORGE_RELEASE_ID"),

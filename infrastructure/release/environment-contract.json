@@ -773,11 +773,34 @@
       ],
       "format": "host_port"
     },
+    "REDIS_KEY_PREFIX": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "description": "Key namespace on a Redis server shared with other environments."
+    },
+    "REDIS_PASSWORD": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "secret": true
+    },
     "REDIS_PORT": {
       "scope": "development",
       "requirement": "optional",
       "services": [
         "local-compose"
+      ]
+    },
+    "REDIS_USERNAME": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
       ]
     },
     "SPORTMONKS_API_TOKEN": {

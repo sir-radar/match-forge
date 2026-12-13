@@ -45,7 +45,7 @@ func TestRedisReadinessRequiresBoundedProtocolPong(t *testing.T) {
 		address := protocolListener(t, reply)
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 		started := time.Now()
-		err := redisReady(ctx, address)
+		err := redisReady(ctx, redisEndpoint{address: address})
 		cancel()
 		if (err == nil) != (reply == "+PONG\r\n") {
 			t.Fatalf("protocol %q: %v", reply, err)

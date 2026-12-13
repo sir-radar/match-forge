@@ -38,7 +38,7 @@ func countingCompute(calls *atomic.Int64, delay time.Duration) func(context.Cont
 
 // Twenty simultaneous page loads of a cold key run the aggregate once.
 func TestReadCacheRunsOneComputationForConcurrentMisses(t *testing.T) {
-	cache := newReadCache("", quietLogger())
+	cache := newReadCache(Config{}, quietLogger())
 	var calls atomic.Int64
 	var group sync.WaitGroup
 	for range 20 {
@@ -56,7 +56,7 @@ func TestReadCacheRunsOneComputationForConcurrentMisses(t *testing.T) {
 
 // A caller that stops waiting does not cancel the computation others share.
 func TestReadCacheComputationOutlivesAnImpatientCaller(t *testing.T) {
-	cache := newReadCache("", quietLogger())
+	cache := newReadCache(Config{}, quietLogger())
 	var calls atomic.Int64
 	compute := countingCompute(&calls, 100*time.Millisecond)
 	short, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
@@ -73,7 +73,7 @@ func TestReadCacheComputationOutlivesAnImpatientCaller(t *testing.T) {
 // With Redis unreachable the first read is computed from PostgreSQL and later
 // reads are served from the value this process computed.
 func TestReadCacheFallsBackWhenRedisIsDown(t *testing.T) {
-	cache := newReadCache("127.0.0.1:1", quietLogger())
+	cache := newReadCache(Config{RedisAddress: "127.0.0.1:1"}, quietLogger())
 	var calls atomic.Int64
 	for range 2 {
 		result, err := cache.Read(context.Background(), testCachePolicy, "r1", nil, countingCompute(&calls, 0))
@@ -90,7 +90,7 @@ func TestReadCacheFallsBackWhenRedisIsDown(t *testing.T) {
 // An entry whose revision never changes is refreshed in the background once it
 // passes half of its maximum age, so it does not expire into a cold read.
 func TestReadCacheRefreshesUnchangedRevisionBeforeExpiry(t *testing.T) {
-	cache := newReadCache("", quietLogger())
+	cache := newReadCache(Config{}, quietLogger())
 	key := testCachePolicy.key()
 	cache.local[key] = cacheEntry{Revision: "r1", ComputedAt: time.Now().Add(-testCachePolicy.MaxAge/2 - time.Second), Value: json.RawMessage(`{"n":0}`)}
 	var calls atomic.Int64
@@ -107,7 +107,7 @@ func TestReadCacheRefreshesUnchangedRevisionBeforeExpiry(t *testing.T) {
 
 // The process keeps a bounded number of local entries.
 func TestReadCacheBoundsLocalEntries(t *testing.T) {
-	cache := newReadCache("", quietLogger())
+	cache := newReadCache(Config{}, quietLogger())
 	var calls atomic.Int64
 	for index := range maxLocalEntries + 5 {
 		if _, err := cache.Read(context.Background(), testCachePolicy, "r1", []string{strconv.Itoa(index)}, countingCompute(&calls, 0)); err != nil {
@@ -192,7 +192,10 @@ func testRedisCache(t *testing.T) (*readCache, cachePolicy) {
 	if address == "" {
 		t.Skip("requires the disposable Redis (TEST_REDIS_ADDR)")
 	}
-	cache := newReadCache(address, quietLogger())
+	cache := newReadCache(Config{
+		RedisAddress: address, RedisUsername: os.Getenv("REDIS_USERNAME"), RedisPassword: os.Getenv("REDIS_PASSWORD"),
+		RedisKeyPrefix: os.Getenv("REDIS_KEY_PREFIX"),
+	}, quietLogger())
 	policy := testCachePolicy
 	suffix, err := newUUID()
 	if err != nil {
@@ -200,7 +203,7 @@ func testRedisCache(t *testing.T) (*readCache, cachePolicy) {
 	}
 	policy.Name = "test-" + suffix
 	t.Cleanup(func() {
-		keys, _ := cache.client.Keys(context.Background(), cacheKeyPrefix+policy.Name+":*").Result()
+		keys, _ := cache.client.Keys(context.Background(), cache.prefix+cacheKeyPrefix+policy.Name+":*").Result()
 		if len(keys) > 0 {
 			cache.client.Del(context.Background(), keys...)
 		}
@@ -239,7 +242,7 @@ func TestReadCacheRedisRefreshesOlderEntriesOnNewRevisions(t *testing.T) {
 	ctx := context.Background()
 	var calls atomic.Int64
 	compute := countingCompute(&calls, 0)
-	key := policy.key()
+	key := cache.prefix + policy.key()
 	putEntry(t, cache, key, cacheEntry{Revision: "r1", ComputedAt: time.Now().Add(-2 * time.Minute), Value: json.RawMessage(`{"n":0}`)})
 	same, err := cache.Read(ctx, policy, "r1", nil, compute)
 	if err != nil || same.Refreshing || calls.Load() != 0 {
@@ -259,7 +262,7 @@ func TestReadCacheRedisRefreshesOlderEntriesOnNewRevisions(t *testing.T) {
 func TestReadCacheRedisNeverServesExpiredEntries(t *testing.T) {
 	cache, policy := testRedisCache(t)
 	var calls atomic.Int64
-	putEntry(t, cache, policy.key(), cacheEntry{Revision: "r1", ComputedAt: time.Now().Add(-policy.MaxAge), Value: json.RawMessage(`{"n":0}`)})
+	putEntry(t, cache, cache.prefix+policy.key(), cacheEntry{Revision: "r1", ComputedAt: time.Now().Add(-policy.MaxAge), Value: json.RawMessage(`{"n":0}`)})
 	expired, err := cache.Read(context.Background(), policy, "r1", nil, countingCompute(&calls, 0))
 	if err != nil || expired.Cached || string(expired.Value) != `{"n":1}` {
 		t.Fatalf("expired entry must not be served: %+v", expired)
@@ -269,7 +272,7 @@ func TestReadCacheRedisNeverServesExpiredEntries(t *testing.T) {
 func TestReadCacheRedisRejectsCorruptAndOversizedValues(t *testing.T) {
 	cache, policy := testRedisCache(t)
 	ctx := context.Background()
-	if err := cache.client.Set(ctx, policy.key(), "not json", time.Minute).Err(); err != nil {
+	if err := cache.client.Set(ctx, cache.prefix+policy.key(), "not json", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int64
@@ -281,7 +284,7 @@ func TestReadCacheRedisRejectsCorruptAndOversizedValues(t *testing.T) {
 	if _, err = cache.Read(ctx, policy, "r1", []string{"big"}, countingCompute(&calls, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if exists, _ := cache.client.Exists(ctx, policy.key("big")).Result(); exists != 0 {
+	if exists, _ := cache.client.Exists(ctx, cache.prefix+policy.key("big")).Result(); exists != 0 {
 		t.Fatal("an oversized value was stored")
 	}
 	report := cache.report(ctx)
