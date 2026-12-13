@@ -109,6 +109,14 @@
       ],
       "secret": true
     },
+    "MATCHFORGE_AGENT_OPERATIONS_TOKEN": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "secret": true
+    },
     "MATCHFORGE_API_DB_MAX_CONNS": {
       "scope": "runtime",
       "requirement": "optional",

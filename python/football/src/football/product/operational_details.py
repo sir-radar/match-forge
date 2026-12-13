@@ -10,10 +10,10 @@ from uuid import UUID
 
 import psycopg
 
+from football.product import external_match_recovery
 from football.product.competition_geography import (
     refresh_competition_geography,
 )
-from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
 from football.product.external_predictions import settle_external_predictions
 from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
@@ -411,9 +411,7 @@ class OperationalDetailMixin(OperationalObservationMixin):
             except ProviderFetchError as error:
                 last_fetch_error = error
                 counts.failed += 1
-                _record_sync_date_state(
-                    self.connection, self.provider_code, day, error=str(error)
-                )
+                _record_sync_date_state(self.connection, self.provider_code, day, error=str(error))
                 days_completeness[day.isoformat()] = {
                     "status": "FAILED",
                     "fetched": 0,
@@ -498,8 +496,8 @@ class OperationalDetailMixin(OperationalObservationMixin):
             recovery_counts=recovery_counts,
         )
         self.progress("Discovering unmatched external prediction fixtures")
-        external_discovery = discover_unmatched_external_fixtures(
-            self.connection, self.data_root, limit=25
+        external_discovery = external_match_recovery.recover(
+            self.connection, self.data_root, categories=("MISSING",)
         )
         self.progress("Settling external predictions")
         settled = settle_external_predictions(self.connection, datetime.now(UTC))

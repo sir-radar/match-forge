@@ -606,7 +606,7 @@ class Cleaner:
             for child in sorted(path.iterdir()):
                 suffix = "/" if child.is_dir() and not child.is_symlink() else ""
                 yield from self.unique_ignored(root, f"{plain}/{child.name}{suffix}")
-        elif plain != ".env" or not same_content(path, self.workspace / ".env"):
+        elif plain != ".env":  # a copy of local settings that may hold credentials
             yield plain
 
     def unchanged(self, tree: Worktree, archived: dict[str, str]) -> None:
@@ -761,13 +761,6 @@ class Cleaner:
                 + (f"; {held}" if held else "")
             )
         return lines
-
-
-def same_content(path: Path, other: Path) -> bool:
-    try:
-        return path.read_bytes() == other.read_bytes()
-    except OSError:
-        return False
 
 
 def sha256(handle: IO[bytes]) -> str:

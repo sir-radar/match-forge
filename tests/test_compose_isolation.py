@@ -39,6 +39,7 @@ def checkouts(tmp_path: Path) -> tuple[Path, Path, Path]:
         "compose-project.sh",
         "compose.sh",
         "load-env.sh",
+        "operating-env.sh",
         "dev-compose.sh",
         "dev_services.py",
     ):
@@ -155,7 +156,7 @@ def test_a_worktree_cannot_claim_the_operating_project(checkouts) -> None:
 
 def test_a_folder_that_is_not_a_git_checkout_gets_no_project(tmp_path: Path) -> None:
     (tmp_path / "scripts").mkdir()
-    for name in ("compose-project.sh", "load-env.sh"):
+    for name in ("compose-project.sh", "load-env.sh", "operating-env.sh"):
         shutil.copy2(ROOT / "scripts" / name, tmp_path / "scripts" / name)
     (tmp_path / ".env").write_text(ENV)
     with pytest.raises(RuntimeError, match="not a Git checkout"):

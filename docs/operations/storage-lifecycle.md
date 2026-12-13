@@ -413,7 +413,8 @@ to it. In order, it:
    (these are never stopped), then stops the other processes there;
 3. archives uncommitted, untracked and unique ignored files, and commits the pull request
    does not hold, in `.local/recovery/worktrees/<name>-pr<number>-<key>/`, reads the
-   archive back and compares checksums. Archives are deleted after 30 days;
+   archive back and compares checksums. `.env` is never archived, because an old copy
+   may hold a credential. Archives are deleted after 30 days;
 4. drops the database, its role and the Redis namespace, and the worktree's own
    dedicated Compose stack if it has one;
 5. removes the worktree, keeping the branch;

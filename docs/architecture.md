@@ -71,6 +71,26 @@ Migrations reach the operating database only through the release agent, as `matc
 
 Each child process receives exactly one `DATABASE_URL` and no other role URL; the web server and linked worktrees receive none. Workers refresh the fixture read model through the owner-defined `football.refresh_fixture_read_model()`. Rehearsals: [roles](evidence/v3-r02-role-rehearsal-2026-11-28.json), [workers](evidence/v3-r02-worker-rehearsal-2026-11-28.json), [restored copy](evidence/v3-r02-restored-rehearsal-2026-11-28.json).
 
+### Operating database credentials
+
+The bootstrap login of the operating PostgreSQL (`POSTGRES_PASSWORD` and the operations `DATABASE_URL`) lives only in the owner-only `~/.config/matchforge/operating.env`, never in a checkout. On 13 December 2026 a script an agent wrote in a linked worktree read the primary checkout's `.env`, took that superuser URL from it and ran multi-minute analysis queries on the operating database, 11% of its active time. `scripts/operating_access.py` holds the controls:
+
+- `scripts/operating-env.sh` loads `operating.env` after `.env` in the operating checkout and the release copies only (`scripts/load-env.sh`, `scripts/compose.sh`); `runtime.env` sources it after the primary `.env`. A linked worktree never loads it, so its `.env` copy reaches no operating database. `migrate-env` moves the settings out of the primary `.env` once and leaves development-only values in their place.
+- A Claude Code PreToolUse hook (`.claude/settings.json`) refuses tool calls that read `~/.config/matchforge` or another checkout's `.env`, open a shell in the operating PostgreSQL container, or connect to the operating port by hand. The owner's own terminal is unaffected.
+- `echo 'SELECT ...' | make -s operating-sql` is the agents' read path: `matchforge_read` from `MATCHFORGE_RELEASE_READ_DATABASE_URL`, read-only, `application_name=matchforge-agent-read`, a 60 s statement timeout (at most 300 s, `OPERATING_SQL_TIMEOUT`) and 500 rows (`OPERATING_SQL_ROWS`). It refuses to run unless the session reports that role, the `football` database, no administrative attributes and a read-only transaction.
+- `rotate-bootstrap` (owner-run maintenance) sets a new bootstrap password through the container's local socket, rewrites `operating.env`, checks the new URL over TCP and restarts the API, the only service that holds it. Every earlier copy of the password then opens nothing.
+
+Agents repair the operating database through the services that already own each write, never through a database role of their own:
+
+| Need | Path | Credential |
+| --- | --- | --- |
+| Diagnose | `make operating-sql` | `matchforge_read`, read-only, bounded |
+| Retry a run, work item or release operation; start result recovery, settlement, mapping retry, forecast refresh, coverage audit or rivalry maintenance | `make operating-task TASK=<name> ARGS="field=value" REASON="..."` (`DRY_RUN=1` prints the request only) | `MATCHFORGE_AGENT_OPERATIONS_TOKEN` |
+| Post-deployment repairs (reconciliation, duplicate sweeps, provider holds, result-recovery drains) | A declared operation (`infrastructure/release/operations/`) run by the operations service | The service's own roles |
+| Resolution apply, duplicate submit or reverse, storage, backup and release controls, source activation | Admin with the owner session | `MATCHFORGE_ADMIN_CLI_TOKEN` (owner only) |
+
+`operating-task` sends only the tasks in `scripts/operating_access.py` `TASKS`, with validated arguments, to the loopback API. The API is the boundary: it admits the agent credential on the routes in `go/api/internal/app/admin_agent_operations.go` only, refuses it when it is unset, shorter than 32 bytes or equal to the owner's, never lets it mint an owner session, and logs each call with the agent's reason. The run ledger, lane claims and operation checkpoints keep a repeated or concurrent request from starting a second run. `migrate-env` moves the owner credential into `operating.env` too and generates the agent credential there; the hook also refuses hand-built requests to the operating Admin API. A local process can still send the Admin's browser `Origin` header, which the API accepts for the owner-free routes; closing that needs a browser request token and is tracked separately.
+
 ### Versioned resource observations
 
 The typed contracts in `football.contracts.observations` have a checked-in JSON Schema at `schemas/contracts/resource-observations-v1.schema.json`. Each resource has its own fields. Fixture scheduling excludes scores; results, lineups, availability, events, shots, xG, named statistics, standings and odds remain separate. An absent resource produces no observation. Within an observed resource, `null` means unreported or unknown; zero and false remain observed values. Unknown source values require an explicit mapping or quarantine before construction.
@@ -1800,8 +1820,10 @@ decisions:
   another club claims the name or an unreviewed catalogue team holds it (for a
   country alias, unless that team is known to be from another country). An alias
   matches its full name only and must agree with the team's category.
-- Copies that a fixture review declared equivalent (`reviewed-fixture:`) count as
-  one fixture, as owner and same-event duplicates do.
+- Copies that a governed decision declared one match count as one fixture: owner,
+  matchday, same-day and same-event duplicates, fixture and operator reviews, and
+  team merges. Reschedules, reassigned provider mappings and season calendars do
+  not, because they can move a match away from the date the source printed.
 - One exact team on the source's day in the named (or translated) competition
   leaves one opponent. A differently spelled opponent is accepted as `VARIANT`
   with provenance `COMPETITION_DAY_OPPONENT` when the fixture is verified, the
@@ -1844,6 +1866,43 @@ through the existing settlement queue. A changed team alias also wakes original
 kickoff days retained for its verified fixtures when a provider-native identity
 is accepted. The matching policy still checks observed schedule changes before
 associating the pick.
+
+#### Recovery of open matches
+
+`external_match_recovery.recover` repairs what kept the policy from deciding and
+then runs the policy again. It never picks a candidate, creates an alias or
+changes an accepted mapping. It runs after queued settlement (every minute while a
+case is due), in a provider sync (missing fixtures only) and in the nightly
+coverage repair. The nightly repair first records every provisional competition
+copy's redirect the competition rules prove (`competition_redirects.record_proven_copies`),
+so a copy such as "LaLiga" does not wait for R08's prepare stage.
+`football.external_match_recovery` holds one row per open prediction:
+
+| Category    | Decision reason                                             | Repair                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AMBIGUOUS` | Several candidates, or an unresolved canonical identity     | `fixture_matchday_duplicates.resolve_fixtures` assesses only the candidates and their clusters under the matchday rules. A provider's copy of a competition is redirected first when the competition rules prove it.      |
+| `MISSING`   | No fixture, no fixture that day, or only one team confirmed | A retained provider observation that the policy itself pairs with the prediction is replayed through governed admission. No fixture is created when one exact team already plays that day, because it would be a duplicate. |
+| `MISMATCH`  | One fixture with an unconfirmed competition, category, date | Matched again; the reason is kept as the cause.                                                                                                                                                                          |
+
+An open case keeps a `cause` and its evidence, shown as `recovery` in the Resolution
+Center case detail:
+
+- Duplicates: `DUPLICATE_AWAITING_EVIDENCE`, `DUPLICATE_NEEDS_OWNER`,
+  `DISTINCT_FIXTURES`, `CANDIDATES_NOT_DUPLICATES`, or
+  `DUPLICATE_RESOLUTION_<failure class>`.
+- Missing fixtures: `HELD_IN_PROVIDER_VALIDATION` (with the provider's reason),
+  `SOURCE_DATE_MISMATCH`, `TEAM_NAME_UNVERIFIED`, `TEAM_NAME_UNKNOWN`,
+  `DATE_NOT_ACQUIRED`, `NOT_LISTED_BY_PROVIDERS`, `PROVIDER_ACCESS_UNAVAILABLE` or
+  `PROVIDER_OBSERVATIONS_DISAGREE`.
+
+A case is due again when its facts change (reason, candidates or provider
+permissions) or its backoff ends: 30 minutes doubling to one day, and weekly for a
+match more than 14 days past. Alias, competition, fixture and resolution changes
+reach it through the settlement queue, which refreshes the decision. Attempts are
+saved before the work, so an interrupted run resumes without looping. Predictions of
+one match share one repair, one recovery runs at a time, and each case commits on its
+own. A settled pick held by its legacy policy stays `HELD`. Split team identities
+stay with R08's backup-gated merges.
 
 The release replay keeps the original open cohort and records newly opened
 cases with their own preservation digests. It resumes from the first appended

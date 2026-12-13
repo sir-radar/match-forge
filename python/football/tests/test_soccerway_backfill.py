@@ -713,35 +713,6 @@ def test_discovery_dispositions_and_bounded_backoff() -> None:
     assert "prior.reason = EXCLUDED.reason" in sql
 
 
-def test_select_unique_provider_candidate_prefers_soccerway() -> None:
-    from football.product.external_prediction_recovery import _select_unique_provider_candidate
-
-    sw = ("soccerway", "sw1")
-    fm = ("fotmob", "fm1")
-    assert _select_unique_provider_candidate([fm, sw], ["soccerway", "fotmob"]) == sw
-    assert (
-        _select_unique_provider_candidate([sw, ("soccerway", "sw2"), fm], ["soccerway", "fotmob"])
-        == fm
-    )
-    assert (
-        _select_unique_provider_candidate([sw, ("soccerway", "sw2")], ["soccerway", "fotmob"])
-        is None
-    )
-
-    sw_t = (
-        "soccerway",
-        "sw1",
-        None,
-        None,
-        None,
-        "A",
-        "B",
-        datetime(2026, 12, 9, 15, 0, tzinfo=UTC),
-    )
-    fm_t = ("fotmob", "fm1", None, None, None, "A", "B", datetime(2026, 12, 9, 18, 0, tzinfo=UTC))
-    assert _select_unique_provider_candidate([sw_t, fm_t], ["soccerway", "fotmob"]) is None
-
-
 def test_discovery_retry_cap_is_urgency_sensitive() -> None:
     from datetime import timedelta
 

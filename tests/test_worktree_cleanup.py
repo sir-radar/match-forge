@@ -170,7 +170,7 @@ def test_unique_work_is_archived_and_readable(world: World) -> None:
     (tree / "new.txt").write_text("untracked")
     (tree / ".local").mkdir()
     (tree / ".local/notes.md").write_text("ignored but unique")
-    (tree / ".env").write_text("SECRET=1\n")  # the primary's copy is not unique
+    (tree / ".env").write_text("SECRET=old\n")  # credentials are never archived
     (tree / "node_modules").mkdir()
     (tree / "node_modules/x.js").write_text("rebuilt by any install")
     assert world.passes() == [wc.COMPLETED] and not tree.exists()

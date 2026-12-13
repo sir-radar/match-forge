@@ -51,7 +51,10 @@ func (application *App) localAdminRequest(request *http.Request) bool {
 	if origin != "" {
 		return application.config.AllowedOrigin != "" && origin == application.config.AllowedOrigin
 	}
-	return validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization"))
+	if validAdminToken(application.config.AdminCLIToken, request.Header.Get("Authorization")) {
+		return true
+	}
+	return application.agentOperationRequest(request)
 }
 
 func validAdminToken(secret, authorization string) bool {

@@ -20,17 +20,20 @@ const (
 
 // Config contains the operational API settings owned by this process.
 type Config struct {
-	Address         string
-	DatabaseURL     string
-	AllowedOrigin   string
-	AdminCLIToken   string
-	PostgresAddress string
-	RedisAddress    string
-	RedisUsername   string
-	RedisPassword   string
-	RedisKeyPrefix  string
-	Version         string
-	DeployedAt      string
+	Address       string
+	DatabaseURL   string
+	AllowedOrigin string
+	AdminCLIToken string
+	// AgentOperationsToken admits agents to a fixed list of Admin retries and
+	// recovery sweeps only (admin_agent_operations.go). It is never the owner's.
+	AgentOperationsToken string
+	PostgresAddress      string
+	RedisAddress         string
+	RedisUsername        string
+	RedisPassword        string
+	RedisKeyPrefix       string
+	Version              string
+	DeployedAt           string
 	// ReleaseID, MigrationVersion, and CodeCommitSHA identify the release agent's
 	// deployment; they are empty outside a controlled release.
 	ReleaseID               string
@@ -146,6 +149,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		DatabaseURL:                databaseURL,
 		AllowedOrigin:              valueFromEnv("WEB_ORIGIN", "http://127.0.0.1:3000"),
 		AdminCLIToken:              os.Getenv("MATCHFORGE_ADMIN_CLI_TOKEN"),
+		AgentOperationsToken:       os.Getenv("MATCHFORGE_AGENT_OPERATIONS_TOKEN"),
 		PostgresAddress:            postgresAddress,
 		RedisAddress:               redisAddress,
 		RedisUsername:              os.Getenv("REDIS_USERNAME"),

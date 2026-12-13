@@ -23,17 +23,19 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo, available_timezones
 
+import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.competition_identity import (
+    CompetitionNameKey,
     competition_markers,
     competition_name_key,
     competition_name_variants,
@@ -977,6 +979,20 @@ def _verified_roots_by_slug(
     return by_slug
 
 
+_CUPS = frozenset({"cup", "copa", "trophy"})
+
+
+def _cup_beside_league(copy: CompetitionNameKey, reading: CompetitionNameKey, root: str) -> bool:
+    """A cup named after a league ("QSL Cup") agrees with that league's acronym ("QSL"),
+    because a source may drop "Cup". A root that names itself a league is not that cup."""
+    own = competition_name_key(root).words
+    return (
+        bool(copy.words & _CUPS)
+        and not reading.words & _CUPS
+        and bool(own & {"league", "division"} and not own & _CUPS)
+    )
+
+
 def _provisional_redirect(
     connection: Connection[Any],
     row: tuple[Any, ...],
@@ -991,7 +1007,11 @@ def _provisional_redirect(
     matching_roots = [
         item
         for item in by_slug.get(slug, ())
-        if any(names_agree(a, b) for a in cvariants for b in item[5])
+        if any(
+            names_agree(a, b) and not _cup_beside_league(a, b, item[1])
+            for a in cvariants
+            for b in item[5]
+        )
     ]
     # A translated name needs shared matches, not only shared clubs.
     minimum = 1
@@ -1046,11 +1066,16 @@ def _provisional_redirect(
     )
 
 
-def provisional_canonical_candidates(connection: Connection[Any]) -> list[Redirect]:
-    """Redirect PROVISIONAL competitions whose normalized identity matches a VERIFIED root."""
+def provisional_canonical_candidates(
+    connection: Connection[Any], competitions: Collection[UUID] | None = None
+) -> list[Redirect]:
+    """Redirect PROVISIONAL competitions (optionally only the named ones) whose normalized
+    identity matches a VERIFIED root."""
     by_slug = _verified_roots_by_slug(connection)
     redirects: list[Redirect] = []
     for row in connection.execute(_PROVISIONAL_COPIES).fetchall():
+        if competitions is not None and row[0] not in competitions:
+            continue
         redirect = _provisional_redirect(connection, row, by_slug)
         if redirect is not None:
             redirects.append(redirect)
@@ -1106,6 +1131,29 @@ def plan(connection: Connection[Any]) -> list[Redirect]:
     roots = {redirect.root for redirect in found.values()}
     # One level only: a copy that is also another copy's root waits for the next pass.
     return [redirect for redirect in found.values() if redirect.competition not in roots]
+
+
+def record_proven_copies(connection: Connection[Any]) -> dict[str, Any]:
+    """Record every provisional copy's redirect the rules prove, without waiting for R08.
+
+    R08 records redirects in its prepare stage, so while R08 waits or fails, copies such
+    as Soccerway's "LaLiga" keep their fixtures apart from the verified competition's
+    (57 such copies on 13 December 2026). Each redirect commits on its own; one refused
+    by the database (another worker recorded it first) does not stop the others.
+    """
+    planned = provisional_canonical_candidates(connection)
+    connection.commit()
+    roots = {redirect.root for redirect in planned}
+    recorded, refused = 0, []
+    for redirect in planned:
+        if redirect.competition in roots:
+            continue  # one level at a time, as plan()
+        try:
+            recorded += record(connection, [redirect])
+        except psycopg.Error as error:
+            refused.append({"competition_id": str(redirect.competition),
+                            "sqlstate": error.sqlstate})  # fmt: skip
+    return {"planned": len(planned), "recorded": recorded, "refused": refused[:20]}
 
 
 def record(connection: Connection[Any], redirects: Sequence[Redirect]) -> int:

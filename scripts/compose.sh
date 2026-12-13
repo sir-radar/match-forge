@@ -15,6 +15,7 @@ fi
 MATCHFORGE_COMPOSE_PROJECT=$explicit
 . "$root/scripts/compose-project.sh"
 matchforge_compose_env "$root"
+. "$root/scripts/operating-env.sh"
 
 if [ "$MATCHFORGE_COMPOSE_PROJECT" = "$MATCHFORGE_DEV_COMPOSE_PROJECT" ]; then
 	# The shared development servers serve every worktree, so one worktree never

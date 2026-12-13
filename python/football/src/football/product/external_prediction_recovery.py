@@ -9,7 +9,6 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -20,7 +19,6 @@ from psycopg.rows import dict_row
 from football.product.domain import (
     external_selection_correct,
     external_settlement_state,
-    normalize_team_name,
     sha256_json,
 )
 from football.product.external_prediction_association import (
@@ -587,10 +585,16 @@ LOCK_RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0, 2.0)
 
 
 def reconcile_pending_prediction(
-    connection: Connection[Any], prediction_id: UUID, requested_at: datetime
+    connection: Connection[Any],
+    prediction_id: UUID,
+    requested_at: datetime,
+    *,
+    catalogue_cache: ContextualCatalogueCache | None = None,
 ) -> tuple[str, int, str]:
     """Run the normal fenced worker against one retained historical case."""
-    return _process_with_lock_retry(connection, prediction_id, requested_at)
+    return _process_with_lock_retry(
+        connection, prediction_id, requested_at, catalogue_cache=catalogue_cache
+    )
 
 
 def _process_with_lock_retry(
@@ -1156,149 +1160,3 @@ def _append_settlement(
             (prediction_id, state == "WON"),
         )
     return 1
-
-
-_RETAINED_OBSERVATION_CANDIDATES = """
-SELECT DISTINCT ON (o.provider_code, o.provider_match_id)
-    o.provider_code, o.provider_match_id, o.provider_competition_id,
-    o.provider_home_team_id, o.provider_away_team_id,
-    o.provider_home_team_name, o.provider_away_team_name,
-    o.kickoff_at, o.canonical_status, o.provider_status,
-    o.home_score, o.away_score, o.match_minute, o.added_time, o.period,
-    o.source_updated_at, o.observed_at, o.provider_competition_name,
-    o.source_snapshot_id, o.result_score_basis
-FROM football.product_provider_fixture_observations o
-JOIN football.source_snapshots snapshot
-  ON snapshot.id = o.source_snapshot_id AND snapshot.status = 'validated'
-WHERE o.provider_code = ANY(%s)
-  AND o.canonical_fixture_id IS NULL
-  AND o.kickoff_at >= %s::date - interval '1 day'
-  AND o.kickoff_at < %s::date + interval '2 days'
-  AND o.provider_home_team_name IS NOT NULL
-  AND o.provider_away_team_name IS NOT NULL
-ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC, o.observation_id DESC
-"""
-
-
-def _matching_retained_observations(
-    connection: Connection[Any],
-    providers: list[str],
-    prediction_date: date,
-    home_norm: str,
-    away_norm: str,
-) -> list[tuple[Any, ...]]:
-    rows = connection.execute(
-        _RETAINED_OBSERVATION_CANDIDATES,
-        (providers, prediction_date, prediction_date),
-    ).fetchall()
-    return [
-        row
-        for row in rows
-        if normalize_team_name(str(row[5])) == home_norm
-        and normalize_team_name(str(row[6])) == away_norm
-    ]
-
-
-def _select_unique_provider_candidate(
-    candidates: list[tuple[Any, ...]],
-    allowed_providers: list[str],
-) -> tuple[Any, ...] | None:
-    """Return the unique candidate from the highest-priority provider that has one."""
-    from datetime import timedelta
-
-    by_provider: dict[str, list[tuple[Any, ...]]] = {}
-    for candidate in candidates:
-        by_provider.setdefault(str(candidate[0]), []).append(candidate)
-    unique_matches = [
-        matches[0]
-        for provider in allowed_providers
-        if (matches := by_provider.get(provider)) and len(matches) == 1
-    ]
-    if not unique_matches:
-        return None
-    kickoffs = [row[7] for row in unique_matches if len(row) > 7 and isinstance(row[7], datetime)]
-    if len(kickoffs) > 1 and max(kickoffs) - min(kickoffs) > timedelta(hours=2):
-        return None
-    return unique_matches[0]
-
-
-def discover_unmatched_external_fixtures(
-    connection: Connection[Any],
-    data_root: Path,
-    *,
-    limit: int = 50,
-) -> dict[str, Any]:
-    """Resolve unmatched external predictions from retained provider observations.
-
-    Never fabricates fixtures from predictions: only replays unique, retained
-    provider observations from enabled non-suspended providers through the
-    governed admission path.
-    """
-    from football.product.operational_provider_sync import OperationalProviderSync
-    from football.product.provider_admission import provider_permission
-
-    allowed_providers = [
-        code
-        for code in ("soccerway", "fotmob", "pitchapi", "api_football", "espn")
-        if provider_permission(connection, code, "CANONICAL").allows("FULL")
-    ]
-    unmatched = connection.execute(
-        """SELECT ep.prediction_id, ep.prediction_date, ep.home_team_text, ep.away_team_text
-           FROM football.external_prediction_current ep
-           WHERE ep.effective_match_status = 'UNMATCHED'
-             AND NOT EXISTS (
-                 SELECT 1 FROM football.resolution_terminal_cases t
-                 WHERE t.case_key = 'external_prediction:' || ep.prediction_id
-             )
-           ORDER BY ep.prediction_date DESC, ep.collected_at DESC
-           LIMIT %s""",
-        (limit,),
-    ).fetchall()
-    connection.commit()
-    checked = admitted = matched = 0
-    missing_dates: set[str] = set()
-    syncs: dict[str, OperationalProviderSync] = {}
-    for prediction_id, prediction_date, home_text, away_text in unmatched:
-        checked += 1
-        home_norm = normalize_team_name(str(home_text or ""))
-        away_norm = normalize_team_name(str(away_text or ""))
-        if not home_norm or not away_norm or not allowed_providers:
-            missing_dates.add(prediction_date.isoformat())
-            continue
-        candidates = _matching_retained_observations(
-            connection, allowed_providers, prediction_date, home_norm, away_norm
-        )
-        connection.commit()
-        selected = _select_unique_provider_candidate(candidates, allowed_providers)
-        if selected is None:
-            missing_dates.add(prediction_date.isoformat())
-            continue
-        provider_code = str(selected[0])
-        sync = syncs.get(provider_code)
-        if sync is None:
-            sync = OperationalProviderSync(
-                connection,
-                data_root,
-                provider_code=provider_code,
-                season_calendar_inference=True,
-            )
-            syncs[provider_code] = sync
-        try:
-            with connection.transaction():
-                fixture_id = sync.reconcile_retained_observation(selected[1:], create_missing=True)
-            if fixture_id is not None:
-                admitted += 1
-                with connection.transaction():
-                    with connection.cursor(row_factory=dict_row) as cur:
-                        refresh_contextual_association(cur, prediction_id)
-                    refresh_prediction_binding(connection, prediction_id)
-                matched += 1
-        except (Error, ValueError):
-            connection.rollback()
-            missing_dates.add(prediction_date.isoformat())
-    return {
-        "checked": checked,
-        "admitted_from_retained": admitted,
-        "matched": matched,
-        "missing_dates": sorted(missing_dates),
-    }
