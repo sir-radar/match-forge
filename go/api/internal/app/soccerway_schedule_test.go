@@ -148,23 +148,6 @@ func TestSoccerwayFixtureSyncRunsOnItsOwnLane(t *testing.T) {
 	}
 }
 
-func TestSoccerwayFixtureScheduleDefaultsOnAndFollowsTheProviderSwitch(t *testing.T) {
-	t.Setenv("MATCHFORGE_SOCCERWAY_ENABLED", "")
-	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "")
-	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 15*time.Minute {
-		t.Fatalf("default = %v %v, want fifteen minutes", interval, err)
-	}
-	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "0")
-	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 0 {
-		t.Fatalf("zero = %v %v, want off", interval, err)
-	}
-	t.Setenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "5m")
-	t.Setenv("MATCHFORGE_SOCCERWAY_ENABLED", "false")
-	if interval, err := soccerwayFixturesIntervalFromEnv(); err != nil || interval != 0 {
-		t.Fatalf("provider off = %v %v, want off", interval, err)
-	}
-}
-
 func requireDurationPtr(t *testing.T, label string, got *float64, want float64) {
 	t.Helper()
 	if got == nil || *got != want {

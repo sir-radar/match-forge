@@ -129,41 +129,6 @@ func TestScheduledOperationalSyncCoversYesterdayThroughTomorrowInLagos(t *testin
 	}
 }
 
-func TestHistoryScheduleRequiresEnablementAndSubmitsBoundedDurableWork(t *testing.T) {
-	requests := make(chan SyncRequest, 2)
-	application := NewWithSyncRunner(
-		Config{HistorySyncInterval: time.Hour, PitchAPIEnabled: true},
-		slog.New(slog.NewTextHandler(io.Discard, nil)), readinessStub{}, unavailableProductStore{},
-		scheduleRunner{requests: requests},
-	)
-	application.runHistorySyncSchedule(context.Background())
-	select {
-	case <-requests:
-		t.Fatal("disabled history acquisition submitted work")
-	default:
-	}
-	application.config.HistorySyncEnabled = true
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go application.runHistorySyncSchedule(ctx)
-	select {
-	case request := <-requests:
-		if request.Type != SyncHistoryBackfill || !request.ScheduledHistory {
-			t.Fatalf("scheduled history request = %+v", request)
-		}
-		args, err := syncCommandArgs(request)
-		if err != nil || !strings.Contains(strings.Join(args, " "), "--scheduled") {
-			t.Fatalf("scheduled command = %v, error = %v", args, err)
-		}
-		retry := syncRequestFromRun(SyncRun{Type: request.Type, Parameters: syncParameters(request)})
-		if !retry.ScheduledHistory {
-			t.Fatal("durable retry lost scheduled acquisition limits")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("enabled history acquisition did not progress without browser traffic")
-	}
-}
-
 func TestPendingForecastScheduleUsesDurableBoundedJob(t *testing.T) {
 	requests := make(chan SyncRequest, 1)
 	application := NewWithSyncRunner(
@@ -339,20 +304,6 @@ func TestConfigFromEnvRejectsNonPositiveDuration(t *testing.T) {
 
 	if err == nil || err.Error() != "DEPENDENCY_TIMEOUT must be a positive duration" {
 		t.Fatalf("error = %v, want positive duration validation error", err)
-	}
-}
-
-func TestHistorySyncIntervalAcceptsSubHourlyCadence(t *testing.T) {
-	for _, value := range []string{"0s", "-1m", "invalid"} {
-		t.Setenv("MATCHFORGE_HISTORY_SYNC_INTERVAL", value)
-		if _, err := durationFromEnv("MATCHFORGE_HISTORY_SYNC_INTERVAL", time.Hour); err == nil {
-			t.Fatalf("interval %q was accepted", value)
-		}
-	}
-	t.Setenv("MATCHFORGE_HISTORY_SYNC_INTERVAL", "30m")
-	interval, err := durationFromEnv("MATCHFORGE_HISTORY_SYNC_INTERVAL", time.Hour)
-	if err != nil || interval != 30*time.Minute {
-		t.Fatalf("configured interval = %s, error = %v", interval, err)
 	}
 }
 

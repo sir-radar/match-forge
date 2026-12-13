@@ -3,7 +3,6 @@ package app
 import (
 	"slices"
 	"testing"
-	"time"
 )
 
 func TestSoccerVitalConfigFromEnv(t *testing.T) {
@@ -13,7 +12,6 @@ func TestSoccerVitalConfigFromEnv(t *testing.T) {
 
 	type settings struct {
 		enabled, live bool
-		interval      time.Duration
 		details       int
 	}
 	read := func() settings {
@@ -22,23 +20,22 @@ func TestSoccerVitalConfigFromEnv(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ConfigFromEnv: %v", err)
 		}
-		return settings{config.SoccerVitalEnabled, config.SoccerVitalLiveEnabled, config.SoccerVitalSyncInterval, config.SoccerVitalDetailsLimit}
+		return settings{config.SoccerVitalEnabled, config.SoccerVitalLiveEnabled, config.SoccerVitalDetailsLimit}
 	}
-	// Safe defaults: provider enabled for manual triggers, no unintended background polling.
-	if got := read(); !got.enabled || got.live || got.interval != 0 {
+	// Enabled for Full Sync and manual runs; no background polling.
+	if got := read(); !got.enabled || got.live {
 		t.Fatalf("expected safe manual-only defaults, got %+v", got)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "true")
 	t.Setenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED", "true")
-	t.Setenv("MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL", "10m")
 	t.Setenv("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT", "25")
-	if got, want := read(), (settings{true, true, 10 * time.Minute, 25}); got != want {
+	if got, want := read(), (settings{true, true, 25}); got != want {
 		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
 
 	t.Setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "false")
-	if got := read(); got.enabled || got.live || got.interval != 0 {
+	if got := read(); got.enabled || got.live {
 		t.Fatalf("expected SoccerVital completely disabled, got %+v", got)
 	}
 }

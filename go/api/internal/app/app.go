@@ -164,6 +164,7 @@ func NewWithSyncRunner(
 	mux.HandleFunc("GET /v1/admin/sync-runs/{run_id}", application.getSyncRun)
 	mux.HandleFunc("POST /v1/admin/sync-runs/{run_id}/stop", application.stopSyncRun)
 	mux.HandleFunc("POST /v1/admin/sync-runs/{run_id}/retry", application.retrySyncRun)
+	mux.HandleFunc("POST /v1/admin/sync-runs/{run_id}/steps/{step}/retry", application.retryFullSyncStep)
 	mux.HandleFunc("POST /v1/admin/sync/mvp", application.startSync(SyncMVP))
 	mux.HandleFunc("POST /v1/admin/sync/openfootball", application.startSync(SyncOpenFootball))
 	mux.HandleFunc("POST /v1/admin/sync/football-data-uk", application.startSync(SyncFootballDataUK))
@@ -260,13 +261,16 @@ func (application *App) Run(ctx context.Context) error {
 	return application.serve(ctx, server, listener)
 }
 
-// startSyncSchedules starts each provider and recovery schedule the configuration turns on.
+// startSyncSchedules starts the schedules the configuration turns on. Bulk acquisition
+// has one schedule, the daily Full Sync; a single provider's fixtures, history,
+// predictions and official sources are otherwise read only when an operator asks.
+// Live scores, result recovery and maintenance of stored data keep their own schedules.
 func (application *App) startSyncSchedules(ctx context.Context, liveWake, resultWake <-chan struct{}) {
 	if application.config.OperationalSyncInterval > 0 {
 		go application.runOperationalSyncSchedule(ctx, liveWake)
 	}
-	if application.config.HistorySyncEnabled {
-		go application.runHistorySyncSchedule(ctx)
+	if application.config.FullSyncScheduleEnabled {
+		go application.runFullSyncSchedule(ctx)
 	}
 	if application.config.ResultRecoveryInterval > 0 {
 		go application.runResultRecoverySchedule(ctx, resultWake)
@@ -279,12 +283,6 @@ func (application *App) startSyncSchedules(ctx context.Context, liveWake, result
 		go application.runStatisticsRecoverySchedule(ctx)
 	}
 	application.startSoccerwaySchedule(ctx)
-	if application.config.SoccerwayFixturesInterval > 0 {
-		go application.runSoccerwayFixtureSchedule(ctx)
-	}
-	if application.config.SoccerVitalEnabled && application.config.SoccerVitalSyncInterval > 0 {
-		go application.runSoccerVitalSyncSchedule(ctx)
-	}
 }
 
 func (application *App) serve(ctx context.Context, server *http.Server, listener net.Listener) error {
@@ -363,8 +361,7 @@ func (application *App) runOperationalSyncSchedule(ctx context.Context, wake <-c
 			application.enqueueOperationalProvider(ctx, syncType)
 		}
 		if regular {
-			application.enqueueExternalSourceSchedule(ctx)
-			application.enqueueOfficialSourceSchedule(ctx)
+			application.reconcileOfficialCatalog(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -411,28 +408,6 @@ func scheduledOperationalSyncRequest(syncType SyncType, now time.Time) SyncReque
 	}
 }
 
-func (application *App) runHistorySyncSchedule(ctx context.Context) {
-	if !application.config.HistorySyncEnabled ||
-		(!application.config.PitchAPIEnabled && !application.config.FotMobEnabled) {
-		return
-	}
-	ticker := time.NewTicker(application.config.HistorySyncInterval)
-	defer ticker.Stop()
-	for {
-		_, err := application.syncRunner.Start(ctx, SyncRequest{
-			Type: SyncHistoryBackfill, ScheduledHistory: true,
-		})
-		if err != nil && !errors.Is(err, errSyncAlreadyRunning) {
-			application.logger.Warn("scheduled history failed to start", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 // resultRecoveryRetryDelay spaces retries of a scheduled recovery whose start
 // found the bulk lane busy.
 var resultRecoveryRetryDelay = time.Minute
@@ -459,29 +434,6 @@ func (application *App) runResultRecoverySchedule(ctx context.Context, wake <-ch
 		case <-ticker.C:
 		case <-retry:
 		case <-wake:
-		}
-	}
-}
-
-func (application *App) runSoccerVitalSyncSchedule(ctx context.Context) {
-	ticker := time.NewTicker(application.config.SoccerVitalSyncInterval)
-	defer ticker.Stop()
-	for {
-		_, err := application.syncRunner.Start(ctx, SyncRequest{
-			Type:            SyncSoccerVital,
-			Initiator:       "scheduled-soccervital",
-			SoccerVitalMode: "all",
-			DetailsLimit:    application.config.SoccerVitalDetailsLimit,
-		})
-		var conflict syncConflictError
-		if err != nil && !errors.Is(err, errSyncAlreadyRunning) && !errors.As(err, &conflict) &&
-			!routineStartRefusal(err) && ctx.Err() == nil {
-			application.logger.Warn("scheduled SoccerVital sync failed to start", "error", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
 		}
 	}
 }

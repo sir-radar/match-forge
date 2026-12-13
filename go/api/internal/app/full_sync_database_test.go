@@ -97,3 +97,46 @@ func TestDatabaseFullSyncReceivesProviderHolds(t *testing.T) {
 		t.Fatalf("holds = %s", environment)
 	}
 }
+
+// The day's run has one identity, so a second API process cannot start it again, and a
+// restart that interrupts it resumes it instead.
+func TestDatabaseDailyFullSyncIsUniqueAndResumed(t *testing.T) {
+	pool := servingDatabasePool(t)
+	runner := soccerwayTestRunner(t, pool)
+	now := time.Date(2031, time.March, 4, 0, 0, 0, 0, time.UTC)
+	application := fullSyncScheduler(runner)
+	application.startDailyFullSync(t.Context(), now)
+	id := fullSyncRunID("2031-03-04")
+	waitForSyncRun(t, runner, id)
+	t.Cleanup(func() {
+		mustExec(t, pool, `DELETE FROM football.product_sync_runs WHERE requested_date='2031-03-04'`)
+	})
+	application.startDailyFullSync(t.Context(), now.Add(time.Hour))
+	if _, err := runner.Start(t.Context(), SyncRequest{Type: SyncAllData, Date: "2031-03-04", Initiator: fullSyncScheduleInitiator}); err == nil {
+		t.Fatal("the same day's Full Sync started twice")
+	}
+	var runs int
+	var initiator string
+	if err := pool.QueryRow(t.Context(), `SELECT count(*),min(parameters->>'initiator')
+		FROM football.product_sync_runs WHERE requested_date='2031-03-04'`).Scan(&runs, &initiator); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || initiator != fullSyncScheduleInitiator {
+		t.Fatalf("%d runs started by %s, want one by the schedule", runs, initiator)
+	}
+
+	mustExec(t, pool, `DELETE FROM football.product_sync_runs WHERE run_id=$1`, id)
+	mustExec(t, pool, `INSERT INTO football.product_sync_runs
+		(run_id,sync_type,status,requested_date,parameters,finished_at,error_message)
+		VALUES ($1,'ALL_DATA','CANCELLED','2031-03-04',jsonb_build_object('initiator',$2::text),clock_timestamp(),$3)`,
+		id, fullSyncScheduleInitiator, errRunInterruptedBySystem.Error())
+	if resumed, err := runner.resumeInterruptedOperatorRuns(t.Context()); err != nil || resumed != 1 {
+		t.Fatalf("resumed = %d, %v", resumed, err)
+	}
+	var resume string
+	if err := pool.QueryRow(t.Context(), `SELECT run_id::text FROM football.product_sync_runs
+		WHERE parameters->>'retry_of_run_id'=$1 AND parameters->>'initiator'=$2`, id, fullSyncScheduleInitiator).Scan(&resume); err != nil {
+		t.Fatal(err)
+	}
+	waitForSyncRun(t, runner, resume)
+}

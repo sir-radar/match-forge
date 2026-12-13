@@ -110,7 +110,7 @@ const (
 	// SyncSoccerwayFixtures acquires current, upcoming and selected-date Soccerway
 	// fixtures on its own SOCCERWAY_FIXTURES lane (#910), so historical backfill and
 	// identity reconciliation can neither delay nor duplicate it. Full Sync joins a
-	// running one, and the schedule waits while Full Sync reads Soccerway itself.
+	// running one, and a manual start waits while Full Sync reads Soccerway itself.
 	SyncSoccerwayFixtures SyncType = "SOCCERWAY_FIXTURES"
 	// SyncProviderIntegrity runs one read-only provider integrity assessment on its
 	// own PROVIDER_INTEGRITY lane; it writes only assessment rows.
@@ -511,6 +511,9 @@ func (runner *CommandSyncRunner) launch(runID, logPath string, args []string, re
 }
 
 func syncRequestID(request SyncRequest) (string, error) {
+	if request.Initiator == fullSyncScheduleInitiator && request.RetryOf == "" {
+		return fullSyncRunID(request.Date), nil
+	}
 	if request.StorageScheduleSlot != "" {
 		return storageScheduleID(request.Type, request.StorageScheduleSlot), nil
 	}
@@ -1456,8 +1459,8 @@ func (runner *CommandSyncRunner) List(ctx context.Context) ([]SyncRun, error) {
 		  OR run_id IN (
 		      SELECT DISTINCT ON (sync_type, status='SUCCEEDED') run_id
 		      FROM football.product_sync_runs
-		      WHERE sync_type IN ('SOCCERWAY_LIVE','SOCCERWAY_BACKFILL')
-		        AND (status='SUCCEEDED' OR parameters->>'soccerway_manual'='true')
+		      WHERE sync_type IN ('SOCCERWAY_LIVE','SOCCERWAY_BACKFILL','ALL_DATA')
+		        AND (status='SUCCEEDED' OR parameters->>'soccerway_manual'='true' OR sync_type='ALL_DATA')
 		      ORDER BY sync_type, status='SUCCEEDED', requested_at DESC))
 		ORDER BY requested_at DESC, run_id DESC`, syncRunListLimit)
 	if err != nil {
@@ -2398,6 +2401,14 @@ func appendOfficialSourceArgs(args []string, request SyncRequest) []string {
 	return args
 }
 
+// syncDateRangeTypes are the syncs that read an inclusive range of days.
+var syncDateRangeTypes = map[SyncType]bool{
+	SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
+	SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
+	SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
+	SyncSoccerVital: true,
+}
+
 func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	dateTypes := map[SyncType]bool{
 		SyncMVP: true, SyncExternalPredictions: true, SyncResultRecovery: true, SyncFotMob: true,
@@ -2408,13 +2419,7 @@ func appendSyncDateArgs(args []string, request SyncRequest) []string {
 	if request.Date != "" && dateTypes[request.Type] {
 		args = append(args, "--date", request.Date)
 	}
-	fromDateTypes := map[SyncType]bool{
-		SyncMVP: true, SyncFotMob: true, SyncPitchAPI: true, SyncAllData: true,
-		SyncExternalPredictions: true, SyncExternalSettlement: true, SyncOfficialSources: true,
-		SyncSoccerwayLive: true, SyncSoccerwayBackfill: true, SyncSoccerwayFixtures: true,
-		SyncSoccerVital: true,
-	}
-	if request.FromDate != "" && fromDateTypes[request.Type] {
+	if request.FromDate != "" && syncDateRangeTypes[request.Type] {
 		args = append(args, "--from-date", request.FromDate)
 	}
 	return args
@@ -2462,14 +2467,12 @@ func (application *App) listSyncRuns(response http.ResponseWriter, request *http
 			"fotmob_enabled":                       application.config.FotMobEnabled,
 			"pitchapi_enabled":                     application.config.PitchAPIEnabled,
 			"operational_sync_interval":            application.config.OperationalSyncInterval.String(),
-			"history_sync_enabled":                 application.config.HistorySyncEnabled,
-			"history_sync_interval":                application.config.HistorySyncInterval.String(),
 			"soccerway_enabled":                    application.config.SoccerwayEnabled,
 			"soccerway_live_enabled":               application.config.SoccerwayLiveEnabled,
 			"soccerway_automatic_backfill_enabled": false,
 			"soccerway_manual_backfill_enabled":    application.config.SoccerwayEnabled,
-			"soccerway_fixtures_enabled":           application.config.SoccerwayFixturesInterval > 0,
 		},
+		"full_sync_schedule": application.fullSyncScheduleView(time.Now()),
 	}
 	if coverage.Status != "" {
 		body["coverage_status"], body["coverage_computed_at"] = coverage.Status, coverage.ComputedAt
