@@ -8,14 +8,18 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from typing import Any
 from uuid import UUID
 
 from psycopg import Cursor
+from psycopg.rows import tuple_row
 
-from football.product.domain import normalize_team_name, sha256_json
+from football.identity.names import normalize_team_name
+from football.identity.resolver import IdentityResolver
+from football.product.domain import sha256_json
 from football.product.external_match_context import country_key
 from football.product.external_prediction_matching import (
     POLICY_VERSION,
@@ -160,25 +164,6 @@ WITH selected AS (
           FROM football.product_provider_fixture_observations old
           WHERE old.canonical_fixture_id=f.fixture_id
       ) IS TRUE
-), aliases AS (
-    SELECT team_id,array_agg(DISTINCT normalized_name ORDER BY normalized_name) AS names
-    FROM football.product_effective_team_aliases
-    WHERE team_id IN (SELECT home_team_id FROM fixtures UNION SELECT away_team_id FROM fixtures)
-    GROUP BY team_id
-), canonical_aliases AS (
-    SELECT target.team_id,
-           jsonb_agg(
-               {TEAM_ALIAS_ENTRY}
-               ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id
-           ) AS entries
-    FROM (SELECT home_team_id AS team_id FROM fixtures
-          UNION SELECT away_team_id AS team_id FROM fixtures) target
-    CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
-        football.product_team_merge_at(target.team_id, statement_timestamp()),
-        statement_timestamp()
-    )) AS member(team_id)
-    JOIN football.canonical_team_aliases a ON a.team_id=member.team_id AND a.active
-    GROUP BY target.team_id
 ), competition_aliases AS (
     SELECT football.product_competition_root(a.competition_id) AS competition_root,
            jsonb_agg(jsonb_build_object(
@@ -235,8 +220,9 @@ WITH selected AS (
 SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competition_id,m.season_id,
     f.home_team_id,f.away_team_id,
     s.start_date AS season_start,s.end_date AS season_end,
-    ARRAY[home.name]||coalesce(home_alias.names,'{}') AS home_names,
-    ARRAY[away.name]||coalesce(away_alias.names,'{}') AS away_names,
+    -- Each side's other names come from IdentityResolver.team_names (load_candidates).
+    ARRAY[home.name] AS home_names,
+    ARRAY[away.name] AS away_names,
     c.name AS competition_name,
     -- A competition admitted from one provider keeps its country only as its scope.
     CASE WHEN c.country='Unknown' THEN coalesce(c.geographic_scope,c.country)
@@ -248,8 +234,7 @@ SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competi
     coalesce(f.representative_id,f.fixture_id) AS effective_fixture_id,
     coalesce(earlier.kickoffs,'{}') AS earlier_kickoffs,
     coalesce(schedule_changes.proofs,'[]') AS schedule_changes,
-    coalesce(home_canonical.entries,'[]') AS home_canonical_aliases,
-    coalesce(away_canonical.entries,'[]') AS away_canonical_aliases,
+    -- Reviewed aliases across merge members come from canonical_alias_entries.
     coalesce(competition_aliases.entries,'[]') AS competition_aliases
 FROM fixtures f
 JOIN football.product_teams home ON home.team_id=f.home_team_id
@@ -257,10 +242,6 @@ JOIN football.product_teams away ON away.team_id=f.away_team_id
 JOIN football.product_competitions c ON c.competition_id=f.competition_root
 JOIN football.matches m ON m.id=f.fixture_id
 JOIN football.seasons s ON s.id=m.season_id
-LEFT JOIN aliases home_alias ON home_alias.team_id=f.home_team_id
-LEFT JOIN aliases away_alias ON away_alias.team_id=f.away_team_id
-LEFT JOIN canonical_aliases home_canonical ON home_canonical.team_id=f.home_team_id
-LEFT JOIN canonical_aliases away_canonical ON away_canonical.team_id=f.away_team_id
 LEFT JOIN competition_aliases ON competition_aliases.competition_root=f.competition_root
 LEFT JOIN earlier ON earlier.fixture_id=f.fixture_id
 LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
@@ -332,7 +313,38 @@ def load_candidates(
         "start": datetime.combine(start, time.min, UTC),
         "end": datetime.combine(end, time.min, UTC),
     }
-    return [_candidate(row) for row in cursor.execute(CANDIDATE_FIXTURES, bounds).fetchall()]
+    rows = cursor.execute(CANDIDATE_FIXTURES, bounds).fetchall()
+    # Every name of every identity of each (merged) team, after identity corrections.
+    names = IdentityResolver(cursor.connection).team_names(
+        {UUID(str(row[side])) for row in rows for side in ("home_team_id", "away_team_id")}
+    )
+    aliases = canonical_alias_entries(cursor, names)
+    for row in rows:
+        for side in ("home", "away"):
+            team = UUID(str(row[f"{side}_team_id"]))
+            row[f"{side}_names"] = [*row[f"{side}_names"], *sorted(names[team])]
+            row[f"{side}_canonical_aliases"] = aliases.get(team, [])
+    return [_candidate(row) for row in rows]
+
+
+_CANONICAL_ALIASES = f"""SELECT target.team_id,
+       jsonb_agg({TEAM_ALIAS_ENTRY}
+                 ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id) AS entries
+FROM unnest(%s::uuid[]) AS target(team_id)
+CROSS JOIN LATERAL unnest(football.product_team_merge_members_at(
+    football.product_team_merge_at(target.team_id, statement_timestamp()),
+    statement_timestamp()
+)) AS member(team_id)
+JOIN football.canonical_team_aliases a ON a.team_id=member.team_id AND a.active
+GROUP BY target.team_id"""  # noqa: S608 - fixed fragment above
+
+
+def canonical_alias_entries(cursor: Cursor[Any], team_ids: Iterable[UUID]) -> dict[UUID, Any]:
+    """Each team's reviewed alias entries across every team merged with it."""
+    rows = cursor.connection.cursor(row_factory=tuple_row).execute(
+        _CANONICAL_ALIASES, (sorted(set(team_ids), key=str),)
+    )
+    return {UUID(str(team)): entries for team, entries in rows}
 
 
 def source_facts(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> SourcePrediction:
