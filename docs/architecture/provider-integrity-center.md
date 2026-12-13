@@ -175,7 +175,7 @@ clears or changes `approved_revision`.
 | From (current row at the key) | To | Allowed when |
 | --- | --- | --- |
 | None: a provider registered after rollout | `RESTRICTED`, cause `NEW_PROVIDER`, canonical `STAGING_ONLY`, model input `NONE` | Written by a trigger on `football.providers` insert, whichever code registers the provider |
-| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: owner approval and a completed assessment of its staged data |
+| `RESTRICTED` with cause `NEW_PROVIDER` | A raise | For `official_<publisher>`: the first owner-approved activation of one of its official-source scopes. For any other provider: `CONDITIONAL` with canonical `FULL`, cause `OPERATIONAL`, the owner's decision in `evidence.owner_decision`, and the `assessment_id` of a completed `FULL` assessment of it: under the current policy, at most 7 days old, at least 100 records verified by independent providers, and no `CONFIRMED`, `SUSPECTED` or `DISPUTED` finding (`football.new_provider_assessed()`) |
 | Any | A lower level, `RESTRICTED` or `SUSPENDED` | Reason and evidence. `AUTOMATED` also needs `policy_version` and `incident_id`. From PR 13, cause `INTEGRITY` needs an incident |
 | `CONDITIONAL`; `RESTRICTED` or `SUSPENDED` with cause `BASELINE`, `LICENSING` or `OPERATIONAL` | A raise | Reason and evidence. `TRUSTED` needs the `assessment_id` of a completed assessment under the current policy that covers the scope and classified it `HEALTHY` |
 | Any with `approved_revision` set | `approved_revision` cleared or changed | A completed `TRIAL` assessment of the new revision with no `CONFIRMED` or `SUSPECTED` finding. Under an `INTEGRITY` hold it is a reinstatement |
@@ -188,8 +188,8 @@ owner confirmation, receipt). The trigger checks that they exist and are in the
 required state, so free text cannot lift a hold.
 
 PR 4 ships these rules before assessments and incidents exist. Until PRs 5 and 13
-land, it refuses every raise that needs them: `TRUSTED`, a `NEW_PROVIDER` raise
-other than official-source activation, and any revision change. It refuses every
+land, it refuses every raise that needs them: `TRUSTED` and any revision change. A
+`NEW_PROVIDER` raise citing an assessment is accepted since migration `20261213114007`. It refuses every
 lift of an `INTEGRITY` hold until PR 22. The missing pieces only cause refusals,
 so R14 never waits on R15.
 

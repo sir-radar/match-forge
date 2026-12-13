@@ -30,6 +30,15 @@ from football.providers.soccervital import (
 NOW = datetime(2026, 12, 11, 18, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _kickoffs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every started match has the kickoff its earlier listing showed."""
+    monkeypatch.setattr(
+        "football.product.soccervital_sync.known_kickoffs",
+        lambda _connection, _provider, ids: {native: NOW.replace(hour=16) for native in ids},
+    )
+
+
 def _fake_sync() -> MagicMock:
     sync = MagicMock()
     sync.provider_code = "soccervital"
