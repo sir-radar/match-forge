@@ -81,6 +81,11 @@ HISTORY_LIMIT = 100
 # remove one younger than the minimum age (#1241).
 RELEASE_DIR_KEEP = 10
 RELEASE_DIR_MIN_AGE = timedelta(days=2)
+# Pruning yields to deployment: it stops after this long in one cycle, or as soon
+# as a merge newer than the fetched branch head is waiting, and resumes next idle
+# cycle. One directory can take minutes under memory pressure (#1244).
+RELEASE_DIR_PRUNE_BUDGET = timedelta(minutes=3)
+RELEASE_DIR_MERGE_CHECK_SECONDS = 20.0
 WAL_SAMPLE_SECONDS = 900
 WAL_SAMPLE_LIMIT = 96
 APPLIED_ONLY_PATH = "infrastructure/release/applied-only-migrations.json"
@@ -761,6 +766,22 @@ class Git:
             )
         except (OSError, subprocess.SubprocessError) as error:
             raise Retry("The Git remote is unreachable; merges will be fetched again.") from error
+
+    def new_merge_waiting(self) -> bool:
+        """Whether the remote branch head differs from the fetched one.
+
+        An unreachable remote or a missing mirror reports no waiting merge, so a
+        network fault never stops maintenance; the next fetch decides.
+        """
+        try:
+            local = self.run("rev-parse", f"refs/heads/{self.branch}", timeout=15)
+            listing = self.run(
+                "ls-remote", self.remote_url, f"refs/heads/{self.branch}", timeout=15
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        remote = listing.split()[0] if listing else ""
+        return bool(remote) and remote != local
 
     def merged_since(self, base: str) -> list[str]:
         """First-parent commits on the branch after ``base``, oldest first."""
@@ -3069,7 +3090,10 @@ class Agent:
                 or not any(r["state"] != "CI_FAILED" for r in self.open_records())
             )
             self.maintain_build_cache(idle)
-            self.maintain_release_dirs(idle)
+            pruning = self.maintain_release_dirs(idle)
+            if pruning.get("stopped") == "DEPLOYMENT_WAITING":
+                # Deploy first: the next cycle releases the merge, then maintenance resumes.
+                return "OK"
             self.maintain_artifacts(idle)
             self.maintain_backups(idle)
             return "OK"
@@ -3963,12 +3987,33 @@ class Agent:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates, leftovers
 
-    @staticmethod
-    def _remove_release_dirs(doomed: list[Path], leftovers: list[Path]) -> tuple[list[str], int]:
-        """Rename each directory aside, then delete it; return removed names and bytes."""
+    def _prune_stop_reason(self, started: float, last_check: list[float]) -> str | None:
+        """Why pruning must yield before the next directory, if it must."""
+        now = time.monotonic()
+        if now - started >= RELEASE_DIR_PRUNE_BUDGET.total_seconds():
+            return "BUDGET"
+        if now - last_check[0] >= RELEASE_DIR_MERGE_CHECK_SECONDS:
+            last_check[0] = now
+            if self.git.new_merge_waiting():
+                return "DEPLOYMENT_WAITING"
+        return None
+
+    def _remove_release_dirs(
+        self, doomed: list[Path], leftovers: list[Path]
+    ) -> tuple[list[str], int, int, str | None]:
+        """Rename each directory aside, then delete it, until pruning must yield.
+
+        Interrupted removals finish first. Returns removed names, bytes freed, the
+        number of directories left for a later cycle and why pruning stopped.
+        """
         removed: list[str] = []
         freed = 0
-        for path in doomed + leftovers:
+        queue = leftovers + doomed
+        started = time.monotonic()
+        last_check = [started]
+        for index, path in enumerate(queue):
+            if index and (stopped := self._prune_stop_reason(started, last_check)):
+                return removed, freed, len(queue) - index, stopped
             try:
                 size = directory_bytes(path)
                 target = path
@@ -3980,13 +4025,14 @@ class Agent:
             except OSError:
                 continue
             freed += size
-        return removed, freed
+        return removed, freed, 0, None
 
     def maintain_release_dirs(self, idle: bool) -> dict[str, Any]:
         """Remove old release directories nothing serves, rolls back to or runs from.
 
         Runs only while idle, before artifact collection, so shared artifacts that
-        only the removed releases referenced are freed in the same cycle.
+        only the removed releases referenced are freed in the same cycle. It yields
+        to deployment (``stopped``) and resumes from the remaining directories.
         """
         previous = self.state.get("release_dir_gc") or {}
         root = self.config.releases_root
@@ -3996,7 +4042,7 @@ class Agent:
         candidates, leftovers = self._release_dir_candidates(retained)
         cutoff = (self.clock() - RELEASE_DIR_MIN_AGE).timestamp()
         doomed = [path for mtime, path in candidates[RELEASE_DIR_KEEP:] if mtime < cutoff]
-        removed, freed = self._remove_release_dirs(doomed, leftovers)
+        removed, freed, deferred, stopped = self._remove_release_dirs(doomed, leftovers)
         summary = {
             "observed_at": iso(self.clock()),
             "retained_count": len(candidates) - len(doomed),
@@ -4004,9 +4050,11 @@ class Agent:
             "removed_count": len(removed),
             "removed": removed[:50],
             "freed_bytes": freed,
+            "deferred_count": deferred,
+            "stopped": stopped,
         }
         self.state["release_dir_gc"] = summary
-        if removed or leftovers or not previous:
+        if removed or leftovers or stopped or not previous:
             self.save()
             if removed:
                 self.event(
