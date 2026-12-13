@@ -3,11 +3,16 @@
 Aliases attach to existing V3 canonical team IDs (resolved through any active
 team merge) and carry provenance, confidence, optional provider scoping, and
 optional validity dates. They never merge distinct canonical clubs.
+
+An alias applies where it was verified: in one competition, in one country's
+competitions, or everywhere after a recorded global review (``evidence.global_review``).
+The database derives that scope; an alias without one is kept and never applied.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -243,8 +248,15 @@ def register_canonical_team_alias(
     valid_from: date | None = None,
     valid_to: date | None = None,
     evidence: dict[str, Any] | None = None,
+    competition_id: UUID | None = None,
+    team_category: str | None = None,
+    same_club: Iterable[UUID] = (),
 ) -> UUID:
-    """Register or reuse an active canonical team alias on the surviving V3 team."""
+    """Register or reuse an active alias on the surviving V3 team, for one scope.
+
+    ``same_club`` lists the other catalogue records reviewed as this club;
+    ``team_category`` states the team's category when the printed name omits it.
+    """
     if alias_kind not in VALID_ALIAS_KINDS:
         raise ValueError(f"invalid alias_kind: {alias_kind}")
     if confidence not in VALID_CONFIDENCES:
@@ -271,8 +283,9 @@ def register_canonical_team_alias(
            WHERE team_id = %s
              AND normalized_name = %s
              AND coalesce(provider_code, '') = coalesce(%s, '')
+             AND competition_id IS NOT DISTINCT FROM %s
              AND active""",
-        (target_team_id, normalized, provider_code),
+        (target_team_id, normalized, provider_code, competition_id),
     ).fetchone()
     if existing:
         return UUID(str(existing["alias_id"]))
@@ -280,9 +293,11 @@ def register_canonical_team_alias(
     inserted = cursor.execute(
         """INSERT INTO football.canonical_team_aliases (
                team_id, alias_name, normalized_name, alias_kind, provider_code,
-               country, confidence, provenance, evidence, valid_from, valid_to, recorded_by
+               country, confidence, provenance, evidence, valid_from, valid_to, recorded_by,
+               competition_id, team_category, same_club_team_ids
            )
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s,
+                   %s, %s, %s::uuid[])
            RETURNING alias_id""",
         (
             target_team_id,
@@ -297,6 +312,9 @@ def register_canonical_team_alias(
             valid_from,
             valid_to,
             recorded_by.strip(),
+            competition_id,
+            team_category,
+            sorted({team for team in same_club if team != target_team_id}, key=str),
         ),
     ).fetchone()
     assert inserted is not None
@@ -364,10 +382,11 @@ def seed_confirmed_canonical_aliases(
         if not rows:
             skipped += 1
             continue
-        for row in rows:
+        copies = [UUID(str(row["canonical_team_id"])) for row in rows]
+        for team_id in copies:
             register_canonical_team_alias(
                 cursor,
-                team_id=UUID(str(row["canonical_team_id"])),
+                team_id=team_id,
                 alias_name=item.alias_name,
                 alias_kind=item.alias_kind,
                 confidence="CONFIRMED",
@@ -378,6 +397,7 @@ def seed_confirmed_canonical_aliases(
                 valid_from=item.valid_from,
                 valid_to=item.valid_to,
                 evidence={"seed": "CURATED_CANONICAL_TEAM_ALIASES"},
+                same_club=copies,
             )
             registered += 1
     return {"registered": registered, "skipped": skipped}
