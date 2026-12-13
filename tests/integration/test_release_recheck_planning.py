@@ -52,3 +52,23 @@ def test_the_limit_ends_with_the_planning_transaction(worker: module.Worker, fai
         except errors.DivisionByZero:
             assert fails
         assert _limits(db)[0] == "15s"
+
+
+def test_a_rollback_keeps_the_limits_the_connection_was_opened_with(
+    worker: module.Worker,
+) -> None:
+    """R08's batch set 45 min / 30 s with SET in its first transaction; the rollback
+    after a lock wait reverted both to 15 s / 1 s and a later statement was cancelled
+    (QueryCanceled, 13 December 2026). Connection options survive the rollback."""
+    with worker.connect(read_only=False, statement_timeout="45min", lock_timeout="30s") as db:
+        assert _limits(db) == ("45min", "30s", "off")
+        with pytest.raises(errors.DivisionByZero):
+            db.execute("SELECT 1/0")
+        db.rollback()
+        assert _limits(db) == ("45min", "30s", "off")
+
+
+@pytest.mark.parametrize("value", ["", "0", "45", "1; DROP TABLE x", "-1s", "5 min"])
+def test_connection_limits_accept_only_a_number_and_unit(worker: module.Worker, value: str) -> None:
+    with pytest.raises(ValueError):
+        worker.connect(statement_timeout=value)
