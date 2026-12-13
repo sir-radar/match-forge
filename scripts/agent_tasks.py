@@ -1182,6 +1182,24 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def provision(worktree: Path) -> str:
+    """Give a task worktree its development database (scripts/dev_services.py). A failure
+    never blocks registration: every target that needs the database runs make up again."""
+    if not (worktree / ".git").is_file() or not (worktree / "scripts/dev_services.py").exists():
+        return ""
+    try:
+        done = subprocess.run(
+            ["make", "--no-print-directory", "up"],
+            cwd=worktree, capture_output=True, text=True, timeout=600, check=False,
+        )  # fmt: skip
+        detail = (done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()
+        if done.returncode == 0:
+            return "\n" + detail[-1] if detail else ""
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = [str(error)]
+    return f"\nNo development database yet ({detail[0] if detail else 'failed'}); run make up."
+
+
 def run(agent: Agent, args: argparse.Namespace) -> str:
     if args.action == "start":
         registration = agent.start(args.task, args.integration, args.scope)
@@ -1205,7 +1223,7 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
             )
         else:
             text += "\nPrimary multi-PR programme: its PRs go to main."
-        return text
+        return text + provision(agent.cwd)
     direct: dict[str, Callable[[], str]] = {
         "status": agent.status,
         "scope": lambda: agent.set_scope(args.scope),

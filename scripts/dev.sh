@@ -7,15 +7,11 @@ set -eu
 # development server here would share their ports and database.
 if [ -e .local/release-agent/state.json ] && [ "${MATCHFORGE_DEV_ISOLATED:-}" != true ]; then
 	echo "error: this checkout hosts the operating release state; run make dev in a separate" >&2
-	echo "worktree whose .env uses its own database and ports (MATCHFORGE_DEV_ISOLATED=true)." >&2
+	echo "worktree, which has its own development database (make up)." >&2
 	exit 1
 fi
 
-if [ -f .env ]; then
-	set -a
-	. ./.env
-	set +a
-fi
+. ./scripts/load-env.sh
 
 (uv run --locked python scripts/dev_watch.py \
 	--watch go/api --suffix .go --suffix go.mod --suffix go.sum \
