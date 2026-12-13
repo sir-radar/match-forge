@@ -1853,8 +1853,10 @@ associating the pick.
 then runs the policy again. It never picks a candidate, creates an alias or
 changes an accepted mapping. It runs after queued settlement (every minute while a
 case is due), in a provider sync (missing fixtures only) and in the nightly
-coverage repair. `football.external_match_recovery` holds one row per open
-prediction:
+coverage repair. The nightly repair first records every provisional competition
+copy's redirect the competition rules prove (`competition_redirects.record_proven_copies`),
+so a copy such as "LaLiga" does not wait for R08's prepare stage.
+`football.external_match_recovery` holds one row per open prediction:
 
 | Category    | Decision reason                                             | Repair                                                                                                                                                                                                                   |
 | ----------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
