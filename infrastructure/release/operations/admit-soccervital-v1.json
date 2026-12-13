@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "admit-soccervital-v1",
+      "handler": "provider-assessed-admission@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Assess SoccerVital and, when the assessment has no open finding, record the owner's 13 December 2026 decision to admit it with full canonical and model use.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261213114007"],
+      "depends_on": [],
+      "issues": [1227]
+    }
+  ]
+}
