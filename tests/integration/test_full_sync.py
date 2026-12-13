@@ -13,7 +13,8 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product import cli, full_sync
+from football.product import cli, full_sync, full_sync_official
+from football.product.full_sync_official import Job
 from psycopg.types.json import Jsonb
 
 DATABASE_URL = os.environ["TEST_DATABASE_URL"]
@@ -98,6 +99,9 @@ def providers(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Callable[[]
         cli, "_external_collection_summary", provider("external", ({"status": "COMPLETED"}, 0))
     )
     monkeypatch.setattr(cli, "_refresh", provider("forecasts", 5))
+    monkeypatch.setattr(
+        cli, "sync_official_sources", provider("official", full_sync.StepResult({"records": 0}))
+    )
     monkeypatch.setattr(cli, "_repair_mappings", provider("repair", {}))
     monkeypatch.setattr(cli, "_converge_mappings", provider("converge", {}))
     monkeypatch.setattr(cli, "_live_fotmob_client", lambda *_a, **_k: object())
@@ -165,6 +169,7 @@ def test_stages_are_visible_while_running_and_a_retry_resumes_at_fotmob(
         "external_predictions": "SUCCEEDED",
         "forecasts": "SUCCEEDED",
         "late_forecasts": "SKIPPED",
+        "official_sources": "SUCCEEDED",
     }
     assert seen["external"]["external_predictions"] == "RUNNING"
     assert seen["external"]["soccervital"] == "SUCCEEDED"
@@ -234,3 +239,135 @@ def test_only_providers_admitted_to_canonical_data_hold_back_forecasts() -> None
     with psycopg.connect(DATABASE_URL) as connection:
         assert cli._feeds_forecasts(connection, "soccervital") is False
         assert cli._feeds_forecasts(connection, "api_football") is True
+
+
+def _official_run(scope: str) -> tuple[str, dict[str, Any], dict[str, Any], str | None]:
+    with _owner() as owner:
+        row = owner.execute(
+            """SELECT run_id,status,parameters,summary,error_message
+               FROM football.product_sync_runs WHERE parameters->>'official_scope'=%s
+               ORDER BY requested_at DESC LIMIT 1""",
+            (scope,),
+        ).fetchone()
+    assert row is not None
+    STARTED.append(row[0])
+    return row[1], row[2], row[3], row[4]
+
+
+def test_official_jobs_are_runs_of_their_own_inside_a_full_sync(
+    providers: dict[str, Callable[[], Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del providers
+    full_run = _start({})
+    monkeypatch.setenv(
+        "PGOPTIONS",
+        f"-c matchforge.sync_run_id={full_run} -c matchforge.sync_worker_id={full_run}",
+    )
+    overlapping: list[str] = []
+
+    def operation(connection: Any, _name: str, *, scope: str, run_id: str, **_o: Any) -> Any:
+        # The session is fenced by the job's own run, not by the Full Sync's.
+        row = connection.execute("SELECT current_setting('matchforge.sync_run_id')").fetchone()
+        assert row == (run_id,)
+        if scope == "broken":
+            raise ValueError("publisher changed its page")
+        if scope == "refused":
+            return {"status": "FAILED", "issue": "PROVIDER_NOT_PERMITTED: suspended"}
+        # The same scope cannot be read twice at once.
+        job = Job("sync", "example_fa", scope)
+        again = full_sync_official._run_job(DATABASE_URL, Path("data"), job)
+        overlapping.append(again.status)
+        return {"status": "COMPLETED", "fixtures": 2, "results": 1}
+
+    monkeypatch.setattr(full_sync_official, "run_operation", operation)
+    outcomes = {
+        scope: full_sync_official._run_job(
+            DATABASE_URL, Path("data"), Job("sync", "example_fa", scope)
+        )
+        for scope in ("premier", "broken", "refused")
+    }
+    monkeypatch.delenv("PGOPTIONS")
+
+    assert overlapping == ["BUSY"]
+    assert {scope: item.status for scope, item in outcomes.items()} == {
+        "premier": "SUCCEEDED",
+        "broken": "FAILED",
+        "refused": "SUSPENDED",
+    }
+    assert outcomes["premier"].records == 3
+    status, parameters, summary, _ = _official_run("premier")
+    assert status == "SUCCEEDED" and summary["fixtures"] == 2
+    assert parameters == {
+        "source_operation": "sync",
+        "source": "example_fa",
+        "official_scope": "premier",
+        "initiator": "FULL_SYNC",
+    }
+    status, _, _, error = _official_run("broken")
+    assert status == "FAILED" and error == "ValueError: publisher changed its page"
+    _official_run("refused")
+
+    step = full_sync_official._summary(list(outcomes.values()))
+    assert step.problems == ["example_fa/broken: ValueError: publisher changed its page"]
+    assert isinstance(step.value, dict)
+    assert step.value["status"] == "COMPLETED" and step.value["records"] == 3
+
+
+def test_only_due_official_work_is_selected() -> None:
+    def due() -> tuple[list[str], list[str]]:
+        """The scopes whose inspection and whose acquisition are due."""
+        with _owner() as connection, connection.transaction(force_rollback=True):
+            connection.execute(
+                """INSERT INTO football.official_source_publishers
+                   (publisher_code,publisher_name,region,country_code,website,canonical_domain,
+                    origin)
+                   VALUES ('due_fa','Due FA','EUROPE','XE','https://due-fa.org/','due-fa.org',
+                           'ADMIN')"""
+            )
+            connection.execute(
+                """INSERT INTO football.official_source_scopes
+                   (publisher_code,scope_code,name,url,status,reason_code,reason,evidence_urls,
+                    origin,source_competition_code,score_basis,schedule_interval_hours)
+                   SELECT 'due_fa',code,code,'https://due-fa.org/'||code,'INSPECTION_REQUIRED',
+                          'ADMIN_PROPOSAL','Proposed','{https://due-fa.org/about}','ADMIN','X1',
+                          'REGULATION_90',24
+                   FROM unnest(ARRAY['fresh','stale']) code"""
+            )
+            inspections = full_sync_official._inspections(connection)
+            enabled = full_sync_official._DUE_SCOPES.replace("s.status='ENABLED'", "true")
+            acquisitions = connection.execute(enabled).fetchall()
+            assert full_sync_official._acquisitions(connection) == [], "not enabled"
+            assert full_sync_official._discovery(connection) in ([], [Job("discover")])
+        return (
+            [str(job.scope) for job in inspections if job.publisher == "due_fa"],
+            [scope for publisher, scope in acquisitions if publisher == "due_fa"],
+        )
+
+    assert due() == (["fresh", "stale"], ["fresh", "stale"])
+    runs = []
+    try:
+        for scope, operation, age in (
+            ("fresh", "inspect", "10 minutes"),
+            ("fresh", "sync", "3 hours"),
+            # A run from yesterday does not cover today, although it started a little
+            # less than a day ago.
+            ("stale", "sync", "23 hours 50 minutes"),
+        ):
+            runs.append(uuid4())
+            parameters = {
+                "source_operation": operation,
+                "source": "due_fa",
+                "official_scope": scope,
+            }
+            with _owner() as owner:
+                owner.execute(
+                    """INSERT INTO football.product_sync_runs
+                       (run_id,sync_type,status,parameters,requested_at,started_at,finished_at)
+                       SELECT %s,'OFFICIAL_SOURCES','SUCCEEDED',%s,at,at,at
+                       FROM (SELECT statement_timestamp()-%s::interval AS at) times""",
+                    (runs[-1], Jsonb(parameters), age),
+                )
+        assert due() == (["stale"], ["stale"])
+    finally:
+        with _owner() as owner:
+            owner.execute("DELETE FROM football.product_sync_runs WHERE run_id=ANY(%s)", (runs,))

@@ -52,6 +52,7 @@ from football.product.full_sync import (
     previous_pipeline,
     resource_pressure,
 )
+from football.product.full_sync_official import sync_official_sources
 from football.product.history_coverage import history_coverage
 from football.product.history_requests import HistoryDeferred, HistoryRequestBudget
 from football.product.identity_admission import RetainedEvidenceChanged
@@ -2184,9 +2185,9 @@ def _soccerway_backfill(
     _with_progress(sync, args.database_url)
     acquisition: dict[str, object] | None = None
     in_listing_window = dates is not None and bool(acquisition_days(today, dates))
-    if in_listing_window or (dates is None and not _soccerway_fixture_lane()):
-        # Only read daily listings when the requested range intersects Soccerway's
-        # daily listing window (or when full history runs without a fixture lane).
+    if in_listing_window or dates is None:
+        # Daily listings are read only when the requested range intersects Soccerway's
+        # daily listing window; a full history reads them all.
         sync.progress("Acquiring Soccerway daily fixtures")
         acquisition = acquire_soccerway_fixtures(
             sync, client, dates=dates, forced=dates is not None
@@ -2248,15 +2249,6 @@ def _soccerway_fixtures(
         incremental=bool(getattr(args, "incremental", False)),
     )
     return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
-
-
-def _soccerway_fixture_lane() -> bool:
-    """Whether SOCCERWAY_FIXTURES runs on its own schedule (the API's
-    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes). The
-    backfills then leave current and upcoming fixtures to it, and Full Sync leaves it the
-    days after tomorrow."""
-    interval = os.environ.get("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "15m").strip()
-    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
 
 
 def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
@@ -2607,6 +2599,7 @@ _FULL_SYNC_STAGES = (
     ("EXTERNAL_PREDICTIONS", "External predictions"),
     ("INTERNAL_PREDICTIONS", "MatchForge predictions"),
     ("FOTMOB", "FotMob"),
+    ("OFFICIAL_SOURCES", "Official sources"),
 )
 
 
@@ -2705,7 +2698,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         "errors": pipeline.errors,
         "pipeline": pipeline.record(),
         "mvp": mvp,
-        "history": {name: results[name] for name in ("openfootball", "football_data_uk")},
+        "history": {name: results[name] for name in _ARCHIVES},
         "fixtures_from_history": from_history,
         "forecasts_created": sum(count for count in created if isinstance(count, int)),
         # Absent when a retry kept the earlier collection.
@@ -2714,10 +2707,11 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             if results["external_predictions"] is not None
             else {}
         ),
+        "official_sources": results["official_sources"],
         "operational_providers": {
-            name: results[name]
-            for name in ("soccerway", "pitchapi", "soccervital", "fotmob")
-            if results[name] is not None
+            provider.code: results[provider.code]
+            for provider in full_sync_providers()
+            if provider.code not in _ARCHIVES and results[provider.code] is not None
         },
     }
 
@@ -2751,7 +2745,13 @@ def _full_sync_steps(
 
         known = [succeeded[key] for key in (name, sync_type) if key in succeeded]
         return FullSyncStep(
-            name, label, stage, run, last_succeeded_at=max(known, default=None), **needs
+            name,
+            label,
+            stage,
+            run,
+            last_succeeded_at=max(known, default=None),
+            sync_type=sync_type,
+            **needs,
         )
 
     def provider_step(provider: FullSyncProvider, stage: str, after: tuple[str, ...]) -> None:
@@ -2776,7 +2776,6 @@ def _full_sync_steps(
         )
 
     *fast, last = full_sync_providers()
-    archives = ("openfootball", "football_data_uk")
     canonical = tuple(p.code for p in fast if _feeds_forecasts(connection, p.code))
     steps = [
         step(
@@ -2804,7 +2803,7 @@ def _full_sync_steps(
             "Fixtures from history",
             "FAST_PROVIDERS",
             partial(_full_sync_fixture_history, args, start),
-            after=("api_football_history", *archives),
+            after=("api_football_history", *_ARCHIVES),
             derived=True,
         )
     )
@@ -2823,6 +2822,7 @@ def _full_sync_steps(
             last_succeeded_at=max(
                 (succeeded[k] for k in _EXTERNAL_SUCCESS_KEYS if k in succeeded), default=None
             ),
+            sync_type="EXTERNAL_PREDICTIONS",
         )
     )
     inputs = (*canonical, "api_football_history", "fixture_history")
@@ -2837,7 +2837,7 @@ def _full_sync_steps(
             inputs=inputs,
             input_wait=_FULL_SYNC_INPUT_WAIT,
             # The archives answer from their cache, so they say nothing about today.
-            any_of=("mvp", *(code for code in canonical if code not in archives)),
+            any_of=("mvp", *(code for code in canonical if code not in _ARCHIVES)),
             derived=True,
         )
     )
@@ -2853,9 +2853,27 @@ def _full_sync_steps(
         )
     )
     provider_step(last, "FOTMOB", tuple(item.name for item in steps))
+    # Declared last so that nothing waits for it: publishers can be slow, and their
+    # observations are staged, not read by the predictions above.
+    steps.append(
+        FullSyncStep(
+            "official_sources",
+            "Official sources",
+            "OFFICIAL_SOURCES",
+            lambda: sync_official_sources(
+                args.database_url,
+                args.data_root,
+                lambda phase: progress(f"Official sources: {phase}"),
+            ),
+            after=("mvp",),
+            last_succeeded_at=succeeded.get("official_sources"),
+        )
+    )
     return steps
 
 
+# Historical files on one shared lane; every other provider reports current fixtures.
+_ARCHIVES = ("openfootball", "football_data_uk")
 _EXTERNAL_SUCCESS_KEYS = ("external_predictions", "EXTERNAL_PREDICTIONS")
 
 
@@ -2966,9 +2984,8 @@ def _full_sync_soccerway(
 ) -> dict[str, object]:
     sync, client = _soccerway_sync(connection, args.data_root)
     sync.progress = report
-    # The fixture lane reads the full lookahead on its own schedule; without it Full Sync
-    # is the only reader and takes the whole window.
-    return acquire_soccerway_fixtures(sync, client, incremental=_soccerway_fixture_lane())
+    # Nothing else reads Soccerway's listings on a schedule, so take the whole lookahead.
+    return acquire_soccerway_fixtures(sync, client)
 
 
 def _full_sync_pitchapi(

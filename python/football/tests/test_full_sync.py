@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from football.product import cli, full_sync
 from football.product.api_football import ApiFootballError
+from football.product.full_sync import StepResult
 from football.product.history_requests import HistoryDeferred
 from football.product.provider_admission import ProviderSuspendedError
 from football.product.result_recovery import RECOVERY_PROVIDERS
@@ -68,7 +69,6 @@ class FullSync:
         for name in ("FOTMOB", "PITCHAPI", "SOCCERWAY", "SOCCERVITAL"):
             monkeypatch.setenv(f"MATCHFORGE_{name}_ENABLED", "true")
         monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
-        monkeypatch.delenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", raising=False)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
         monkeypatch.delenv("MATCHFORGE_PROVIDER_HOLDS", raising=False)
         monkeypatch.setattr("psycopg.connect", lambda *_a, **_k: Connection())
@@ -149,6 +149,10 @@ class FullSync:
             cli, "_football_data_uk", lambda *_a: harness.call("football_data_uk", {})
         )
         monkeypatch.setattr(cli, "_external_collection_summary", external)
+        # Independent of the other steps, so its place among them is not recorded.
+        monkeypatch.setattr(
+            cli, "sync_official_sources", lambda *_a: StepResult({"status": "COMPLETED"})
+        )
         monkeypatch.setattr(
             cli, "repair_retained_mappings", lambda *_a: harness.call("repair", {"repaired": 1})
         )
@@ -232,6 +236,7 @@ def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) 
         "EXTERNAL_PREDICTIONS",
         "INTERNAL_PREDICTIONS",
         "FOTMOB",
+        "OFFICIAL_SOURCES",
     ]
     assert steps(result)["late_forecasts"]["status"] == "SKIPPED"
     assert result["mvp"]["fixtures_from_history"] == 3
@@ -241,8 +246,8 @@ def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) 
         "soccervital": (FROM, TO),
         "fotmob": (FROM, TO),
     }
-    # The Soccerway lane keeps the far lookahead while it runs on its own schedule.
-    assert sync.soccerway_options == {"incremental": True}
+    # Nothing else reads Soccerway on a schedule, so the whole lookahead is read here.
+    assert sync.soccerway_options == {}
 
 
 def test_every_provider_the_api_can_sync_has_a_full_sync_step() -> None:
@@ -295,6 +300,7 @@ def test_provider_failures_are_reported_and_do_not_stop_the_rest(sync: FullSync)
         "forecasts": "SUCCEEDED",
         "late_forecasts": "SKIPPED",
         "fotmob": "FAILED",
+        "official_sources": "SUCCEEDED",
     }
     assert set(result["errors"]) == {"mvp", "soccerway", "soccervital", "fotmob"}
     # A refusal or a defect is never repeated.
@@ -608,3 +614,47 @@ def test_steps_may_only_need_earlier_steps() -> None:
         full_sync.FullSyncPipeline(
             [("S", "Stage")], [step], window=(FROM, TO), publish=lambda _record: None
         )
+
+
+def test_steps_say_why_they_did_not_run_and_what_they_read(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", "false")
+    until = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    monkeypatch.setenv("MATCHFORGE_PROVIDER_HOLDS", json.dumps({"soccervital": until}))
+    sync.behaviour["openfootball"] = fail(
+        ProviderSuspendedError("openfootball", "suspended (INTEGRITY)")
+    )
+    sync.behaviour["fotmob"] = lambda: {"fetched": 9, "matched": 7}
+
+    found = steps(sync.run())
+
+    reasons = {name: (step["status"], step["reason"]) for name, step in found.items()}
+    assert reasons["pitchapi"] == ("SKIPPED", "DISABLED")
+    assert reasons["openfootball"] == ("SKIPPED", "SUSPENDED")
+    assert reasons["soccervital"] == ("DEFERRED", "UNAVAILABLE")
+    assert reasons["soccerway"] == ("SUCCEEDED", None)
+    assert found["fotmob"]["records"] == {"acquired": 9, "processed": 7}
+    assert found["fotmob"]["sync_type"] == "FOTMOB_SYNC"
+    assert found["fixture_history"]["sync_type"] is None
+
+
+@pytest.mark.parametrize(
+    ("value", "records"),
+    [
+        (3, (None, 3)),
+        ({"summary": {"fetched": 5, "mapped": 4}, "status": "COMPLETED"}, (5, 4)),
+        ({"matches_parsed": 8, "matches_inserted": 2, "matches_existing": 6}, (8, 8)),
+        ({"sources": [{"detected": 4, "parsed": 3}, {"detected": 1, "parsed": 1}]}, (5, 4)),
+        ({"fixtures": 12}, (12, 12)),
+    ],
+)
+def test_record_counts_are_read_from_each_kind_of_result(
+    value: object, records: tuple[int | None, int]
+) -> None:
+    assert full_sync.step_records(value) == {"acquired": records[0], "processed": records[1]}
+
+
+def test_a_result_without_counts_claims_none() -> None:
+    assert full_sync.step_records({"status": "COMPLETED"}) is None
+    assert full_sync.step_records(None) is None
