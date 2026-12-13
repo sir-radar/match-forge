@@ -7,6 +7,7 @@ scores are never selected, so the association cannot depend on the outcome.
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from typing import Any
@@ -24,9 +25,22 @@ from football.product.external_prediction_matching import (
     ScheduleChange,
     SourcePrediction,
     TeamAliasEntry,
+    TeamIndex,
     decide,
     search_window,
 )
+
+# One reviewed alias with its scope, read at the surviving competition and team records.
+TEAM_ALIAS_ENTRY = """jsonb_build_object(
+    'name', a.alias_name, 'provider_code', a.provider_code, 'alias_kind', a.alias_kind,
+    'provenance', a.provenance, 'confidence', a.confidence,
+    'valid_from', a.valid_from, 'valid_to', a.valid_to,
+    'scope', a.scope, 'country', a.country, 'team_category', a.team_category,
+    'competition_id', football.product_competition_root(a.competition_id),
+    'club', (SELECT jsonb_agg(DISTINCT football.product_team_merge_at(
+                 club.team_id, statement_timestamp()))
+             FROM unnest(a.same_club_team_ids || a.team_id) club(team_id))
+)"""
 
 CANDIDATE_FIXTURES = """
 WITH selected AS (
@@ -51,6 +65,7 @@ WITH selected AS (
       AND r.representative_fixture_id<>selected.fixture_id
       AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
            OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+           OR r.resolution_version LIKE 'reviewed-fixture:%%'
            OR r.resolution_version IN ('ProductFixtureSameEventV1',
                                        'ProductFixtureSameEventV2',
                                        'ProductFixtureSameEventV3'))
@@ -71,6 +86,7 @@ WITH selected AS (
                   AND r.representative_fixture_id<>f.fixture_id
                   AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
                        OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+                       OR r.resolution_version LIKE 'reviewed-fixture:%%'
                        OR r.resolution_version IN ('ProductFixtureSameEventV1',
                                                    'ProductFixtureSameEventV2',
                                                    'ProductFixtureSameEventV3'))
@@ -149,15 +165,7 @@ WITH selected AS (
 ), canonical_aliases AS (
     SELECT target.team_id,
            jsonb_agg(
-               jsonb_build_object(
-                   'name', a.alias_name,
-                   'provider_code', a.provider_code,
-                   'alias_kind', a.alias_kind,
-                   'provenance', a.provenance,
-                   'confidence', a.confidence,
-                   'valid_from', a.valid_from,
-                   'valid_to', a.valid_to
-               )
+               {TEAM_ALIAS_ENTRY}
                ORDER BY a.alias_name, coalesce(a.provider_code, ''), a.alias_id
            ) AS entries
     FROM (SELECT home_team_id AS team_id FROM fixtures
@@ -252,7 +260,7 @@ LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
 WHERE NOT EXISTS (SELECT 1 FROM superseded WHERE fixture_id=f.fixture_id)
 ORDER BY f.kickoff_at,f.fixture_id
-"""
+""".replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY)
 
 SOURCE_FACTS = """
 SELECT ep.prediction_id,ep.source_code,ep.prediction_date,ep.competition_text,
@@ -271,24 +279,42 @@ def load_countries(cursor: Cursor[dict[str, Any]]) -> frozenset[str]:
     return frozenset(country_key(row["country"]) for row in rows)
 
 
-def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> dict[str, tuple[UUID, ...]]:
-    """Map normalized canonical and alias names to their surviving team IDs."""
+def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
+    """Names, countries and reviewed alias claims of every surviving team."""
     rows = cursor.execute(
         """SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
-                  name
+                  name, country, true AS catalogued
            FROM football.product_teams
            UNION
            SELECT football.product_team_merge_at(team_id, statement_timestamp()) AS team_id,
-                  alias_name AS name
+                  alias_name AS name, NULL AS country, false AS catalogued
            FROM football.canonical_team_aliases
            WHERE active"""
     ).fetchall()
-    grouped: dict[str, set[UUID]] = {}
+    names: dict[str, set[UUID]] = defaultdict(set)
+    catalogued: dict[str, set[UUID]] = defaultdict(set)
+    countries: dict[UUID, set[str]] = defaultdict(set)
     for row in rows:
-        norm = normalize_team_name(row["name"])
-        if norm:
-            grouped.setdefault(norm, set()).add(UUID(str(row["team_id"])))
-    return {name: tuple(sorted(ids, key=str)) for name, ids in grouped.items()}
+        team = UUID(str(row["team_id"]))
+        if normalized := normalize_team_name(row["name"]):
+            names[normalized].add(team)
+            if row["catalogued"]:
+                catalogued[normalized].add(team)
+        if row["country"]:
+            countries[team].add(country_key(row["country"]))
+    claims: dict[str, list[TeamAliasEntry]] = defaultdict(list)
+    for row in cursor.execute(
+        f"""SELECT {TEAM_ALIAS_ENTRY} AS entry FROM football.canonical_team_aliases a
+            WHERE a.active ORDER BY a.alias_id"""  # noqa: S608 - fixed fragment above
+    ).fetchall():
+        for entry in _alias_entries([row["entry"]]):
+            claims[normalize_team_name(entry.name)].append(entry)
+    return TeamIndex(
+        {name: tuple(sorted(teams, key=str)) for name, teams in names.items()},
+        catalogued={name: tuple(sorted(teams, key=str)) for name, teams in catalogued.items()},
+        countries={team: frozenset(found) for team, found in countries.items()},
+        claims={name: tuple(entries) for name, entries in claims.items()},
+    )
 
 
 def load_candidates(
@@ -327,7 +353,7 @@ class ContextualCatalogueCache:
     """Per-batch cache of countries, known teams, and candidate-fixture windows."""
 
     countries: frozenset[str] | None = None
-    known_teams: dict[str, tuple[UUID, ...]] | None = None
+    known_teams: TeamIndex | None = None
     windows: dict[tuple[date, date], list[CandidateFixture]] = field(default_factory=dict)
 
 
@@ -376,6 +402,11 @@ def _alias_entries(raw: list[dict[str, Any]] | None) -> tuple[TeamAliasEntry, ..
             confidence=item.get("confidence"),
             valid_from=date.fromisoformat(item["valid_from"]) if item.get("valid_from") else None,
             valid_to=date.fromisoformat(item["valid_to"]) if item.get("valid_to") else None,
+            scope=item["scope"],
+            competition_id=UUID(item["competition_id"]) if item.get("competition_id") else None,
+            country=item.get("country"),
+            team_category=item.get("team_category"),
+            club=frozenset(UUID(team) for team in item["club"]),
         )
         for item in raw
     )

@@ -432,6 +432,63 @@ def test_provisional_copy_at_the_same_kickoff_keeps_the_verified_record(database
     assert (decision["reason"], decision["fixture_id"]) == ("UNIQUE_VERIFIED_TWIN", FIXTURE)
 
 
+def test_reviewed_equivalent_copies_count_as_one_provisional_fixture(database):
+    add_twin(database, identity="PROVISIONAL")
+    with psycopg.connect(database) as c:
+        c.execute(
+            "UPDATE football.product_fixtures SET identity_status='PROVISIONAL' "
+            "WHERE fixture_id=%s",
+            (FIXTURE,),
+        )
+        c.execute(
+            """INSERT INTO football.fixture_identity_resolutions (
+                   canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                   resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                   evidence_sha256,resolution_version,created_at)
+               VALUES (%s,%s,%s,'DUPLICATE_RESOLVED',%s,'Reviewed equivalence','{}',%s,
+                       'reviewed-fixture:test',clock_timestamp())""",
+            (FIXTURE, TWIN, FIXTURE, COMPETITION, "b" * 64),
+        )
+    prediction = imported(database, pick(), KICKOFF - timedelta(hours=5))
+    settle(database)
+    [decision] = decisions(database, prediction)
+    assert (decision["reason"], decision["fixture_id"]) == ("UNIQUE_SAME_DAY", FIXTURE)
+
+
+def scoped_alias(url: str, competition: UUID | None) -> None:
+    with psycopg.connect(url) as c:
+        if competition is not None and competition != COMPETITION:
+            c.execute("INSERT INTO football.competitions (id) VALUES (%s)", (competition,))
+        c.execute(
+            """INSERT INTO football.canonical_team_aliases (team_id,alias_name,normalized_name,
+                   alias_kind,competition_id,confidence,provenance,recorded_by)
+               VALUES (%s,'Hometown','hometown','HISTORICAL_NAME',%s,'CONFIRMED','test','test')""",
+            (HOME, competition),
+        )
+
+
+@pytest.mark.parametrize(
+    ("competition", "reason"),
+    [
+        (COMPETITION, "UNIQUE_SAME_DAY"),
+        (UUID(int=8191), "OPPONENT_UNCONFIRMED"),  # verified for another competition
+        (None, "OPPONENT_UNCONFIRMED"),  # no scope recorded: kept, never applied
+    ],
+)
+def test_team_alias_applies_only_in_the_competition_it_was_verified_for(
+    database, competition, reason
+):
+    scoped_alias(database, competition)
+    prediction = imported(database, pick(home_team="Hometown"), KICKOFF - timedelta(hours=5))
+    settle(database)
+    [decision] = decisions(database, prediction)
+    assert decision["reason"] == reason
+    assert decision["fixture_id"] == (FIXTURE if reason == "UNIQUE_SAME_DAY" else None)
+    if decision["fixture_id"]:
+        (candidate,) = decision["evidence"]["candidates"]
+        assert candidate["home_alias_provenance"].startswith("COMPETITION:")
+
+
 @pytest.mark.parametrize("legacy_version", ["V1", "V2"])
 def test_identity_only_resolution_wakes_legacy_prediction_without_candidates(
     database, legacy_version
