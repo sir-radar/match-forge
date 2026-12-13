@@ -61,6 +61,11 @@ if [ "$MATCHFORGE_COMPOSE_PROJECT" = "$MATCHFORGE_OPERATING_COMPOSE_PROJECT" ]; 
 	fi
 fi
 
+if [ "$MATCHFORGE_COMPOSE_PROJECT" = "$MATCHFORGE_OPERATING_COMPOSE_PROJECT" ] && [ "${MATCHFORGE_PITR_ARCHIVE:-}" = on ]; then
+	# Set in the operating settings at PITR activation (docs/recovery.md). It stays set,
+	# or the next `up` would recreate PostgreSQL without its archive.
+	set -- --file "$root/infrastructure/pitr/compose.pitr.yaml" "$@"
+fi
 if [ "$matchforge_kind" = worktree ]; then
 	# Slower idle healthchecks for dedicated stacks (compose.worktree.yaml).
 	set -- --file "$root/compose.worktree.yaml" "$@"

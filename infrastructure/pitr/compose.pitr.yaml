@@ -1,0 +1,19 @@
+# INACTIVE. scripts/compose.sh adds this file only for the operating checkout and only when
+# MATCHFORGE_PITR_ARCHIVE=on. Applying it recreates the PostgreSQL container, which is a
+# restart: docs/recovery.md, "PITR activation", lists what must be approved first.
+services:
+  postgres:
+    image: ${MATCHFORGE_PITR_IMAGE:?Set MATCHFORGE_PITR_IMAGE to the image from make pitr-image}
+    # Process 1 must not be PostgreSQL: see archive-async in pgbackrest.conf.example.
+    init: true
+    command:
+      - postgres
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=operating archive-push %p
+      - -c
+      - archive_timeout=60s
+    volumes:
+      - ${MATCHFORGE_PITR_REPOSITORY:?Set MATCHFORGE_PITR_REPOSITORY to the archive directory}:/var/lib/pgbackrest
+      - ${MATCHFORGE_PITR_CONFIG:?Set MATCHFORGE_PITR_CONFIG to the owner-only pgbackrest.conf}:/etc/pgbackrest/pgbackrest.conf:ro

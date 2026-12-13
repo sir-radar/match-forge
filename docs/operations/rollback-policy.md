@@ -774,8 +774,10 @@ Each cycle samples the WAL position, archive counters and the latest governed
 recovery point, and publishes the measured WAL rate. Archive mode is not
 changed by the agent.
 
-PITR is a separately governed enhancement and never blocks a release. Enabling
-it still needs:
+PITR is a separately governed enhancement, and no release relies on it. Once it is
+enabled, a migration waits while recovery storage is at its critical threshold; nothing
+else about the archive blocks a release
+([activation](../recovery.md#pitr-activation-not-approved)). Enabling it still needs:
 
 1. a WAL archive destination independent of the database disk, sized from the
    measured WAL rate at peak;

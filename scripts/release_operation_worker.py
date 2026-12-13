@@ -3557,6 +3557,11 @@ class Worker:
         try:
             job = dict(json.loads(owner_only(job_file).read_text()))
         except FileNotFoundError:
+            archive = self.agent.archive_gate()
+            if archive.enabled:
+                progress["pitr"] = archive.describe()
+            if archive.hold:
+                raise Prerequisite(archive.hold) from None
             job = self.launch_backup_job(key, identity, self.last_batch_at(progress))
             progress["backup_job"] = job
             self.save(key, progress)
@@ -3588,6 +3593,8 @@ class Worker:
         a time: an existing one, running or ended, is adopted first.
         """
         if self.config_path is None or self.current_job(f"{key}.backup") is not None:
+            return
+        if self.agent.archive_gate().hold:
             return
         self.launch_backup_job(key, identity, self.last_batch_at(progress), early=True)
 

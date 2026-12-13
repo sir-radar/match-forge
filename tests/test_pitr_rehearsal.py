@@ -102,7 +102,7 @@ def operating_policy_config() -> str:
     """The proposed configuration itself, with only disposable paths and speed changed."""
     text = (ROOT / "infrastructure/pitr/pgbackrest.conf.example").read_text()
     text = re.sub(
-        r"^(repo1-path|spool-path|pg1-path|repo1-cipher-type|log-level-.*)=.*$",
+        r"^(repo1-path|spool-path|pg1-path|pg1-user|repo1-cipher-type|log-level-.*)=.*$",
         "",
         text,
         flags=re.MULTILINE,
