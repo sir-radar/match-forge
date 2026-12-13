@@ -224,7 +224,7 @@ func TestResolutionOverviewIsWarmBeforeTheFirstViewer(t *testing.T) {
 		Data: json.RawMessage(`{"generated_at":"` + at + `","errors":{},"categories":[],"sections":{},"priorities":[]}`)}}
 	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
 		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
-	application.cache = newReadCache("", quietLogger())
+	application.cache = newReadCache(Config{}, quietLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { application.keepAdminReadsWarm(ctx); close(done) }()
@@ -262,7 +262,7 @@ func TestResolutionOverviewIsWarmBeforeTheFirstViewer(t *testing.T) {
 func TestExternalSourceAggregatesAreComputedOncePerScope(t *testing.T) {
 	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
 		quietLogger(), readinessStub{}, unavailableProductStore{}, unavailableSyncRunner{})
-	application.cache = newReadCache("", quietLogger())
+	application.cache = newReadCache(Config{}, quietLogger())
 	computed := 0
 	compute := func(context.Context) (json.RawMessage, error) {
 		computed++
@@ -322,7 +322,7 @@ func TestIncompleteWarmOverviewIsRetriedSoon(t *testing.T) {
 		`{"generated_at":"` + at + `","errors":{},"stale":{"missing":{}},"categories":[]}`)}
 	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
 		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
-	application.cache = newReadCache("", quietLogger())
+	application.cache = newReadCache(Config{}, quietLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { application.keepAdminReadsWarm(ctx); close(done) }()
@@ -357,7 +357,7 @@ func TestOverviewComputationOutlivesTheViewerDeadline(t *testing.T) {
 	runner := &deadlineOverviewStub{remaining: make(chan time.Duration, 1)}
 	application := NewWithSyncRunner(Config{AllowedOrigin: "http://127.0.0.1:3000"},
 		quietLogger(), readinessStub{}, unavailableProductStore{}, runner)
-	application.cache = newReadCache("", quietLogger())
+	application.cache = newReadCache(Config{}, quietLogger())
 	ctx, cancel := context.WithTimeout(context.Background(), resolutionDeadline)
 	defer cancel()
 	_, _ = application.executeResolution(ctx, runner, resolutionRequest{Operation: "read", View: "overview"})

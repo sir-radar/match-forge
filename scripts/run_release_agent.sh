@@ -71,6 +71,14 @@ while :; do
             --config "$config" --min-interval 900) ||
             echo "Idle worktree service check failed; retrying at the next cycle." >&2
     fi
+    # Retire worktrees whose pull request is merged, with their development database
+    # (scripts/worktree_cleanup.py, Issue #1203). At most once a minute; what fails
+    # stays recorded and is retried. It never fails a cycle.
+    if [ -f "$active/scripts/worktree_cleanup.py" ]; then
+        (cd "$active" && ./.venv/bin/python -m scripts.worktree_cleanup reconcile \
+            --config "$config" --min-interval 60) ||
+            echo "Merged worktree cleanup failed; retrying at the next cycle." >&2
+    fi
     if [ "$active" != "$supervisor_release" ]; then
         # launchd will load the updated supervisor at its next start.
         exit 0

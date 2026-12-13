@@ -126,8 +126,12 @@ func (policy Policy) isPrepared(key string) bool {
 }
 
 // createdDuringRun reports a database the Python guard tagged, or one absent before.
+// On a shared server another worktree or run may have created it meanwhile; its marker says so.
 func (policy Policy) createdDuringRun(identity Identity) bool {
-	return identity.comment() == OwnedMarker(policy.Token) || !policy.Preexisting[identity.OID]
+	if identity.comment() == OwnedMarker(policy.Token) {
+		return true
+	}
+	return !strings.HasPrefix(identity.comment(), "matchforge-") && !policy.Preexisting[identity.OID]
 }
 
 func (identity Identity) comment() string {

@@ -1,0 +1,60 @@
+# The one development PostgreSQL and Redis server all task worktrees share
+# (scripts/dev_services.py, project mf-dev). It is separate from the operating
+# project in compose.yaml: other names, volumes, ports and credentials.
+#
+# scripts/dev_services.py copies this file into .local/dev-services of the
+# primary checkout when it first starts the server, so no branch's version can
+# recreate the running containers. `make dev-services-restart` applies changes.
+name: ${MF_DEV_PROJECT:?Run through scripts/compose.sh or make dev-services-restart}
+
+services:
+  postgres:
+    image: postgres:18.6-bookworm@sha256:1c59e2c3c818eaa0f0628f695b36e7c9e362d6b219b36a54a32df645cbd7e1af
+    restart: unless-stopped
+    # Each worktree role is limited to 30 connections; integration runs use 10-20.
+    command: ["postgres", "-c", "max_connections=150"]
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: football
+      POSTGRES_PASSWORD: ${MF_DEV_POSTGRES_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${MF_DEV_POSTGRES_PORT:?}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U football -d postgres"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+      start_period: 120s
+      start_interval: 1s
+    volumes:
+      - postgres-data:/var/lib/postgresql
+
+  redis:
+    image: redis:8.10.0-alpine3.23@sha256:978f0e01593e65eed801f2402944efcd936d43b5027e4908a7897baf88ed6241
+    restart: unless-stopped
+    # Worktree users live in the ACL file, so they survive a restart.
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /data/acl
+        [ -s /data/acl/users.acl ] || printf 'user default on >%s ~* &* +@all\n' "$$REDISCLI_AUTH" > /data/acl/users.acl
+        chown -R redis /data
+        exec docker-entrypoint.sh redis-server --aclfile /data/acl/users.acl --appendonly yes --maxmemory 128mb --maxmemory-policy volatile-lru
+    environment:
+      REDISCLI_AUTH: ${MF_DEV_REDIS_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${MF_DEV_REDIS_PORT:?}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    volumes:
+      - redis-data:/data
+
+volumes:
+  postgres-data:
+  redis-data:

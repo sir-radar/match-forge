@@ -395,7 +395,48 @@ request's branch and final commit. Then:
 - Worktree removal is blocked when it overlaps the operating data root or a
   policy `protected_paths` entry.
 
+#### Merged worktrees
+
+`scripts/worktree_cleanup.py` retires every worktree of a branch whose pull request is
+merged, with its development database. It runs after `make agent-merge` and, for merges
+made any other way or while this machine was off, after each release-agent cycle (at most
+once a minute, two worktrees a pass). It does not wait for the deployment; the deployed
+pull request rules above cover what it leaves, such as `.local/tmp/` directories.
+
+A merge is a pull request GitHub reports as merged, so squash and rebase merges and
+deleted branches count, and one closed without merging never does. The branch each
+worktree is on is recorded while it is open, so a later detached checkout still belongs
+to it. In order, it:
+
+1. writes a `RETIRING` record in `.local/worktree-cleanup/retirements/`;
+2. waits up to an hour while an agent, editor or interactive shell works in the worktree
+   (these are never stopped), then stops the other processes there;
+3. archives uncommitted, untracked and unique ignored files, and commits the pull request
+   does not hold, in `.local/recovery/worktrees/<name>-pr<number>-<key>/`, reads the
+   archive back and compares checksums. `.env` is never archived, because an old copy
+   may hold a credential. Archives are deleted after 30 days;
+4. drops the database, its role and the Redis namespace, and the worktree's own
+   dedicated Compose stack if it has one;
+5. removes the worktree, keeping the branch;
+6. marks the record `COMPLETED` only when the database and the worktree are both gone.
+
+Every step can be repeated, so an interrupted or failed cleanup continues at a later pass
+(after 2 minutes, then up to 30). After three failures it is reported by
+`make services-status`, `make agent-status` and every agent session start. So is a `HELD`
+worktree: one that is locked, contains another worktree, or has commits newer than the
+merge. A database whose worktree was removed by hand is dropped at once when its branch is
+merged, otherwise after 24 hours. The primary checkout, the shared servers, the migration
+templates and the operating project are never selected.
+
+`make worktree-cleanup` shows the state, `ACTION=audit` lists what a pass would do without
+changing anything, and `ACTION=reconcile` runs one now.
+
 #### Idle worktree services
+
+Worktrees now share the development servers, project `mf-dev`
+([Compose projects](../../README.md#compose-projects)), which this job never stops.
+It covers the dedicated stacks that remain: local CI checkouts, and worktrees that
+have not merged `main` since the change.
 
 A running Compose service blocks worktree removal, and before Issue #468 nothing
 stopped one: stacks stayed up for days and filled swap on the 16 GB host. After
