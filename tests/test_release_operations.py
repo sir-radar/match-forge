@@ -21,6 +21,7 @@ from football.product import provider_integrity_holds as provider_holds
 from football.product import provider_kickoff_corrections as provider_kickoffs
 
 from scripts import release_operations as operations
+from scripts.pitr_archive import Gate
 from scripts.release_agent import Block, ResticBackups, Retry, write_private
 from scripts.release_operation_worker import Prerequisite, Worker, declaration_digest, retryable
 
@@ -263,6 +264,21 @@ def test_operation_backup_runs_detached_and_survives_worker_runs(
     assert worker.backup("op", identity, progress)["snapshot_id"] == "a" and len(launched) == 2
 
 
+def test_a_new_operation_backup_waits_while_recovery_storage_is_critical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = stub_worker(tmp_path, {})
+    worker.config_path = tmp_path / "agent.json"
+    worker.agent.backups = ResticBackups.__new__(ResticBackups)  # type: ignore[attr-defined]
+    worker.agent.archive_gate = lambda: Gate(True, False, hold="Recovery storage is critical.")  # type: ignore[method-assign]
+    monkeypatch.setattr(worker, "launch_backup_job", lambda *_, **__: pytest.fail("started"))
+    progress: dict[str, Any] = {}
+    with pytest.raises(Prerequisite, match="storage is critical"):
+        worker.backup("op", {"name": "football"}, progress)
+    worker.start_early_backup("op", {"name": "football"}, progress)
+    assert progress["pitr"]["relied_on"] is False and "backup_job" not in progress
+
+
 @pytest.mark.parametrize(
     ("captured", "migrations", "adopted"),
     [
@@ -406,6 +422,9 @@ class StubAgent:
 
     def probe_running(self, running: dict[str, Any]) -> dict[str, Any]:
         return {"api": {}, "web": {}}
+
+    def archive_gate(self) -> Gate:
+        return Gate(False, False)
 
 
 def stub_worker(tmp_path: Path, state: dict[str, Any]) -> Worker:

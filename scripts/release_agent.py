@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
+from scripts import pitr_archive
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
@@ -366,6 +367,8 @@ class Config:
     backup_destinations: tuple[dict[str, Any], ...] = ()
     backup_role_env: Path | None = None
     protected_paths: tuple[Path, ...] = ()
+    # The point-in-time archive (scripts/pitr_archive.py); inactive unless enabled here.
+    pitr: dict[str, Any] | None = None
     backup_schedule_hours: int = 24
     restore_rehearsal_days: int = 7
     integrity_check_days: int = 7
@@ -400,6 +403,7 @@ class Config:
             if value.get("backup_role_env")
             else None,
             protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
+            pitr=value.get("pitr"),
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
@@ -3638,6 +3642,12 @@ class Agent:
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
         updated = status | {"activity": "IDLE"}
+        archive = self.archive_gate()
+        if archive.enabled:
+            # ``status`` may be the previous one, which already carries the archive's part.
+            own = str(status.get("message") or "").split("PITR: ")[0].strip()
+            part = f"PITR: {archive.message}" if archive.message else ""
+            updated["message"] = f"{own} {part}".strip()
         if updated != previous:
             self.state["backups"] = updated
             self.save()
@@ -4754,6 +4764,26 @@ class Agent:
                 return True, requirement
         return False, requirement
 
+    def archive_gate(self) -> pitr_archive.Gate:
+        try:
+            settings = pitr_archive.load_settings(self.config.pitr, self.config.state_dir)
+        except (KeyError, OSError, ValueError) as error:
+            detail = f"The PITR configuration is invalid: {type(error).__name__}."
+            return pitr_archive.Gate(True, False, (detail,), message=detail)
+        return pitr_archive.gate(settings, self.clock())
+
+    def consult_archive(self, record: dict[str, Any]) -> None:
+        """Record what the archive offers this release, and wait while its storage is critical.
+
+        The release's own backup is always taken as before; ``would_cover`` is evidence only.
+        """
+        archive = self.archive_gate()
+        if not archive.enabled:
+            return
+        record.setdefault("backup_decision", {})["pitr"] = archive.describe()
+        if archive.hold:
+            raise Block(archive.hold)
+
     def step_backup(self, record: dict[str, Any]) -> None:
         requirement = record["backup_requirement"]
         decision = record.setdefault(
@@ -4762,6 +4792,7 @@ class Agent:
         if requirement == "NOT_REQUIRED":
             record["gates"]["backup"] = "NOT_REQUIRED"
             return
+        self.consult_archive(record)
         if record.get("backup_point"):
             record["gates"]["backup"] = "PASS"
             return
@@ -4931,6 +4962,7 @@ class Agent:
         self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
         self.check_objects(record["sha"])
+        self.consult_archive(record)
         try:
             self.check_runtime(record)
             # The exact commit and CI gates must pass before stopping writers.
@@ -5233,6 +5265,8 @@ LAUNCHD_LABELS = {
     "operations": "com.matchforge.operations",
     "api": "com.matchforge.api",
     "web": "com.matchforge.web",
+    "pitr-monitor": "com.matchforge.pitr-monitor",
+    "pitr-maintain": "com.matchforge.pitr-maintain",
 }
 
 
@@ -5255,7 +5289,23 @@ def launchd_jobs(config: Config, config_path: Path) -> dict[str, dict[str, Any]]
         }
 
     service = {"KeepAlive": True, "ThrottleInterval": 10}
-    return {
+    archive = {
+        name: job(
+            name,
+            [
+                "-c",
+                'cd "$1" && exec ./.venv/bin/python -m scripts.pitr_archive "$2" "$3"',
+                "pitr",
+                str(current),
+                name.removeprefix("pitr-"),
+                str(config_path),
+            ],
+            StartInterval=seconds,
+        )
+        for name, seconds in (("pitr-monitor", 60), ("pitr-maintain", 900))
+        if (config.pitr or {}).get("enabled") is True
+    }
+    return archive | {
         "agent": job(
             "agent",
             [

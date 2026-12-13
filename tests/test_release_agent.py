@@ -1250,6 +1250,52 @@ def test_backup_maintenance_runs_only_between_releases(harness: Harness) -> None
     assert harness.state()["backups"]["activity"] == "IDLE"
 
 
+def test_the_pitr_archive_informs_releases_but_never_replaces_their_backup(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Enabled, healthy or not, the release's own backup is still taken; only critical
+    recovery storage makes a migration wait, and never a code-only release."""
+    policy = Path("infrastructure/pitr/storage-policy.example.json").resolve()
+    off = launchd_jobs(harness.config, tmp_path / "agent.json")
+    assert not [name for name in off if name.startswith("pitr")]
+    harness.config = replace(
+        harness.config, pitr={"enabled": True, "policy": str(policy), "database_user": "football"}
+    )
+    jobs = launchd_jobs(harness.config, tmp_path / "agent.json")
+    assert jobs["pitr-monitor"]["StartInterval"] == 60
+    assert jobs["pitr-maintain"]["ProgramArguments"][-2:] == [
+        "maintain",
+        str(tmp_path / "agent.json"),
+    ]
+    status = harness.config.state_dir / "pitr" / "status.json"
+    status.parent.mkdir(parents=True)
+
+    def publish(*alerts: dict[str, str]) -> None:
+        # Cycles advance this clock by a minute; the reading stays fresh for both.
+        status.write_text(
+            json.dumps({"observed_at": harness.now.isoformat(), "alerts": list(alerts)})
+        )
+
+    full = {"code": "STORAGE_CRITICAL", "level": "CRITICAL", "detail": "The volume is 90% used."}
+    publish(full)
+    migration = harness.merge({"infrastructure/migrations/20261210010000_add_col.sql": ADDITIVE})
+    state = harness.cycle()
+    assert state["running"]["sha"] == harness.origin.baseline
+    assert "Recovery storage is critical" in harness.record(migration)["blocked_reason"]
+    assert harness.backups.created == [] and "STORAGE_CRITICAL" in state["backups"]["message"]
+
+    harness.now += timedelta(hours=1)
+    publish()
+    assert harness.cycle()["running"]["sha"] == migration
+    assert [sha for sha, _ in harness.backups.created] == [migration]
+    decision = harness.record(migration)["backup_decision"]["pitr"]
+    assert decision["would_cover"] is True and decision["relied_on"] is False
+
+    publish(full)
+    code = harness.merge({"docs/example.md": "# Example\n"})
+    assert harness.cycle()["running"]["sha"] == code
+
+
 def test_launchd_setup_refuses_privacy_protected_folders(harness: Harness, tmp_path: Path) -> None:
     from scripts.release_agent import privacy_problem
 
