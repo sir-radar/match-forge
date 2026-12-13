@@ -460,13 +460,20 @@ def test_mapping_convergence_lookahead_and_held_replay(tmp_path: Any) -> None:
         [("sw_live_1", 1, 1)],  # _HELD_REPLAY_CANDIDATES
         [("sw_live_1", "comp_1", "h_1", "a_1", "Home", "Away")],  # _SOURCES
     ]
+    connection.execute.return_value.fetchone.return_value = (0,)  # exhausted natives
     sync = OperationalProviderSync(
         connection, tmp_path, provider_code="soccerway", season_calendar_inference=False
     )
     sync.reconcile_retained_observation = MagicMock(return_value=uuid4())  # type: ignore[method-assign]
 
     result = mapping_convergence.replay_held_observations(sync, limit=10)
-    assert result == {"due": 1, "attempted": 1, "bound": 1, "held": 0}
+    assert result == {
+        "due": 1,
+        "attempted": 1,
+        "bound": 1,
+        "held": 0,
+        "exhausted_count": 0,
+    }
     assert sync.season_calendar_inference is False
 
 
