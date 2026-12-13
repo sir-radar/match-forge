@@ -239,3 +239,4 @@ storage tests/integration/test_competition_identity_aliases.py
 storage tests/integration/test_release_recheck_planning.py
 storage tests/integration/test_soccervital_activation.py
 storage tests/integration/test_migration_20261213114007.py
+storage tests/integration/test_migration_20261213130000.py
