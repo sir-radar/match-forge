@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from scripts import agent_tasks as at
+from scripts.worktree_cleanup import Cleaner
 
 
 def git(path: Path, *args: str) -> str:
@@ -144,7 +145,9 @@ class FakeGitHub:
         git(work, "switch", "-q", pull["base"]["ref"])
         git(work, "merge", "-q", "--no-ff", "-m", f"Merge pull request #{number}", head)
         git(work, "push", "-q", "origin", pull["base"]["ref"])
-        self.items[number].update(state="closed", merged=True)
+        self.items[number].update(
+            state="closed", merged=True, merged_at=datetime.now(UTC).isoformat()
+        )
 
 
 @pytest.fixture
@@ -882,21 +885,21 @@ def test_git_reads_give_up_as_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(calls) == at.ATTEMPTS
 
 
-def test_post_merge_cleanup_removes_the_worktree_with_its_compose_stack(
-    world: dict[str, Any], tmp_path: Path
+def test_post_merge_cleanup_retires_the_worktree_and_its_branches(
+    world: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clone, calls = world["clones"][1], tmp_path / "compose-calls"
+    monkeypatch.setattr(Cleaner, "drop_dedicated_stack", lambda *_: None)
+    clone = world["clones"][1]
     tree = tmp_path / "merged-tree"
     git(clone, "worktree", "add", "-q", "-b", "fix/merged", str(tree))
-    script = tree / "scripts" / "compose.sh"
-    script.parent.mkdir()
-    script.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
-    script.chmod(0o755)
-    git(tree, "add", "scripts")
-    git(tree, "commit", "-q", "-m", "compose")
-    report = agent(world, 1).clean("fix/merged")
-    assert calls.read_text() == "down --volumes --remove-orphans\n"
-    assert not tree.exists() and any("Compose stack" in line for line in report)
+    git(tree, "commit", "-q", "--allow-empty", "-m", "work")
+    git(tree, "push", "-q", "origin", "fix/merged")
+    worker = agent(world, 1)
+    number = world["github"].create_pull("fix/merged", "main", "t", "b", False)
+    world["github"].items[number].update(merged_at=datetime.now(UTC).isoformat())
+    report = worker.clean("fix/merged", number)
+    assert not tree.exists() and any("COMPLETED" in line for line in report)
+    assert not git(clone, "branch", "--list", "fix/merged")
 
 
 def test_a_new_task_gets_its_database_and_a_failure_never_blocks_it(

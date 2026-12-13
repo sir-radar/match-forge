@@ -8,6 +8,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from scripts.dev_services import (
     Record,
     process_started,
 )
+from scripts.worktree_cleanup import COMPLETED, Cleaner, Pull, iso
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -199,3 +201,30 @@ def test_only_databases_of_dead_test_runs_are_swept(world: World) -> None:
     assert before - world.databases() == {"run_dead"}
     assert [path.name for path in runs.iterdir()] == ["live.json"]
     assert services.sql(f"SELECT rolsuper FROM pg_roles WHERE rolname = '{ADMIN}'") == "t"
+
+
+def test_a_merged_branch_takes_its_database_and_nothing_else(world: World) -> None:
+    services = world.services
+    path, other = world.worktree("merged"), world.worktree("unmerged")
+    merged, kept = services.provision(path), services.provision(other)
+    for record in (merged, kept):
+        world.redis(record, "SET", record.namespace + "key", "7")
+    services.compose(
+        "exec", "-d", "postgres", "psql", "-U", ADMIN, "-d", merged.database,
+        "-c", "SELECT pg_sleep(600)",
+    )  # fmt: skip
+    head = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True)
+    pull = Pull(7, "feat/merged", head.strip(), "", iso(time.time() + 60))
+    cleaner = Cleaner(world.primary, services, lambda _: ([pull], ""))
+    sessions = f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{merged.database}'"
+    assert int(services.sql(sessions)) == 1
+    before = {"mf_template_", kept.database}
+    (cleanup,) = cleaner.reconcile()
+    assert cleanup.state == COMPLETED, cleanup.detail
+    assert not path.exists() and other.is_dir()
+    remaining = world.databases()
+    assert merged.database not in remaining
+    assert all(any(name.startswith(wanted) for name in remaining) for wanted in before)
+    assert services.redis("KEYS", f"{merged.namespace}*") == ""
+    assert world.redis(kept, "GET", kept.namespace + "key") == "7"
+    assert [c.state for c in cleaner.reconcile()] == []
