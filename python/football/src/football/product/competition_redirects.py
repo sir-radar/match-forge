@@ -23,7 +23,7 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
@@ -34,6 +34,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.competition_identity import (
+    CompetitionNameKey,
     competition_markers,
     competition_name_key,
     competition_name_variants,
@@ -977,6 +978,20 @@ def _verified_roots_by_slug(
     return by_slug
 
 
+_CUPS = frozenset({"cup", "copa", "trophy"})
+
+
+def _cup_beside_league(copy: CompetitionNameKey, reading: CompetitionNameKey, root: str) -> bool:
+    """A cup named after a league ("QSL Cup") agrees with that league's acronym ("QSL"),
+    because a source may drop "Cup". A root that names itself a league is not that cup."""
+    own = competition_name_key(root).words
+    return (
+        bool(copy.words & _CUPS)
+        and not reading.words & _CUPS
+        and bool(own & {"league", "division"} and not own & _CUPS)
+    )
+
+
 def _provisional_redirect(
     connection: Connection[Any],
     row: tuple[Any, ...],
@@ -991,7 +1006,11 @@ def _provisional_redirect(
     matching_roots = [
         item
         for item in by_slug.get(slug, ())
-        if any(names_agree(a, b) for a in cvariants for b in item[5])
+        if any(
+            names_agree(a, b) and not _cup_beside_league(a, b, item[1])
+            for a in cvariants
+            for b in item[5]
+        )
     ]
     # A translated name needs shared matches, not only shared clubs.
     minimum = 1
@@ -1046,11 +1065,16 @@ def _provisional_redirect(
     )
 
 
-def provisional_canonical_candidates(connection: Connection[Any]) -> list[Redirect]:
-    """Redirect PROVISIONAL competitions whose normalized identity matches a VERIFIED root."""
+def provisional_canonical_candidates(
+    connection: Connection[Any], competitions: Collection[UUID] | None = None
+) -> list[Redirect]:
+    """Redirect PROVISIONAL competitions (optionally only the named ones) whose normalized
+    identity matches a VERIFIED root."""
     by_slug = _verified_roots_by_slug(connection)
     redirects: list[Redirect] = []
     for row in connection.execute(_PROVISIONAL_COPIES).fetchall():
+        if competitions is not None and row[0] not in competitions:
+            continue
         redirect = _provisional_redirect(connection, row, by_slug)
         if redirect is not None:
             redirects.append(redirect)
