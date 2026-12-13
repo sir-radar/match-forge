@@ -11,7 +11,7 @@
       "database": "football",
       "migrations": ["20261212234535"],
       "depends_on": ["v3-external-superseded-schedule"],
-      "issues": [1182]
+      "issues": [1185]
     }
   ]
 }
