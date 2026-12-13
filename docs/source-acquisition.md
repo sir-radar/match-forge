@@ -324,13 +324,13 @@ sync runner, audit log and stop/retry controls.
 | Step | Who | What happens |
 | --- | --- | --- |
 | Add source | Admin | Validates HTTPS URLs, resolves the publisher by code or canonical domain (never a second publisher for a known domain), warns on duplicate names, resources and competitions, blocks a duplicate competition-season scope, then starts an inspection. |
-| Discover | Owner or schedule | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. When Wikidata has no answer, a gap whose country has exactly one admitted official publisher is nominated under it (`REGISTRY_COUNTRY_PUBLISHER`). Off by default. |
-| Inspect | Schedule, Admin or automatic | Finds a working resource without an Admin ([automatic repair](#automatic-source-repair)): reads the listed URL, same-publisher evidence pages, the publisher's site and the fixture or result links they contain, best first and within a fixed budget, through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits). Keeps the bytes immutably and records every attempt. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED`, `INSPECTION_REQUIRED` or `EXTRACTABLE` with a `diagnosis`. The API schedule inspects new scopes, re-inspects every unresolved scope once when a newer repair engine is deployed and otherwise on its backoff, two per tick. |
+| Discover | Owner or Full Sync | Nominates organizers of covered MatchForge competitions without an official scope, from Wikidata (organizer P664 with official website P856, same country, exact label or alias). Bounded by the configured candidate limit. Existing and rejected candidates are skipped. When Wikidata has no answer, a gap whose country has exactly one admitted official publisher is nominated under it (`REGISTRY_COUNTRY_PUBLISHER`). Off by default. |
+| Inspect | Full Sync, Admin or automatic | Finds a working resource without an Admin ([automatic repair](#automatic-source-repair)): reads the listed URL, same-publisher evidence pages, the publisher's site and the fixture or result links they contain, best first and within a fixed budget, through the bounded external-source reader (public addresses only, robots policy, request, size and redirect limits). Keeps the bytes immutably and records every attempt. Sets `ACCESS_RESTRICTED`, `ADAPTER_REQUIRED`, `MAPPING_REQUIRED`, `INSPECTION_REQUIRED` or `EXTRACTABLE` with a `diagnosis`. Full Sync inspects new scopes, re-inspects every unresolved scope once when a newer repair engine is deployed and otherwise on its backoff, at most 20 per run. |
 | Map | Owner | Binds the scope to a MatchForge competition, the competition code inside the resource, the score basis and extra evidence. |
 | Edit source | Owner (preview needs no session) | Corrects an existing scope instead of adding a duplicate: resource URLs with a purpose and one primary resource, metadata, publisher details, mapping, kickoff timezone and extraction mapping. See [Editing a source](#editing-a-source). |
 | Set kickoff timezone | Owner | Records the IANA timezone of the resource's local kickoff times with the authority and HTTPS evidence that establish it, then re-extracts the retained snapshots. Removing it needs a note. |
 | Admit | Automatic (or owner) | An inspected scope whose adapter parses fixtures, whose competition is mapped and which has a score basis and official evidence is admitted and scheduled every 24 hours (`AUTO_ADMITTED`). A scope is mapped automatically by fixture identity (`AUTO_MAPPED`, see below), or, for a discovered scope, when at least four, and half, of its parsed teams are teams of the discovered competition; a league defaults to `REGULATION_90`. A resource on the publisher's own domain is its own provenance evidence. The database refuses admission without evidence, an adapter, a mapped competition and a score basis. |
-| Enable / pause / resume | Automatic, owner can change | Scheduled acquisition every N hours. The API scheduler runs due scopes without a browser, at most three at a time; failures back off from 15 minutes, doubling, up to the interval. |
+| Enable / pause / resume | Automatic, owner can change | The daily Full Sync acquires every enabled scope whose last success is at least its interval old, at most three at a time. A failed scope is tried again by the next one, or at once with Run now. |
 | Run now / backfill | Owner | Same acquisition job; backfill reports fixtures and results within the date range. |
 | Reject / retire / reopen | Owner | Immutable audit event; rejected candidates are kept and never renominated. |
 
@@ -796,14 +796,14 @@ is bounded:
 | Results | The ordinary path: a missing final is applied, an `UNKNOWN`-basis final with the same score gains its basis, and a different final for a settled fixture is a `product_source_result_conflicts` row, not a change. Official results keep precedence. Settlement, history, form and standings follow the existing triggers. |
 | Recovery | The shared recovery pass replays retained evidence and requests listings only inside their window; per-fixture outcomes are in `product_result_recovery_state`. Checkpoints are `product_provider_refresh_state` rows: an interrupted run resumes at the reads still due, failures back off from 30 minutes to 6 hours, and a competition that does not align is read again after three days. |
 
-Soccerway does three jobs, each with its own run type, lane, schedule and Admin
+Soccerway does three jobs, each with its own run type, lane and Admin
 metrics, so a failure in one never stops the others:
 
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | `MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL` (default `15m`; a scheduled start skips a claimed lane) | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
-| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | Manual-only (automatic scheduling permanently disabled; `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` cannot reactivate it) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only when selected dates intersect the daily listing window (or full history without the fixture lane). |
+| Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | [Full Sync](#full-sync-order) daily, or manual | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | Manual-only (automatic scheduling permanently disabled; `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` cannot reactivate it) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only when selected dates intersect the daily listing window (or for a full history). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
 #### Soccerway independent fixture acquisition
@@ -820,13 +820,11 @@ what was already acquired. A failed, empty or partial listing removes nothing.
 Identity conflicts are held with their reason. Each run reports per day and in
 total: fetched, admitted, updated, mapped, held, failed, skipped and requests.
 
-It runs on its own `SOCCERWAY_FIXTURES` lane (scheduled: the rolling window;
-manual: the selected UTC days, up to seven days ahead, read even when fresh).
+[Full Sync](#full-sync-order) reads the whole served window every day. A manual sync
+uses the `SOCCERWAY_FIXTURES` lane: the selected UTC days, up to seven days ahead, read
+even when fresh.
 The general history backfill dispatches Soccerway history to `SOCCERWAY_BACKFILL`,
-so it neither duplicates a lane's work nor waits on it. [Full Sync](#full-sync-order)
-reads yesterday through tomorrow and leaves later days to this lane. With
-`MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL=0` the fixture lane is off,
-`SOCCERWAY_BACKFILL` acquires fixtures inline and Full Sync reads the whole window.
+so it neither duplicates a lane's work nor waits on it.
 
 #### Soccerway post-match details
 
@@ -1277,6 +1275,18 @@ verified availability is kept apart from untested assumptions.
 
 ### Full Sync order
 
+**Daily run.** Full Sync is the only scheduled acquisition apart from live scores and
+result recovery. The API starts it at 01:00 `Africa/Lagos`, whatever the host's timezone,
+as the same `ALL_DATA` run **Run Full Sync** starts on Admin Data Sync; the run records
+`FULL_SYNC_SCHEDULE` or the Admin as its `initiator`. A Lagos day has one scheduled run,
+whose identity is derived from the date, so a restart or a second API process cannot start
+it twice. A start missed while the API or the host was down is made up later the same
+day, and one refused because another bulk run holds its lanes is tried again every
+minute. `MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns the daily run off.
+
+Every provider also keeps its own manual sync, which runs only that provider and has no
+schedule.
+
 Full Sync (`ALL_DATA`, `sync-all`) schedules steps by what each one needs
 (`football.product.full_sync`). A step starts once its needs have ended, whatever their
 outcome:
@@ -1292,6 +1302,11 @@ outcome:
 5. **FotMob**, after everything else: retained mapping repair, acquisition, then mapping
    convergence.
 
+**Official sources** run beside steps 2 to 5 and hold nothing back: discovery when it is
+enabled and due, up to 20 due inspections, then every enabled scope that is due, three at a
+time. Each is its own `OFFICIAL_SOURCES` run on its own lane. No new one starts after 45
+minutes; the rest wait for the next Full Sync.
+
 Predictions wait at most 20 minutes for their inputs after step 1. They then start, record
 which inputs were missing, and run once more if one arrives before FotMob. When every
 provider they read from failed, they are deferred instead. Full Sync refreshes no
@@ -1299,23 +1314,29 @@ predictions after FotMob; the scheduled pending-forecast refresh is separate and
 picks up changed fixtures once Full Sync releases the `FORECASTS` lane.
 
 **Eligibility.** `full_sync_providers()` lists the adapters; a new provider needs an entry
-there. The installation setting and the provider control ledger decide whether one runs. A
-disabled or suspended provider is `SKIPPED` with its reason, and Full Sync never changes
+there and joins the daily run, the dashboard and step retries; a test fails while a provider
+the API can sync has none. The installation setting and the provider control ledger decide whether one runs. A
+disabled or suspended provider is `SKIPPED` (`reason` `DISABLED` or `SUSPENDED`), and Full Sync never changes
 its controls. Access cooldowns, retry-after times and exhausted budgets defer the step
-and record when it may run again. External sources come from their own registry.
+and record when it may run again (`reason` `UNAVAILABLE` while a provider keeps refusing
+access). External sources come from their own registry.
 
 **Busy providers.** A provider whose own lane is running is not read twice: its step waits
 in the queue, without using a slot, for up to 20 minutes (FotMob 60) and uses that run's
 result when it succeeded and covered the same days. FotMob and PitchAPI yield again to a
-scheduled run that starts meanwhile. The Soccerway and SoccerVital fixture schedules wait
-while Full Sync reads them.
+scheduled run that starts meanwhile. A Soccerway or SoccerVital fixture sync cannot start
+while Full Sync reads that provider.
 
 **Retries.** Lock and statement timeouts, lost connections and server errors are tried up to
 three times, with exponential backoff and jitter. Refusals (401, 403, 429) and defects are
 not. At most four steps run at once, or two while at least six database sessions wait for
 locks, 75% of connections are used or the host load reaches four per CPU.
 
-`summary.pipeline` records every step's status, times, attempts, reason and next retry, and
+One failed step is also retried alone, as its provider's own manual sync for the same
+dates, from the step on Admin Data Sync.
+
+`summary.pipeline` records every step's status, times, attempts, records acquired and
+processed, reason and next retry, and
 the overall outcome (`SUCCEEDED`, `PARTIAL` or `FAILED`), and is updated while the run is
 active. The run itself is `FAILED` whenever a step failed or timed out. A retry, or the
 automatic resume after an API restart or a lost worker, keeps the steps that succeeded for

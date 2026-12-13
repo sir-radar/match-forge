@@ -362,15 +362,6 @@
       "format": "schedule",
       "description": "How often a backfill run may start (default 10m); 0 turns it off."
     },
-    "MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL": {
-      "scope": "runtime",
-      "requirement": "optional",
-      "services": [
-        "api"
-      ],
-      "format": "schedule",
-      "description": "How often the Soccerway fixture sync lane may start (default 15m); 0 turns it off, and backfill and Full Sync then acquire fixtures inline."
-    },
     "MATCHFORGE_FOTMOB_ENABLED": {
       "scope": "runtime",
       "requirement": "optional",
@@ -420,15 +411,6 @@
         "api",
         "workers"
       ]
-    },
-    "MATCHFORGE_HISTORY_SYNC_INTERVAL": {
-      "scope": "runtime",
-      "requirement": "optional",
-      "services": [
-        "api"
-      ],
-      "format": "duration",
-      "minimum_seconds": 1e-06
     },
     "MATCHFORGE_INJURY_SYNC_ENABLED": {
       "scope": "runtime",
@@ -501,6 +483,19 @@
         "api",
         "workers"
       ]
+    },
+    "MATCHFORGE_FULL_SYNC_SCHEDULE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "enum",
+      "values": [
+        "daily",
+        "off"
+      ],
+      "description": "The Full Sync at 01:00 Africa/Lagos (default daily). It is also off while MATCHFORGE_OPERATIONAL_SYNC_INTERVAL is 0."
     },
     "MATCHFORGE_OPERATIONAL_SYNC_INTERVAL": {
       "scope": "runtime",

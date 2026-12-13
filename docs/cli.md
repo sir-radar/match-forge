@@ -174,9 +174,13 @@ heartbeating; at startup and every minute the API records it as FAILED "worker
 lease expired; safe to retry" once its heartbeat is two minutes old, which frees
 its lanes. Missed schedule ticks, for example across machine sleep, start one
 run, not one per tick.
-Scheduled history is separately opt-in via `MATCHFORGE_HISTORY_SYNC_ENABLED`
-and uses the positive `MATCHFORGE_HISTORY_SYNC_INTERVAL`. History defers to
-live work and respects provider quotas and the configured per-run budgets.
+That interval covers live scores and results only. Everything else a provider
+serves is read by the daily Full Sync at 01:00 Africa/Lagos, or when an Admin runs
+that provider's own sync ([Full Sync order](source-acquisition.md#full-sync-order)).
+`MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns the daily run off; it is also off while the
+operational interval is zero. Nothing schedules history acquisition: it defers to
+live work and respects provider quotas and the configured per-run budgets, and
+`backfill-history --scheduled` also needs `MATCHFORGE_HISTORY_SYNC_ENABLED=true`.
 Explicit `backfill-history --provider-only PROVIDER --competition ID --season
 SEASON --refresh` requests fresh data for completed scopes. Provider cooldowns
 and technical retry deadlines still apply.
@@ -200,8 +204,9 @@ works through the Soccerway historical backlog until nothing is due or the time
 budget ends, then repairs mappings from retained evidence, and
 `soccerway-live [--mode primary|fallback] [--seconds S]` runs one supervised
 primary live session, and `soccerway-fixtures [--date D | --from-date D]` runs
-independent fixture acquisition alone. They are scheduled as
-`SOCCERWAY_BACKFILL`, `SOCCERWAY_LIVE` and `SOCCERWAY_FIXTURES` on their own lanes
+independent fixture acquisition alone. They run as
+`SOCCERWAY_BACKFILL`, `SOCCERWAY_LIVE` and `SOCCERWAY_FIXTURES` on their own lanes;
+only the live session is scheduled
 ([Soccerway result recovery](source-acquisition.md#soccerway-result-recovery)).
 `MATCHFORGE_RESULT_RECOVERY_INTERVAL` controls unattended submission. A zero
 interval disables scheduling. Start at `30m` after rollout: recent fixtures are
