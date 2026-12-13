@@ -173,6 +173,9 @@ class FakeBuilder:
         return release
 
 
+OPERATING_CLUSTER = "7679328148388241450"
+
+
 class FakeDatabase:
     def __init__(self) -> None:
         self.versions: list[int] = []
@@ -185,9 +188,19 @@ class FakeDatabase:
         self.grant_drift: dict[str, Any] = {}
         self.grant_releases: list[str] = []
         self.problems: list[str] = []
+        self.identifiers = {"read": OPERATING_CLUSTER, "migration": OPERATING_CLUSTER}
+        self.holders: list[str] = []
+        self.holder_queries: list[list[str] | None] = []
 
     def applied(self) -> list[int]:
         return sorted(self.versions)
+
+    def system_identifiers(self) -> dict[str, str]:
+        return dict(self.identifiers)
+
+    def lock_holders(self, tables: list[str] | None) -> list[str]:
+        self.holder_queries.append(tables)
+        return list(self.holders)
 
     def busy(self) -> bool:
         if self.api_writes and self.services is not None and self.services.serving["api"]:
@@ -322,6 +335,7 @@ class Harness:
             services={"api": {}, "web": {}},
             verify_timeout_seconds=0,
             retry_seconds=60,
+            database_system_identifier=OPERATING_CLUSTER,
         )
         mirror = self.config.state_dir / "mirror.git"
         self.now = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)
@@ -2732,3 +2746,119 @@ def test_step_deploy_restarts_multiple_services_concurrently(harness: Harness) -
     record = harness.record(sha)
     assert record["state"] == "SUCCEEDED"
     assert set(restarted) == {"api", "web"}
+
+
+MIGRATION = {"infrastructure/migrations/202611200100_example.sql": ADDITIVE}
+
+
+@pytest.mark.parametrize(
+    ("identifiers", "configured", "reason"),
+    [
+        ({"read": OPERATING_CLUSTER, "migration": "7718750379369582633"}, True, "migration"),
+        ({"read": "7718750379369582633", "migration": OPERATING_CLUSTER}, True, "read"),
+        ({"read": OPERATING_CLUSTER, "migration": OPERATING_CLUSTER}, False, "not configured"),
+    ],
+)
+def test_wrong_or_unconfigured_cluster_blocks_backup_and_migration(
+    harness: Harness, identifiers: dict[str, str], configured: bool, reason: str
+) -> None:
+    harness.database.identifiers = identifiers
+    if not configured:
+        harness.config = replace(harness.config, database_system_identifier=None)
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and reason in record["blocked_reason"]
+    assert "Nothing was backed up" in record["blocked_reason"]
+    assert harness.backups.created == [] and harness.database.versions == []
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+
+def test_cluster_changed_after_backup_blocks_before_the_api_stops(harness: Harness) -> None:
+    calls = 0
+    good = dict(harness.database.identifiers)
+
+    def identifiers() -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        return good if calls == 1 else {**good, "migration": "7718750379369582633"}
+
+    harness.database.system_identifiers = identifiers  # type: ignore[method-assign]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "Nothing was migrated" in record["blocked_reason"]
+    assert harness.backups.created and harness.database.versions == []
+    assert not record.get("deployment_started_at")
+    assert harness.services.serving["api"] == harness.origin.baseline
+
+
+def test_lock_holders_block_the_migration_and_restore_the_serving_api(harness: Harness) -> None:
+    harness.database.holders = [
+        "pid 7 (worker, active, transaction 900 s) holds AccessShareLock on football.example"
+    ]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED"
+    assert (
+        "would wait for locks" in record["blocked_reason"] and "pid 7" in record["blocked_reason"]
+    )
+    assert harness.database.versions == [] and not record.get("deployment_started_at")
+    assert harness.services.serving["api"] == harness.origin.baseline
+    # A table the migration creates is not a target; idle transactions still count.
+    assert harness.database.holder_queries[0] == []
+    harness.database.holders = []
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.database.versions == [202611200100]
+
+
+def test_a_running_dump_blocks_the_migration_without_pausing_the_api(harness: Harness) -> None:
+    harness.database.holders = ["pid 8 (pg_dump, active, transaction 900 s)"]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "database dump" in record["blocked_reason"]
+    assert "WRITERS_PAUSED" not in [event["event"] for event in record["events"]]
+    assert harness.database.versions == []
+
+
+def test_migration_connection_carries_lock_and_statement_timeouts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from psycopg.conninfo import conninfo_to_dict
+
+    seen: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        raise subprocess.CalledProcessError(
+            1, command, stderr="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"
+        )
+
+    monkeypatch.setattr("scripts.release_agent.subprocess.run", run)
+    database = PostgresDatabase({"DATABASE_URL": "postgresql://m@db/football"}, tmp_path, 900, 7)
+    from scripts.release_agent import Fail
+
+    with pytest.raises(Fail, match="waiting 7 s for a lock; Goose rolled that file back"):
+        database.migrate(tmp_path)
+    options = conninfo_to_dict(seen[0][4])["options"]
+    assert options == "-c statement_timeout=900000 -c lock_timeout=7000"
+
+
+def test_config_takes_the_operating_cluster_from_the_reviewed_pin(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    settings = {
+        "repository": "o/r",
+        "remote_url": "unused",
+        "workspace": str(tmp_path / "w"),
+        "releases_root": str(tmp_path / "r"),
+        "runtime_env": str(tmp_path / "runtime.env"),
+        "services": {"api": {}, "web": {}},
+        "database_system_identifier": "1",
+    }
+    path.write_text(json.dumps(settings))
+    path.chmod(0o600)
+    config = Config.load(path)
+    assert config.database_system_identifier == OPERATING_CLUSTER
+    assert config.migration_lock_timeout_seconds == 10

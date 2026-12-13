@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from scripts import host_resources, worktree_services
+from scripts import host_resources, worktree_cleanup, worktree_services
 from scripts.pr_controller_ops import ControllerJobs, OpsError, inspect_job, run_launchctl
 
 AGENT = "com.matchforge.release-agent"
@@ -276,7 +276,11 @@ def host_lines(config_path: Path) -> list[str]:
     an unreadable host never fails the status command."""
     try:
         workspace = worktree_services.workspace_from(config_path)
-        return host_resources.status_lines() + worktree_services.summary_lines(workspace)
+        return (
+            host_resources.status_lines()
+            + worktree_services.summary_lines(workspace)
+            + worktree_cleanup.Cleaner(workspace).summary()
+        )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         return [f"  host resources unavailable: {error}"]
 

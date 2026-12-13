@@ -58,7 +58,7 @@ func NewWithSyncRunner(
 	application := &App{
 		config: config, logger: logger, readiness: readiness,
 		product: product, syncRunner: syncRunner,
-		cache:           newReadCache(config.RedisAddress, logger),
+		cache:           newReadCache(config, logger),
 		shutdown:        make(chan struct{}),
 		externalStreams: make(chan struct{}, maxExternalSourceStreams),
 		backupHub:       newEventHub(nil),

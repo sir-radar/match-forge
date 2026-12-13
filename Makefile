@@ -48,17 +48,36 @@ doctor:
 	./scripts/doctor.sh
 
 up:
-	./scripts/compose.sh up -d --wait
+	@$(TOOL_ENV); ./scripts/compose.sh up -d --wait
 
 down:
 	./scripts/compose.sh down
 
 # Refused for the operating project, whose volumes hold the authoritative data.
+# In a worktree it drops only that worktree's database and Redis namespace.
 clean:
 	./scripts/compose.sh down --volumes
 
+# The shared development servers (scripts/dev_services.py). restart applies this
+# checkout's compose.dev.yaml and keeps every worktree's database; dev-reset
+# recreates only this worktree's database and clears its Redis namespace.
+.PHONY: dev-services-status dev-services-restart dev-reset
+dev-services-status:
+	@python3 scripts/dev_services.py status
+dev-services-restart:
+	@python3 scripts/dev_services.py restart
+dev-reset:
+	@$(TOOL_ENV); python3 scripts/dev_services.py reset
+
+# Retirement of merged worktrees and their databases (scripts/worktree_cleanup.py). It
+# runs by itself; ACTION is status (default), audit (changes nothing) or reconcile (now).
+.PHONY: worktree-cleanup
+worktree-cleanup:
+	@$(TOOL_ENV); uv run --locked python -m scripts.worktree_cleanup "$(or $(ACTION),status)"
+
 migrate: up
 	@. ./scripts/load-env.sh; $(TOOL_ENV); : "$${DATABASE_URL:?Set DATABASE_URL in .env}"; \
+	uv run --locked python -m scripts.cluster_identity refuse-operating && \
 	uv run --locked python -m scripts.v3_roles migration-guard --operating && \
 	goose -dir $(MIGRATIONS_DIR) postgres "$$DATABASE_URL" up
 
@@ -118,7 +137,7 @@ migration-safety-check:
 
 lint-shell:
 	@bash -n .github/scripts/classify-changes.sh
-	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/release_web_build.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
+	@set -e; for script in scripts/bootstrap.sh scripts/doctor.sh scripts/integration.sh scripts/storage-integration.sh scripts/toolchain.sh scripts/code-intelligence.sh scripts/check-migrations-current.sh scripts/compose.sh scripts/dev-compose.sh scripts/compose-project.sh scripts/load-env.sh scripts/rehearse_pitr.sh scripts/prepare_release.sh scripts/release_web_build.sh scripts/start_release.sh scripts/release_service.sh scripts/run_release_agent.sh; do sh -n "$$script"; done
 
 
 test: test-coverage test-native
@@ -159,7 +178,7 @@ integration: build
 
 # CI times build separately; local integration still builds its prerequisites.
 integration integration-check:
-	./scripts/compose.sh up -d --wait
+	@$(TOOL_ENV); ./scripts/compose.sh up -d --wait
 	@$(TOOL_ENV); case "$${INTEGRATION_SHARD:-all}" in \
 	  all|storage|core) $(HEAVY) sh -c './scripts/storage-integration.sh && { { [ "$${INTEGRATION_TESTS:-all}" != all ] && [ "$${GO_DATABASE_TESTS:-0}" != 1 ]; } || ./scripts/integration.sh; }' ;; \
 	  identity|recovery|live) $(HEAVY) ./scripts/storage-integration.sh ;; \
@@ -361,7 +380,7 @@ canonical-history-audit: migrations-current
 
 # Read-only V3 R00/M00 census of the operating database; the receipt stays in ignored local storage.
 v3-census:
-	@set -a; . ./.env; set +a; $(TOOL_ENV); uv run --locked python -m scripts.v3_census --output .local/tmp/v3/census.json
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run --locked python -m scripts.v3_census --output .local/tmp/v3/census.json
 
 pretraining-snapshot-check:
 	@$(TOOL_ENV); uv run python scripts/verify_pretraining_snapshot.py $(if $(SNAPSHOT_ROOT),--root "$(SNAPSHOT_ROOT)",) $(if $(RESTORE_TO),--restore-to "$(RESTORE_TO)",)
@@ -391,13 +410,13 @@ model-fit:
 	@$(TOOL_ENV); uv run football models fit --model-id "$(MODEL_ID)" --training-data "$(TRAINING_DATA)" --config "$(MODEL_CONFIG)" --artifact-root "$(ARTIFACT_ROOT)"
 
 model-forecast:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run football models forecast --manifest "$(MODEL_MANIFEST)" --snapshot "$(FORECAST_SNAPSHOT)" $(if $(PERSIST),--persist,)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run football models forecast --manifest "$(MODEL_MANIFEST)" --snapshot "$(FORECAST_SNAPSHOT)" $(if $(PERSIST),--persist,)
 
 model-evaluate:
 	@$(TOOL_ENV); uv run football models evaluate --observations "$(MODEL_OBSERVATIONS)"
 
 probability-benchmark:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); $(HEAVY) uv run football benchmarks collect --provider "$(BENCHMARK_PROVIDER)" --provider-fixture-id "$(PROVIDER_FIXTURE_ID)"
+	@. ./scripts/load-env.sh; $(TOOL_ENV); $(HEAVY) uv run football benchmarks collect --provider "$(BENCHMARK_PROVIDER)" --provider-fixture-id "$(PROVIDER_FIXTURE_ID)"
 
 prototype-bootstrap:
 	@test -x $(UV) || { echo "missing $(UV); run make bootstrap" >&2; exit 3; }
@@ -437,31 +456,31 @@ web-e2e: web-build
 	cd web && pnpm test:e2e
 
 mvp-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(HISTORY_CONCURRENCY),--history-concurrency $(HISTORY_CONCURRENCY),)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(HISTORY_CONCURRENCY),--history-concurrency $(HISTORY_CONCURRENCY),)
 
 fotmob-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli fotmob-sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(COMPETITION),--competition "$(COMPETITION)",)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli fotmob-sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(COMPETITION),--competition "$(COMPETITION)",)
 
 pitchapi-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli pitchapi-sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(COMPETITION),--competition "$(COMPETITION)",)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli pitchapi-sync $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(COMPETITION),--competition "$(COMPETITION)",)
 
 openfootball-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli backfill-openfootball $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli backfill-openfootball $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
 
 football-data-uk-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli backfill-football-data-uk $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli backfill-football-data-uk $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
 
 history-backfill: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli backfill-history $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli backfill-history $(if $(SEASON),--season $(SEASON),) $(if $(COMPETITION),--competition "$(COMPETITION)",) $(if $(COUNTRY),--country "$(COUNTRY)",) $(if $(REFRESH),--refresh,)
 
 forecast-refresh: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli refresh-forecasts
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli refresh-forecasts
 
 all-data-sync: migrations-current
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli sync-all $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(HISTORY_CONCURRENCY),--history-concurrency $(HISTORY_CONCURRENCY),)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli sync-all $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(HISTORY_CONCURRENCY),--history-concurrency $(HISTORY_CONCURRENCY),)
 
 external-predictions:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run python -m football.product.cli external-predictions $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(SOURCE),--source $(SOURCE),)
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run python -m football.product.cli external-predictions $(if $(DATE),--date $(DATE),) $(if $(FROM_DATE),--from-date $(FROM_DATE),) $(if $(SOURCE),--source $(SOURCE),)
 
 # Turn the launchd operating services (release agent, API, web) off for good, or back on.
 services-stop:
@@ -485,10 +504,10 @@ dev: migrations-current
 	./scripts/dev.sh
 
 dev-go:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch go/api --suffix .go --suffix go.mod --suffix go.sum --cwd go/api -- go run ./cmd/api
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch go/api --suffix .go --suffix go.mod --suffix go.sum --cwd go/api -- go run ./cmd/api
 
 dev-python:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch python/football/src --watch scripts --suffix .py --suffix pyproject.toml --suffix uv.lock --command-env MATCHFORGE_PYTHON_COMMAND
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch python/football/src --watch scripts --suffix .py --suffix pyproject.toml --suffix uv.lock --command-env MATCHFORGE_PYTHON_COMMAND
 
 dev-rust:
-	@set -a; test ! -f .env || . ./.env; set +a; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch rust --watch Cargo.toml --watch Cargo.lock --suffix .rs --suffix Cargo.toml --suffix Cargo.lock --command-env MATCHFORGE_RUST_COMMAND
+	@. ./scripts/load-env.sh; $(TOOL_ENV); uv run --locked python scripts/dev_watch.py --watch rust --watch Cargo.toml --watch Cargo.lock --suffix .rs --suffix Cargo.toml --suffix Cargo.lock --command-env MATCHFORGE_RUST_COMMAND

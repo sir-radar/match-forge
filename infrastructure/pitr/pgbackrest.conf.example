@@ -1,0 +1,47 @@
+# INACTIVE proposal. PITR is not enabled: docs/recovery.md ("Physical backups and PITR")
+# lists the owner decision, restart window and restore proof required first.
+#
+# Rehearsed on a disposable cluster by tests/test_pitr_rehearsal.py.
+# Sizing and thresholds: infrastructure/pitr/storage-policy.example.json.
+
+[global]
+# A host directory bind-mounted into the PostgreSQL container, outside the OrbStack VM
+# disk (for example ~/Library/Application Support/MatchForge/pgbackrest). Moving it to
+# an independent always-attached volume changes only this path (docs/recovery.md).
+repo1-path=/var/lib/pgbackrest
+repo1-cipher-type=aes-256-cbc
+# repo1-cipher-pass comes from an owner-only file, never from the repository.
+
+# zstd level 1: 4.10x on sampled operating data files and 2.35x on operating WAL at
+# 1.5-2.7 CPU seconds per GB (13 December 2026). Level 3 gained under 9% for 1.7-2.1x the CPU.
+compress-type=zst
+compress-level=1
+process-max=1
+
+# One full backup a day, no incrementals (measured 13 December 2026). WAL is the largest
+# part of the repository and is kept back to the oldest retained full, so a weekly full
+# would hold 14 days of WAL to serve a 7-day window: at most 179 GB against 128 GB. Within
+# one day 19.4 of 28.9 GB of data files changed, so a daily incremental saves little.
+#
+# Time-based retention keeps the newest full older than the window and everything after it.
+# repo1-retention-archive stays unset: it counts backups, not days, so an extra backup
+# would shorten the window, and WAL would not expire at all below that count.
+repo1-retention-full-type=time
+repo1-retention-full=7
+# Expiration runs through `python -m scripts.pitr_storage expire`, which checks the chain
+# first and the recovery window afterwards.
+expire-auto=n
+
+# Asynchronous push keeps archive_command fast. No archive-push-queue-max: when the
+# archive is unreachable, WAL accumulates in pg_wal rather than being discarded, and
+# the storage guard raises RPO and pg_wal alerts. Dropping WAL is an owner decision.
+archive-async=y
+spool-path=/var/spool/pgbackrest
+# PostgreSQL also needs archive_mode=on (restart) and archive_timeout=60s: without the
+# second, a quiet database leaves its last segment unarchived and breaks the RPO.
+
+log-level-console=warn
+log-level-file=info
+
+[operating]
+pg1-path=/var/lib/postgresql/18/docker

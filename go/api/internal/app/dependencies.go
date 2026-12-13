@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,13 +20,13 @@ const operationalProviderSyncMigration int64 = 202610210100
 // DependencyReadiness probes the same PostgreSQL pool used by serving, its
 // migrated schema, and the Redis protocol required by the local service contract.
 type DependencyReadiness struct {
-	pool         *pgxpool.Pool
-	redisAddress string
-	timeout      time.Duration
+	pool    *pgxpool.Pool
+	redis   redisEndpoint
+	timeout time.Duration
 }
 
 func NewDependencyReadiness(config Config, pool *pgxpool.Pool) DependencyReadiness {
-	return DependencyReadiness{pool: pool, redisAddress: config.RedisAddress, timeout: config.DependencyTimeout}
+	return DependencyReadiness{pool: pool, redis: redisEndpoint{config.RedisAddress, config.RedisUsername, config.RedisPassword}, timeout: config.DependencyTimeout}
 }
 
 func requireOperationalProviderSyncSchema(ctx context.Context, pool *pgxpool.Pool) error {
@@ -138,11 +139,14 @@ func (readiness DependencyReadiness) Ready(ctx context.Context) error {
 	if !ready {
 		return errors.New("serving schema objects required")
 	}
-	return redisReady(ctx, readiness.redisAddress)
+	return redisReady(ctx, readiness.redis)
 }
 
-func redisReady(ctx context.Context, address string) error {
-	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+// redisEndpoint is a Redis server and, on one that has users, this environment's login.
+type redisEndpoint struct{ address, username, password string }
+
+func redisReady(ctx context.Context, endpoint redisEndpoint) error {
+	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.address)
 	if err != nil {
 		return fmt.Errorf("Redis unavailable: %w", err)
 	}
@@ -153,15 +157,29 @@ func redisReady(ctx context.Context, address string) error {
 	if err := connection.SetDeadline(deadline); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(connection, "*1\r\n$4\r\nPING\r\n"); err != nil {
-		return fmt.Errorf("Redis PING failed: %w", err)
+	if endpoint.username != "" {
+		if err := redisExchange(connection, "+OK\r\n", "AUTH", endpoint.username, endpoint.password); err != nil {
+			return err
+		}
 	}
-	response := make([]byte, 7)
+	return redisExchange(connection, "+PONG\r\n", "PING")
+}
+
+// redisExchange sends one command and requires exactly the expected reply.
+func redisExchange(connection net.Conn, expected string, command ...string) error {
+	request := fmt.Sprintf("*%d\r\n", len(command))
+	for _, part := range command {
+		request += fmt.Sprintf("$%d\r\n%s\r\n", len(part), part)
+	}
+	if _, err := io.WriteString(connection, request); err != nil {
+		return fmt.Errorf("Redis %s failed: %w", command[0], err)
+	}
+	response := make([]byte, len(expected))
 	if _, err := io.ReadFull(connection, response); err != nil {
-		return fmt.Errorf("Redis PING failed: %w", err)
+		return fmt.Errorf("Redis %s failed: %w", command[0], err)
 	}
-	if string(response) != "+PONG\r\n" {
-		return errors.New("Redis did not return protocol PONG")
+	if string(response) != expected {
+		return fmt.Errorf("Redis did not return protocol %s", strings.Trim(expected, "+\r\n"))
 	}
 	return nil
 }

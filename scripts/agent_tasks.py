@@ -862,7 +862,7 @@ class Agent:
             self.revalidate(registration)
         self.land(number, head, ready=bool(pull.get("draft")))
         report = [f"Merged PR #{number} ({head_ref} at {head[:12]}) into {base}."]
-        return [*report, *([verification] if verification else []), *self.clean(head_ref)]
+        return [*report, *([verification] if verification else []), *self.clean(head_ref, number)]
 
     def route(self, registration: Registration, number: int, base: str) -> None:
         """A task merges into its own base. Into main, a PR another task registered is
@@ -1046,34 +1046,16 @@ class Agent:
             f"({', '.join(j['name'] for j in failed)})."
         )
 
-    def clean(self, branch: str) -> list[str]:
-        """Post-merge cleanup of a merged child branch's clean worktree and branches."""
+    def clean(self, branch: str, number: int) -> list[str]:
+        """Post-merge cleanup: retire the merged branch's worktrees with their databases
+        (scripts/worktree_cleanup.py), then delete the branch where nothing uses it. What
+        cannot finish now, such as the worktree this runs in, stays recorded and the
+        release agent supervisor completes it."""
         if branch.startswith(INTEGRATION_PREFIX):
             return []
-        report = []
         common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.cwd))
         primary = common.parent
-        current = Path(git("rev-parse", "--show-toplevel", cwd=self.cwd)).resolve()
-        for block in git("worktree", "list", "--porcelain", cwd=primary).split("\n\n"):
-            fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
-            path = Path(fields.get("worktree", "."))
-            if fields.get("branch") != f"refs/heads/{branch}" or path.resolve() in (
-                current,
-                primary.resolve(),
-            ):
-                continue
-            if git("status", "--porcelain", cwd=path):
-                report.append(f"Kept {path}: uncommitted work.")
-                continue
-            # Its Compose project is named after the path, so nothing could reuse its
-            # volumes once the worktree is gone (compose.sh refuses the operating project).
-            if (path / "scripts" / "compose.sh").exists():
-                subprocess.run(
-                    ["./scripts/compose.sh", "down", "--volumes", "--remove-orphans"],
-                    cwd=path, capture_output=True, timeout=300, check=False,
-                )  # fmt: skip
-            git("worktree", "remove", str(path), cwd=primary)
-            report.append(f"Removed worktree {path} and its Compose stack.")
+        report = retire_worktrees(primary, self.github.pull(number))
         listed = git("worktree", "list", "--porcelain", cwd=primary)
         if f"refs/heads/{branch}\n" not in listed + "\n" and git(
             "branch", "--list", branch, cwd=primary
@@ -1087,7 +1069,8 @@ class Agent:
 
     def status(self) -> str:
         primary = self.primary()
-        lines = nightly_regression(self.local_ci_paths()[1])
+        common, state = self.local_ci_paths()
+        lines = nightly_regression(state) + cleanup_problems(common.parent)
         lines.append(f"Primary programme: #{primary}" if primary else "Primary programme: none")
         for issue, fields in self.registrations():
             lines.append(
@@ -1097,6 +1080,35 @@ class Agent:
                 f"mother={fields['mother_pr'] or '-'} active={issue['updated_at']}"
             )
         return "\n".join(lines)
+
+
+def retire_worktrees(primary: Path, pull: dict[str, Any]) -> list[str]:
+    """Retire the merged pull request's worktrees now. Never fails the merge."""
+    from scripts import worktree_cleanup as cleanup
+
+    head = pull["head"]
+    merged = cleanup.Pull(
+        pull["number"], head["ref"], head["sha"],
+        pull.get("merge_commit_sha") or "", pull.get("merged_at") or "",
+    )  # fmt: skip
+    if not merged.merged_at:
+        return ["Worktree cleanup is queued until GitHub reports the merge."]
+    try:
+        cleaner = cleanup.Cleaner(primary, pulls=lambda cursor: ([merged], cursor))
+        found = cleaner.reconcile(only=merged.number, wait=60)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return [f"Worktree cleanup did not run and will be retried automatically: {error}"]
+    return [f"Worktree {c.path}: {c.state}" + (f", {c.detail}" if c.detail else "") for c in found]
+
+
+def cleanup_problems(primary: Path) -> list[str]:
+    """Merged worktrees whose cleanup is held or keeps failing."""
+    from scripts.worktree_cleanup import Cleaner
+
+    try:
+        return Cleaner(primary).problems()
+    except (RuntimeError, OSError, ValueError, TypeError) as error:
+        return [f"WORKTREE CLEANUP state is unreadable: {error}"]
 
 
 def nightly_regression(state: Path) -> list[str]:
@@ -1170,7 +1182,8 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             cwd = Path(str(payload.get("cwd") or "."))
             common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)
             state = os.environ.get("CI_WINDOW_STATE") or Path(common).parent / ".local/ci-window"
-            text = "\n".join([*nightly_regression(Path(state)), text])
+            problems = nightly_regression(Path(state)) + cleanup_problems(Path(common).parent)
+            text = "\n".join([*problems, text])
         except (Blocked, OSError, subprocess.SubprocessError):
             pass  # The reminder never depends on local CI state.
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
@@ -1180,6 +1193,24 @@ def hook(payload: dict[str, Any]) -> dict[str, Any] | None:
             decision = {"permissionDecision": "deny", "permissionDecisionReason": reason}
             return {"hookSpecificOutput": {"hookEventName": event, **decision}}
     return None
+
+
+def provision(worktree: Path) -> str:
+    """Give a task worktree its development database (scripts/dev_services.py). A failure
+    never blocks registration: every target that needs the database runs make up again."""
+    if not (worktree / ".git").is_file() or not (worktree / "scripts/dev_services.py").exists():
+        return ""
+    try:
+        done = subprocess.run(
+            ["make", "--no-print-directory", "up"],
+            cwd=worktree, capture_output=True, text=True, timeout=600, check=False,
+        )  # fmt: skip
+        detail = (done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()
+        if done.returncode == 0:
+            return "\n" + detail[-1] if detail else ""
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = [str(error)]
+    return f"\nNo development database yet ({detail[0] if detail else 'failed'}); run make up."
 
 
 def run(agent: Agent, args: argparse.Namespace) -> str:
@@ -1205,7 +1236,7 @@ def run(agent: Agent, args: argparse.Namespace) -> str:
             )
         else:
             text += "\nPrimary multi-PR programme: its PRs go to main."
-        return text
+        return text + provision(agent.cwd)
     direct: dict[str, Callable[[], str]] = {
         "status": agent.status,
         "scope": lambda: agent.set_scope(args.scope),

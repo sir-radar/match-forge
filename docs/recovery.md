@@ -829,11 +829,10 @@ or starting the compatible release.
 
 Keep logical dumps and encrypted Restic snapshots as the operating recovery
 method. Do not activate PITR yet. There is no approved shorter recovery window,
-independent always-available archive, or representative space and restore-time
-measurement for a physical chain. At the audited average of 68.4 GB/day, a week
-of uncompressed WAL alone would be about 479 GB; this excludes the physical
-base backup, restore workspace, peaks and safety reserve. Archive compression
-and peak generation are unmeasured. Neither keeping the archive in the same
+independent always-available archive, or representative
+restore-time measurement for a physical chain. Compressed sizes and a storage
+ceiling are in [Bounded archive](#bounded-archive-and-storage-guard-inactive).
+Neither keeping the archive in the same
 Docker VM nor depending on the disconnected monthly NTC drive meets the
 independent availability requirement.
 
@@ -902,6 +901,63 @@ still restored from that copy. Another copy with a missing WAL segment could
 not return the segment. PostgreSQL recycled segments after checkpoints and
 retained needed WAL while archiving failed and a slot was inactive. Active WAL
 exceeded the configured soft checkpoint target.
+
+### Bounded archive and storage guard (inactive)
+
+The proposal is [pgbackrest.conf.example](../infrastructure/pitr/pgbackrest.conf.example)
+and [storage-policy.example.json](../infrastructure/pitr/storage-policy.example.json).
+Nothing schedules them, and no backup or release step consults the guard yet.
+
+Sizes use measurements of the operating cluster on 13 December 2026: 28.9 GB of
+data files, 15.1 GB of WAL a day over 27 hours (11.6 GB since 22 November, at most
+3.6 GB in an hour), and zstd level 1 ratios of 4.10 on 1.6 GB of sampled data files
+and 2.35 on 117 MB of WAL.
+
+| Schedule | Most fulls held | Most WAL held | Repository ceiling |
+| --- | --- | --- | --- |
+| Daily full (proposed) | 10 × 7.05 GB | 9 days × 6.43 GB | about 128 GB |
+| Weekly full, daily incremental | 3 × 7.05 GB | 15 days × 6.43 GB | 137–179 GB |
+
+WAL is kept back to the oldest retained full, so a longer interval between fulls
+holds more WAL. The incremental size is a range because only its upper bound, the
+19.4 GB of files changed in a day, was measured. These are projections: no physical
+backup of the operating cluster exists.
+
+`python -m scripts.pitr_storage status` reads both volumes, `pg_wal`, the archiver,
+replication slots and the repository. It warns at 60%, 75% and 85% of either the
+filesystem or the 180 GB allocation, and when the five-minute recovery point, the
+seven-day window, WAL continuity or the daily backup is missed. At 85% it refuses
+nonessential work. It refuses a scheduled backup only when the backup does not fit,
+because old WAL cannot expire before a newer full exists. It never proposes deleting
+recovery data.
+
+`python -m scripts.pitr_storage expire` runs pgBackRest's retention. It first requires
+a verified newest full with continuous WAL, then compares the repository before and
+after. A failed comparison leaves `expiration-hold.json`, which refuses later runs
+until someone reviews it. Two pgBackRest 2.60.0 behaviours matter here:
+
+- `verify` reports `ok` when a whole WAL segment is missing, so the guard checks
+  continuity itself.
+- `stop` also stops WAL archiving. Do not use it to pause expiration.
+
+If archiving fails, PostgreSQL keeps every segment in `pg_wal`. From the measured
+free space, the VM disk reaches 85% after about 11 days at the average rate, or 46
+hours at the peak rate. Dropping WAL with `archive-push-queue-max` would protect the
+disk by breaking the recovery chain, so it needs an owner decision.
+
+To move to independent storage, add the new volume as `repo2` and run `stanza-create`
+and a full backup to it. pgBackRest then archives to both. Remove `repo1` only after
+`repo2` covers seven days and a restore from it passes. Until then the archive shares
+the Mac's internal SSD and does not protect against its loss.
+
+The [disposable test](../tests/test_pitr_rehearsal.py) runs this
+configuration on a simulated clock. Activation still needs a restore of the
+full-size cluster, timed and checked against the operating database.
+
+A physical restore keeps the operating cluster's `system_identifier`, so an identity
+check cannot tell the copy from the original. Restore into a container with no network,
+its own data directory and `archive_mode=off`, so it can neither serve clients nor write
+to the archive.
 
 ### Official kickoff corrections
 
