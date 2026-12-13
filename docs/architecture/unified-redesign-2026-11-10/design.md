@@ -229,10 +229,11 @@ its first population.
   carried to the verified survivor and checked (`FINAL_RESULT_NOT_CARRIED`).
   Candidates proven to be two matches are dismissed. Everything else is
   `AWAITING_EVIDENCE` (rechecked by the daily run) or, for a reversed decision or
-  conflicting results, `OWNER_DECISION`. The R08 worker reassesses every candidate
-  day of the history once, then the days of the teams each batch merged, without
-  merging teams outside its backup-gated batches; candidate days include copies
-  whose both clubs are split. A disconnected team whose provider native moved to
+  conflicting results, `OWNER_DECISION`. The standing `duplicate-history-sweep`
+  operation (#1197) reassesses every candidate day of the history every 24 hours, and
+  the days of the teams each R08 batch merged as R08 hands them over, without merging
+  teams outside R08's backup-gated batches and whatever R08's own state; candidate days
+  include copies whose both clubs are split. A disconnected team whose provider native moved to
   another team is judged by native continuity even when a held name or schedule pair
   names it (`NATIVE_CONTINUITY_PRECEDENCE_V1`, unless a pair records a score or side
   conflict). A reserve side listed under its own name without a marker (`RESERVE_ALIAS_V1`)
@@ -278,7 +279,13 @@ its first population.
   the day continues; a stage whose scan fails is recorded the same way and the other
   stages still run. A lost connection is never contained. Nothing is forced: a held pair
   resolves on a later run, and the history sweep registers it as `FAILED` with its
-  failure so a run after the provider's access returns can retry it.
+  failure so a run after the provider's access returns can retry it. A failed pair never
+  drops out of view: its day is reassessed on every sweep even when discovery no longer
+  names it, its first and last failure and attempts are kept, and it leaves
+  `duplicate-unresolved.json` only when a complete reassessment no longer lists it and
+  its copies are no longer both served (otherwise it stays, marked `unconfirmed_since`).
+  A day that failed, or whose stage failed, keeps its earlier entries and stays in
+  `failed_days` until a later run completes it.
 
 ### Provider control and integrity (R14–R16, G4)
 
