@@ -28,6 +28,7 @@ from scripts.pr_service_state import exclusive
 SOURCE_FILES = (
     "scripts/__init__.py",
     ".github/scripts/classify_makefile.py",
+    "scripts/ci_coverage.py",
     "scripts/ci_selection.py",
     "scripts/pr_assessment.py",
     "scripts/pr_ci_window.py",

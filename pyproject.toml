@@ -70,9 +70,8 @@ patch = ["subprocess"]
 source = ["python/football/src/football"]
 
 [tool.coverage.report]
-# Unit tests alone reach 62.6% of lines and branches (main, 5 December 2026); storage
-# code is covered by the integration suite, which is not measured here. Raise this as
-# coverage grows.
+# Floor for unit and integration tests combined (docs/ci.md, "Combined coverage").
+# Local CI's coverage job enforces it; raise it as coverage grows.
 fail_under = 62
 
 [tool.ruff]

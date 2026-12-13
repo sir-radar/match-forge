@@ -173,7 +173,8 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     # Focused verification passes ci_selection's affected integration tests to each shard.
     focused = runner.jobs(plan | {"integration_tests": "tests/integration/test_a.py"})
     assert dict(focused[1])["integration-recovery"][-1] == (
-        "INTEGRATION_TESTS='tests/integration/test_a.py' "
+        pr_local_ci.ci_coverage.environment("integration-recovery")
+        + "INTEGRATION_TESTS='tests/integration/test_a.py' "
         "INTEGRATION_SHARD=recovery make integration-check"
     )
     with pytest.raises(ValueError):
@@ -183,7 +184,8 @@ def test_runner_plan_maps_selected_jobs_and_sandbox_denies_secrets(tmp_path: Pat
     assert "--ignore=tests/test_pr_delivery.py" in dict(runner.jobs(both)[0])["python"][-1]
     listed = both | {"python_tests": "tests/test_pr_delivery.py tests/test_x.py"}
     assert dict(runner.jobs(listed)[0])["python"][-1].endswith("'not numerical' tests/test_x.py")
-    assert "--ignore" not in dict(runner.jobs(plan | {"python_tests": "all"})[0])["python"][-1]
+    alone = dict(runner.jobs(plan | {"python_tests": "all"})[0])["python"][-1]
+    assert "--ignore=tests/test_pr_delivery.py" not in alone
     profile = runner.profile(tmp_path / "work")
     assert '(deny network-outbound (remote ip "localhost:55433"))' in profile
     assert str(state.resolve()) in profile and "Keychains" in profile
@@ -270,6 +272,15 @@ def reuse_runner(tmp_path: Path) -> pr_local_ci.Runner:
     return pr_local_ci.Runner(state, tmp_path, "a" * 40, "b" * 40)
 
 
+def job_entry(local: pr_local_ci.Runner, name: str, status: str) -> dict[str, Any]:
+    """A job result; measured jobs carry a stored coverage artifact, as real runs do."""
+    entry: dict[str, Any] = {"name": name, "status": status}
+    if name in pr_local_ci.MEASURED:
+        artifact = {"version": 1, "job": name, "created_at": "2026-12-06T00:00:00+00:00"}
+        entry["coverage"] = [pr_local_ci.ci_coverage.save(local.store, artifact)]
+    return entry
+
+
 def earlier_run(local: pr_local_ci.Runner, tree: str, jobs: dict[str, str], **extra: Any) -> None:
     pr_local_ci.write_evidence(
         local.state,
@@ -282,7 +293,7 @@ def earlier_run(local: pr_local_ci.Runner, tree: str, jobs: dict[str, str], **ex
             "status": "success",
             "plan": sorted(jobs),
             "flags": ["integration"],
-            "jobs": [{"name": name, "status": status} for name, status in jobs.items()],
+            "jobs": [job_entry(local, name, status) for name, status in jobs.items()],
             "runner": pr_local_ci.runner_digest(),
             "config": pr_local_ci.config_digest(local.state),
             "host": os.uname().nodename,
@@ -392,13 +403,19 @@ def test_each_shard_runs_its_own_focus_and_the_core_shard_its_go_suites(
         ),
     }
     native = dict(runner.jobs(plan)[1])
+    measured = pr_local_ci.ci_coverage.environment
     assert native["integration-core"][-1] == (
-        "INTEGRATION_TESTS='tests/integration/test_a.py' GO_DATABASE_TESTS=1 "
+        measured("integration-core")
+        + "INTEGRATION_TESTS='tests/integration/test_a.py' GO_DATABASE_TESTS=1 "
         "INTEGRATION_SHARD=core make integration-check"
     )
     # A shard another change widens runs in full without widening the others.
-    assert native["integration-identity"][-1] == "INTEGRATION_SHARD=identity make integration-check"
-    assert native["integration-recovery"][-1].startswith("INTEGRATION_TESTS='none' ")
+    assert native["integration-identity"][-1] == (
+        measured("integration-identity") + "INTEGRATION_SHARD=identity make integration-check"
+    )
+    assert native["integration-recovery"][-1].startswith(
+        measured("integration-recovery") + "INTEGRATION_TESTS='none' "
+    )
     text = pr_local_ci.describe(plan | {"reason": "component-selection", "wide_reasons": ["x: y"]})
     assert "integration-core: 1 file(s) + Go database suites" in text
     assert "integration-identity: all" in text and "    x: y" in text
@@ -443,7 +460,8 @@ def test_a_later_change_reruns_only_the_tests_it_can_affect(
     python, native, _serial = runner.jobs(plan)
     assert "pytest -q -m 'not numerical' tests/test_x.py" in dict(python)["python"][-1]
     assert dict(native)["integration-core"][-1].startswith(
-        "INTEGRATION_TESTS='tests/integration/test_b.py' "
+        pr_local_ci.ci_coverage.environment("integration-core")
+        + "INTEGRATION_TESTS='tests/integration/test_b.py' "
     )
     # A shard the later change leaves alone is reused whole.
     runner = pr_local_ci.Runner(runner.state, tmp_path, "a" * 40, "b" * 40)
@@ -529,6 +547,44 @@ def test_reuse_searches_every_record_and_rejects_stale_or_incompatible_results(
     assert pr_local_ci.python_tests_cover("none", "none")
 
 
+def test_measured_jobs_are_reused_only_with_intact_coverage_and_carry_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = reuse_runner(tmp_path)
+    monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": []})
+    plan = {"plan": ["python", "rust"], "numerical": "false", "integration": "false"}
+    plan |= {"go_checks": "false"}
+    earlier_run(runner, "1" * 40, {"rust": "success", "python": "success"})
+    path = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+    (digest,) = next(j for j in json.loads(path.read_text())["jobs"] if j["name"] == "python")[
+        "coverage"
+    ]
+    runner.reuse(tmp_path, "f" * 40, plan)
+    assert set(runner.reused) == {"python", "rust"}
+    assert runner.carried == {"python": [digest]}
+    # An altered or deleted artifact, or a record from before coverage, is not reused.
+    for damage in ("altered", "deleted", "absent"):
+        (tmp_path / damage).mkdir()
+        runner = reuse_runner(tmp_path / damage)
+        monkeypatch.setattr(runner, "delta_plan", lambda *_: {"plan": []})
+        earlier_run(runner, "1" * 40, {"rust": "success", "python": "success"})
+        artifact = runner.store / f"{digest}.json.gz"
+        if damage == "altered":
+            artifact.write_bytes(artifact.read_bytes() + b"x")
+        elif damage == "deleted":
+            artifact.unlink()
+        else:
+            path = runner.state / "evidence" / f"{'c' * 40}-{'1' * 40}.json"
+            record = pr_local_ci.read_evidence(runner.state, "c" * 40, "1" * 40)
+            assert record is not None
+            for job in record["jobs"]:
+                job.pop("coverage", None)
+            pr_local_ci.write_evidence(runner.state, record)
+        runner.reuse(tmp_path, "f" * 40, plan)
+        assert set(runner.reused) == {"rust"}, damage
+        assert runner.carried == {}
+
+
 def test_interrupted_run_resumes_from_its_signed_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -605,7 +661,13 @@ def test_targeted_python_tests_and_reproduction_plan(tmp_path: Path) -> None:
     assert dict(runner.jobs(plan | {"python_tests": "none"})[0])["python"][-1] == (
         "make build-python"
     )
-    assert "test-coverage" in dict(runner.jobs(plan)[0])["python"][-1]
+    # Every unit run is measured for combined coverage; the coverage job enforces the
+    # floor, so the full run no longer fails on unit-only coverage.
+    full_unit = dict(runner.jobs(plan)[0])["python"][-1]
+    assert full_unit.startswith(pr_local_ci.ci_coverage.environment("python"))
+    assert full_unit.endswith("pytest -q -n auto -m 'not numerical' --ignore=tests/integration")
+    assert "make test-coverage" not in full_unit and "test-coverage --" in full_unit
+    assert commands[-1].startswith(pr_local_ci.ci_coverage.environment("python"))
     runner.only = frozenset({"integration-identity", "browser"})
     full = sorted(pr_local_ci.SHARDS) + ["browser", "frontend", "go", "policy", "python", "rust"]
     assert runner.reproduction_plan(full) == ["browser", "frontend", "go", "storage-identity"]

@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -30,13 +31,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from scripts import release_operations, release_risk
+from scripts import ci_coverage, release_operations, release_risk
 
 EVIDENCE_VERSION = 1
 LOG = logging.getLogger("matchforge-local-ci")
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER_SOURCES = (
     "scripts/pr_local_ci.py",
+    "scripts/ci_coverage.py",
     "scripts/ci_selection.py",
     ".github/scripts/classify_makefile.py",
 )
@@ -86,8 +88,15 @@ PRODUCERS = {
     "go": frozenset(f"integration-{shard}" for shard in SHARDS.values()),
     "frontend": frozenset({"browser", "integration-live"}),
 }
-# Cheap or merge-specific checks that always run.
-UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline"})
+# Cheap or merge-specific checks that always run; "coverage" combines the evidence of
+# the jobs below (scripts/ci_coverage.py).
+UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline", "coverage"})
+# Jobs whose pytest runs are measured for combined unit and integration coverage.
+MEASURED = frozenset({"python", *(f"integration-{shard}" for shard in SHARDS.values())})
+# Coverage verdicts that measured too little to serve as a baseline.
+COVERAGE_UNUSABLE = ("coverage incomplete", "coverage unverifiable")
+# Percentage points of timing-dependent lines (retries, races) two runs may differ by.
+COVERAGE_TOLERANCE = 0.1
 # Records whose finished jobs count: completed runs, and runs a crash, reboot, error or
 # stop interrupted ("running" is the checkpoint a live run rewrites after every job).
 # Only a job's own success is adopted; the run's overall status never is.
@@ -382,6 +391,10 @@ class Runner:
         self.reused: dict[str, str] = {}
         # Jobs that rerun only the tests a later change affects: name -> (evidence, tests).
         self.partial: dict[str, tuple[str, str]] = {}
+        # Coverage artifacts an adopted or partly reused job brings from earlier evidence.
+        self.carried: dict[str, list[str]] = {}
+        self.store = state / "coverage"
+        self.blobs: dict[str, str] = {}  # this merge tree's files (set by run())
         self.tree = ""  # this run's merge tree, set by run()
         self.setup_seconds = 0.0
         # The signed record rewritten after every job, so an interrupted run resumes.
@@ -551,7 +564,8 @@ class Runner:
             self.record(name, "not_run", 0.0)
             return
         if name in self.reused:
-            self.record(name, "reused", 0.0, self.reused[name])
+            carried = {"coverage": self.carried[name]} if name in self.carried else None
+            self.record(name, "reused", 0.0, self.reused[name], extra=carried)
             return
         started = time.monotonic()
         tmp = self.run_tmp / f"{log.stem}.{name}"
@@ -568,12 +582,33 @@ class Runner:
             # pre-existing failure cannot hide a new regression elsewhere.
             text = (log.parent / f"{log.stem}.{name}.log").read_text(errors="replace")
             seconds = time.monotonic() - started
-            failures = setup_failures(name, text) + failure_signatures(text)
-            self.record(name, "failure", seconds, str(error), failures)
+            setup = setup_failures(name, text)
+            # Tests that ran still measured coverage; a setup failure measured nothing.
+            extra = None if setup else self.collect_coverage(work, name)
+            failures = setup + failure_signatures(text)
+            self.record(name, "failure", seconds, str(error), failures, extra=extra)
             return
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.record(name, "success", time.monotonic() - started)
+        extra = self.collect_coverage(work, name)
+        self.record(name, "success", time.monotonic() - started, extra=extra)
+
+    def collect_coverage(self, work: Path, name: str) -> dict[str, Any] | None:
+        """This job's coverage artifact plus any it carries from reused evidence.
+
+        A job with no artifact gets no ``coverage`` entry: it can never satisfy the
+        coverage verdict or be reused as coverage evidence."""
+        if name not in MEASURED:
+            return None
+        try:
+            created = utcnow()
+            digest = ci_coverage.collect(work, name, self.blobs, created, self.store)
+        except (ci_coverage.Incompatible, OSError, ValueError, sqlite3.Error) as error:
+            LOG.warning("%s coverage not collected: %s", name, error)
+            return None
+        # Empty when the job selected no test; the verdict refuses an empty list for a
+        # job whose plan selected tests.
+        return {"coverage": [*self.carried.get(name, []), *([digest] if digest else [])]}
 
     def run_lane(self, work: Path, lane: list[tuple[str, list[str]]], log: Path) -> None:
         first, shards = split_shards(lane)
@@ -605,10 +640,12 @@ class Runner:
         seconds: float,
         detail: str = "",
         failures: list[str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         result = {"name": name, "status": status, "seconds": round(seconds, 1), "detail": detail}
         if failures is not None:
             result["failures"] = failures
+        result.update(extra or {})
         with self.lock:
             self.results.append(result)
             if self.checkpoint is not None:
@@ -714,15 +751,10 @@ class Runner:
             if (base, tree) == (self.base, self.tree):
                 self.resume(key_for(base, tree), record, needed)
                 continue
+            entries = {job["name"]: job for job in record.get("jobs", ())}
             record_flags = set(record.get("flags", ()))
             done = (
-                {
-                    job["name"]
-                    for job in record.get("jobs", ())
-                    if job["status"] == "success"
-                    and job["name"] not in UNREUSABLE
-                    and (JOB_FLAGS.get(job["name"], frozenset()) & current_flags) <= record_flags
-                }
+                self.reusable(entries, current_flags, record_flags)
                 - set(self.reused)
                 - set(self.partial)
             )
@@ -745,6 +777,7 @@ class Runner:
                 continue
             for name in done & needed:
                 self.adopt(name, key_for(base, tree), plan, delta)
+                self.carry(name, entries[name])
         plan["python_tests_run"] = self.partial.get("python", ("", tests))[1]
         plan["integration_focus_run"] = {
             job: self.partial.get(name, ("", focus[job]))[1] for name, job in shard_jobs.items()
@@ -765,10 +798,18 @@ class Runner:
             name = job["name"]
             if name not in needed or name in self.reused or name in self.partial:
                 continue
+            if job["status"] not in ("success", "reused") or not self.coverage_intact(job):
+                continue
             if job["status"] == "success":
                 self.reused[name] = key
-            elif job["status"] == "reused" and job.get("detail"):
+            elif job.get("detail"):
                 self.reused[name] = str(job["detail"])  # the evidence it came from
+            self.carry(name, job)
+
+    def carry(self, name: str, job: dict[str, Any]) -> None:
+        """An adopted measured job brings the coverage artifacts of its earlier run."""
+        if name in MEASURED and (name in self.reused or name in self.partial):
+            self.carried[name] = list(job["coverage"])
 
     def adopt(self, name: str, key: str, plan: dict[str, Any], delta: dict[str, Any]) -> None:
         """Reuse an earlier job result whole, or rerun only what the later change affects.
@@ -790,9 +831,33 @@ class Runner:
             else:
                 self.partial[name] = (key, rerun)
 
+    def reusable(
+        self, entries: dict[str, dict[str, Any]], current: set[str], earlier: set[str]
+    ) -> set[str]:
+        """Successful jobs of an earlier record that ran this run's flagged commands;
+        measured ones only with intact coverage."""
+        return {
+            name
+            for name, job in entries.items()
+            if job["status"] == "success"
+            and name not in UNREUSABLE
+            and (JOB_FLAGS.get(name, frozenset()) & current) <= earlier
+            and self.coverage_intact(job)
+        }
+
+    def coverage_intact(self, job: dict[str, Any]) -> bool:
+        """A measured job counts only with every coverage artifact it names, unaltered."""
+        if job["name"] not in MEASURED:
+            return True
+        found = job.get("coverage")
+        return isinstance(found, list) and ci_coverage.verified(self.store, found)
+
     def reproduction_plan(self, jobs: list[str]) -> list[str]:
-        """The full plan's jobs a targeted baseline reruns, with the builds they need."""
+        """The full plan's jobs a targeted baseline reruns, with the builds they need.
+        Reproducing the coverage verdict reruns every measured job it combines."""
         wanted = {job for job in jobs if result_name(job) in self.only}
+        if "coverage" in self.only:
+            wanted |= {job for job in jobs if result_name(job) in MEASURED}
         unknown = self.only - {result_name(job) for job in jobs}
         if unknown:
             raise ValueError(f"Not in the full plan: {', '.join(sorted(unknown))}")
@@ -800,6 +865,129 @@ class Runner:
             if {result_name(job) for job in wanted} & consumers:
                 wanted.add(producer)
         return sorted(wanted)
+
+    def prepare_coverage(self, work: Path, commit: str, plan: dict[str, Any]) -> None:
+        """Plan the coverage verdict wherever a measured job runs, and install the plugin."""
+        if {result_name(job) for job in plan["plan"]} & MEASURED:
+            plan["plan"] = [*plan["plan"], "coverage"]
+        self.blobs = ci_coverage.blobs(lambda *args: git(self.mirror, *args), commit)
+        ci_coverage.prepare(work)
+
+    def coverage_baseline(self) -> dict[str, Any] | None:
+        """The signed coverage verdict of this base, or of its newest main ancestor.
+
+        A merged pull request leaves main with the tree it verified, so its verdict is
+        main's coverage and the chain needs a full run only to start. Artifacts are
+        content-addressed and checked file by file, so the verdict may come from an
+        earlier runner; an incomplete or unverifiable one never serves."""
+        history = git(self.mirror, "log", "--first-parent", "--format=%T", "-n", "1000", self.base)
+        age = {tree: index for index, tree in reversed(list(enumerate(history.split())))}
+        found = []
+        for path in (self.state / "evidence").glob("*.json"):
+            base, _, tree = path.stem.partition("-")
+            if tree not in age:
+                continue
+            try:
+                record = read_evidence(self.state, base, tree) or {}
+            except (OSError, ValueError, KeyError):
+                continue
+            if record.get("status") not in FINISHED:
+                continue
+            for job in record.get("jobs", ()):
+                if job["name"] == "coverage" and not any(
+                    failure.startswith(COVERAGE_UNUSABLE) for failure in job.get("failures", ())
+                ):
+                    found.append(((age[tree], not job["full"]), job))
+        return min(found, key=lambda item: item[0])[1] if found else None
+
+    def measured_evidence(self, plan: dict[str, Any]) -> tuple[list[str], list[str]]:
+        """Every measured job's artifacts, and a failure for each job without them."""
+        results = {result["name"]: result for result in self.results}
+        focus = integration_focus(plan) | plan.get("integration_focus_run", {})
+        selected = {
+            "python": plan.get("python_tests", "all"),
+            **{f"integration-{SHARDS[job]}": focus.get(job, "all") for job in SHARDS},
+        }
+        digests: list[str] = []
+        failures = []
+        for name in sorted({result_name(job) for job in plan["plan"]} & MEASURED):
+            found = results.get(name, {}).get("coverage")
+            if found is None or (not found and selected[name] != "none"):
+                failures.append(f"coverage incomplete: {name} has no coverage evidence")
+            else:
+                digests += found
+        return digests, failures
+
+    def coverage_verdict(self, work: Path, commit: str, plan: dict[str, Any], log: Path) -> None:
+        """Combined unit and integration coverage (scripts/ci_coverage.py).
+
+        A full run needs coverage from every measured job and the floor. A pull request
+        adds its own and reused evidence to main's newest verdict and needs the floor, no
+        regression against the full baseline behind that verdict, and the floor on its
+        changed statements. Missing or incompatible evidence is a failure, never a pass.
+        """
+        if "coverage" not in plan["plan"] or self.stop.is_set():
+            return
+        started = time.monotonic()
+        lines: list[str] = []
+        extra: dict[str, Any] = {"full": self.full}
+        digests, failures = self.measured_evidence(plan)
+        try:
+            pool = list(digests)
+            baseline = None if self.full else self.coverage_baseline()
+            if baseline is not None:
+                pool = [*baseline["coverage"], *pool]
+            elif not self.full:
+                failures.append("coverage incomplete: no coverage baseline of main")
+            artifacts = [ci_coverage.load(self.store, digest) for digest in dict.fromkeys(pool)]
+            arcs, used, notes = ci_coverage.combine(
+                artifacts, self.blobs, ci_coverage.host_version()
+            )
+            lines += [f"set aside: {note}" for note in notes]
+            report = ci_coverage.report(work, arcs, self.blobs)
+            total = ci_coverage.total(report)
+            floor = ci_coverage.floor(git(self.mirror, "show", f"{self.base}:pyproject.toml"))
+            # The full baseline's total travels with the chain, so small drops inside the
+            # tolerance cannot add up from one merge to the next.
+            reference = baseline["reference"] if baseline else round(total, 2)
+            extra.update(total=round(total, 2), reference=reference, coverage=used)
+            lines.append(f"combined total {total:.2f}% (floor {floor:g}%)")
+            if total < floor:
+                failures.append("coverage total below floor")
+            if baseline is not None:
+                lines.append(f"full baseline {reference:.2f}%")
+                if total < reference - COVERAGE_TOLERANCE:
+                    failures.append("coverage regression against the main baseline")
+            if not self.full:
+                changed = ci_coverage.changed_lines(
+                    lambda *args: git(self.mirror, *args), self.base, commit
+                )
+                problem = ci_coverage.changed_shortfall(report, changed, floor)
+                if problem:
+                    lines.append(f"changed lines: {problem}")
+                    failures.append("coverage of changed lines below floor")
+        except (
+            ci_coverage.Incompatible,
+            OSError,
+            ValueError,
+            KeyError,
+            sqlite3.Error,
+            subprocess.SubprocessError,
+        ) as error:
+            failures.append("coverage unverifiable")
+            lines.append(f"unverifiable: {error}")
+        lines += failures
+        (log.parent / f"{log.stem}.coverage.log").write_text("\n".join(lines) + "\n")
+        status = "failure" if failures else "success"
+        detail = "; ".join(lines)[:500]
+        self.record(
+            "coverage",
+            status,
+            time.monotonic() - started,
+            detail,
+            sorted(failures) if failures else None,
+            extra=extra,
+        )
 
     def trusted_checks(self, work: Path, commit: str) -> None:
         """Release-safety gates evaluated with host code, never the candidate's copy."""
@@ -830,8 +1018,11 @@ class Runner:
 
     @staticmethod
     def unit_commands(plan: dict[str, Any], selected: set[str], numerical: bool) -> list[str]:
+        """Unit test commands, each measured for combined coverage (scripts/ci_coverage.py).
+        The coverage job, not the unit run alone, enforces the floor."""
         uv = "uv run --locked --no-sync"
-        unit = "make test-coverage"
+        measured = ci_coverage.environment("python")
+        gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
         tests = plan.get("python_tests_run", plan.get("python_tests", "all"))
         # The policy job runs the policy suites; they test scripts/, outside the
         # coverage source, so the unit job need not run them a second time.
@@ -841,19 +1032,16 @@ class Runner:
         ignore = "".join(f" --ignore={test}" for test in policy)
         if tests == "none":
             return []
-        if tests != "all":
-            marker = "" if numerical else "-m 'not numerical' "
-            if len(tests.split()) < PARALLEL_FROM:
-                return [f"{uv} pytest -q {marker}{tests}"]
-            # A large selection runs like the full suite: workers, paced by the slot gate.
-            gate = "uv run --no-project --quiet python -I scripts/host_resources.py gate"
-            return [
-                f"PYTEST_XDIST_AUTO_NUM_WORKERS={PYTEST_WORKERS} {gate} --label test-python"
-                f" -- {uv} pytest -q -n auto {marker}{tests}"
-            ]
-        if numerical:
-            return [f'PYTEST_ADDOPTS="{ignore.strip()}" {unit}' if ignore else unit]
-        return [f"PYTEST_ADDOPTS=\"-m 'not numerical'{ignore}\" {unit}"]
+        marker = "" if numerical else "-m 'not numerical' "
+        if tests != "all" and len(tests.split()) < PARALLEL_FROM:
+            return [f"{measured}{uv} pytest -q {marker}{tests}"]
+        # A large selection or the full suite: workers, paced by the slot gate.
+        label = "test-python" if tests != "all" else "test-coverage"
+        target = tests if tests != "all" else f"--ignore=tests/integration{ignore}"
+        return [
+            f"{measured}PYTEST_XDIST_AUTO_NUM_WORKERS={PYTEST_WORKERS} {gate} --label {label}"
+            f" -- {uv} pytest -q -n auto {marker}{target}"
+        ]
 
     @staticmethod
     def jobs(plan: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], ...]:
@@ -899,7 +1087,10 @@ class Runner:
         def lane(names: tuple[str, ...]) -> list[tuple[str, list[str]]]:
             return [(name, commands[name]) for name in names if name in selected]
 
-        recovery = [f"MATCHFORGE_RELEASE_REAL_TESTS=1 {uv} pytest -q {RECOVERY_TESTS}"]
+        recovery = [
+            f"{ci_coverage.environment('integration-recovery')}"
+            f"MATCHFORGE_RELEASE_REAL_TESTS=1 {uv} pytest -q {RECOVERY_TESTS}"
+        ]
         # Focused verification: each shard runs only its affected tests (ci_selection);
         # the core shard adds the Go database suites when the plan needs them.
         focus = integration_focus(plan) | plan.get("integration_focus_run", {})
@@ -919,7 +1110,10 @@ class Runner:
             job: (
                 f"integration-{shard}",
                 (recovery if shard == "recovery" else [])
-                + [f"{env(job)}INTEGRATION_SHARD={shard} make integration-check"],
+                + [
+                    f"{ci_coverage.environment(f'integration-{shard}')}{env(job)}"
+                    f"INTEGRATION_SHARD={shard} make integration-check"
+                ],
             )
             for job, shard in SHARDS.items()
             if job in selected
@@ -1042,6 +1236,7 @@ class Runner:
         skipped_envs: list[str] = []
         try:
             plan = self.plan(work, commit, NO_COMPARISON if self.full else "")
+            self.prepare_coverage(work, commit, plan)
             if self.only:
                 plan["plan"] = self.reproduction_plan(plan["plan"])
             record.update(
@@ -1084,6 +1279,7 @@ class Runner:
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(lane_runner, lanes))
                 lane_runner(serial)
+                self.coverage_verdict(work, commit, plan, log)
             failed = [r for r in self.results if r["status"] == "failure"]
             record["status"] = "failure" if failed else "success"
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -1324,6 +1520,16 @@ def clean(state: Path) -> list[str]:
                 removed += reap_stacks(state / "work")
             finally:
                 legacy.close()
+        # Coverage artifacts stay while any evidence record names them.
+        referenced: set[str] = set()
+        for path in (state / "evidence").glob("*.json"):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            for job in record.get("jobs", ()):
+                referenced.update(job.get("coverage") or ())
+        removed += ci_coverage.stale(state / "coverage", referenced)
     return removed
 
 
