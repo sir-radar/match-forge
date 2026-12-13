@@ -40,6 +40,11 @@ sync)
     if [ -n "${FAKE_UV_LOG:-}" ]; then
         echo "sync $*" >> "$FAKE_UV_LOG"
     fi
+    if [ -n "${FAKE_UV_WATCH:-}" ]; then
+        # Whether the environment being replaced still exists while uv builds.
+        if [ -e "$FAKE_UV_WATCH" ]; then echo present; else echo absent; fi \
+            >> "$FAKE_UV_WATCH.during-sync"
+    fi
     venv="${UV_PROJECT_ENVIRONMENT:-.venv}"
     mkdir -p "$venv/bin" "$venv/lib/python3.13/site-packages"
     printf 'home = /usr/bin\\ninclude-system-site-packages = false\\nversion = 3.13.14\\n' \\
@@ -567,3 +572,54 @@ def test_serial_next_build_stage_timing_excludes_prior_stages(tmp_path: Path, so
     timing = stages(tmp_path / "releases" / commit)
     assert timing["go_build"] >= 2
     assert timing["next_build"] < 2
+
+
+def _python_release(tmp_path: Path, source: Path, **env: str) -> Path:
+    result = prepare(tmp_path, source, MATCHFORGE_PREPARE_PARALLEL_MIN_MB="0", **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return tmp_path / "releases" / git(source, "rev-parse", "HEAD")
+
+
+def _commit(source: Path, text: str) -> None:
+    (source / "worker.py").write_text(text)
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", text)
+
+
+@pytest.mark.parametrize("affected", ["", "python_deps,python_code"])
+def test_a_full_build_reuses_the_live_python_env_of_the_same_key(
+    tmp_path: Path, source: Path, affected: str
+) -> None:
+    """A full build (no reusable release) or a python_deps change that leaves the
+    key alone used to delete the shared environment the serving release, its
+    operation worker and detached jobs run from, then rebuild it: the worker failed
+    with exit 126 (13 December 2026). The verified environment is reused instead."""
+    (source / "pyproject.toml").write_text('[project]\nname = "mf"\nversion = "0.1.0"\n')
+    (source / "uv.lock").write_text("version = 1\n")
+    _commit(source, "X = 0\n")
+    uv_log = tmp_path / "uv.log"
+    live = (_python_release(tmp_path, source, FAKE_UV_LOG=str(uv_log)) / ".venv").resolve()
+    marker = live / "in-use"
+    marker.write_text("serving\n")
+    _commit(source, "X = 1\n")
+    env = {"MATCHFORGE_AFFECTED_COMPONENTS": affected} if affected else {}
+    release = _python_release(tmp_path, source, FAKE_UV_LOG=str(uv_log), **env)
+    assert (release / ".venv").resolve() == live
+    assert marker.read_text() == "serving\n"
+    assert len(uv_log.read_text().splitlines()) == 1
+
+
+def test_a_broken_python_env_stays_until_its_replacement_is_built(
+    tmp_path: Path, source: Path
+) -> None:
+    (source / "pyproject.toml").write_text('[project]\nname = "mf"\nversion = "0.1.0"\n')
+    (source / "uv.lock").write_text("version = 1\n")
+    _commit(source, "X = 0\n")
+    live = (_python_release(tmp_path, source) / ".venv").resolve()
+    (live / "bin/python").unlink()
+    _commit(source, "X = 1\n")
+    release = _python_release(tmp_path, source, FAKE_UV_WATCH=str(live))
+    assert (live.parent / f"{live.name}.during-sync").read_text() == "present\n"
+    assert (release / ".venv").resolve() == live
+    assert (live / "bin/python").is_file()
+    assert not list(live.parent.glob(".corrupt.*"))

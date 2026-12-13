@@ -876,7 +876,7 @@ def test_provider_holds_read_the_manifest_their_handler_names(
     monkeypatch.setattr(
         worker,
         "connect",
-        lambda *, read_only=True: FakeConnection() if read_only else HoldConnection(),
+        lambda *, read_only=True, **_: FakeConnection() if read_only else HoldConnection(),
     )
     monkeypatch.setattr(worker, "backup", lambda key, identity, progress: {})
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
@@ -921,7 +921,7 @@ def test_provider_kickoffs_continue_until_no_row_is_pending(
         return run
 
     monkeypatch.setattr(worker, "reviewed_input", lambda op, running, path: Path(path))
-    monkeypatch.setattr(worker, "connect", lambda *, read_only=True: WriteConnection())
+    monkeypatch.setattr(worker, "connect", lambda *, read_only=True, **_: WriteConnection())
     monkeypatch.setattr(worker, "backup", lambda key, identity, progress: backups.append(key))
     monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
     monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
@@ -1570,20 +1570,19 @@ def test_stale_plan_does_not_preempt_backup_and_resweep_sets_timeout_and_prepare
     assert not worker.reconcile_team_identities(operation, progress, state["running"])
     assert adopted == ["team-identity"]
 
-    # 2. The history sweep (its own operation now) raises statement_timeout before
-    # history_candidate_days, and a timeout there is an ordinary retried failure.
+    # 2. The history sweep (its own operation now) opens its discovery connection with
+    # a longer statement_timeout, and a timeout there is an ordinary retried failure.
     module, sweeper, sweep_operation, sweep_state = _sweep_worker(tmp_path / "sweep", monkeypatch)
-    executed: list[str] = []
+    limits: list[str] = []
 
-    class RecordingConnection(FakeWritableConnection):
-        def execute(self, sql: str, params: Any = None) -> Any:
-            executed.append(sql)
-            return super().execute(sql, params)
+    def recording(**options: Any) -> FakeWritableConnection:
+        limits.append(options.get("statement_timeout", "15s"))
+        return FakeWritableConnection()
 
-    monkeypatch.setattr(sweeper, "connect", lambda **_: RecordingConnection())
+    monkeypatch.setattr(sweeper, "connect", recording)
 
     def fail_history(db: object) -> list[date]:
-        assert any("statement_timeout" in sql for sql in executed), executed
+        assert limits[-1] == "10min", limits
         raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
 
     monkeypatch.setattr(module.matchday_duplicates, "history_candidate_days", fail_history)
