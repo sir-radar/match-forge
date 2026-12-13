@@ -12,6 +12,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -111,6 +112,25 @@ DUPLICATE_RESWEEP_AFTER = timedelta(hours=24)
 # Between sweeps the operation checks this often for days R08 requested.
 DUPLICATE_IDLE_CHECK = timedelta(minutes=15)
 DUPLICATE_SWEEP_ID = "duplicate-history-sweep"
+# A member once hidden by a duplicate decision that is no longer active, served again
+# at the same kickoff and pairing as that decision's representative (a recreation).
+RECREATED_DUPLICATES = """
+WITH superseded AS MATERIALIZED (
+    SELECT DISTINCT r.member_fixture_id AS member,r.representative_fixture_id AS rep
+    FROM football.fixture_identity_resolutions r
+    WHERE NOT r.active AND r.resolution_status='DUPLICATE_RESOLVED'
+      AND r.member_fixture_id<>r.representative_fixture_id
+), slots AS MATERIALIZED (
+    SELECT s.member,s.rep FROM superseded s
+    JOIN football.product_fixtures m ON m.fixture_id=s.member
+    JOIN football.product_fixtures k ON k.fixture_id=s.rep
+    WHERE m.kickoff_at=k.kickoff_at AND m.home_team_id=k.home_team_id
+      AND m.away_team_id=k.away_team_id
+)
+SELECT count(DISTINCT member) FROM slots
+WHERE EXISTS (SELECT 1 FROM football.product_serving_fixtures v WHERE v.fixture_id=slots.member)
+  AND EXISTS (SELECT 1 FROM football.product_serving_fixtures v WHERE v.fixture_id=slots.rep)
+"""
 R08_OPERATION_ID = "v3-r08-id-team-reconciliation"
 TRANSIENT_SQLSTATES = {"40001", "40P01", "55P03", "57014", "57P01", "57P03"}
 # lock_not_available: waited for as resources (backoff up to 30 min) before retries count.
@@ -2186,6 +2206,7 @@ class Worker:
                     # load it outlived the 15-second default (9 December 2026).
                     db.execute("SET statement_timeout = '10min'")
                     found = matchday_duplicates.history_candidate_days(db)
+                    recreated = self.recreated_duplicates(db)
                 # Days with an unresolved or failed pair are swept again even when the
                 # discovery no longer names them (their other pairs settled), so no
                 # held pair waits on discovery to be seen again.
@@ -2196,6 +2217,7 @@ class Worker:
                 sweep.update(
                     history_started_at=iso(self.now()), discovered=len(found), days=len(days),
                     days_done=0, totals={}, attempts={}, completed_at=None,
+                    recreated_pairs=recreated,
                 )  # fmt: skip
                 queue = self.ordered_days(days)
             elif requested:
@@ -2217,10 +2239,13 @@ class Worker:
         # Kept for readers of the earlier list; every failed day, not the last 50.
         sweep["failed"] = [{"date": day, **item} for day, item in sorted(failed_days.items())]
         sweep.update(self.register_counts(unresolved))
+        finished = not queue and not sweep.get("completed_at")
+        if finished:
+            sweep["completed_at"] = iso(self.now())
+        sweep["summary"] = self.sweep_report(sweep, unresolved, queue)
+        if finished:
+            write_private(directory / "duplicate-reassessment.json", sweep)
         if not queue:
-            if not sweep.get("completed_at"):
-                sweep["completed_at"] = iso(self.now())
-                write_private(directory / "duplicate-reassessment.json", sweep)
             due = parse_time(sweep["history_started_at"]) + DUPLICATE_RESWEEP_AFTER
             progress.update(
                 status="WAITING_FOR_PREREQUISITES",
@@ -2347,7 +2372,9 @@ class Worker:
         for cluster in result.get("remaining", []):
             entry = {name: cluster.get(name) for name in (
                 "fixture_ids", "disposition", "refusal", "blockers")}  # fmt: skip
-            entries[frozenset(entry["fixture_ids"])] = entry
+            ids = frozenset(entry["fixture_ids"])
+            entry["first_seen_at"] = (previous.get(ids) or {}).get("first_seen_at") or now
+            entries[ids] = entry
         for failure in result.get("failures") or []:
             if not failure["fixture_ids"]:
                 continue
@@ -2363,6 +2390,7 @@ class Worker:
                 "attempts": int(prior.get("attempts", 0)) + 1 if failed_before else 1,
                 "first_failed_at": prior.get("first_failed_at") if failed_before else now,
                 "last_failed_at": now,
+                "first_seen_at": prior.get("first_seen_at") or now,
             }
         covered = {fixture for ids in entries for fixture in ids}
         for ids, prior in previous.items():
@@ -2408,6 +2436,77 @@ class Worker:
         }
 
     @staticmethod
+    def recreated_duplicates(db: psycopg.Connection[Any]) -> int | None:
+        """Pairs a duplicate decision once hid, now both served again after that decision
+        was reversed or superseded: a duplicate that came back. None when not measured."""
+        try:
+            row = db.execute(RECREATED_DUPLICATES).fetchone()
+        except psycopg.Error:
+            db.rollback()
+            return None
+        return int(row[0]) if row else 0
+
+    def sweep_report(
+        self, sweep: dict[str, Any], unresolved: dict[str, Any], queue: list[str]
+    ) -> dict[str, Any]:
+        """The latest sweep's own numbers for Admin, never added up across sweeps.
+
+        Resolved and dismissed are what this sweep did; held, failed and recurring
+        are the register now. Recurring pairs were already held before this sweep
+        began; recreated pairs are duplicates a decision once hid that are served again.
+        """
+        totals = sweep.get("totals") or {}
+        started = sweep.get("history_started_at") or ""
+        entries = [entry for day in unresolved.values() for entry in day]
+        failed = [entry for entry in entries if entry.get("disposition") == "FAILED"]
+        reasons: Counter[str] = Counter()
+        for entry in entries:
+            if entry.get("disposition") == "FAILED":
+                reasons[str(entry.get("refusal"))] += 1
+                continue
+            codes = {str(item).split(":")[0] for item in entry.get("blockers") or []}
+            refusal = str(entry.get("refusal") or "").removeprefix("NEEDS_OWNER:").split(":")[0]
+            for code in codes or {refusal or "UNSPECIFIED"}:
+                reasons[code] += 1
+        providers = Counter(
+            str((entry.get("failure") or {}).get("provider") or "unknown")
+            for entry in failed
+            if entry.get("refusal") == pair_failures.PERMISSION_REFUSED
+        )
+        due = parse_time(started) + DUPLICATE_RESWEEP_AFTER if started else None
+        return {
+            "started_at": started or None,
+            "completed_at": sweep.get("completed_at"),
+            "next_sweep_at": iso(due) if due else None,
+            "days": {
+                "discovered": int(sweep.get("discovered", 0)),
+                "scheduled": int(sweep.get("days", 0)),
+                "done": int(sweep.get("days_done", 0)),
+                "left": len(queue),
+                "failed": len(sweep.get("failed_days") or {}),
+            },
+            "pairs": {
+                "resolved": int(totals.get("RESOLVED", 0)),
+                "dismissed": int(totals.get("DISMISSED", 0)),
+                "awaiting_evidence": sum(
+                    e.get("disposition") == "AWAITING_EVIDENCE" for e in entries
+                ),
+                "owner_decision": sum(e.get("disposition") == "OWNER_DECISION" for e in entries),
+                "failed": len(failed),
+                "permission_refused": sum(providers.values()),
+                "unconfirmed": sum("unconfirmed_since" in entry for entry in failed),
+                "recurring": sum(
+                    bool(started) and str(entry.get("first_seen_at") or "") < started
+                    for entry in entries
+                ),
+                "recreated": sweep.get("recreated_pairs"),
+            },
+            "reasons": dict(reasons.most_common(12)),
+            "permission_refusals": dict(sorted(providers.items())),
+            "failure_classes": dict(sorted(Counter(str(e.get("refusal")) for e in failed).items())),
+        }
+
+    @staticmethod
     def sweep_summary(sweep: dict[str, Any]) -> str:
         return (
             f"Swept {sweep.get('days_done', 0)} of {sweep.get('days', 0)} duplicate days; "
@@ -2422,8 +2521,15 @@ class Worker:
         if register.exists():
             return
         legacy = self.directory / "operation-evidence" / R08_OPERATION_ID
-        if (legacy / "duplicate-unresolved.json").exists():
-            write_private(register, json.loads((legacy / "duplicate-unresolved.json").read_text()))
+        source = legacy / "duplicate-unresolved.json"
+        if source.exists():
+            # R08 kept no first sighting: its register's last write is the latest it can be.
+            seen = iso(datetime.fromtimestamp(source.stat().st_mtime, UTC))
+            adopted = {
+                day: [{"first_seen_at": seen, **entry} for entry in entries]
+                for day, entries in json.loads(source.read_text()).items()
+            }
+            write_private(register, adopted)
         r08 = operations.read_status(self.directory, R08_OPERATION_ID)
         self.request_duplicate_days(r08.get("duplicate_days") or [])
 

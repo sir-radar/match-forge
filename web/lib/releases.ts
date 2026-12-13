@@ -58,6 +58,8 @@ export type ReleaseOperation = {
   stages?: Record<string, { status: string; started_at?: string; finished_at?: string; error?: string }>;
   measurements?: Record<string, { before: number | null; after: number | null }>;
   issue_reports?: Record<string, { report: string; url?: string }>;
+  /** The duplicate history sweep's latest report (#1197); other operations have none. */
+  duplicate_sweep?: { summary?: DuplicateSweepSummary };
   /** Times the step gave its lock to a waiting release, and how long that took (#929). */
   cutover_yields?: { count: number; last_at?: string; last_seconds?: number; max_seconds?: number; breaches?: number };
 };
@@ -70,6 +72,16 @@ export type OperationResumeReview = {
 type OperationJob = {
   job_id: string; pid: number; started_at: string; release_sha: string; log?: string;
   exit_code?: number | null; finished_at?: string; stopped_for_pause?: boolean; stopped_for_cutover?: boolean;
+};
+/** One duplicate history sweep's own numbers: this sweep's days and resolutions, and the
+ * register of held and failed pairs as it stands. Never added up across sweeps. */
+export type DuplicateSweepSummary = {
+  started_at: string | null; completed_at: string | null; next_sweep_at: string | null;
+  days: Record<"discovered" | "scheduled" | "done" | "left" | "failed", number>;
+  pairs: Record<"resolved" | "dismissed" | "awaiting_evidence" | "owner_decision" | "failed" |
+    "permission_refused" | "unconfirmed" | "recurring", number> & { recreated: number | null };
+  reasons: Record<string, number>; permission_refusals: Record<string, number>;
+  failure_classes: Record<string, number>;
 };
 /** The worker's last recorded problem: a plain summary, the raw reason and the failed stage. */
 export type OperationFailure = { at: string; summary: string; error?: string; stage?: string };
@@ -410,7 +422,24 @@ function isReleaseOperation(value: unknown): boolean {
     ["processed", "changed", "remaining", "retry_attempts", "max_attempts", "verified_decisions"].every((field) =>
       value[field] === undefined || typeof value[field] === "number" && Number.isSafeInteger(value[field]) && value[field] >= 0) &&
     (value.backup_evidence === undefined || validOperationBackup(value.backup_evidence)) &&
+    (value.duplicate_sweep === undefined || isObject(value.duplicate_sweep) &&
+      (value.duplicate_sweep.summary === undefined || validDuplicateSweep(value.duplicate_sweep.summary))) &&
     validCommandEvidence(value);
+}
+
+const DUPLICATE_DAYS = ["discovered", "scheduled", "done", "left", "failed"];
+const DUPLICATE_PAIRS = ["resolved", "dismissed", "awaiting_evidence", "owner_decision", "failed",
+  "permission_refused", "unconfirmed", "recurring"];
+const nonNegative = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const counts = (value: unknown) => isObject(value) && Object.values(value).every(nonNegative);
+
+export function validDuplicateSweep(value: unknown): value is DuplicateSweepSummary {
+  return isObject(value) && isObject(value.days) && isObject(value.pairs) &&
+    ["started_at", "completed_at", "next_sweep_at"].every((field) => value[field] === null || typeof value[field] === "string") &&
+    DUPLICATE_DAYS.every((field) => nonNegative((value.days as Record<string, unknown>)[field])) &&
+    DUPLICATE_PAIRS.every((field) => nonNegative((value.pairs as Record<string, unknown>)[field])) &&
+    (value.pairs.recreated === null || nonNegative(value.pairs.recreated)) &&
+    counts(value.reasons) && counts(value.permission_refusals) && counts(value.failure_classes);
 }
 
 function validResumeReview(value: unknown): boolean {
