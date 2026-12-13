@@ -123,7 +123,7 @@ def test_structured_only_links_keep_existing_proof_clusters_separate(
 
 
 def test_similar_names_transliteration_plurals_abbreviations_and_negatives() -> None:
-    from football.product.domain import normalize_team_name, similar_names
+    from football.identity.names import normalize_team_name, similar_names
 
     assert similar_names(
         {normalize_team_name("Ghazl El Mahallah")},
@@ -419,8 +419,8 @@ def test_promesas_reserve_marker_and_impossible_schedule_remediation(
 
 
 def test_verified_aliases_spanish_reserve_phrases_and_elsewhere_not_played() -> None:
+    from football.identity.names import normalize_team_name, similar_names
     from football.product import fixture_duplicate_reports as reports
-    from football.product.domain import normalize_team_name, similar_names
     from football.product.external_match_context import name_form
 
     assert similar_names(

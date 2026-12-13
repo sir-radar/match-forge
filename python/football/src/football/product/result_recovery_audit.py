@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from psycopg import Connection
 
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.result_recovery import (
     _EXACT_MAPPING,
     EXHAUSTED_WINDOW_DETAIL,

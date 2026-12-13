@@ -253,8 +253,8 @@ def test_reconcile_exact_fixture_uses_trusted_competition_id(tmp_path: Path) -> 
 
 
 def test_soccerway_geography_synonyms_and_team_country_tags() -> None:
+    from football.identity.names import normalize_team_name
     from football.product.competition_geography import infer_competition_geography
-    from football.product.domain import normalize_team_name
 
     assert (
         infer_competition_geography("soccerway", "ANTIGUA & BARBUDA: ABFA Premier League")

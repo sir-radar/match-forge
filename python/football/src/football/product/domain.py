@@ -16,14 +16,6 @@ from uuid import UUID, uuid5
 
 from football.contracts.source import canonical_json_bytes
 
-# Name rules moved to football.identity.names; re-exported until every consumer imports
-# them from there (shared identity resolver, PRs 2-4).
-from football.identity.names import TRANSLITERATION as TRANSLITERATION
-from football.identity.names import fold as fold
-from football.identity.names import normalize_team_name as normalize_team_name
-from football.identity.names import similar_names as similar_names
-from football.identity.names import team_category as team_category
-
 if TYPE_CHECKING:
     from football.forecasting.pitchapi_v3 import TransferableParametersV1
 

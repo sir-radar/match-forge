@@ -33,8 +33,8 @@ from typing import Any
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.names import fold
 from football.product import official_source_lookup as lookup
-from football.product.domain import fold
 from football.product.external_source_http import source_url
 from football.product.official_source_catalog import canonical_domain
 

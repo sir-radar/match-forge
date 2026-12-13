@@ -8,7 +8,8 @@ from uuid import UUID
 
 from psycopg import Connection
 
-from football.product.domain import normalize_team_name, sha256_json
+from football.identity.names import normalize_team_name
+from football.product.domain import sha256_json
 from football.product.identity_admission import (
     RetainedIdentityVerifier,
     classify_mapping,

@@ -4,8 +4,8 @@ from pathlib import Path
 from uuid import UUID, uuid5
 
 import pytest
+from football.identity.names import normalize_team_name
 from football.product.competition_identity import competition_markers
-from football.product.domain import normalize_team_name
 from football.product.external_match_context import (
     competition_context,
     competition_relation,
@@ -1049,7 +1049,7 @@ def test_distinct_club_conflict_diagnosis_blocks_auto_merge_and_validates_schema
     import json
 
     import jsonschema
-    from football.product.domain import normalize_team_name
+    from football.identity.names import normalize_team_name
 
     countries = COUNTRIES | {"azerbaijan"}
     cand = fixture(

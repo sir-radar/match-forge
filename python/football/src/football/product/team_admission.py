@@ -34,7 +34,8 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name, similar_names, stable_id
+from football.identity.names import normalize_team_name, similar_names
+from football.product.domain import stable_id
 from football.product.schedule_corroboration import (
     MIN_TEAM_FIXTURES,
     PAIR_WINDOW,

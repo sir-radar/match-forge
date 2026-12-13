@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.external_prediction_association import load_known_team_index
 from psycopg import Connection
 from psycopg.rows import dict_row

@@ -20,7 +20,8 @@ from football.contracts.observations_v2 import (
     TeamStatisticObservationV2,
 )
 from football.contracts.observations_v3 import PlayerStatisticObservationV3
-from football.product.domain import fold, stable_id
+from football.identity.names import fold
+from football.product.domain import stable_id
 from football.product.history_requests import HistoryDeferred
 from football.product.live_resources import SAME_FEED
 from football.product.operational_provider_sync import OperationalProviderSync

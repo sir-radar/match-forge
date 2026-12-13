@@ -16,8 +16,9 @@ from jsonschema import ValidationError
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name
 from football.product.competition_geography import country_name
-from football.product.domain import normalize_team_name, sha256_json
+from football.product.domain import sha256_json
 from football.product.identity_admission import (
     RetainedIdentityVerifier,
     _objects,

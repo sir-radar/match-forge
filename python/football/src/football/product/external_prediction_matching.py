@@ -10,6 +10,7 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from football.identity.names import normalize_team_name, similar_names
 from football.product.competition_identity import (
     CompetitionNameKey,
     competition_alias_keys,
@@ -18,7 +19,6 @@ from football.product.competition_identity import (
     country_slug,
 )
 from football.product.competition_language import translated_names_agree
-from football.product.domain import normalize_team_name, similar_names
 from football.product.external_match_context import (
     CompetitionContext,
     CompetitionRelation,

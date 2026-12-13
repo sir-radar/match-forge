@@ -39,7 +39,7 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.providers.pitchapi import PitchApiFixture
 

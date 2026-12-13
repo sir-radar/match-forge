@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid5
 
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.schedule_corroboration import (
     Canonical,
     Observed,

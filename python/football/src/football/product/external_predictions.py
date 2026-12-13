@@ -16,12 +16,8 @@ from zoneinfo import ZoneInfo
 from psycopg import Connection
 from psycopg.rows import dict_row
 
-from football.product.domain import (
-    map_external_market,
-    normalize_team_name,
-    sha256_json,
-    stable_id,
-)
+from football.identity.names import normalize_team_name
+from football.product.domain import map_external_market, sha256_json, stable_id
 
 
 def settle_external_predictions(connection: Connection[Any], settled_at: datetime) -> int:

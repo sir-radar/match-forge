@@ -11,8 +11,8 @@ from typing import ClassVar
 from uuid import UUID
 
 from football.contracts.observations import CompetitionObservationV1, FixtureObservationV1
+from football.identity.names import fold
 from football.product.competition_identity import CompetitionNameKey, competition_name_key
-from football.product.domain import fold
 
 
 class Stage(StrEnum):

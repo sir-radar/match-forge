@@ -15,10 +15,13 @@ from football.identity.audit import read_database, report
 from football.identity.decisions import Basis, Outcome
 from football.identity.resolver import IdentityResolver
 from football.product.derived_standings import calculate_standings
+from football.product.external_match_recovery import _identify
+from football.product.external_prediction_association import load_candidates, team_alias_entries
 from football.product.operational_provider_sync import OperationalProviderSync
 from football.product.schedule_corroboration import _trusted_teams
 from football.product.sync_identity import ProductIdentityMixin
 from football.product.sync_support import FALLBACK_PROVIDER_CODE
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 PROVIDER = UUID(int=7100)
@@ -27,6 +30,8 @@ SS_LAZIO, LAZIO, LAZIO_FDORG, ROMA = (UUID(int=n) for n in range(7200, 7204))
 SERIE_A, SERIE_A_COPY, OTHER = UUID(int=7300), UUID(int=7301), UUID(int=7302)
 SEASON, SEASON_COPY = UUID(int=7400), UUID(int=7401)
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
+# Source time already passed: identity corrections apply from their source time on.
+PAST = datetime(2020, 1, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -94,8 +99,15 @@ def _team_mapping(c: psycopg.Connection[Any], team: UUID, native: str, method: s
     return UUID(str(row[0]))
 
 
-def _admit(c: psycopg.Connection[Any], kind: str, mapping: UUID, canonical: UUID) -> None:
-    """Admit a mapping with validated source evidence, as identity admission does."""
+def _admit(
+    c: psycopg.Connection[Any],
+    kind: str,
+    mapping: UUID,
+    canonical: UUID,
+    observed: datetime = NOW,
+) -> None:
+    """Admit a mapping with validated source evidence, as identity admission does.
+    A correction is in force once ``observed`` has passed."""
     resource = c.execute(
         """INSERT INTO football.source_resources (source_snapshot_id,provider_path,sha256,
                size_bytes,media_type,parse_status,validation_status,acquired_at)
@@ -109,7 +121,7 @@ def _admit(c: psycopg.Connection[Any], kind: str, mapping: UUID, canonical: UUID
                source_observed_at,evidence,evidence_sha256)
            VALUES (%s,%s,%s,'identity_test','native','CROSSWALK','test',%s,%s,%s,%s)""",
         (
-            kind, mapping, canonical, SNAPSHOT, NOW,
+            kind, mapping, canonical, SNAPSHOT, observed,
             Jsonb({"source_resource_id": str(resource[0]), "sha256": "a" * 64,
                    "provider_entity_id": "native"}), "b" * 64,
         ),
@@ -401,6 +413,7 @@ def test_schedule_corroboration_compares_trusted_teams_as_they_are_now(
         """The test's connection, whose rolled-back transaction a commit must not end."""
 
         execute = connection.execute
+        cursor = connection.cursor
 
         def commit(self) -> None:
             pass
@@ -408,3 +421,142 @@ def test_schedule_corroboration_compares_trusted_teams_as_they_are_now(
     sync = type("Sync", (), {"connection": InTransaction(), "provider_code": "identity_test"})()
     observed = [type("Observed", (), {"home": "487", "away": "unknown"})()]
     assert _trusted_teams(sync, observed) == {"487": SS_LAZIO}
+
+
+def test_a_provider_alias_counts_for_the_team_a_correction_gives_its_provider_team(
+    connection: psycopg.Connection[Any],
+) -> None:
+    connection.execute(
+        "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+        "normalized_name,team_id) VALUES ('identity_test','x','giallorossi',%s)",
+        (LAZIO,),
+    )
+    mapping = _team_mapping(connection, LAZIO, "x", "deterministic")
+    assert "giallorossi" in IdentityResolver(connection).team_names([LAZIO])[LAZIO]
+    # An admission corrects provider team x to Roma: its alias follows it.
+    _admit(connection, "team", mapping, ROMA, PAST)
+    names = IdentityResolver(connection).team_names([LAZIO, ROMA])
+    assert "giallorossi" not in names[LAZIO]
+    assert "giallorossi" in names[ROMA]
+
+
+def test_prediction_candidates_know_every_name_of_a_merged_team(
+    connection: psycopg.Connection[Any],
+) -> None:
+    connection.execute(
+        "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+        "normalized_name,team_id) VALUES ('identity_test','y','biancocelesti',%s)",
+        (LAZIO,),
+    )
+    kickoff = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    _fixture(connection, 9, SS_LAZIO, ROMA, kickoff)
+    _merge(connection, SS_LAZIO, LAZIO)
+    with connection.cursor(row_factory=dict_row) as cursor:
+        candidates = load_candidates(cursor, kickoff.date(), kickoff.date() + timedelta(days=1))
+    [candidate] = [c for c in candidates if c.home_team_id == SS_LAZIO]
+    # The absorbed team's own name and provider alias are the survivor's names now.
+    assert {"lazio", "biancocelesti"} <= set(candidate.home_names)
+
+
+def _alias(c: psycopg.Connection[Any], native: str, name: str, team: UUID) -> None:
+    c.execute(
+        "INSERT INTO football.product_team_aliases (provider_code,provider_team_id,"
+        "normalized_name,team_id) VALUES ('identity_test',%s,%s,%s)",
+        (native, name, team),
+    )
+
+
+def test_a_corrected_alias_follows_merges_and_their_reversal(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """An alias moved by a correction (56 in production) through a merge and its reversal."""
+    _alias(connection, "x", "giallorossi", LAZIO)
+    mapping = _team_mapping(connection, LAZIO, "x", "deterministic")
+    _admit(connection, "team", mapping, ROMA, PAST)  # provider team x is Roma
+
+    def state() -> tuple[set[UUID], UUID]:
+        resolver = IdentityResolver(connection)
+        names = resolver.team_names([SS_LAZIO, LAZIO, ROMA])
+        binding = resolver.provider_team_bindings("identity_test", ["x"])["x"]
+        return {team for team, known in names.items() if "giallorossi" in known}, (
+            binding.canonical_id
+        )
+
+    assert state() == ({ROMA}, ROMA)
+    merge = _merge(connection, SS_LAZIO, ROMA)
+    # Merged: the alias is the survivor's too, and the provider team binds to it.
+    assert state() == ({ROMA, SS_LAZIO}, SS_LAZIO)
+    _merge(connection, SS_LAZIO, ROMA, reverses=merge)
+    # Reversed: the alias returns to Roma alone; LAZIO never regains it.
+    assert state() == ({ROMA}, ROMA)
+
+
+def test_recovery_leaves_a_competition_unresolved_until_its_scope_is_mapped(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """No fallback: a scope without a mapping stays unresolved, whatever else is mapped."""
+    _competition_mapping(connection, SERIE_A, "torneo", "apertura")
+    _competition_mapping(connection, OTHER, "torneo", "clausura")
+
+    def resolve(name: str) -> UUID | None:
+        row: dict[str, Any] = {
+            "provider_code": "identity_test",
+            "provider_competition_id": "torneo",
+            "provider_competition_name": name,
+            "provider_home_team_id": "",
+            "provider_away_team_id": "",
+        }
+        with connection.cursor(row_factory=dict_row) as cursor:
+            _identify(cursor, [row])
+        found: UUID | None = row["competition_id"]
+        return found
+
+    assert (resolve("Apertura"), resolve("Clausura"), resolve("Torneo Final")) == (
+        SERIE_A,
+        OTHER,
+        None,
+    )
+    # Recorded evidence for the scope resolves it, and only that scope.
+    _competition_mapping(connection, SERIE_A, "torneo", "torneo final")
+    assert (resolve("Torneo Final"), resolve("Clausura")) == (SERIE_A, OTHER)
+
+
+def test_prediction_association_and_recovery_resolve_the_same_identities(
+    connection: psycopg.Connection[Any],
+) -> None:
+    """Both paths see one team: the survivor, with every name and reviewed alias."""
+    _alias(connection, "y", "biancocelesti", LAZIO)
+    connection.execute(
+        """INSERT INTO football.canonical_team_aliases (team_id,alias_name,normalized_name,
+               alias_kind,confidence,provenance,recorded_by)
+           VALUES (%s,'Le Aquile','le aquile','NICKNAME','CONFIRMED','test','test')""",
+        (LAZIO,),
+    )
+    for team, native in ((LAZIO, "h"), (ROMA, "a")):
+        _admit(connection, "team", _team_mapping(connection, team, native, "deterministic"), team)
+    _competition_mapping(connection, SERIE_A, "serie", "")
+    kickoff = datetime.now(UTC).replace(microsecond=0) + timedelta(days=2)
+    _fixture(connection, 10, LAZIO, ROMA, kickoff)
+    _merge(connection, SS_LAZIO, LAZIO)
+    held: dict[str, Any] = {
+        "provider_code": "identity_test",
+        "provider_competition_id": "serie",
+        "provider_competition_name": "Serie A",
+        "provider_home_team_id": "h",
+        "provider_away_team_id": "a",
+    }
+    with connection.cursor(row_factory=dict_row) as cursor:
+        [candidate] = [
+            c
+            for c in load_candidates(cursor, kickoff.date(), kickoff.date() + timedelta(days=1))
+            if c.fixture_id == UUID(int=7510)
+        ]
+        _identify(cursor, [held])
+    assert (held["home_team_id"], held["away_team_id"]) == (SS_LAZIO, ROMA)
+    assert (candidate.home_team_id, candidate.away_team_id) == (SS_LAZIO, ROMA)
+    assert held["competition_id"] == candidate.competition_id == SERIE_A
+    # The candidate lists its display name first, then the resolver's names.
+    assert set(held["home_names"]) == set(candidate.home_names[1:])
+    assert {"lazio", "biancocelesti", "ss lazio"} <= set(held["home_names"])
+    assert team_alias_entries(held["home_aliases"]) == candidate.home_aliases
+    assert [entry.name for entry in candidate.home_aliases] == ["Le Aquile"]

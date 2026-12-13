@@ -26,7 +26,8 @@ import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import fold, stable_id
+from football.identity.names import fold
+from football.product.domain import stable_id
 from football.product.team_merge import (
     apply_merge,
     census,

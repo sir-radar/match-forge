@@ -5,6 +5,7 @@ from uuid import UUID
 
 import pytest
 from football.forecasting.pitchapi_v3 import TransferableGoalModelV1, _poisson_forecast
+from football.identity.names import normalize_team_name, similar_names
 from football.product.domain import (
     Agreement,
     FinishedMatch,
@@ -17,8 +18,6 @@ from football.product.domain import (
     forecast_payload,
     league_rating,
     map_external_market,
-    normalize_team_name,
-    similar_names,
 )
 from jsonschema import Draft202012Validator
 

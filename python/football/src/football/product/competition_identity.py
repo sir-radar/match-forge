@@ -11,8 +11,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from football.identity.names import fold
 from football.product.competition_geography import normalize_geography
-from football.product.domain import fold
 
 WOMEN_WORDS = frozenset(
     {

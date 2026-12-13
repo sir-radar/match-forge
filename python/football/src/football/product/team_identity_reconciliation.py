@@ -34,6 +34,7 @@ from psycopg import Connection
 from psycopg.errors import CheckViolation, LockNotAvailable
 from psycopg.types.json import Jsonb
 
+from football.identity.names import TRANSLITERATION, normalize_team_name, similar_names
 from football.product import (
     competition_redirects,
     schedule_corroboration,
@@ -41,12 +42,7 @@ from football.product import (
     team_merge,
     team_native_continuity,
 )
-from football.product.domain import (
-    TRANSLITERATION,
-    normalize_team_name,
-    similar_names,
-    stable_id,
-)
+from football.product.domain import stable_id
 from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.schedule_corroboration import PAIR_WINDOW, category
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks

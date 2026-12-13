@@ -23,7 +23,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from psycopg import Connection
+from psycopg import Connection, Cursor
+from psycopg.rows import tuple_row
 
 from football.identity.decisions import Basis, Decision, Outcome
 from football.identity.names import normalize_team_name
@@ -51,11 +52,29 @@ _TEAM_NAMES_SQL = """WITH wanted AS (
     UNION SELECT w.t, d.absorbed_team_id FROM wanted w
     JOIN football.product_team_merge_decisions d ON d.survivor_team_id = w.root
     WHERE football.product_team_merge_at(d.absorbed_team_id, statement_timestamp()) = w.root
+), aliases AS (
+    -- Each member's own aliases and those of provider teams an admission moved to it;
+    -- an alias counts for the team its provider team is now (identity corrections),
+    -- as product_effective_team_aliases decides, through indexed lookups.
+    SELECT m.t, m.member, a.* FROM members m
+    JOIN football.product_team_aliases a ON a.team_id = m.member
+    UNION
+    SELECT m.t, m.member, a.* FROM members m
+    JOIN football.product_identity_admissions ad
+      ON ad.entity_type = 'team' AND ad.canonical_id = m.member
+    JOIN football.team_provider_mappings tm ON tm.id = ad.mapping_id AND tm.valid_to IS NULL
+    JOIN football.providers p ON p.id = tm.provider_id
+    JOIN football.product_team_aliases a
+      ON a.provider_code = p.code AND a.provider_team_id = tm.provider_team_id
 )
 SELECT m.t, pt.name FROM members m JOIN football.product_teams pt ON pt.team_id = m.member
 UNION
-SELECT m.t, a.normalized_name FROM members m
-JOIN football.product_team_aliases a ON a.team_id = m.member"""
+SELECT a.t, a.normalized_name FROM aliases a
+LEFT JOIN football.providers p ON p.code = a.provider_code
+LEFT JOIN football.team_provider_mappings tm
+  ON tm.provider_id = p.id AND tm.provider_team_id = a.provider_team_id AND tm.valid_to IS NULL
+WHERE COALESCE(football.product_team_identity_at(tm.id, statement_timestamp()), tm.team_id,
+               a.team_id) = a.member"""
 _TEAM_ALIAS_SQL = """SELECT football.product_team_merge_at(
            team_id, coalesce(%(at)s::timestamptz, statement_timestamp())), team_id
 FROM football.product_team_aliases
@@ -148,12 +167,16 @@ class IdentityResolver:
 
     # --- stored identities --------------------------------------------------------
 
+    def _execute(self, query: str, params: Any = None) -> Cursor[tuple[Any, ...]]:
+        """Run on the caller's connection with tuple rows, whatever its row factory."""
+        return self._connection.cursor(row_factory=tuple_row).execute(query, params)
+
     def teams(self, team_ids: Iterable[UUID], at: datetime | None = None) -> dict[UUID, UUID]:
         """The team each ID stands for, through merges in force at ``at`` (now if None)."""
         ids = set(team_ids)
         missing = [team for team in ids if (team, at) not in self._teams]
         if missing:
-            for team, root in self._connection.execute(
+            for team, root in self._execute(
                 """SELECT t, football.product_team_merge_at(t, coalesce(%s, statement_timestamp()))
                    FROM unnest(%s::uuid[]) t""",
                 (at, missing),
@@ -166,14 +189,16 @@ class IdentityResolver:
 
         Every stored name and provider alias of every identity of the team as merges in
         force make it: the team, the team it is merged into, and every team merged into
-        that one. Names only propose candidates; they never decide that two identities
+        that one. A provider alias counts for the team its provider team is now, after
+        identity corrections (``product_effective_team_aliases``).
+        Names only propose candidates; they never decide that two identities
         are one team.
         """
         wanted = set(team_ids)
         missing = [team for team in wanted if team not in self._team_names]
         if missing:
             found: dict[UUID, set[str]] = {team: set() for team in missing}
-            for team, name in self._connection.execute(_TEAM_NAMES_SQL, (missing,)):
+            for team, name in self._execute(_TEAM_NAMES_SQL, (missing,)):
                 if name and (form := normalize_team_name(name)):
                     found[team].add(form)
             self._team_names.update({team: frozenset(names) for team, names in found.items()})
@@ -200,7 +225,7 @@ class IdentityResolver:
         missing = [item for item in wanted if item not in cache]
         if missing:
             cache.update(
-                self._connection.execute(
+                self._execute(
                     f"SELECT i, {function}(i) FROM unnest(%s::uuid[]) i",  # noqa: S608 - fixed names
                     (missing,),
                 ).fetchall()
@@ -221,7 +246,7 @@ class IdentityResolver:
                 row[0]: TeamBinding(
                     row[0], row[1], row[2], row[3], row[4], row[5], float(row[6]), bool(row[7])
                 )
-                for row in self._connection.execute(
+                for row in self._execute(
                     _TEAM_BINDINGS_SQL, {"provider": provider, "natives": missing, "at": at}
                 )
             }
@@ -242,7 +267,7 @@ class IdentityResolver:
                 CompetitionBinding(
                     row[0], row[1], row[2], row[3], row[4], float(row[5]), bool(row[6])
                 )
-                for row in self._connection.execute(
+                for row in self._execute(
                     _COMPETITION_BINDINGS_SQL,
                     {"provider": provider, "native": native_id, "scope": scope},
                 )
@@ -269,7 +294,7 @@ class IdentityResolver:
         binding = self.provider_team_bindings(provider, (native_id,), at=at).get(native_id)
         if binding is not None:
             return binding.decision(provider)
-        alias = self._connection.execute(_TEAM_ALIAS_SQL, params).fetchone()
+        alias = self._execute(_TEAM_ALIAS_SQL, params).fetchone()
         if alias is not None:
             return Decision(
                 "team",
@@ -280,7 +305,7 @@ class IdentityResolver:
                 evidence={"alias_team_id": str(alias[1])},
             )
         if origin_id is not None:
-            found = self._connection.execute(
+            found = self._execute(
                 """SELECT football.product_team_merge_at(
                        id, coalesce(%s::timestamptz, statement_timestamp()))
                    FROM football.teams WHERE id = %s""",
@@ -340,7 +365,7 @@ class IdentityResolver:
                 evidence={"mapping_methods": sorted(methods)},
             )
         if origin_id is not None and (
-            root := self._connection.execute(
+            root := self._execute(
                 """SELECT football.product_competition_root(id)
                    FROM football.competitions WHERE id = %s""",
                 (origin_id,),
