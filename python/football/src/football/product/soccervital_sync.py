@@ -47,7 +47,9 @@ MAX_LIVE_FINALS = 20
 CARRY_FORWARD = timedelta(days=7)
 # A final is read once more on a later run, so a correction published after it is kept.
 RECHECK_WINDOW = timedelta(hours=48)
-RECHECK_AFTER = timedelta(hours=12)
+# Short enough that the nightly run rereads a final live polling stored that evening: the
+# site can show a wrong score for minutes after full time.
+RECHECK_AFTER = timedelta(hours=3)
 # No regulation match ends sooner after kickoff than this.
 SHORTEST_MATCH = timedelta(minutes=105)
 # This many failures in a row mean the site is down, not that a match page is bad.
