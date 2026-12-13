@@ -266,6 +266,11 @@ its first population.
   split-team checks. The duplicate rules and `product_fixture_successor_chain` apply the
   same terms. Such a copy is also not a `SAME_DAY_IN_DIFFERENT_COMPETITIONS` conflict
   for a team merge; another opponent, side, kickoff or final score still is.
+- **Survivor of a duplicate** (#1184). Published predictions follow only a verified
+  fixture, so an unverified copy never survives over a verified one that holds them,
+  even when only the unverified copy has a match-history row: that row is not a model
+  input. Consolidation then admits the verified copy's own final to history. A database
+  guard that refuses one pair leaves that pair in `cluster_errors`; the day continues.
 
 ### Provider control and integrity (R14–R16, G4)
 

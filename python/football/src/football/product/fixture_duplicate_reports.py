@@ -98,6 +98,7 @@ from football.product.fixture_same_event import (
     survivor_core_rank,
     survivor_rank,
 )
+from football.product.history_corrections import admit_survivor_history
 from football.product.resolution_cases import append_event
 from football.product.resolution_dispositions import fixture_reconstruction, record_disposition
 from football.product.resolution_errors import ResolutionError, invalid_request
@@ -948,9 +949,34 @@ def _eligible(members: Sequence[Member]) -> list[Member]:
     ]
 
 
+def _prediction_blockers(chosen: Member, members: Sequence[Member]) -> list[str]:
+    """Predictions the database routes only to a verified survivor (``enforce_fixture_dependents``):
+    any copy's external predictions, and a verified copy's forecasts."""
+    if chosen.identity_status == "VERIFIED":
+        return []
+    others = [member for member in members if member is not chosen]
+    reasons = []
+    if any(m.external_prediction_ids for m in others):
+        reasons.append("EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR")
+    if any(m.has_forecasts and m.identity_status == "VERIFIED" for m in others):
+        reasons.append("FORECASTS_NEED_VERIFIED_SURVIVOR")
+    return reasons
+
+
 def _recommend(members: Sequence[Member]) -> Member:
-    """The final, history-holding, Soccerway-aware copy among the members allowed to survive."""
-    eligible = _eligible(members)
+    """The final, history-holding, Soccerway-aware copy among the members allowed to survive.
+
+    An unverified copy's history is never a model input, so it cannot outweigh the
+    verified copy when the predictions follow only a verified one.
+    """
+    best = _best(members, _eligible(members))
+    verified = [member for member in members if member.identity_status == "VERIFIED"]
+    if verified and _prediction_blockers(best, members):
+        return _best(members, verified)
+    return best
+
+
+def _best(members: Sequence[Member], eligible: Sequence[Member]) -> Member:
     single_owned = sum(1 for member in eligible if member.holds_predictions) == 1
     best = min(eligible, key=lambda member: survivor_rank(member, single_owned))
     eligible_by_id = {member.fixture_id: member for member in eligible}
@@ -998,10 +1024,7 @@ def _survivor_blockers(
         reasons.append("SURVIVOR_LACKS_HISTORY")
     if chosen not in _eligible(members):
         reasons.append("SURVIVOR_NOT_VERIFIED")
-    if chosen.identity_status != "VERIFIED" and any(m.external_prediction_ids for m in others):
-        # External predictions follow only a verified successor.
-        reasons.append("EXTERNAL_PREDICTIONS_NEED_VERIFIED_SURVIVOR")
-    return reasons
+    return reasons + _prediction_blockers(chosen, members)
 
 
 def _alias_plan(chosen: Member, evidence: Evidence) -> dict[str, list[dict[str, Any]]]:
@@ -1482,6 +1505,7 @@ def _consolidate(
     before = _result(connection, survivor)
     correction = kickoff_authority.apply(connection, kickoff, survivor, request_id, version, actor)
     finals = _consolidate_finals(connection, survivor)
+    history = admit_survivor_history(connection, survivor, [UUID(item) for item in hidden])
     verification = verify(connection, survivor, [UUID(item) for item in hidden])
     if verification["status"] != "VERIFIED":
         raise ValueError("consolidation did not verify: " + ", ".join(verification["failures"]))
@@ -1509,6 +1533,7 @@ def _consolidate(
         "superseded_resolutions": superseded,
         "aliases": aliases,
         "finals": finals,
+        "history_admitted": bool(history),
         "preserved": preserved,
         "verification": verification,
         "blockers": [],
