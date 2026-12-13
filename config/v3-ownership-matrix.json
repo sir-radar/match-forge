@@ -366,6 +366,11 @@
       "routine_writes": true,
       "writer": "routine"
     },
+    "external_match_recovery": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
     "external_prediction_bindings": {
       "domain": "settlement",
       "kind": "accepted_fact",

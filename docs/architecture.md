@@ -71,6 +71,26 @@ Migrations reach the operating database only through the release agent, as `matc
 
 Each child process receives exactly one `DATABASE_URL` and no other role URL; the web server and linked worktrees receive none. Workers refresh the fixture read model through the owner-defined `football.refresh_fixture_read_model()`. Rehearsals: [roles](evidence/v3-r02-role-rehearsal-2026-11-28.json), [workers](evidence/v3-r02-worker-rehearsal-2026-11-28.json), [restored copy](evidence/v3-r02-restored-rehearsal-2026-11-28.json).
 
+### Operating database credentials
+
+The bootstrap login of the operating PostgreSQL (`POSTGRES_PASSWORD` and the operations `DATABASE_URL`) lives only in the owner-only `~/.config/matchforge/operating.env`, never in a checkout. On 13 December 2026 a script an agent wrote in a linked worktree read the primary checkout's `.env`, took that superuser URL from it and ran multi-minute analysis queries on the operating database, 11% of its active time. `scripts/operating_access.py` holds the controls:
+
+- `scripts/operating-env.sh` loads `operating.env` after `.env` in the operating checkout and the release copies only (`scripts/load-env.sh`, `scripts/compose.sh`); `runtime.env` sources it after the primary `.env`. A linked worktree never loads it, so its `.env` copy reaches no operating database. `migrate-env` moves the settings out of the primary `.env` once and leaves development-only values in their place.
+- A Claude Code PreToolUse hook (`.claude/settings.json`) refuses tool calls that read `~/.config/matchforge` or another checkout's `.env`, open a shell in the operating PostgreSQL container, or connect to the operating port by hand. The owner's own terminal is unaffected.
+- `echo 'SELECT ...' | make -s operating-sql` is the agents' read path: `matchforge_read` from `MATCHFORGE_RELEASE_READ_DATABASE_URL`, read-only, `application_name=matchforge-agent-read`, a 60 s statement timeout (at most 300 s, `OPERATING_SQL_TIMEOUT`) and 500 rows (`OPERATING_SQL_ROWS`). It refuses to run unless the session reports that role, the `football` database, no administrative attributes and a read-only transaction.
+- `rotate-bootstrap` (owner-run maintenance) sets a new bootstrap password through the container's local socket, rewrites `operating.env`, checks the new URL over TCP and restarts the API, the only service that holds it. Every earlier copy of the password then opens nothing.
+
+Agents repair the operating database through the services that already own each write, never through a database role of their own:
+
+| Need | Path | Credential |
+| --- | --- | --- |
+| Diagnose | `make operating-sql` | `matchforge_read`, read-only, bounded |
+| Retry a run, work item or release operation; start result recovery, settlement, mapping retry, forecast refresh, coverage audit or rivalry maintenance | `make operating-task TASK=<name> ARGS="field=value" REASON="..."` (`DRY_RUN=1` prints the request only) | `MATCHFORGE_AGENT_OPERATIONS_TOKEN` |
+| Post-deployment repairs (reconciliation, duplicate sweeps, provider holds, result-recovery drains) | A declared operation (`infrastructure/release/operations/`) run by the operations service | The service's own roles |
+| Resolution apply, duplicate submit or reverse, storage, backup and release controls, source activation | Admin with the owner session | `MATCHFORGE_ADMIN_CLI_TOKEN` (owner only) |
+
+`operating-task` sends only the tasks in `scripts/operating_access.py` `TASKS`, with validated arguments, to the loopback API. The API is the boundary: it admits the agent credential on the routes in `go/api/internal/app/admin_agent_operations.go` only, refuses it when it is unset, shorter than 32 bytes or equal to the owner's, never lets it mint an owner session, and logs each call with the agent's reason. The run ledger, lane claims and operation checkpoints keep a repeated or concurrent request from starting a second run. `migrate-env` moves the owner credential into `operating.env` too and generates the agent credential there; the hook also refuses hand-built requests to the operating Admin API. A local process can still send the Admin's browser `Origin` header, which the API accepts for the owner-free routes; closing that needs a browser request token and is tracked separately.
+
 ### Versioned resource observations
 
 The typed contracts in `football.contracts.observations` have a checked-in JSON Schema at `schemas/contracts/resource-observations-v1.schema.json`. Each resource has its own fields. Fixture scheduling excludes scores; results, lineups, availability, events, shots, xG, named statistics, standings and odds remain separate. An absent resource produces no observation. Within an observed resource, `null` means unreported or unknown; zero and false remain observed values. Unknown source values require an explicit mapping or quarantine before construction.

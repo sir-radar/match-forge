@@ -15,6 +15,7 @@ fi
 MATCHFORGE_COMPOSE_PROJECT=$explicit
 . "$root/scripts/compose-project.sh"
 matchforge_compose_env "$root"
+. "$root/scripts/operating-env.sh"
 
 # The operating database and Redis volumes are authoritative. Nothing run
 # through this wrapper removes them; an operator who truly means to must do it
