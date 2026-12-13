@@ -72,7 +72,7 @@ seeded by [`data/rivalries/registry-v1.json`](../../data/rivalries/registry-v1.j
   in another team's name in that country (a city) never fits. A team whose known
   country contradicts the club's is dropped; every other near-match becomes one review
   suggestion with a plain reason, and a decided team is never suggested again.
-- **Binding rule `same-identity-v1`.** A club that has a linked team still needs every
+- **Binding rule `same-identity-v1`** (shared: `football.identity.evidence`). A club that has a linked team still needs every
   other canonical team providers created for it, because fixtures keep the team they were
   written with. An unlinked team takes a linked team's club when a merge decision in
   force joins them, or when both stand on the same side of fixtures settled as

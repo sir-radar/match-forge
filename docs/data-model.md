@@ -23,6 +23,37 @@ Canonical identities exist for competitions, seasons, teams, players, matches, a
 
 Some providers reuse one native competition ID for several real competitions and tell them apart only by name (FotMob 147 carries Serie C Groups A–C). A competition mapping may therefore carry `provider_competition_scope`, the provider's competition name normalized by `football.product.competition_identity.competition_scope`. An empty scope covers every name under the native ID. One native ID is scoped or unscoped at any moment, never both, so a lookup by native ID and observed name matches at most one mapping. Scoped mappings are recommended by `identity-discovery` (`ProviderMappingEvidenceV2`: repeated exact-kickoff landings on verified fixtures with agreeing team names and scores) and applied only under an owner decision; competition-name similarity proposes candidates and never admits.
 
+## Shared identity resolver
+
+`football.identity` is the one implementation of identity rules for teams, competitions and seasons. It reads decisions already recorded and adds no identity table:
+
+| Module | Owns |
+| --- | --- |
+| `identity.names` | The one name fold, `normalize_team_name`, `similar_names` and `team_category` (senior, women's, youth, reserve). |
+| `identity.countries` | Country keys: spelling variants, UK nations, clubs in a neighbour's league. |
+| `identity.resolver` | `IdentityResolver`: the canonical team of a stored or provider team ID (provider mapping and operator corrections, provider alias, origin ID, then merges in force at a knowledge time); the canonical competition (mappings, scope, redirects); the canonical season row (season redirects). Batched and cached per resolver; create one per unit of work. |
+| `identity.evidence` | Rule `same-identity-v1`: whether two stored team IDs are one team, from a merge in force or settled duplicate fixtures, with the refusals below. |
+| `identity.decisions` | `Decision`: outcome, basis, reason, evidence and rule version. |
+| `identity.audit` | Read-only diagnostics, `uv run python -m scripts.identity_audit` on the operating database. |
+
+Evidence ranks, strongest first: operator decision (an Admin binding, a manual mapping or an identity correction), provider mapping, provider alias, provider origin ID, team merge, settled duplicate fixtures. A name is never a basis: similar names only propose candidates in background or Admin work. Outcomes are `CONFIRMED` (an operator decided), `RESOLVED` (evidence in force), `AMBIGUOUS` (held by a safety rule), `CONFLICTING` (equal evidence names several entities) and `NO_MATCH`. Only `CONFIRMED` and `RESOLVED` carry a canonical ID; an automatic decision records its rule, so a later run can withdraw it when its evidence goes.
+
+A team is never its club: a club's women's, youth and reserve sides are different teams, and `same-identity-v1` never joins different kinds of side, teams that played each other, teams whose known countries disagree, or a pair whose merge was reversed. A competition is never its season or stage: competitions resolve through `competition_identity_redirects`, season rows through `season_redirects`, and competition names are read by `product.competition_identity`, which keeps season labels, stages, markers and confederations apart.
+
+Consumers move onto the resolver in stages ([plan and status](#identity-consumer-migration)).
+
+### Identity consumer migration
+
+| Stage | Consumers | Status |
+| --- | --- | --- |
+| 1 | Derby links (`rivalries.identity`, `bindings`, `linking`), API-Football and football-data.org sync (`product.sync_identity`) | On the resolver |
+| 2 | Operational provider sync (`operational_identity`, `operational_support`), season and team admission | Pending |
+| 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_same_event`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`), results, statistics and standings recovery | Pending |
+| 4 | External predictions (`external_prediction_matching`, `external_match_context`, `external_predictions`), Resolution Center and identity correction | Pending |
+| 5 | Reconciliation of existing records: read-only dry run first; no merge without an owner decision | Pending |
+
+Until its stage lands, a pending consumer keeps its own matching code, but its name rules already come from `identity.names` through re-exports in `product.domain`. Those re-exports are removed in stage 4.
+
 ## Dependency lineage
 
 `DependencyEdgeV1` records immutable directed links between source resources,

@@ -88,6 +88,7 @@ critical tests/integration/test_serving_limits.py
 identity tests/integration/test_result_recovery.py
 identity tests/integration/test_identity_backlog.py
 identity tests/integration/test_rivalries.py
+identity tests/integration/test_identity_resolver.py
 identity tests/integration/test_external_source_jobs.py
 feature tests/integration/test_affected_only_enqueue.py
 identity tests/integration/test_team_merge.py

@@ -27,8 +27,8 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name
-from football.rivalries.bindings import SQUAD_MARKER, club_country_keys, country_keys
+from football.identity.countries import club_country_keys, country_keys
+from football.identity.names import normalize_team_name, team_category
 
 RULE = "name-variant-meeting-v1"
 # Words that never identify a club on their own.
@@ -353,7 +353,7 @@ def _candidates(
         if not any(distinctive(n) & wanted for n in names):
             continue
         team = found.setdefault(
-            team_id, Candidate(team_id, name, squad_side=bool(SQUAD_MARKER.search(name)))
+            team_id, Candidate(team_id, name, squad_side=bool(team_category(name)))
         )
         team.names.update(names)
         team.countries.update(c for c in (team_country, alias_country) if c)

@@ -11,7 +11,6 @@ than one club is left unbound and reported. Admin bindings and rejections are ne
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -21,49 +20,11 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from football.product.domain import normalize_team_name
+from football.identity.countries import club_country_keys, country_keys
+from football.identity.evidence import team_countries
+from football.identity.names import normalize_team_name, team_category
 
 RULE = "name-country-v1"
-_UNITED_KINGDOM = frozenset({"england", "scotland", "wales", "northernireland", "unitedkingdom"})
-_COUNTRY_SYNONYMS = {
-    "unitedstates": "usa",
-    "korearepublic": "southkorea",
-    "cotedivoire": "ivorycoast",
-    "drcongo": "congodr",
-    "democraticrepublicofthecongo": "congodr",
-    "bosniaandherzegovina": "bosnia",
-    "czechia": "czechrepublic",
-    "northmacedonia": "macedonia",
-    "turkiye": "turkey",
-    "peoplesrepublicofchina": "china",
-}
-# Clubs that play in a neighbouring country's league, which is the only country
-# evidence some of their teams have (Toronto FC in MLS, Wellington Phoenix in the A-League).
-_NEIGHBOUR_LEAGUES = {"canada": "usa", "newzealand": "australia"}
-# Women's, youth and reserve sides share club names in provider aliases. They are
-# never bound automatically; an Admin can bind them to a dedicated club.
-SQUAD_MARKER = re.compile(
-    r"(\b(W|U-?\d{2}|II|III|B|Res|Reserves?|Women|Ladies|Fem|Feminin[oa]?|Femenil|Frauen|Vrouwen)\b|\(W\))",
-    re.IGNORECASE,
-)
-_NOT_A_COUNTRY = frozenset({"", "world", "unknown", "international", "europe", "africa"})
-
-
-def country_keys(value: str | None) -> frozenset[str]:
-    """Comparable keys for a country label; UK nations corroborate one another."""
-    if value is None:
-        return frozenset()
-    key = re.sub(r"[^a-z]", "", value.casefold())
-    key = _COUNTRY_SYNONYMS.get(key, key)
-    if key in _NOT_A_COUNTRY:
-        return frozenset()
-    return _UNITED_KINGDOM if key in _UNITED_KINGDOM else frozenset({key})
-
-
-def club_country_keys(value: str) -> frozenset[str]:
-    """Countries whose teams can be this club: its own, and a neighbour's league it plays in."""
-    keys = country_keys(value)
-    return keys | {_NEIGHBOUR_LEAGUES[key] for key in keys if key in _NEIGHBOUR_LEAGUES}
 
 
 @dataclass(frozen=True)
@@ -176,7 +137,7 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
     teams: dict[UUID, Team] = {}
     squad_sides: set[UUID] = set()
     for team_id, name in connection.execute("SELECT team_id,name FROM football.product_teams"):
-        if SQUAD_MARKER.search(name):
+        if team_category(name):
             squad_sides.add(team_id)
         normalized = normalize_team_name(name)
         if normalized in aliases:
@@ -199,24 +160,8 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
 
 
 def add_team_countries(connection: Connection[Any], teams: dict[UUID, Team]) -> None:
-    ids = list(teams)
-    for team_id, country in connection.execute(
-        """SELECT team.team_id, t.country FROM unnest(%s::uuid[]) AS team(team_id)
-           JOIN football.product_teams t ON t.team_id = team.team_id
-           WHERE t.country IS NOT NULL
-           UNION
-           SELECT f.home_team_id, COALESCE(pc.geographic_scope, pc.country)
-           FROM football.product_fixtures f
-           JOIN football.product_competitions pc ON pc.competition_id = f.competition_id
-           WHERE f.home_team_id = ANY(%s::uuid[]) AND pc.competition_type = 'LEAGUE'
-           UNION
-           SELECT f.away_team_id, COALESCE(pc.geographic_scope, pc.country)
-           FROM football.product_fixtures f
-           JOIN football.product_competitions pc ON pc.competition_id = f.competition_id
-           WHERE f.away_team_id = ANY(%s::uuid[]) AND pc.competition_type = 'LEAGUE'""",
-        (ids, ids, ids),
-    ):
-        teams[team_id].countries.add(country)
+    for team_id, countries in team_countries(connection, teams).items():
+        teams[team_id].countries |= countries
 
 
 def _load_bindings(connection: Connection[Any]) -> dict[tuple[str, UUID], tuple[str, str]]:
