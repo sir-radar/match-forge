@@ -34,6 +34,7 @@ from tests.integration.test_fixture_same_event import (
     PROVIDER_A,
     PROVIDER_B,
     SATURDAY,
+    SNAPSHOTS,
     SPURS_A,
     SPURS_B,
     _earlier_schedule,
@@ -339,3 +340,76 @@ def test_contradicting_finals_under_two_competitions_need_the_owner(
     assert conflict["disposition"] == "OWNER_DECISION", conflict
     assert "SCORE_CONFLICT" in conflict["blockers"]
     assert _served(c, left, right) == {left, right}
+
+
+def test_the_verified_copy_survives_with_its_forecast_and_gains_the_history(
+    connection: Connection[Any],
+) -> None:
+    """Arda v Hebar, 11 December 2026 (#1184): only the unverified copy had history, and
+    the verified one a forecast, so hiding the verified copy was refused at commit."""
+    c = connection
+    verified = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=True,
+                        provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=False,
+                    provider=PROVIDER_B)  # fmt: skip
+    _file_under_another_competition(c, copy, "Bulgarian Cup")
+    _observe(c, verified, PROVIDER_A, "1", SATURDAY, "FINISHED", (1, 0))
+    c.execute(
+        """INSERT INTO football.product_team_match_history (fixture_id,competition_id,
+               home_team_id,away_team_id,kickoff_at,home_goals,away_goals,
+               source_provider_code,source_snapshot_id)
+           SELECT fixture_id,competition_id,home_team_id,away_team_id,kickoff_at,1,0,
+                  'same_event_b',%s FROM football.product_fixtures WHERE fixture_id=%s""",
+        (SNAPSHOTS[PROVIDER_B], copy),
+    )
+    forecast(c, verified, SATURDAY - timedelta(days=1))
+    c.commit()
+
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 1 and result["cluster_errors"] == [], result
+    assert _served(c, verified, copy) == {verified}
+    assert c.execute(
+        """SELECT home_goals,away_goals,source_provider_code
+           FROM football.product_team_match_history WHERE fixture_id=%s""",
+        (verified,),
+    ).fetchone() == (1, 0, "same_event_a")
+    again = matchday.resolve_matchday(c, DAY)
+    assert again["resolved"] == 0 and again["remaining"] == [], again
+
+
+def test_a_refused_cluster_does_not_stop_the_day(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database guard refusing one pair is reported; the next pair still resolves."""
+    c = connection
+    refused = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=True,
+                       provider=PROVIDER_A)  # fmt: skip
+    refused_copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY, score=(1, 0), verified=False,
+                            provider=PROVIDER_B)  # fmt: skip
+    final = _fixture(c, 3, BODO, LUDOGORETS, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 4, BODO, LUDOGORETS, SATURDAY, score=(2, 0), verified=False,
+                    provider=PROVIDER_B)  # fmt: skip
+    _file_under_another_competition(c, refused_copy, "Bulgarian Cup")
+    c.execute(
+        "UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+        (OTHER_LEAGUE, copy),
+    )
+    c.execute(
+        "UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+        (OTHER_LEAGUE, OTHER_SEASON, copy),
+    )
+    c.commit()
+    consolidate = duplicates._consolidate
+
+    def guarded(db: Connection[Any], assessment: dict[str, Any], *rest: Any) -> Any:
+        outcome = consolidate(db, assessment, *rest)
+        if str(refused) in assessment["fixture_ids"]:
+            raise psycopg.errors.CheckViolation("would be hidden with its dependents")
+        return outcome
+
+    monkeypatch.setattr(duplicates, "_consolidate", guarded)
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 1 and result["outcomes"]["ERROR"] == 1, result
+    assert len(result["cluster_errors"]) == 1 and str(refused) in result["cluster_errors"][0]
+    assert _served(c, refused, refused_copy, final, copy) == {refused, refused_copy, final}

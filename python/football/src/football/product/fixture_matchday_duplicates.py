@@ -285,8 +285,14 @@ def _candidates(connection: Connection[Any], tally: _Tally, ids: list[UUID], app
         return
     try:
         record = reports._automatic(connection, ids, apply, ACCEPTED_WARNINGS, ACTOR)
-    except (ValueError, ResolutionError, psycopg.errors.OperationalError) as error:
-        # Contained: the cluster's own transaction rolled back, the others continue.
+    except (
+        ValueError,
+        ResolutionError,
+        psycopg.errors.OperationalError,
+        psycopg.errors.CheckViolation,
+    ) as error:
+        # Contained: the cluster's own transaction rolled back, the others continue. A
+        # database guard (dependents, provider permission) refuses with CheckViolation.
         if connection.info.transaction_status != TransactionStatus.IDLE:
             connection.rollback()
         tally.errors.append(f"{','.join(map(str, ids))}: {error}")
