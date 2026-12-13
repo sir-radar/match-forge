@@ -282,6 +282,18 @@ AGENT_DELIVERY := $(TOOL_ENV); CI_WINDOW_STATE="$(CI_WINDOW_STATE)" uv run --loc
 operating-sql:
 	@$(TOOL_ENV); uv run python -m scripts.operating_access sql
 
+# PostgreSQL's pinned image plus pgBackRest (inactive; docs/recovery.md, PITR activation).
+PITR_IMAGE ?= matchforge-pitr:18.6-2.60.0
+.PHONY: pitr-image
+pitr-image:
+	docker build --build-arg POSTGRES_IMAGE="$$(awk '/image: postgres:/ { print $$2 }' compose.yaml)" -t $(PITR_IMAGE) infrastructure/pitr
+
+# Owner command: copies the operating cluster once (read-only, no restart) and rehearses
+# backup, sudden loss and recovery on the isolated copy. EVIDENCE is the report's path.
+.PHONY: pitr-rehearsal
+pitr-rehearsal: pitr-image
+	@$(TOOL_ENV); uv run --locked python -m scripts.pitr_restore clone --image $(PITR_IMAGE) --evidence "$(or $(EVIDENCE),.local/pitr-rehearsal.json)" $(ARGS)
+
 # One listed operational task through the API (TASK=name ARGS="field=value" REASON="...").
 .PHONY: operating-task
 operating-task:
