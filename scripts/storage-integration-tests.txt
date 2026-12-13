@@ -233,6 +233,7 @@ storage tests/integration/test_migration_20261212115817.py
 storage tests/integration/test_migration_20261212165546.py
 storage tests/integration/test_migration_20261212214649.py
 critical tests/integration/test_migration_20261212231500.py
+storage tests/integration/test_migration_20261213061448.py
 storage tests/integration/test_migration_20261212234535.py
 storage tests/integration/test_competition_identity_aliases.py
 storage tests/integration/test_release_recheck_planning.py

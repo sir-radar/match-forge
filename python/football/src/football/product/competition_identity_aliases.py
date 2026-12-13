@@ -588,6 +588,7 @@ def _retire_label(
 _EXTERNAL_TEAMS = """
 SELECT ep.source_code,side.printed,
        football.product_team_merge_at(side.team_id,statement_timestamp()) AS team,
+       football.product_competition_root(f.competition_id) AS competition,
        count(DISTINCT f.fixture_id),
        (array_agg(DISTINCT f.fixture_id::text ORDER BY f.fixture_id::text))[1:5]
 FROM football.external_prediction_effective ep
@@ -595,18 +596,23 @@ JOIN football.product_fixtures f ON f.fixture_id=ep.effective_fixture_id
 CROSS JOIN LATERAL (VALUES (ep.home_team_text,f.home_team_id),
                            (ep.away_team_text,f.away_team_id)) side(printed,team_id)
 WHERE f.identity_status='VERIFIED' AND ep.effective_match_status='MATCHED'
-GROUP BY 1,2,3
+GROUP BY 1,2,3,4
 """
 
 
 def _learn_external_teams(
     connection: Connection[Any], known: Mapping[str, tuple[UUID, ...]]
 ) -> dict[str, int]:
-    """Learn a source's spelling of a club from picks their native ID tied to fixtures."""
+    """Learn a source's spelling of a club from picks their native ID tied to fixtures,
+    in each competition that has enough of them."""
     counts: dict[str, int] = defaultdict(int)
-    printed: dict[tuple[str, str], dict[UUID, tuple[int, list[str]]]] = defaultdict(dict)
-    for source, text, team, fixtures, sample in connection.execute(_EXTERNAL_TEAMS).fetchall():
-        printed[(source, text)][team] = (fixtures, sample)
+    printed: dict[tuple[str, str], dict[UUID, dict[UUID, tuple[int, list[str]]]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for source, text, team, competition, fixtures, sample in connection.execute(
+        _EXTERNAL_TEAMS
+    ).fetchall():
+        printed[(source, text)][team][competition] = (fixtures, sample)
     names = {
         row[0]: row[1]
         for row in connection.execute("SELECT team_id,name FROM football.product_teams").fetchall()
@@ -616,31 +622,40 @@ def _learn_external_teams(
         if len(found) != 1 or not normalized:
             counts["ambiguous"] += 1
             continue
-        ((team, (fixtures, sample)),) = found.items()
+        ((team, competitions),) = found.items()
         owners = known.get(normalized, ())
         if owners:
             # Already this club's name, or another club's: nothing to learn either way.
             counts["known" if owners == (team,) else "conflict"] += 1
             continue
         own, spelled = name_form(names.get(team, "")), name_form(text)
-        if fixtures < MIN_TEAM_FIXTURES or own.markers != spelled.markers:
+        proven = {
+            competition: proof
+            for competition, proof in competitions.items()
+            if proof[0] >= MIN_TEAM_FIXTURES
+        }
+        if not proven or own.markers != spelled.markers:
             counts["insufficient_evidence"] += 1
             continue
         if match_name(spelled, own) == "EXACT":
             counts["known"] += 1
             continue
         with connection.cursor(row_factory=dict_row) as cursor:
-            register_canonical_team_alias(
-                cursor,
-                team_id=team,
-                alias_name=text,
-                alias_kind="PROVIDER_LABEL",
-                confidence="CORROBORATED",
-                provenance=f"{source} picks tied to this team's fixtures by native ID",
-                recorded_by=RECORDED_BY,
-                provider_code=source,
-                evidence={"source_code": source, "fixtures": fixtures, "sample": sample},
-            )
+            for competition, (fixtures, sample) in sorted(
+                proven.items(), key=lambda item: str(item[0])
+            ):
+                register_canonical_team_alias(
+                    cursor,
+                    team_id=team,
+                    alias_name=text,
+                    alias_kind="PROVIDER_LABEL",
+                    confidence="CORROBORATED",
+                    provenance=f"{source} picks tied to this team's fixtures by native ID",
+                    recorded_by=RECORDED_BY,
+                    provider_code=source,
+                    competition_id=competition,
+                    evidence={"source_code": source, "fixtures": fixtures, "sample": sample},
+                )
         counts["registered"] += 1
     return dict(counts)
 
