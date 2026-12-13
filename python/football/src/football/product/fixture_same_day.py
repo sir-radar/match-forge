@@ -80,14 +80,17 @@ SERVED = """NOT EXISTS (
 
 # An inactive duplicate decision was reversed, not only superseded by a newer one (a chain
 # re-pointed at its final survivor). A recorded reversal names the decision's request;
-# without one, a later active duplicate decision shows it was superseded. A reversal that
-# restores an earlier decision keeps that decision's creation time.
+# without one, a later active duplicate decision of the copy shows it was superseded, as
+# does one that hides the old survivor behind the copy. A reversal that restores an
+# earlier decision keeps that decision's creation time.
 WITHDRAWN = """(NOT EXISTS (
                    SELECT 1 FROM football.fixture_identity_resolutions later
-                   WHERE later.member_fixture_id={d}.member_fixture_id AND later.active
-                     AND later.resolution_status='DUPLICATE_RESOLVED'
+                   WHERE later.active AND later.resolution_status='DUPLICATE_RESOLVED'
                      AND later.representative_fixture_id<>later.member_fixture_id
-                     AND later.created_at>{d}.created_at)
+                     AND ((later.member_fixture_id={d}.member_fixture_id
+                           AND later.created_at>{d}.created_at)
+                          OR (later.member_fixture_id={d}.representative_fixture_id
+                              AND later.representative_fixture_id={d}.member_fixture_id)))
                OR EXISTS (
                    SELECT 1 FROM football.resolution_review_events undone
                    WHERE undone.action='CORRECT'

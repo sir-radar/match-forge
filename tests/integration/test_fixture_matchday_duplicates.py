@@ -187,6 +187,25 @@ def test_a_superseded_decision_is_not_a_reversal(connection: Connection[Any]) ->
         (copy,),
     )
     assert reversed_now() == (True, True)
+    # A newer decision may keep the copy instead (Monza v Como): still one match.
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=false WHERE member_fixture_id=%s",
+        (final,),
+    )
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           SELECT DISTINCT ON (member_fixture_id) canonical_real_fixture_id,
+                  representative_fixture_id,member_fixture_id,resolution_status,
+                  selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+                  'FixtureCrossKickoffV1:'||gen_random_uuid(),true,created_at+interval '2 hours'
+           FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND representative_fixture_id=%s""",
+        (copy, final),
+    )
+    assert reversed_now() == (False, False)
     c.rollback()
 
 
