@@ -633,7 +633,9 @@ RAW_HISTORY_READS = {
     "python/football/src/football/product/fixture_same_event.py": 1,
     "python/football/src/football/product/historical_backfill.py": 4,
     "python/football/src/football/product/historical_recovery.py": 2,
-    "python/football/src/football/product/history_corrections.py": 1,
+    # One is a guard: an unverified copy's stored row, hidden or not, shows why its
+    # verified survivor has none; no value is read from it.
+    "python/football/src/football/product/history_corrections.py": 2,
     "python/football/src/football/product/history_coverage.py": 3,
     "python/football/src/football/product/identity_backlog.py": 1,
     "python/football/src/football/product/identity_worklist.py": 1,
