@@ -286,6 +286,11 @@ its first population.
   its copies are no longer both served (otherwise it stays, marked `unconfirmed_since`).
   A day that failed, or whose stage failed, keeps its earlier entries and stays in
   `failed_days` until a later run completes it.
+  Admin shows each sweep's own report (`duplicate_sweep.summary`, #1199), never a
+  running total: days discovered, swept, left and failed; pairs resolved and dismissed
+  in this sweep; pairs held now (awaiting evidence, owner decision, failed, refused by
+  provider permission by provider, unconfirmed) with their reasons; pairs held since an
+  earlier sweep; and pairs a reversed or superseded decision left served twice again.
 
 ### Provider control and integrity (R14–R16, G4)
 

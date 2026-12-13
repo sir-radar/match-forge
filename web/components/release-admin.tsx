@@ -6,9 +6,10 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
+const count = (value: number) => value.toLocaleString("en-GB");
 const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(value)) : "Not recorded";
 const gb = (value: number) => `${(value / 1_000_000_000).toLocaleString("en-GB", { maximumFractionDigits: 2 })} GB`;
 const BUILD_STAGES = [
@@ -106,6 +107,29 @@ function CommandEvidence({ operation }: { operation: ReleaseOperation }) {
   </>;
 }
 
+// The duplicate history sweep's own numbers (#1197): this sweep, never a running total.
+function DuplicateSweep({ summary }: { summary: DuplicateSweepSummary }) {
+  const { days, pairs } = summary;
+  const listed = (record: Record<string, number>) => Object.entries(record).map(([name, value]) =>
+    <li key={name}><code>{name}</code>: {count(value)}</li>);
+  return <>
+    <dt>Duplicate sweep</dt>
+    <dd>{summary.completed_at ? `Completed ${date(summary.completed_at)}` : summary.started_at ? `Running since ${date(summary.started_at)}` : "Not started"}
+      {summary.next_sweep_at && ` · next ${date(summary.next_sweep_at)}`}</dd>
+    <dt>Days this sweep</dt>
+    <dd>{count(days.done)} of {count(days.scheduled)} swept ({count(days.discovered)} discovered, {count(days.left)} left) · {count(days.failed)} failed</dd>
+    <dt>Pairs this sweep</dt><dd>{count(pairs.resolved)} resolved · {count(pairs.dismissed)} dismissed as two matches</dd>
+    <dt>Pairs held now</dt>
+    <dd>{count(pairs.awaiting_evidence)} awaiting evidence · {count(pairs.owner_decision)} need your decision · {count(pairs.failed)} failed
+      ({count(pairs.permission_refused)} refused by provider permission{pairs.unconfirmed ? `, ${count(pairs.unconfirmed)} unconfirmed` : ""})</dd>
+    <dt>Recurring</dt>
+    <dd>{count(pairs.recurring)} held since an earlier sweep · {pairs.recreated === null ? "recreated not measured" : `${count(pairs.recreated)} recreated after a reversed decision`}</dd>
+    {Object.keys(summary.reasons).length > 0 && <><dt>Held reasons</dt><dd><ul>{listed(summary.reasons)}</ul></dd></>}
+    {Object.keys(summary.permission_refusals).length > 0 && <><dt>Permission refusals</dt><dd><ul>{listed(summary.permission_refusals)}</ul></dd></>}
+    {Object.keys(summary.failure_classes).length > 0 && <><dt>Failures by class</dt><dd><ul>{listed(summary.failure_classes)}</ul></dd></>}
+  </>;
+}
+
 const STAGE_LABELS: Record<string, string> = { COMPLETED: "done", RUNNING: "running", FAILED: "failed", PENDING: "not started" };
 const SETTLED_OPERATIONS = new Set(["CANCELLED", "SUPERSEDED"]);
 const ATTENTION_OPERATIONS = new Set(["BLOCKED", "FAILED", "WAITING_FOR_APPROVAL", "RETRY_SCHEDULED"]);
@@ -162,6 +186,7 @@ function OperationDetails({ operation, controls = false }: { operation: ReleaseO
       {!operation.verification && operation.verification_requirement && <><dt>Required verification</dt><dd>{operation.verification_requirement}</dd></>}
       {operation.verification && <><dt>Verification</dt><dd>{operation.verification} {operation.verified_sha && <code>{shortSha(operation.verified_sha)}</code>}</dd></>}
       <CommandEvidence operation={operation} />
+      {operation.duplicate_sweep?.summary && <DuplicateSweep summary={operation.duplicate_sweep.summary} />}
     </dl>
     </details>
     <OperationOverview operation={operation} />

@@ -110,6 +110,38 @@ func TestReleaseProjectionReportsFlatOperationMeasurements(t *testing.T) {
 	}
 }
 
+// The duplicate sweep's report passes through; its register state stays in the evidence file.
+func TestReleaseOperationProjectsDuplicateSweepReport(t *testing.T) {
+	const raw = `{"running":{"sha":"a","verified":true},"releases":[],
+	"operations":{"d":{"id":"d","handler":"duplicate-history-sweep@1","source_pr":1199}},
+	"operation_progress":{"d":{"status":"WAITING_FOR_PREREQUISITES",
+	"duplicate_sweep":{"failed_days":{"2026-12-06":{"error":"cluster f1"}},"attempts":{"x":1},
+	"summary":{"started_at":"t","completed_at":null,"next_sweep_at":"u",
+	"days":{"discovered":3,"scheduled":4,"done":2,"left":2,"failed":1},
+	"pairs":{"resolved":5,"dismissed":0,"awaiting_evidence":7,"owner_decision":1,"failed":2,
+	"permission_refused":1,"unconfirmed":0,"recurring":4,"recreated":null},
+	"reasons":{"OCCURRENCE_UNPROVEN":7},"permission_refusals":{"fotmob":1},
+	"failure_classes":{"PERMISSION_REFUSED":1,"DATABASE_REJECTED":1}}}}}}`
+	view := projectReleases([]byte(raw), "a", time.Now())
+	if len(view.ActiveOperations) != 1 {
+		t.Fatalf("missing operation: %+v", view.ActiveOperations)
+	}
+	encoded, err := json.Marshal(view.ActiveOperations[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(encoded)
+	for _, want := range []string{`"completed_at":null`, `"recreated":null`, `"permission_refused":1`,
+		`"days":{"discovered":3,"scheduled":4,"done":2,"left":2,"failed":1}`, `"fotmob":1`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("projection lacks %s: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "failed_days") || strings.Contains(body, "cluster f1") {
+		t.Errorf("projection exposes register state: %s", body)
+	}
+}
+
 // A command operation's evidence passes through; stage summaries stay in the evidence file.
 func TestReleaseOperationProjectsCommandEvidence(t *testing.T) {
 	const raw = `{"running":{"sha":"a","verified":true},"releases":[],

@@ -381,6 +381,31 @@ it("shows a command operation's job, ledger stages, before/after gaps and issue 
     .toThrow("Invalid release operations");
 });
 
+it("shows the duplicate sweep's own counts and rejects a malformed report", () => {
+  const summary = {
+    started_at: "2026-12-13T05:00:00Z", completed_at: null, next_sweep_at: "2026-12-14T05:00:00Z",
+    days: { discovered: 726, scheduled: 740, done: 300, left: 440, failed: 2 },
+    pairs: { resolved: 12, dismissed: 3, awaiting_evidence: 760, owner_decision: 69, failed: 4,
+      permission_refused: 1, unconfirmed: 1, recurring: 700, recreated: 0 },
+    reasons: { OCCURRENCE_UNPROVEN: 506 }, permission_refusals: { fotmob: 1 }, failure_classes: { PERMISSION_REFUSED: 1 },
+  };
+  const operation = {
+    id: "duplicate-history-sweep", handler: "duplicate-history-sweep@1", classification: "AUTOMATIC",
+    purpose: "Run the daily Resolve Duplicates history sweep", environment: "operating", database: "football",
+    source_pr: 1199, merge_sha: next, depends_on: [], status: "RUNNING", duplicate_sweep: { summary },
+  };
+  const { source } = fakeSource();
+  render(<ReleaseAdmin initial={parseReleaseView({ ...view(), active_operations: [operation] })} createSource={() => source} />);
+  expect(screen.getByText("300 of 740 swept (726 discovered, 440 left) · 2 failed")).toBeInTheDocument();
+  expect(screen.getByText("12 resolved · 3 dismissed as two matches")).toBeInTheDocument();
+  expect(screen.getByText(/760 awaiting evidence · 69 need your decision · 4 failed\s+\(1 refused by provider permission, 1 unconfirmed\)/)).toBeInTheDocument();
+  expect(screen.getByText("700 held since an earlier sweep · 0 recreated after a reversed decision")).toBeInTheDocument();
+  expect(screen.getByText("fotmob").closest("li")).toHaveTextContent("fotmob: 1");
+  expect(() => parseReleaseView({ ...view(), active_operations: [{ ...operation,
+    duplicate_sweep: { summary: { ...summary, pairs: { ...summary.pairs, failed: -1 } } } }] }))
+    .toThrow("Invalid release operations");
+});
+
 const pausable = {
   id: "team-identity", handler: "team-identity-reconciliation@1", classification: "AUTOMATIC",
   purpose: "Merge duplicate teams", environment: "operating", database: "football",

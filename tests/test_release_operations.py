@@ -1250,6 +1250,17 @@ def test_the_history_sweep_runs_as_its_own_operation_whatever_r08_does(
     assert progress["status"] == "WAITING_FOR_PREREQUISITES"
     assert progress["next_attempt_at"] == module.iso(NOW + module.DUPLICATE_IDLE_CHECK)
     assert "1 failed (1 refused by provider permission), 1 days failed" in progress["reason"]
+    # Admin's report counts this sweep and the register now, never a running total.
+    summary = progress["duplicate_sweep"]["summary"]
+    assert summary["days"] == {"discovered": 3, "scheduled": 4, "done": 5, "left": 0, "failed": 1}
+    assert summary["pairs"] | {} == {
+        "resolved": 3, "dismissed": 0, "awaiting_evidence": 1, "owner_decision": 0, "failed": 1,
+        "permission_refused": 1, "unconfirmed": 0, "recurring": 0, "recreated": 0,
+    }  # fmt: skip
+    assert summary["reasons"] == {"OCCURRENCE_UNPROVEN": 1, "PERMISSION_REFUSED": 1}
+    assert summary["permission_refusals"] == {"fotmob": 1}
+    assert summary["failure_classes"] == {"PERMISSION_REFUSED": 1}
+    assert summary["completed_at"] == module.iso(NOW)
 
     # R08 hands the days its merges settle to the sweep, which reassesses only those.
     resolved.clear()
@@ -1264,6 +1275,10 @@ def test_the_history_sweep_runs_as_its_own_operation_whatever_r08_does(
     resolved.clear()
     assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
     assert set(resolved) == set(days)
+    # The next sweep starts its counts afresh; pairs held since the last one recur.
+    summary = progress["duplicate_sweep"]["summary"]
+    assert summary["pairs"]["resolved"] == 2 and summary["days"]["done"] == 4
+    assert summary["pairs"]["recurring"] == 2
     assert progress["duplicate_sweep"]["failed_days"]["2020-01-01"]["attempts"] == 2
     resolved.clear()
     assert worker.sweep_duplicate_history(operation, progress, state["running"]) is False
