@@ -15,7 +15,10 @@ from urllib.parse import parse_qs, urlsplit
 
 import psycopg
 import pytest
+from football.product import provider_assessed_admission as assessed
 from football.product.operational_provider_sync import OperationalProviderSync
+from football.product.provider_admission import ProviderDecisionError, provider_permission
+from football.product.provider_integrity import policies
 from football.product.soccervital_sync import run_post_match, run_soccervital_live
 from football.providers.base import ProviderFetchError
 from football.providers.soccervital import SoccervitalClient, SoccervitalRefusedError
@@ -282,3 +285,93 @@ def test_a_match_the_feed_origin_does_not_confirm_stays_unbound(
     before = world.canonical(731), world.count("product_fixtures")
     world.post_match()
     assert (world.canonical(731), world.count("product_fixtures")) == before
+
+
+def test_a_final_live_polling_stored_wrong_is_corrected_by_the_nightly_run(
+    recovery_connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(recovery_connection, tmp_path, monkeypatch, {741: NOW - timedelta(hours=7)})
+    world.site.listed = {749: ("23:59", "-")}
+    world.site.results = {741: ("FT", "0 - 0")}
+    world.post_match()
+    world.c.execute(
+        """UPDATE football.product_provider_fixture_observations
+              SET observed_at = observed_at - interval '4 hours',
+                  last_fetched_at = last_fetched_at - interval '4 hours'
+            WHERE provider_code='soccervital'"""
+    )
+    world.c.commit()
+    world.site.results = {741: ("FT", "0 - 1")}
+    assert world.post_match()["matches_processed"] == 1
+    assert world.canonical(741) == ("FINISHED", 0, 1)
+
+
+def test_the_admission_operation_admits_only_on_a_clean_assessment(
+    recovery_connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = recovery_connection
+    numbers = range(8000, 8101)
+    kickoff = NOW - timedelta(days=1)
+    ApiFootballWorld(c, tmp_path, monkeypatch, {n: (kickoff, "NS") for n in numbers})
+    admit_provider(c, "soccerway")
+    copy = """INSERT INTO football.product_provider_fixture_observations
+              SELECT (jsonb_populate_record(o, jsonb_build_object(
+                  'observation_id', gen_random_uuid(), 'provider_code', %(code)s::text,
+                  'semantic_sha256', encode(sha256(convert_to(
+                      %(code)s::text || o.provider_match_id, 'UTF8')), 'hex'),
+                  'canonical_fixture_id', CASE WHEN %(code)s::text = 'soccerway'
+                      THEN o.canonical_fixture_id END,
+                  'canonical_status', 'FINISHED', 'home_score', 1, 'away_score', 0,
+                  'result_score_basis', 'REGULATION_90',
+                  'observed_at', %(at)s::timestamptz, 'last_fetched_at', %(at)s::timestamptz))).*
+              FROM football.product_provider_fixture_observations o
+              WHERE provider_code = 'api_football'"""
+    for code in ("soccervital", "soccerway"):
+        c.execute(copy, {"code": code, "at": kickoff + timedelta(hours=3)})
+    wrong = "UPDATE football.product_provider_fixture_observations SET home_score = %s"
+    wrong += " WHERE provider_code = 'soccervital' AND provider_match_id = '8000'"
+    c.execute(wrong, (2,))
+    policy = policies.load_policy(Path(policies.POLICY_V1))
+    policies.register(c, policy)
+    c.commit()
+    manifest = {
+        "provider": "soccervital",
+        "owner_decision": "test owner decision",
+        "reason": "test admission",
+        "canonical_level": "FULL",
+        "model_input_level": "FULL",
+    }
+    operation = "admit-soccervital"
+    held = assessed.admit(c, manifest, policy, operation)
+    assert (held["findings"], held["records"], held["decision_id"]) == (1, ["8000"], None)
+    assert assessed.state(c, "soccervital", operation) == "NEW"
+    assert provider_permission(c, "soccervital", "CANONICAL").level == "STAGING_ONLY"
+
+    c.execute(wrong, (1,))
+    c.commit()
+    admitted = assessed.admit(c, manifest, policy, operation)
+    assert admitted["findings"] == 0 and admitted["decision_id"]
+    assert provider_permission(c, "soccervital", "CANONICAL").level == "FULL"
+    assert provider_permission(c, "soccervital", "MODEL_INPUT").level == "FULL"
+    assert assessed.state(c, "soccervital", operation) == "ADMITTED"
+    # Another operation never repeats or overrides a decision made since registration.
+    assert assessed.state(c, "soccervital", "another-operation") == "DECIDED"
+
+
+def test_too_few_verified_finals_admit_nothing(
+    recovery_connection: Connection, tmp_path: Path
+) -> None:
+    c = recovery_connection
+    policy = policies.load_policy(Path(policies.POLICY_V1))
+    policies.register(c, policy)
+    c.commit()
+    manifest = {
+        "provider": "soccervital",
+        "owner_decision": "test owner decision",
+        "reason": "test admission",
+        "canonical_level": "FULL",
+        "model_input_level": "FULL",
+    }
+    with pytest.raises(ProviderDecisionError):
+        assessed.admit(c, manifest, policy, "admit-soccervital")
+    assert assessed.state(c, "soccervital", "admit-soccervital") == "NEW"

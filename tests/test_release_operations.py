@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import threading
@@ -888,6 +889,67 @@ def test_provider_holds_read_the_manifest_their_handler_names(
     assert read == [relative]
     assert applied == ["holds-v2"]
     assert progress["status"] == "COMPLETED"
+
+
+def test_assessed_admission_waits_on_a_finding_then_admits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_operation_worker as module
+
+    admission = module.provider_assessed_admission
+    operation = ledger_operation(
+        id="admit-provider",
+        handler=operations.PROVIDER_ADMISSION_HANDLER,
+        migrations=["20261213114007"],
+    )
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    reviewed = tmp_path / "admit-provider.json"
+    decided = {"provider": "soccervital", "owner_decision": "Admit, full model use"}
+    decided |= {"reason": "test", "canonical_level": "FULL", "model_input_level": "FULL"}
+    reviewed.write_text(json.dumps(decided | {"version": 1}))
+    policy = Path(module.integrity_policies.POLICY_V1).resolve()
+    monkeypatch.setattr(
+        worker,
+        "reviewed_input",
+        lambda op, running, path: policy if path.endswith("policy-v1.json") else reviewed,
+    )
+
+    class Connection(FakeConnection):
+        def commit(self) -> None: ...
+
+        def transaction(self) -> Any:
+            return contextlib.nullcontext()
+
+    states = ["NEW"]
+    outcomes = [
+        {"assessment_id": "a1", "findings": 1, "records": ["8000"], "decision_id": None},
+        {"assessment_id": "a2", "findings": 0, "records": [], "decision_id": "d1"},
+    ]
+    clock = [datetime(2026, 12, 14, 3, 0, tzinfo=UTC)]
+    monkeypatch.setattr(worker, "now", lambda: clock[0])
+    monkeypatch.setattr(worker, "connect", lambda **_: Connection())
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda running, op: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module.integrity_policies, "register", lambda db, policy: None)
+    monkeypatch.setattr(admission, "state", lambda *_: states[0])
+    monkeypatch.setattr(admission, "admit", lambda *_: outcomes.pop(0))
+    progress: dict[str, Any] = {}
+
+    def step() -> bool:
+        return worker.admit_assessed_provider(operation, progress, state["running"])
+
+    # A finding admits nothing, names the record, and is not reassessed before its time.
+    for _ in range(2):
+        with pytest.raises(module.Prerequisite, match="1 open findings .* 8000"):
+            step()
+    assert len(outcomes) == 1
+    clock[0] += module.REASSESS_AFTER
+    assert step() and progress["status"] == "COMPLETED"
+    assert progress["admission"]["decision_id"] == "d1"
+    states[0] = "DECIDED"
+    with pytest.raises(module.Block, match="it stands"):
+        step()
 
 
 def test_provider_kickoffs_continue_until_no_row_is_pending(
