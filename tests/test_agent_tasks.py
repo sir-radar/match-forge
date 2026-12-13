@@ -780,7 +780,9 @@ def test_ambiguous_merge_answers_are_checked_against_github(world: dict[str, Any
     gh.merge = dropped
     report = worker.merge(pull)
     assert report[0].startswith("Merged PR") and "api.txt" in main_files(world)
-    assert worker.merge(pull) == [f"PR #{pull} is already merged."]  # a rerun is safe
+    rerun = worker.merge(pull)  # a rerun is safe: it reports and resumes cleanup
+    assert rerun[0] == f"PR #{pull} is already merged."
+    assert not any(line.startswith("Merged PR") for line in rerun)
     gh.merge = real
     second = open_draft(world, worker, 0, "ft/api-2", "api2.txt")
 
