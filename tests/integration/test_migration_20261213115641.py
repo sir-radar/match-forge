@@ -35,3 +35,17 @@ def test_recovery_state_is_bounded_to_known_predictions_and_explained() -> None:
                 with pytest.raises(CheckViolation):
                     c.execute(f"UPDATE football.external_match_recovery SET {claim}")  # noqa: S608
             c.execute("UPDATE football.external_match_recovery SET state='WAITING',cause='X'")
+
+
+def test_unadmitted_observations_are_read_by_kickoff_through_the_index() -> None:
+    with isolated_database() as url, psycopg.connect(url) as c:
+        c.execute("SET enable_seqscan=off")
+        plan = "\n".join(
+            row[0]
+            for row in c.execute(
+                """EXPLAIN SELECT 1 FROM football.product_provider_fixture_observations o
+                   WHERE o.canonical_fixture_id IS NULL
+                     AND o.kickoff_at>=now() AND o.kickoff_at<now()+interval '1 day'"""
+            )
+        )
+        assert "product_provider_fixture_observations_unadmitted_kickoff" in plan

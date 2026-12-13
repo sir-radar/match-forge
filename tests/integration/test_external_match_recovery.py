@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from football.product import competition_redirects
 from football.product import external_match_recovery as recovery
 from football.product import fixture_matchday_duplicates as matchday
 from football.product.external_prediction_recovery import settle_pending_predictions
@@ -116,7 +117,16 @@ def test_several_candidates_run_the_resolver_and_match(c: Connection[Any]) -> No
     settle_pending_predictions(c, datetime.now(UTC))
     assert _decision(c, first)[:2] == ("NEEDS_REVIEW", "MULTIPLE_CANDIDATES")
 
+    kept = """SELECT (SELECT count(*) FROM football.product_fixtures WHERE fixture_id=%(f)s),
+                     (SELECT count(*) FROM football.match_provider_mappings WHERE match_id=%(f)s),
+                     (SELECT count(*) FROM football.product_provider_fixture_observations
+                      WHERE canonical_fixture_id=%(f)s)"""
+    dependents = c.execute(kept, {"f": copy}).fetchone()
+    c.commit()
     result = recovery.recover(c, Path("."))
+    # The copy is hidden behind the survivor, never deleted: its mappings and provider
+    # observations stay with it.
+    assert c.execute(kept, {"f": copy}).fetchone() == dependents
     # Both picks of one match share one repair.
     assert (result["cases"], result["repaired"], result["matched"]) == (1, 1, 2), result
     assert _served(c, final, copy) == {final}
@@ -462,3 +472,47 @@ def test_an_accepted_mapping_is_never_tracked_or_changed(
         "SELECT effective_match_status FROM football.external_prediction_effective"
     ).fetchone()
     assert effective == ("MATCHED",) and state is None
+
+
+def test_a_redirect_another_worker_recorded_first_is_contained(
+    c: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R08 and recovery may prove the same competition copy at once. The unique active
+    redirect refuses the second write; the cluster waits and nothing is half written."""
+    final = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+                     provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=30), score=None,
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    _fixture(c, 3, BODO, LUDOGORETS, SATURDAY - timedelta(days=90), score=(1, 1),
+             verified=True)  # fmt: skip
+    shared = _fixture(c, 4, BODO, LUDOGORETS, SATURDAY - timedelta(days=90), score=None,
+                      verified=False)  # fmt: skip
+    _split_competition(c, "Premier League", "Premier League - Play Offs", copy)
+    c.execute("UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+              (OTHER_LEAGUE, shared))  # fmt: skip
+    c.execute("UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+              (OTHER_LEAGUE, OTHER_SEASON, shared))  # fmt: skip
+    c.commit()
+    plan = competition_redirects.provisional_canonical_candidates
+    other = psycopg.connect(c.info.dsn, password=c.info.password)
+
+    def racing(*args: Any) -> Any:
+        planned = plan(*args)
+        competition_redirects.record(other, planned)  # the other worker, just after planning
+        return planned
+
+    monkeypatch.setattr(competition_redirects, "provisional_canonical_candidates", racing)
+    result = matchday.resolve_fixtures(c, [final, copy])
+    assert result["competition_redirects"] == 0
+    assert [item["class"] for item in result["failures"]], result
+    assert c.execute(
+        "SELECT count(*) FROM football.competition_identity_redirects WHERE reversed_at IS NULL"
+    ).fetchone() == (1,)
+    c.commit()
+    other.close()
+    monkeypatch.undo()
+    # The next attempt sees the recorded redirect and assesses the fixtures as one.
+    again = matchday.resolve_fixtures(c, [final, copy])
+    assert not again["failures"], again
+    blockers = {code for item in again["remaining"] for code in item["blockers"]}
+    assert "DIFFERENT_COMPETITION_ROOTS" not in blockers

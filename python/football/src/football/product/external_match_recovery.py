@@ -321,8 +321,11 @@ def _resolve_candidates(connection: Connection[Any], row: dict[str, Any]) -> _Ou
     return _Outcome("NEEDS_REVIEW", "CANDIDATES_NOT_DUPLICATES", detail, repaired)
 
 
+# Held observations of the window with their mapped competition and teams. Names and
+# aliases are read once per distinct team: per observation, the alias view scanned every
+# team mapping (over 4 minutes for one day of 4,400 held observations, 13 December 2026).
 _RETAINED = """
-WITH held AS (
+WITH held AS MATERIALIZED (
     SELECT DISTINCT ON (o.provider_code, o.provider_match_id)
         o.provider_code, o.provider_match_id, o.provider_competition_id,
         o.provider_home_team_id, o.provider_away_team_id,
@@ -340,33 +343,51 @@ WITH held AS (
       AND o.provider_home_team_name IS NOT NULL
       AND o.provider_away_team_name IS NOT NULL
     ORDER BY o.provider_code, o.provider_match_id, o.observed_at DESC, o.observation_id DESC
+), mapped AS MATERIALIZED (
+    SELECT held.*, competition.competition_id, competition.name AS competition_name,
+           CASE WHEN competition.country = 'Unknown' THEN competition.geographic_scope
+                ELSE competition.country END AS country,
+           competition.competition_type, competition.division,
+           home.team_id AS home_team_id, away.team_id AS away_team_id
+    FROM held
+    LEFT JOIN LATERAL (
+        SELECT c.* FROM football.competition_provider_mappings m
+        JOIN football.product_competitions c
+          ON c.competition_id = football.product_competition_root(m.competition_id)
+        WHERE m.provider_id = held.provider_id AND m.valid_to IS NULL
+          AND m.provider_competition_id = held.provider_competition_id
+          AND m.mapping_confidence = 1
+        LIMIT 1
+    ) competition ON true
+    LEFT JOIN LATERAL ({TEAM_HOME}) home ON true
+    LEFT JOIN LATERAL ({TEAM_AWAY}) away ON true
+), teams AS MATERIALIZED (
+    SELECT DISTINCT team_id FROM mapped
+    CROSS JOIN LATERAL unnest(ARRAY[home_team_id, away_team_id]) side(team_id)
+    WHERE team_id IS NOT NULL
+), names AS MATERIALIZED (
+    SELECT team.team_id,
+           team.name || coalesce(array_agg(DISTINCT n.normalized_name)
+                                 FILTER (WHERE n.normalized_name IS NOT NULL), '{}') AS names
+    FROM teams JOIN football.product_teams team USING (team_id)
+    LEFT JOIN football.product_effective_team_aliases n ON n.team_id = team.team_id
+    GROUP BY team.team_id, team.name
+), aliases AS MATERIALIZED (
+    SELECT a.team_id, jsonb_agg({TEAM_ALIAS_ENTRY} ORDER BY a.alias_id) AS aliases
+    FROM football.canonical_team_aliases a
+    WHERE a.active AND a.team_id IN (SELECT team_id FROM teams)
+    GROUP BY a.team_id
 )
-SELECT held.*, competition.competition_id, competition.name AS competition_name,
-       CASE WHEN competition.country = 'Unknown' THEN competition.geographic_scope
-            ELSE competition.country END AS country,
-       competition.competition_type, competition.division,
-       home.team_id AS home_team_id, home.names AS home_names, home.aliases AS home_aliases,
-       away.team_id AS away_team_id, away.names AS away_names, away.aliases AS away_aliases
-FROM held
-LEFT JOIN LATERAL (
-    SELECT c.* FROM football.competition_provider_mappings m
-    JOIN football.product_competitions c
-      ON c.competition_id = football.product_competition_root(m.competition_id)
-    WHERE m.provider_id = held.provider_id AND m.valid_to IS NULL
-      AND m.provider_competition_id = held.provider_competition_id AND m.mapping_confidence = 1
-    LIMIT 1
-) competition ON true
-LEFT JOIN LATERAL ({TEAM_HOME}) home ON true
-LEFT JOIN LATERAL ({TEAM_AWAY}) away ON true
+SELECT mapped.*, home_names.names AS home_names, home_aliases.aliases AS home_aliases,
+       away_names.names AS away_names, away_aliases.aliases AS away_aliases
+FROM mapped
+LEFT JOIN names home_names ON home_names.team_id = mapped.home_team_id
+LEFT JOIN aliases home_aliases ON home_aliases.team_id = mapped.home_team_id
+LEFT JOIN names away_names ON away_names.team_id = mapped.away_team_id
+LEFT JOIN aliases away_aliases ON away_aliases.team_id = mapped.away_team_id
 """
 _TEAM = """
-    SELECT team.team_id, team.name || coalesce((
-               SELECT array_agg(DISTINCT n.normalized_name)
-               FROM football.product_effective_team_aliases n WHERE n.team_id = team.team_id
-           ), '{{}}') AS names,
-           (SELECT jsonb_agg({entry} ORDER BY a.alias_id)
-            FROM football.canonical_team_aliases a
-            WHERE a.active AND a.team_id = team.team_id) AS aliases
+    SELECT team.team_id
     FROM football.team_provider_mappings m
     JOIN football.product_teams team
       ON team.team_id = football.product_team_merge_at(m.team_id, statement_timestamp())
@@ -374,9 +395,11 @@ _TEAM = """
       AND m.provider_team_id = held.provider_{side}_team_id
     LIMIT 1
 """
-_RETAINED = _RETAINED.replace(
-    "{TEAM_HOME}", _TEAM.format(entry=TEAM_ALIAS_ENTRY, side="home")
-).replace("{TEAM_AWAY}", _TEAM.format(entry=TEAM_ALIAS_ENTRY, side="away"))
+_RETAINED = (
+    _RETAINED.replace("{TEAM_HOME}", _TEAM.format(side="home"))
+    .replace("{TEAM_AWAY}", _TEAM.format(side="away"))
+    .replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY)
+)
 # The columns ``reconcile_retained_observation`` replays, in its order.
 _REPLAY = (
     "provider_match_id", "provider_competition_id", "provider_home_team_id",

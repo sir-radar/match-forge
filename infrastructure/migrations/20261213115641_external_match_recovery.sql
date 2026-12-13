@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds the empty table football.external_match_recovery, the retry state of external predictions that no fixture matches or several do. No existing table, view, function, trigger or row changes, and the previous build never reads or writes it."}
+-- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds the empty table football.external_match_recovery, the retry state of external predictions that no fixture matches or several do. It also builds a partial index on product_provider_fixture_observations (kickoff_at) for observations not yet admitted, which recovery reads by day: without it every lookup scanned the 463 MB table (6 s per day, 13 December 2026). The release agent applies migrations with writers fenced, so a plain build blocks nothing a concurrent build would spare (as 20261207010000). No existing view, function, trigger or row changes, and the previous build never reads or writes the table."}
 -- +goose Up
 
 -- One row per external prediction whose current match decision is open (#1207). The
@@ -26,5 +26,11 @@ CREATE INDEX external_match_recovery_due
     ON football.external_match_recovery (next_attempt_at)
     WHERE state IN ('PENDING', 'WAITING', 'NEEDS_REVIEW');
 
+-- Recovery reads observations not yet admitted by kickoff day.
+CREATE INDEX IF NOT EXISTS product_provider_fixture_observations_unadmitted_kickoff
+    ON football.product_provider_fixture_observations (kickoff_at)
+    WHERE canonical_fixture_id IS NULL;
+
 -- +goose Down
+DROP INDEX IF EXISTS football.product_provider_fixture_observations_unadmitted_kickoff;
 DROP TABLE football.external_match_recovery;
