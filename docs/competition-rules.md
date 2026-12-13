@@ -48,3 +48,24 @@ provider-independent contract (`competition_geography.py` and
   `normalize_canonical_competition`, resolve existing mappings and redirects
   through `football.product_competition_root`, and corroborate candidates with
   schedule/team evidence before creating or binding canonical identities.
+- **Verified names**: `football.canonical_competition_aliases` holds a
+  competition's other names (historical, sponsor, abbreviation, other language,
+  provider label) with country, source, evidence and confidence. It is the
+  competition counterpart of `football.canonical_team_aliases`. A name is active
+  for one competition per country and source, is retired rather than deleted, and
+  is reused by every provider and external source. It names an existing
+  competition and never merges two.
+- **How names are learned** (`refresh_identity_aliases`, run before each mapping
+  convergence): researched names with their source URL
+  (`CURATED_COMPETITION_ALIASES`); the name a provider lists under a trusted
+  mapping; and an external source's label after at least five verified fixtures
+  on three days, tied by native ID or both exact teams, all in one competition.
+  A label that later names a second competition is retired. A name another live
+  competition already holds is refused.
+- **Translation only proposes** (`competition_language.py`): names are read in the
+  languages of the competition's own country, so `Regionalliga Nord` and
+  `Regional League North` are compared while women's, youth, tier, region and
+  cup-or-league differences still separate competitions. Admission then requires
+  both clubs to already play in the one matching competition, and redirecting a
+  provisional copy requires two shared matches. Translation never creates an
+  alias.

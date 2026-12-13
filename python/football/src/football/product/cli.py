@@ -29,6 +29,7 @@ from football.product.api_football import (
 )
 from football.product.competition_discovery import add_discovery_arguments, run_discovery
 from football.product.competition_geography import refresh_competition_geography
+from football.product.competition_identity_aliases import refresh_identity_aliases
 from football.product.context_sync import ContextSyncConfig
 from football.product.development_provider_preview import development_provider_preview
 from football.product.domain import MODEL_ARTIFACT_PATH
@@ -1747,6 +1748,7 @@ def _repair_coverage_gaps(
     sw_coverage_repair = repair_provider_coverage_gaps(
         connection, data_root, provider="soccerway", limit=25, budget_seconds=90
     )
+    aliases = _refresh_identity_aliases(connection)
     convergence = converge_all_providers(connection, data_root, limit=200)
     external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
     fotmob_remediation: dict[str, object] = {}
@@ -1775,6 +1777,7 @@ def _repair_coverage_gaps(
     return {
         "soccerway_repair": sw_coverage_repair.get("soccerway_repair"),
         "soccerway_coverage_repair": sw_coverage_repair,
+        "identity_aliases": aliases,
         "mapping_convergence": convergence,
         "external_discovery": external_discovery,
         "fotmob_remediation": fotmob_remediation,
@@ -2335,10 +2338,22 @@ def _run_competition_geography(args: argparse.Namespace) -> int:
     return 1 if result["invalid_snapshots"] else 0
 
 
+def _refresh_identity_aliases(connection: psycopg.Connection[Any]) -> dict[str, object]:
+    """Register the competition and team names current evidence proves. It runs in its own
+    transaction, so a failure changes nothing and never stops the caller."""
+    try:
+        return refresh_identity_aliases(connection)
+    except Exception as error:
+        return {"error": f"{type(error).__name__}: {error}"[:500]}
+
+
 def _converge_mappings(connection: psycopg.Connection[Any], data_root: Path) -> dict[str, object]:
     """Bind held natives of every provider to fixtures admitted since; never fails the sync."""
     try:
-        return converge_all_providers(connection, data_root)
+        return {
+            "identity_aliases": _refresh_identity_aliases(connection),
+            **converge_all_providers(connection, data_root),
+        }
     except Exception as error:
         connection.rollback()
         return {"error": f"{type(error).__name__}: {error}"[:500]}

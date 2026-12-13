@@ -30,6 +30,18 @@ WOMEN_WORDS = frozenset(
         "frauen",
         "damen",
         "dames",
+        "vrouwen",
+        "femminile",
+        "femminili",
+        "feminines",
+        "femenil",
+        "kvinner",
+        "kvinder",
+        "kvinnor",
+        "kadinlar",
+        "kobiet",
+        "naisten",
+        "zeny",
         "wfc",
         "lfc",
     }
@@ -75,9 +87,9 @@ def competition_markers(text: str) -> frozenset[str]:
     markers = {"WOMEN" for word in words if word in WOMEN_WORDS}
     for index, word in enumerate(words):
         following = words[index + 1] if index + 1 < len(words) else ""
-        if re.fullmatch(r"u(1[5-9]|2[0-3])", word):
-            markers.add("U" + word[1:])
-        elif word in {"under", "u"} and re.fullmatch(r"1[5-9]|2[0-3]", following):
+        if youth := re.fullmatch(r"(?:u|sub)(1[5-9]|2[0-3])", word):
+            markers.add("U" + youth[1])
+        elif word in {"under", "u", "sub"} and re.fullmatch(r"1[5-9]|2[0-3]", following):
             markers.add("U" + following)
     return frozenset(markers)
 
@@ -116,7 +128,7 @@ def competition_name_key(
         for word in re.findall(r"[a-z0-9]+", fold(name or ""))
         if word not in WOMEN_WORDS
         and word not in _FILLER
-        and not re.fullmatch(r"u(1[5-9]|2[0-3])|under", word)
+        and not re.fullmatch(r"(?:u|sub)(1[5-9]|2[0-3])|under|sub", word)
         and not (word.isdigit() and f"U{word}" in markers)
     )
     return CompetitionNameKey(words, markers, resolved_conf)
@@ -124,6 +136,20 @@ def competition_name_key(
 
 # A season label printed after a competition name: "2018/19", "2019-20", "2025".
 _SEASON_SUFFIX = re.compile(r"\s+(19|20)\d\d([/-]\d{2,4})?\s*$")
+# A part of one competition some sources print after its name ("Serie A - Relegation
+# Round", "K-League 1 Final Group A"). Qualification is kept: it can be a competition of
+# its own ("Africa Cup of Nations Qualification"), as can a regional or numbered group.
+_STAGE_WORDS = (
+    r"(?:championship|relegation|promotion|conference|preliminary|regular|league|knockout|copa"
+    r"|sudamericana|libertadores|semi|quarter|play|\d+(?:st|nd|rd|th)|apertura|clausura)"
+)
+_STAGE_HEADS = r"(?:round|finals?|play-?offs?|offs?|stage|season|apertura|clausura)"
+_STAGE_SUFFIX = re.compile(
+    rf"\s+-\s+(?:{_STAGE_WORDS}[\s-]+)*{_STAGE_HEADS}\s*$"
+    r"|\s+(?:championship|relegation|promotion|final)\s+(?:group(?:\s+[a-z0-9])?|round)\s*$"
+    r"|\s+(?:promotion\s+)?play-?offs?\s*$",
+    re.IGNORECASE,
+)
 # A "Country: " or "Country | " prefix some sources print before the name.
 _SCOPE_PREFIX = re.compile(r"^([^|:]+?)(\s*\|\s*|:\s+)(.+)$")
 _CONFEDERATIONS = frozenset({"conmebol", "uefa", "afc", "caf", "concacaf", "ofc", "fifa"})
@@ -154,6 +180,12 @@ _COUNTRY_ALIASES = {
     "cote d ivoire": "ivory coast",
     "macau": "macao",
 }
+
+
+def strip_stage_suffix(name: str) -> str:
+    """The competition a stage label belongs to; the name itself when it has none."""
+    stripped = _STAGE_SUFFIX.sub("", name).strip()
+    return stripped or name
 
 
 def strip_validated_geography_prefix(name: str) -> tuple[str, str | None]:
@@ -274,15 +306,35 @@ _ASSOCIATIONS = {
 
 def competition_name_variants(name: str | None, country: str = "") -> set[CompetitionNameKey]:
     """Keys of the ways a source may print one competition's name: without its
-    season label, without a validated "Country:" or "Country |" prefix, without the country
+    season label or stage ("Serie A - Relegation Round"), without a validated
+    "Country:" or "Country |" prefix, without the country
     (``country``, a route segment) or its adjective leading the name ("Swiss
     Challenge League"), and without a confederation prefix ("CONMEBOL Libertadores")."""
+    return {
+        key
+        for variant in _name_texts(name, country)
+        if (key := competition_name_key(variant, confederation=extract_confederation(name))).words
+    }
+
+
+def competition_alias_key(name: str) -> str:
+    """The stored form of an alias: folded words in order, any script."""
+    return " ".join(re.findall(r"[^\W_]+", fold(name)))
+
+
+def competition_alias_keys(name: str | None, country: str = "") -> frozenset[str]:
+    """Stored forms a printed name may match: the same readings as ``competition_name_variants``."""
+    return frozenset(
+        key for text in _name_texts(name, country) if (key := competition_alias_key(text))
+    )
+
+
+def _name_texts(name: str | None, country: str) -> set[str]:
     text = name or ""
     bare, _ = strip_validated_geography_prefix(text)
     bare = _SEASON_SUFFIX.sub("", bare)
     words = competition_scope(bare).split()
-    conf = extract_confederation(bare)
-    variants = {text, _SEASON_SUFFIX.sub("", text), bare}
+    variants = {text, _SEASON_SUFFIX.sub("", text), bare, strip_stage_suffix(bare)}
     if words and words[0] in _CONFEDERATIONS:
         variants.add(" ".join(words[1:]))
     country_words = country.split("-") if country else []
@@ -297,11 +349,7 @@ def competition_name_variants(name: str | None, country: str = "") -> set[Compet
     rest = words[1:]
     if country and words and _ASSOCIATIONS.get(words[0]) == country and set(rest) - _GENERIC_WORDS:
         variants.add(" ".join(rest))
-    return {
-        key
-        for variant in variants
-        if (key := competition_name_key(variant, confederation=conf)).words
-    }
+    return variants
 
 
 def names_agree(left: CompetitionNameKey, right: CompetitionNameKey) -> bool:

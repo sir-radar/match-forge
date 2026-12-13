@@ -60,6 +60,8 @@ changed AS (
          WHERE valid_to IS NULL),
         (SELECT max(checked_at) FROM football.product_provider_competition_alignments
          WHERE provider_code=%(provider)s),
+        (SELECT max(recorded_at) FROM football.canonical_competition_aliases
+         WHERE provider_code IS NULL OR provider_code=%(provider)s),
         (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
          WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
@@ -363,6 +365,8 @@ WITH changed AS (
          WHERE valid_to IS NULL),
         (SELECT max(checked_at) FROM football.product_provider_competition_alignments
          WHERE provider_code=%(provider)s),
+        (SELECT max(recorded_at) FROM football.canonical_competition_aliases
+         WHERE provider_code IS NULL OR provider_code=%(provider)s),
         (SELECT max(updated_at) FROM football.product_provider_discovery_knowledge
          WHERE provider_code=%(provider)s AND status='ACTIVE')) AS at
 ),
