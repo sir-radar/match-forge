@@ -5,6 +5,12 @@ into an exact main commit, selects jobs with the trusted CI classifier, prepares
 locked dependencies with network access, and then runs the candidate's checks
 inside a macOS sandbox without internet, keychain, operating ports or secrets.
 The signed evidence names the base, merge tree, plan, job results and runner.
+
+A targeted run (`--targeted`, Issue #1252) uses the same runner, sandbox, classifier
+and signing, but checks only what the change touches: the selected tests, and format,
+lint and type checks of the changed files. Its evidence says `full_ci: NOT_RUN` and
+lives in its own directory, so it never satisfies the full-CI merge gate or seeds a
+full run's reuse. A change the classifier cannot narrow is `ineligible` and runs nothing.
 """
 
 from __future__ import annotations
@@ -94,6 +100,11 @@ UNREUSABLE = frozenset({"release-safety", "dependencies", "baseline"})
 RESUMABLE = frozenset({"success", "failure", "running", "error"})
 # What a merge gate accepts as a finished run of every planned job.
 FINISHED = frozenset({"success", "failure"})
+TARGETED, FULL_CI_NOT_RUN = "targeted", "NOT_RUN"
+TARGETED_POLICY = "TARGETED_CI issue-1252/v1"
+# Jobs whose checks cannot be narrowed to the changed files: their selection disqualifies
+# the targeted pathway, so the full plan (make local-ci) is the only way to merge.
+UNTARGETABLE = frozenset({"rust", "frontend", "browser", "go-serving"})
 FIXED_COMMIT = {
     "GIT_AUTHOR_NAME": "MatchForge local CI",
     "GIT_AUTHOR_EMAIL": "local-ci@matchforge.invalid",
@@ -144,6 +155,10 @@ def setup_failures(name: str, text: str) -> list[str]:
 
 
 NO_COMPARISON = "0" * 40  # no such commit: the trusted classifier selects every job
+
+
+class _Ineligible(Exception):
+    """A targeted run whose selection is not narrow enough; nothing ran."""
 
 
 class JobFailed(Exception):
@@ -274,6 +289,72 @@ def describe(
     return "\n".join(lines)
 
 
+def targeted_blockers(plan: dict[str, Any]) -> list[str]:
+    """Why the classifier's selection is not narrow enough for a targeted run."""
+    selected = set(plan["plan"])
+    reasons = [str(reason) for reason in plan.get("wide_reasons") or ()]
+    if "python" in selected and plan.get("python_tests", "all") == "all":
+        reasons.append("python: every unit test is selected")
+    focus = integration_focus(plan)
+    reasons += [
+        f"integration-{SHARDS[job]}: every test is selected"
+        for job in FOCUSED_SHARDS
+        if job in selected and focus[job] == "all"
+    ]
+    reasons += [f"{job}: no file-level selection" for job in sorted(selected & UNTARGETABLE)]
+    return reasons
+
+
+def changed_files(plan: dict[str, Any], suffixes: tuple[str, ...], roots: tuple[str, ...]) -> str:
+    """Changed files that still exist, as one shell-quoted argument list."""
+    names = sorted(
+        {
+            str(change["path"])
+            for change in plan.get("paths") or ()
+            if change.get("status") != "D"
+            and str(change["path"]).endswith(suffixes)
+            and str(change["path"]).startswith(roots)
+        }
+    )
+    if any(not FOCUS_LIST.fullmatch(name) for name in names):
+        raise ValueError("A changed path has characters the targeted runner does not quote")
+    return " ".join(names)
+
+
+def targeted_commands(plan: dict[str, Any], commands: dict[str, list[str]]) -> None:
+    """Replace the repository-wide checks of each selected job with changed-file ones."""
+    uv = "uv run --locked --no-sync"
+    py = changed_files(plan, (".py",), ("python/", "tests/", "experiments/", "scripts/"))
+    typed = changed_files(plan, (".py",), ("python/football/src/", "scripts/"))
+    shells = changed_files(plan, (".sh",), ("",))
+    status = any(c["path"] == "docs/project-status.json" for c in plan.get("paths") or ())
+    commands["baseline"] = ["python3 scripts/check_docs.py"] + (
+        [f"shellcheck {shells}"] if shells else []
+    )
+    python = [f"{uv} python -m scripts.check_architecture_boundaries"]
+    if py:
+        python += [f"{uv} ruff format --check {py}", f"{uv} ruff check {py}"]
+    if typed:
+        python.append(f"{uv} mypy {typed}")
+    if status:
+        python.append("make project-status-check")
+    commands["python"] = python + Runner.unit_commands(plan, set(plan["plan"]), True)
+    go = changed_files(plan, (".go",), ("go/api/",))
+    packages = " ".join(
+        sorted({"./" + str(Path(name).parent.relative_to("go/api")) for name in go.split()})
+    )
+    commands["go"] = ["make build-go"] + (
+        [
+            f'test -z "$(gofmt -l {go})"',
+            f"cd go/api && go vet {packages} && golangci-lint run {packages} && go test {packages}",
+        ]
+        if packages and plan.get("go_checks") == "true"
+        else []
+    )
+    if plan.get("integration") == "true":
+        commands["go"].append("make lint-migrations")
+
+
 def key_for(base: str, tree: str) -> str:
     return f"{base}-{tree}"
 
@@ -295,9 +376,15 @@ def sign(state: Path, record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def read_evidence(state: Path, base: str, tree: str) -> dict[str, Any] | None:
+def evidence_dir(state: Path, targeted: bool = False) -> Path:
+    return state / ("evidence-targeted" if targeted else "evidence")
+
+
+def read_evidence(
+    state: Path, base: str, tree: str, targeted: bool = False
+) -> dict[str, Any] | None:
     """Return authentic evidence for this exact base and merge tree, if any."""
-    path = state / "evidence" / f"{key_for(base, tree)}.json"
+    path = evidence_dir(state, targeted) / f"{key_for(base, tree)}.json"
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -310,11 +397,13 @@ def read_evidence(state: Path, base: str, tree: str) -> dict[str, Any] | None:
         raise ValueError(f"Local CI evidence {path.name} failed authentication")
     if (record["version"], record["base"], record["tree"]) != (EVIDENCE_VERSION, base, tree):
         raise ValueError(f"Local CI evidence {path.name} does not match its key")
+    if (record.get("mode") == TARGETED) != targeted:
+        raise ValueError(f"Local CI evidence {path.name} is in the wrong pathway")
     return record
 
 
 def write_evidence(state: Path, record: dict[str, Any]) -> None:
-    directory = state / "evidence"
+    directory = evidence_dir(state, record.get("mode") == TARGETED)
     directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / f"{key_for(record['base'], record['tree'])}.json"
     staging = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -362,8 +451,10 @@ class Runner:
         head: str,
         full: bool = False,
         only: frozenset[str] = frozenset(),
+        targeted: bool = False,
     ) -> None:
         self.state, self.source, self.base, self.head = state, source, base, head
+        self.targeted = targeted  # changed-file checks only; never stands in for full CI
         self.full = full  # a baseline: every job, as when no comparison is available
         # A targeted baseline reproduces only these jobs (evidence names) of the full plan.
         self.only = only
@@ -856,7 +947,9 @@ class Runner:
         return [f"PYTEST_ADDOPTS=\"-m 'not numerical'{ignore}\" {unit}"]
 
     @staticmethod
-    def jobs(plan: dict[str, Any]) -> tuple[list[tuple[str, list[str]]], ...]:
+    def jobs(
+        plan: dict[str, Any], targeted: bool = False
+    ) -> tuple[list[tuple[str, list[str]]], ...]:
         """Mirror .github/workflows/ci.yml: two parallel lanes, then a serial tail."""
         selected = set(plan["plan"])
         flag = {key: plan[key] == "true" for key in ("numerical", "integration", "go_checks")}
@@ -894,6 +987,8 @@ class Runner:
             "frontend": ["cd web && pnpm lint && pnpm typecheck && pnpm test && pnpm build"],
             "browser": ["cd web && pnpm test:e2e"],
         }
+        if targeted:
+            targeted_commands(plan, commands)
         selected.add("baseline")
 
         def lane(names: tuple[str, ...]) -> list[tuple[str, list[str]]]:
@@ -1012,6 +1107,20 @@ class Runner:
             }
             LOG.info("Partly reused (rerun only affected tests): %s", record["partial"])
 
+    def gate(
+        self, work: Path, commit: str, tree: str, plan: dict[str, Any], record: dict[str, Any]
+    ) -> None:
+        """Release-safety checks, then reuse of earlier runs or the targeted eligibility."""
+        if self.targeted and (blockers := targeted_blockers(plan)):
+            # Nothing runs: an incomplete selection never qualifies, and the full plan
+            # is not started on the agent's behalf either.
+            record.update(status="ineligible", targeted_blockers=blockers)
+            LOG.info("Targeted CI is not available: %s", "; ".join(blockers))
+            raise _Ineligible
+        self.trusted_checks(work, commit)
+        if not self.targeted:  # a targeted run never reuses or seeds full-CI results
+            self._prepare_reuse(work, commit, tree, plan, record)
+
     # -- entry point ---------------------------------------------------------
     def run(self) -> dict[str, Any]:
         started_at, started = utcnow(), time.monotonic()
@@ -1031,9 +1140,11 @@ class Runner:
         }
         if self.only:
             record["only"] = sorted(self.only)
+        if self.targeted:
+            record.update(mode=TARGETED, policy=TARGETED_POLICY, full_ci=FULL_CI_NOT_RUN)
         logs = self.state / "runs"
         logs.mkdir(mode=0o700, exist_ok=True)
-        log = logs / key_for(self.base, tree)
+        log = logs / (("targeted-" if self.targeted else "") + key_for(self.base, tree))
         self.tmp.mkdir(mode=0o700, exist_ok=True)
         self.run_tmp = self.tmp / f"{log.stem}-{os.getpid()}"
         self.run_tmp.mkdir(mode=0o700, exist_ok=True)
@@ -1055,8 +1166,7 @@ class Runner:
                 wide_reasons=plan.get("wide_reasons", []),
                 omitted=sorted(set(ALL_REPORT_JOBS) - set(plan["plan"])),
             )
-            self.trusted_checks(work, commit)
-            self._prepare_reuse(work, commit, tree, plan, record)
+            self.gate(work, commit, tree, plan, record)
             selected_after = {job for job in plan["plan"] if result_name(job) not in self.reused}
             _, skipped_envs = required_environments(selected_after)
             # Selected tests, scope, reuse and skipped environments, before setup runs.
@@ -1075,7 +1185,7 @@ class Runner:
                 self.checkpoint = record
             if not self.stop.is_set():
                 self.dependencies(work, plan, log)
-                python, native, serial = self.jobs(plan)
+                python, native, serial = self.jobs(plan, self.targeted)
                 lanes = [lane for lane in (python, native) if lane]
 
                 def lane_runner(lane: list[tuple[str, list[str]]]) -> None:
@@ -1086,6 +1196,8 @@ class Runner:
                 lane_runner(serial)
             failed = [r for r in self.results if r["status"] == "failure"]
             record["status"] = "failure" if failed else "success"
+        except _Ineligible:
+            pass
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
             record.update(status="error", detail=str(error)[:500])
         finally:
@@ -1172,6 +1284,7 @@ def verify(
     rerun: bool = False,
     full: bool = False,
     only: frozenset[str] = frozenset(),
+    targeted: bool = False,
 ) -> dict[str, Any] | None:
     """Verify one exact merge tree, or reproduce named jobs on a base's own tree.
 
@@ -1182,18 +1295,20 @@ def verify(
     """
     if only and (base != head or not full):
         raise ValueError("A targeted reproduction is a full baseline of BASE=HEAD")
+    if targeted and (full or only):
+        raise ValueError("A targeted run checks a pull request's change, never a baseline")
     (state / "locks").mkdir(mode=0o700, exist_ok=True)
-    key = hashlib.sha256(f"{base}{head}".encode()).hexdigest()[:16]
+    key = hashlib.sha256(f"{base}{head}{'targeted' if targeted else ''}".encode()).hexdigest()[:16]
     claim = locked(state / "locks" / f"{key}.lock", wait=bool(only))
     if claim is None:
         return None  # Another runner owns this exact request.
     clean(state)
     with claim:
-        runner = Runner(state, source, base, head, full=full)
+        runner = Runner(state, source, base, head, full=full, targeted=targeted)
         runner.prepare_mirror()
         with locked(state / "locks" / "mirror.lock", wait=True):
             tree = merge_tree(runner.mirror, base, head)
-        existing = read_evidence(state, base, tree)
+        existing = read_evidence(state, base, tree, targeted)
         if only:
             existing_finished = bool(existing and existing.get("status") in FINISHED)
             done = (
@@ -1214,7 +1329,10 @@ def verify(
         if (
             existing
             and not (full and existing.get("only"))
-            and (existing["status"] == "success" or (existing["status"] == "failure" and not rerun))
+            and (
+                existing["status"] == "success"
+                or (existing["status"] in ("failure", "ineligible") and not rerun)
+            )
         ):
             return existing
         record = runner.run()
@@ -1386,6 +1504,11 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
         "--full", action="store_true", help="run every job (a baseline of BASE=HEAD=main)"
     )
     run.add_argument(
+        "--targeted",
+        action="store_true",
+        help="check only what the change touches (make local-ci-targeted); never full CI",
+    )
+    run.add_argument(
         "--only",
         default="",
         help="with --full: reproduce only these comma-separated jobs (evidence names)",
@@ -1414,11 +1537,23 @@ def main(argv: list[str] | None = None, stdout: Callable[[str], None] = print) -
         rerun=args.rerun,
         full=args.full or bool(only),
         only=only,
+        targeted=args.targeted,
     )
     if record is None:
         stdout("Another runner is verifying this request.")
         return 0
-    fields = ("status", "tree", "plan", "reused", "omitted", "setup_seconds", "seconds", "log")
+    fields: tuple[str, ...] = (
+        "status",
+        "tree",
+        "plan",
+        "reused",
+        "omitted",
+        "setup_seconds",
+        "seconds",
+        "log",
+    )
+    if args.targeted:
+        fields += ("mode", "full_ci", "targeted_blockers")
     stdout(json.dumps({k: record.get(k) for k in fields}))
     return 0 if record["status"] == "success" else 1
 

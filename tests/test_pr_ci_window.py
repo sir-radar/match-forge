@@ -1479,3 +1479,93 @@ def test_policy_job_uses_xdist_gate_and_failure_signatures_normalize_coverage(
         ".venv/lib/python3.13/site-packages/coverage/control.py: CoverageWarning: No data",
         "Coverage failure: total of 61 is less than fail-under=62",
     ]
+
+
+# -- targeted CI (#1252) ----------------------------------------------------------
+
+
+def targeted_plan(**extra: Any) -> dict[str, Any]:
+    paths = [
+        {"status": "M", "path": "scripts/agent_tasks.py"},
+        {"status": "A", "path": "tests/test_agent_tasks.py"},
+        {"status": "D", "path": "scripts/gone.py"},
+        {"status": "M", "path": "go/api/internal/storage/a.go"},
+        {"status": "M", "path": "scripts/run.sh"},
+    ]
+    return {
+        "plan": ["go", "python", "storage"],
+        "numerical": "false",
+        "integration": "false",
+        "go_checks": "true",
+        "python_tests": "tests/test_agent_tasks.py",
+        "integration_tests": "tests/integration/test_a.py",
+        "wide_reasons": [],
+        "paths": paths,
+    } | extra
+
+
+def test_targeted_runs_check_only_changed_files_and_selected_tests(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    python, native, _ = runner.jobs(targeted_plan(), targeted=True)
+    baseline, unit = dict(python)["baseline"], dict(python)["python"]
+    assert baseline == ["python3 scripts/check_docs.py", "shellcheck scripts/run.sh"]
+    assert "ruff format --check scripts/agent_tasks.py tests/test_agent_tasks.py" in unit[1]
+    assert unit[3].endswith("mypy scripts/agent_tasks.py")  # deleted files are not checked
+    assert unit[-1].endswith("pytest -q tests/test_agent_tasks.py")
+    assert not any("make format-check-python" in c or "make lint-python" in c for c in unit)
+    go = dict(native)["go"]
+    assert go[-1].endswith("go test ./internal/storage") and "./..." not in " ".join(go)
+    # The focused integration list is the same one the full plan runs.
+    assert dict(native)["integration-core"][-1].startswith(
+        "INTEGRATION_TESTS='tests/integration/test_a.py' "
+    )
+    # The full plan is untouched by the targeted mode.
+    assert (
+        "make format-check-python lint-python project-status-check"
+        in dict(runner.jobs(targeted_plan())[0])["python"]
+    )
+
+
+def test_a_selection_the_classifier_cannot_narrow_is_ineligible(tmp_path: Path) -> None:
+    assert pr_local_ci.targeted_blockers(targeted_plan()) == []
+    wide = targeted_plan(wide_reasons=["scripts/release_agent.py: release-preflight"])
+    assert pr_local_ci.targeted_blockers(wide) == ["scripts/release_agent.py: release-preflight"]
+    assert pr_local_ci.targeted_blockers(targeted_plan(python_tests="all")) == [
+        "python: every unit test is selected"
+    ]
+    assert pr_local_ci.targeted_blockers(targeted_plan(integration_tests="all")) == [
+        "integration-core: every test is selected"
+    ]
+    frontend = targeted_plan(plan=["frontend", "python"])
+    assert pr_local_ci.targeted_blockers(frontend) == ["frontend: no file-level selection"]
+    runner = reuse_runner(tmp_path)
+    runner.targeted = True
+    record: dict[str, Any] = {}
+    with pytest.raises(pr_local_ci._Ineligible):
+        runner.gate(tmp_path, "c" * 40, "t" * 40, wide, record)
+    assert record["status"] == "ineligible" and runner.results == []  # nothing ran
+    with pytest.raises(ValueError):  # a changed-file list never carries shell syntax
+        pr_local_ci.changed_files(
+            targeted_plan(paths=[{"status": "M", "path": "x;rm.py"}]), (".py",), ("",)
+        )
+
+
+def test_targeted_and_full_evidence_never_stand_in_for_each_other(tmp_path: Path) -> None:
+    runner = reuse_runner(tmp_path)
+    earlier_run(runner, "f" * 40, {"python": "success"})
+    earlier_run(runner, "f" * 40, {"python": "success"}, mode="targeted", full_ci="NOT_RUN")
+    full = pr_local_ci.read_evidence(runner.state, "c" * 40, "f" * 40)
+    targeted = pr_local_ci.read_evidence(runner.state, "c" * 40, "f" * 40, targeted=True)
+    assert full is not None and "mode" not in full
+    assert targeted is not None and targeted["full_ci"] == "NOT_RUN"
+    assert (runner.state / "evidence-targeted").is_dir()
+    # A targeted record moved into the full-CI directory is rejected, not trusted.
+    (runner.state / "evidence" / f"{'c' * 40}-{'f' * 40}.json").write_bytes(
+        (runner.state / "evidence-targeted" / f"{'c' * 40}-{'f' * 40}.json").read_bytes()
+    )
+    with pytest.raises(ValueError, match="wrong pathway"):
+        pr_local_ci.read_evidence(runner.state, "c" * 40, "f" * 40)
+    # Full-CI reuse never adopts a targeted run, even one placed among full runs.
+    assert runner.reuse_candidates() == []
+    with pytest.raises(ValueError, match="never a baseline"):
+        pr_local_ci.verify(runner.state, tmp_path, "a" * 40, "a" * 40, full=True, targeted=True)

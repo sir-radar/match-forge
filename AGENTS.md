@@ -625,7 +625,11 @@ nothing until a later agent command confirms its mode.
 2. When the PR's exact head is integrated with the latest `main` and its
    checks pass (or every failure is shown to be pre-existing and unrelated),
    the coding agent merges it with `make agent-merge PR=<n>` (which checks the
-   delivery mode and runs `gh pr merge --merge`), without asking. It
+   delivery mode and runs `gh pr merge --merge`), without asking. A change the
+   CI classifier can narrow may instead merge with
+   `make agent-merge-targeted PR=<n>` on `make local-ci-targeted` evidence,
+   which records that full CI was not run
+   ([pathways](docs/git-delivery.md#full-ci-and-targeted-ci-pathways)). It
    never uses `--admin`, bypasses branch protection or merges a PR with a
    failing required check, a conflict or a newly introduced regression. The
    owner may still merge with GitHub's **Merge pull request** button.
