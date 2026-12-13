@@ -78,6 +78,7 @@ class World:
         self.origin, self.primary = root / "origin.git", root / "primary"
         self.services = FakeServices()
         self.pulls: list[wc.Pull] = []
+        self.history: dict[str, list[dict[str, Any]]] = {}  # unmerged pull requests by branch
         self.offline = False
         self.time = 0.0
         git(root, "init", "-q", "--bare", "-b", "main", str(self.origin))
@@ -100,7 +101,24 @@ class World:
         git(tree, "commit", "-q", "-m", name)
         return tree
 
-    def merge(self, name: str, how: str = "--squash") -> wc.Pull:
+    def release(self, pull: wc.Pull, running: str = "") -> None:
+        """The release agent's side: a verified release lists the merge and serves it."""
+        state = self.primary / ".local/release-agent"
+        state.mkdir(parents=True, exist_ok=True)
+        released = state / "released-pulls.json"
+        listed = json.loads(released.read_text()) if released.exists() else []
+        listed.append({"number": pull.number, "merge_sha": pull.merge, "head_ref": pull.branch})
+        released.write_text(json.dumps(listed))
+        self.serve(running or pull.merge)
+
+    def serve(self, sha: str) -> None:
+        """The running release, for example after a rollback to an older one."""
+        git(self.primary, "fetch", "-q", "origin", "main")
+        state = self.primary / ".local/release-agent"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "state.json").write_text(json.dumps({"running": {"sha": sha}}))
+
+    def merge(self, name: str, how: str = "--squash", deploy: bool = True) -> wc.Pull:
         """GitHub's side: merge, keep refs/pull/N/head, delete the branch."""
         branch, number = f"feat/{name}", len(self.pulls) + 1
         head = git(self.primary, "rev-parse", branch)
@@ -119,7 +137,13 @@ class World:
         self.time = time.time() + 60
         merged = git(merger, "rev-parse", "HEAD")
         self.pulls.append(wc.Pull(number, branch, head, merged, wc.iso(self.time)))
+        if deploy:
+            self.release(self.pulls[-1])
         return self.pulls[-1]
+
+    def idle(self, days: float) -> None:
+        """Move the clock so everything made so far was last touched `days` ago."""
+        self.time = time.time() + days * 86400
 
     def cleaner(self) -> wc.Cleaner:
         def pulls(_: str) -> tuple[list[wc.Pull], str]:
@@ -127,8 +151,13 @@ class World:
                 raise wc.CleanupError("GitHub is unreachable")
             return self.pulls, ""
 
+        def history(branch: str) -> list[dict[str, Any]]:
+            if self.offline:
+                raise wc.CleanupError("GitHub is unreachable")
+            return self.history.get(branch, [])
+
         services: Any = self.services
-        return wc.Cleaner(self.primary, services, pulls, lambda: self.time)
+        return wc.Cleaner(self.primary, services, pulls, lambda: self.time, history)
 
     def passes(self, **options: Any) -> list[str]:
         self.cleaner().reconcile(**options)
@@ -369,3 +398,133 @@ def test_regenerable_paths_match_the_storage_lifecycle() -> None:
     source = (ROOT / "go/api/internal/storage/adapter_git.go").read_text()
     block = source.split("var regenerableIgnored = []string{")[1].split("\n}")[0]
     assert tuple(re.findall(r'"([^"]+)"', block)) == wc.REGENERABLE
+
+
+# -- deployment-aware retirement (#1247) -------------------------------------------
+
+
+def test_a_merge_waits_for_its_verified_deployment(world: World) -> None:
+    tree = world.worktree("shipping")
+    world.services.give(tree, "feat/shipping")
+    pull = world.merge("shipping", deploy=False)
+    # Merged on GitHub, release still running or failed: nothing is retired.
+    assert world.passes() == [] and tree.is_dir() and world.services.records()
+    world.release(pull)
+    assert world.passes() == [wc.COMPLETED]
+    assert not tree.exists() and world.services.records() == []
+    assert world.passes() == [wc.COMPLETED]  # an earlier release is not processed again
+
+
+def test_a_rollback_keeps_the_worktree_and_withdraws_its_retirement(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = git(world.primary, "rev-parse", "HEAD")
+    tree = world.worktree("reverted")
+    pull = world.merge("reverted", deploy=False)
+    world.release(pull, running=base)  # listed, but the running release is older
+    assert world.passes() == [] and tree.is_dir()
+
+    world.serve(pull.merge)
+    sessions = subprocess.Popen(["zsh"], cwd=tree, stdin=subprocess.PIPE)
+    try:
+        assert world.passes() == [wc.RETIRING]  # waits for the open session
+        world.serve(base)  # rolled back before the removal started
+        assert world.passes() == [] and tree.is_dir()
+    finally:
+        sessions.kill()
+        sessions.wait()
+
+
+def unmerged(world: World, name: str) -> Path:
+    tree = world.worktree(name)
+    (tree / "code.txt").write_text("uncommitted\n")
+    (tree / "notes.txt").write_text("untracked\n")
+    return tree
+
+
+def test_a_branch_without_a_pull_request_retires_after_14_idle_days(world: World) -> None:
+    tree = unmerged(world, "idea")
+    world.services.give(tree, "feat/idea")
+    world.idle(13)
+    assert world.passes() == [] and tree.is_dir()
+    world.idle(15)
+    assert world.passes() == [wc.COMPLETED]
+    assert not tree.exists() and world.services.records() == []
+    assert git(world.primary, "branch", "--list", "feat/idea")  # the branch is kept
+    (cleanup,) = world.cleaner().cleanups()
+    assert cleanup.reason == wc.ABANDONED and cleanup.activity
+    manifest = json.loads((Path(cleanup.archive) / "manifest.json").read_text())
+    assert manifest["reason"] == wc.ABANDONED and manifest["branch"] == "feat/idea"
+    assert set(manifest["files"]) == {"notes.txt", "code.txt"}
+    assert "uncommitted" in (Path(cleanup.archive) / "changes.patch").read_text()
+    with tarfile.open(Path(cleanup.archive) / "files.tar.gz") as archive:
+        assert sorted(archive.getnames()) == ["code.txt", "notes.txt"]
+    git(world.primary, "bundle", "verify", "-q", str(Path(cleanup.archive) / "commits.bundle"))
+
+
+def test_a_closed_pull_request_retires_7_days_after_closing_or_activity(world: World) -> None:
+    tree = unmerged(world, "dropped")
+    world.idle(20)
+    closed = wc.iso(world.time - 5 * 86400)
+    world.history["feat/dropped"] = [{"number": 9, "state": "CLOSED", "closedAt": closed}]
+    assert world.passes() == [] and tree.is_dir()  # closed 5 days ago
+    world.idle(23)
+    assert world.passes() == [wc.COMPLETED] and not tree.exists()
+    (cleanup,) = world.cleaner().cleanups()
+    assert cleanup.reason == wc.CLOSED and cleanup.pull == 9
+
+
+def test_open_pull_requests_processes_and_locks_keep_idle_worktrees(world: World) -> None:
+    reviewed, running, locked = (unmerged(world, n) for n in ("reviewed", "running", "locked"))
+    world.history["feat/reviewed"] = [{"number": 3, "state": "OPEN", "closedAt": None}]
+    git(world.primary, "worktree", "lock", str(locked))
+    sleeper = subprocess.Popen(["sleep", "60"], cwd=running)
+    try:
+        world.idle(30)
+        assert world.passes() == []
+        assert reviewed.is_dir() and running.is_dir() and locked.is_dir()
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_unknown_ownership_is_kept_and_flagged_for_review(world: World) -> None:
+    idle = unmerged(world, "unknown")
+    head = git(world.primary, "rev-parse", "HEAD")
+    detached = world.primary / ".local/worktrees/detached"
+    git(world.primary, "worktree", "add", "-q", "--detach", str(detached), head)
+    world.offline = True  # pull requests unreadable
+    world.idle(30)
+    assert world.passes() == [] and idle.is_dir() and detached.is_dir()
+    problems = world.cleaner().problems()
+    assert any("WORKTREE REVIEW" in p and "unknown" in p for p in problems)
+    assert any("WORKTREE REVIEW" in p and "branch is unknown" in p for p in problems)
+
+
+def test_a_failed_archive_deletes_nothing_and_is_retried(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = unmerged(world, "fragile")
+    world.idle(15)
+
+    def broken(*_: Any) -> None:
+        raise wc.CleanupError("the recovery archive does not match the worktree")
+
+    monkeypatch.setattr(wc, "archive_files", broken)
+    assert world.passes() == [wc.RETIRING] and (tree / "notes.txt").is_file()
+    monkeypatch.undo()
+    world.time += 3600
+    assert world.passes() == [wc.COMPLETED] and not tree.exists()
+
+
+def test_a_pass_stops_at_its_budget_and_the_next_one_resumes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trees = [unmerged(world, f"old{i}") for i in range(3)]
+    monkeypatch.setattr(wc, "PASS_BUDGET", 0.0)
+    world.idle(15)
+    world.passes()
+    assert sum(t.exists() for t in trees) == 2  # one retirement, then it yields
+    world.passes()
+    world.passes()
+    assert not any(t.exists() for t in trees)

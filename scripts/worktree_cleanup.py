@@ -1,4 +1,4 @@
-"""Retire a worktree once its branch's pull request is merged.
+"""Retire a worktree once its pull request is deployed, or once it is abandoned.
 
 GitHub's merged pull requests are the only proof of a merge: they name the branch and
 its final commit, so merge, squash and rebase merges, deleted remote branches and
@@ -18,6 +18,17 @@ until both are verified absent. Every step can be repeated, so an interrupted or
 one resumes at the next pass. The release agent supervisor runs `reconcile` after each
 cycle and `make agent-merge` runs it for the pull request it merged. `make
 services-status`, `make agent-status` and the session start show what is outstanding.
+
+A merged pull request's worktree is retired only after the release agent lists the pull
+request in `released-pulls.json` and its merge is part of the running release, so a
+merge still deploying, a failed or rolled-back release and a later rollback all keep it
+(#1247). Unmerged worktrees follow the retention policy in `retention()`: an open pull
+request keeps it; a pull request closed without merging retires it 7 days after the later
+of the closing and the last activity; a branch with no pull request retires it after 14
+days without activity. Running processes or a lock always keep it, and a worktree whose
+branch or pull request cannot be established is kept and reported for review. Branches
+are never deleted. A pass stops early when its time budget is spent or a merge is waiting
+to deploy (scripts/maintenance_budget.py).
 
 A worktree is left alone when it was created after the merge, or has moved to another
 branch. One with commits made after the merge is new work: it is held and reported.
@@ -46,6 +57,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from scripts.dev_services import DevServices, DevServicesError, Record, write_private
+from scripts.maintenance_budget import Budget, merge_waiting
 from scripts.worktree_services import (
     DEFAULT_CONFIG,
     OPERATING_PROJECT,
@@ -56,6 +68,14 @@ from scripts.worktree_services import (
 
 REPOSITORY = "sir-radar/match-forge"
 RETIRING, HELD, COMPLETED = "RETIRING", "HELD", "COMPLETED"
+# Why a worktree is retired: its deployed merge, its closed pull request, or no activity.
+MERGED, CLOSED, ABANDONED = "MERGED", "CLOSED", "ABANDONED"
+KEEP, RETIRE, REVIEW = "KEEP", "RETIRE", "REVIEW"
+CLOSED_GRACE = 7 * 86400  # after the later of the closing and the last activity
+ABANDONED_GRACE = 14 * 86400  # a branch with no pull request, without activity
+RETENTION_INTERVAL = 3600  # unmerged worktrees are classified at most hourly
+PASS_BUDGET = 120.0  # seconds of retirements per pass before it yields
+MERGE_CHECK_SECONDS = 20.0
 SESSION_GRACE = 3600  # an open agent, editor or shell session may finish its work
 ORPHAN_GRACE = 24 * 3600  # a database whose worktree vanished without a known merge
 ARCHIVE_RETENTION = 30 * 86400
@@ -127,6 +147,17 @@ class Worktree:
     born: float  # when its Git directory was created; a successor at the path differs
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """What the retention policy decides for an unmerged worktree, and why."""
+
+    action: str  # KEEP, RETIRE or REVIEW
+    why: str
+    pull: int = 0  # the closed pull request, for CLOSED
+    reason: str = ""  # CLOSED or ABANDONED, for RETIRE
+    activity: float = 0.0
+
+
 @dataclass
 class Cleanup:
     """One durable retirement. `pull` is 0 for a database whose worktree vanished."""
@@ -149,6 +180,8 @@ class Cleanup:
     archive: str = ""
     steps: list[str] = field(default_factory=list)
     completed_at: float = 0.0
+    reason: str = MERGED
+    activity: float = 0.0  # the last activity seen when an unmerged worktree was planned
 
 
 def merged_pulls(since: str) -> tuple[list[Pull], str]:
@@ -179,6 +212,15 @@ def merged_pulls(since: str) -> tuple[list[Pull], str]:
         if len(rows) < 100 or rows[-1]["updated_at"] < since:
             return pulls, newest
         page += 1
+
+
+def branch_pulls(branch: str) -> list[dict[str, Any]]:
+    """Every pull request of a branch, newest first: number, state and closedAt."""
+    rows = run(
+        "gh", "pr", "list", "--repo", REPOSITORY, "--head", branch, "--state", "all",
+        "--limit", "20", "--json", "number,state,closedAt",
+    )  # fmt: skip
+    return sorted(json.loads(rows), key=lambda row: row["number"], reverse=True)
 
 
 def processes_in(path: Path) -> dict[int, tuple[str, str]]:
@@ -253,11 +295,14 @@ class Cleaner:
         services: DevServices | None = None,
         pulls: Callable[[str], tuple[list[Pull], str]] = merged_pulls,
         now: Callable[[], float] = time.time,
+        history: Callable[[str], list[dict[str, Any]]] = branch_pulls,
+        release_state: Path | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.services = services or DevServices(self.workspace / ".local/dev-services")
-        self.fetch_pulls, self.now = pulls, now
+        self.fetch_pulls, self.now, self.history = pulls, now, history
         self.state = self.workspace / ".local/worktree-cleanup"
+        self.release_state = release_state or self.workspace / ".local/release-agent"
         self.warnings: list[str] = []
 
     # -- durable state -------------------------------------------------------
@@ -359,12 +404,43 @@ class Cleaner:
             return []
         return self.git("rev-list", head, f"^{pull.head}", "^refs/remotes/origin/main").split()
 
+    def deployed(self, pull: Pull) -> bool:
+        """Whether a verified release shipped the merge and the running release holds it.
+
+        The release agent lists a pull request only after its release passed health,
+        readiness and commit verification, never for a failed or rolled-back one. A
+        later rollback to an older release takes the merge out of the running release.
+        Anything unreadable counts as not deployed, so the worktree is kept.
+        """
+        try:
+            released = json.loads((self.release_state / "released-pulls.json").read_text())
+            state = json.loads((self.release_state / "state.json").read_text())
+            running = state["running"]["sha"]
+            merge = next(p["merge_sha"] for p in released if p.get("number") == pull.number)
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            return False
+        mirror = self.release_state / "mirror.git"
+        where = ["--git-dir", str(mirror)] if mirror.is_dir() else ["-C", str(self.workspace)]
+        done = subprocess.run(
+            ["git", *where, "merge-base", "--is-ancestor", merge, running],
+            capture_output=True, timeout=60, check=False,
+        )  # fmt: skip
+        return done.returncode == 0
+
+    def deployment_waiting(self) -> bool:
+        mirror = self.release_state / "mirror.git"
+        return mirror.is_dir() and merge_waiting(mirror, "origin", "main")
+
+    def branch_of(self, tree: Worktree) -> str:
+        """The branch, or for a detached worktree the one it was last seen on."""
+        record = self.services.owner(tree.git_dir)
+        seen = self.read("branches.json").get(seen_key(tree), "")
+        return tree.branch or seen or (record.branch if record else "")
+
     def merged_as(self, tree: Worktree, pulls: dict[str, list[Pull]]) -> Pull | None:
         """The merged pull request this worktree's branch belongs to. A detached worktree
         keeps the branch it was last seen on, while it still sits on that branch's work."""
-        record = self.services.owner(tree.git_dir)
-        seen = self.read("branches.json").get(seen_key(tree), "")
-        branch = tree.branch or seen or (record.branch if record else "")
+        branch = self.branch_of(tree)
         for pull in pulls.get(branch, []):
             if tree.born > moment(pull.merged_at):
                 return None  # created after the merge, so it is not that branch's worktree
@@ -386,6 +462,88 @@ class Cleaner:
             "new branch and worktree, or reset this one to the merged commit"
         )
 
+    def last_activity(self, tree: Worktree) -> float:
+        """The newest commit, checkout or reflog entry, or changed or untracked file.
+
+        The index is left out: status commands rewrite it without anyone working.
+        """
+        times = [float(self.git("show", "-s", "--format=%ct", "HEAD", cwd=tree.path).strip())]
+        for name in ("HEAD", "logs/HEAD"):
+            with contextlib.suppress(OSError):
+                times.append((tree.git_dir / name).stat().st_mtime)
+        names = self.git(
+            "ls-files", "-z", "--modified", "--others", "--exclude-standard", cwd=tree.path
+        ).split("\0")
+        for name in filter(None, names):
+            with contextlib.suppress(OSError):
+                times.append(os.lstat(tree.path / name).st_mtime)
+        return max(times)
+
+    def retention(self, tree: Worktree, branch: str) -> Verdict:
+        """The retention policy for a worktree whose branch has no deployed merge."""
+        if tree.locked:
+            return Verdict(KEEP, "locked with git worktree lock")
+        activity = self.last_activity(tree)
+        days = (self.now() - activity) / 86400
+        if days * 86400 < CLOSED_GRACE:
+            return Verdict(KEEP, f"active {days:.1f} days ago", activity=activity)
+        if processes_in(tree.path):
+            return Verdict(KEEP, "processes are running in it", activity=activity)
+        if not branch:
+            if days * 86400 < ABANDONED_GRACE:
+                return Verdict(KEEP, f"branch unknown, idle {days:.1f} days", activity=activity)
+            return Verdict(REVIEW, "detached and its branch is unknown", activity=activity)
+        return self.pull_verdict(branch, activity)
+
+    def pull_verdict(self, branch: str, activity: float) -> Verdict:
+        """The policy by the branch's pull requests, for an idle worktree."""
+        days = (self.now() - activity) / 86400
+        try:
+            pulls = self.history(branch)
+        except (CleanupError, ValueError, KeyError) as error:
+            why = f"pull requests of {branch} could not be read: {error}"
+            return Verdict(REVIEW, why, activity=activity)
+        if any(p["state"] == "OPEN" for p in pulls):
+            return Verdict(KEEP, "its pull request is open", activity=activity)
+        if any(p["state"] == "MERGED" for p in pulls):
+            # Its merge is not this worktree's (made later, or moved on): treated as no PR.
+            pulls = []
+        closed = [p for p in pulls if p["state"] == "CLOSED" and p.get("closedAt")]
+        if closed:
+            number = int(closed[0]["number"])
+            since = max(activity, moment(closed[0]["closedAt"]))
+            if self.now() - since < CLOSED_GRACE:
+                return Verdict(KEEP, f"PR #{number} closed recently", number, activity=activity)
+            why = f"PR #{number} closed without merging"
+            return Verdict(RETIRE, why, number, CLOSED, activity)
+        if days * 86400 < ABANDONED_GRACE:
+            return Verdict(KEEP, f"no pull request, idle {days:.1f} days", activity=activity)
+        return Verdict(RETIRE, f"no pull request, idle {days:.1f} days", 0, ABANDONED, activity)
+
+    def plan_retention(self, known: dict[str, Cleanup], trees: list[Worktree]) -> None:
+        """Retire abandoned unmerged worktrees; report the ones nobody can be sure of."""
+        stored = self.read("retention.json")
+        if self.now() - stored.get("checked_at", 0) < RETENTION_INTERVAL:
+            return
+        review = []
+        for tree in trees:
+            branch = self.branch_of(tree)
+            try:
+                verdict = self.retention(tree, branch)
+            except CleanupError as error:
+                verdict = Verdict(REVIEW, str(error))
+            if verdict.action == REVIEW:
+                review.append({"path": str(tree.path), "branch": branch, "why": verdict.why})
+            elif verdict.action == RETIRE:
+                pull = Pull(verdict.pull, branch, "", "", "")
+                record = self.services.owner(tree.git_dir)
+                key = f"{seen_key(tree)}\0{verdict.reason}"
+                self.enqueue(
+                    known, key, pull, tree.path, tree.git_dir, record, tree.born,
+                    verdict.reason, verdict.activity,
+                )  # fmt: skip
+        self.write("retention.json", {"checked_at": self.now(), "review": review})
+
     # -- planning ------------------------------------------------------------
 
     def plan(self) -> list[Cleanup]:
@@ -400,16 +558,20 @@ class Cleaner:
         if live != seen:
             self.write("branches.json", live)
         known = {c.key: c for c in self.cleanups()}
+        unmerged = []
         for tree in trees:
             try:
                 pull = self.merged_as(tree, pulls)
             except CleanupError as error:
                 self.warnings.append(f"{tree.path}: {error}")
                 continue
-            if pull:
+            if pull is None:
+                unmerged.append(tree)
+            elif self.deployed(pull):
                 record = self.services.owner(tree.git_dir)
                 key = f"{seen_key(tree)}\0{pull.number}"
                 self.enqueue(known, key, pull, tree.path, tree.git_dir, record, tree.born)
+        self.plan_retention(known, unmerged)
         self.plan_orphans(known, {str(t.git_dir) for t in trees}, pulls, live)
         return sorted(known.values(), key=lambda c: c.detected_at)
 
@@ -443,7 +605,7 @@ class Cleaner:
 
     def enqueue(
         self, known: dict[str, Cleanup], identity: str, pull: Pull, path: Path, git_dir: Path,
-        record: Record | None, created: float,
+        record: Record | None, created: float, reason: str = MERGED, activity: float = 0.0,
     ) -> None:  # fmt: skip
         key = hashlib.sha256(identity.encode()).hexdigest()[:16]
         if key in known and known[key].state != COMPLETED:
@@ -451,6 +613,7 @@ class Cleaner:
         known[key] = Cleanup(
             key, str(path), str(git_dir), pull.branch, pull.number, pull.merge,
             record.id if record else "", record.database if record else "", self.now(), created,
+            reason=reason, activity=activity,
         )  # fmt: skip
         self.save(known[key])
         self.event(known[key], RETIRING)
@@ -471,9 +634,10 @@ class Cleaner:
                 and (not only or c.pull == only)
             ]  # fmt: skip
             worked = 0
+            budget = Budget(PASS_BUDGET, self.deployment_waiting, MERGE_CHECK_SECONDS)
             for cleanup in due:
-                if worked >= PER_PASS:
-                    break
+                if worked >= PER_PASS or (worked and budget.stop_reason()):
+                    break  # the rest resumes at the next pass
                 worked += self.attempt(cleanup)
             self.prune()
             return due
@@ -541,7 +705,11 @@ class Cleaner:
         if cleanup.removing:
             return None
         pull = self.merged_as(tree, self.stored_pulls())
-        if pull is None or pull.number != cleanup.pull:
+        if cleanup.reason == MERGED:
+            current = pull is not None and pull.number == cleanup.pull and self.deployed(pull)
+        else:  # still abandoned, still unmerged and nothing started in it since
+            current = pull is None and self.retention(tree, self.branch_of(tree)).action == RETIRE
+        if not current:
             (self.state / f"retirements/{cleanup.key}.json").unlink(missing_ok=True)
             self.event(cleanup, "WITHDRAWN")
             return ""
@@ -550,7 +718,7 @@ class Cleaner:
         inside = [t.path for t in self.worktrees() if tree.path in t.path.parents]
         if inside:
             return f"held: another worktree is inside it: {inside[0]}"
-        newer = self.new_work(tree, pull)
+        newer = self.new_work(tree, pull) if pull is not None else ""
         return f"held: {newer}" if newer else None
 
     def stored_pulls(self) -> dict[str, list[Pull]]:
@@ -621,19 +789,25 @@ class Cleaner:
         present = tree.path.is_dir()  # false when only its folder was deleted by hand
         names = self.unique_files(tree) if present else []
         patch = self.git("diff", "--binary", "HEAD", cwd=tree.path) if present else ""
-        pull = next(p for p in self.stored_pulls()[cleanup.branch] if p.number == cleanup.pull)
-        extra = self.extra_commits(tree.head, pull)
+        if cleanup.reason == MERGED:
+            pull = next(p for p in self.stored_pulls()[cleanup.branch] if p.number == cleanup.pull)
+            extra, base = self.extra_commits(tree.head, pull), pull.head
+        else:  # every commit main does not hold; the branch itself is kept too
+            base = "refs/remotes/origin/main"
+            extra = self.git("rev-list", tree.head, f"^{base}").split()
         hashes = file_hashes(tree, names)
-        if names or patch or extra:
+        if names or patch or extra or cleanup.reason != MERGED:
+            label = f"pr{cleanup.pull}" if cleanup.reason == MERGED else cleanup.reason.lower()
             target = self.workspace / ".local/recovery/worktrees"
-            target /= f"{tree.path.name}-pr{cleanup.pull}-{cleanup.key}"
+            target /= f"{tree.path.name}-{label}-{cleanup.key}"
             # An unfinished copy from an earlier attempt is rebuilt from the intact source.
             shutil.rmtree(target, ignore_errors=True)
             target.mkdir(mode=0o700, parents=True)
             archive_files(tree, hashes, target)
             manifest = {
                 "worktree": str(tree.path), "branch": cleanup.branch, "head": tree.head,
-                "pull_request": cleanup.pull, "files": hashes,
+                "pull_request": cleanup.pull, "files": hashes, "reason": cleanup.reason,
+                "last_activity": iso(cleanup.activity) if cleanup.activity else "",
             }  # fmt: skip
             if patch:
                 (target / "changes.patch").write_text(patch, errors="surrogateescape")
@@ -643,7 +817,7 @@ class Cleaner:
                 ref = f"refs/matchforge/retiring/{cleanup.key}"
                 self.git("update-ref", ref, tree.head)
                 try:
-                    self.git("bundle", "create", "--quiet", bundle, ref, f"^{pull.head}")
+                    self.git("bundle", "create", "--quiet", bundle, ref, f"^{base}")
                     self.git("bundle", "verify", "--quiet", bundle)
                 finally:
                     self.git("update-ref", "-d", ref)
@@ -724,12 +898,21 @@ class Cleaner:
         checked = self.read("pulls.json").get("checked_at", self.now())
         overdue = self.now() - checked > MERGE_CHECK_OVERDUE
         note = f"WORKTREE CLEANUP: merged pull requests were last read at {iso(checked)}"
-        return [note] * overdue + [
-            f"WORKTREE CLEANUP {c.state}: {c.path} (PR #{c.pull}, {c.database or 'no database'}): "
-            f"{c.detail}" + (f" after {c.attempts} attempts" if c.attempts else "")
-            for c in self.cleanups()
-            if c.state == HELD or (c.state == RETIRING and c.attempts >= FAILING)
+        review = [
+            f"WORKTREE REVIEW: {r['path']} [{r['branch'] or 'detached'}]: {r['why']}; kept"
+            for r in self.read("retention.json").get("review", [])
         ]
+        return (
+            [note] * overdue
+            + review
+            + [
+                f"WORKTREE CLEANUP {c.state}: {c.path} ({c.reason} PR #{c.pull}, "
+                f"{c.database or 'no database'}): "
+                f"{c.detail}" + (f" after {c.attempts} attempts" if c.attempts else "")
+                for c in self.cleanups()
+                if c.state == HELD or (c.state == RETIRING and c.attempts >= FAILING)
+            ]
+        )
 
     def summary(self) -> list[str]:
         found = self.cleanups()
@@ -739,7 +922,7 @@ class Cleaner:
             f"    {c.path} (PR #{c.pull}): {c.detail or 'queued'}"
             for c in found if c.state == RETIRING and c.attempts < FAILING
         ]  # fmt: skip
-        return [f"  merged worktrees: {line}", *waiting, *(f"  {p}" for p in self.problems())]
+        return [f"  retired worktrees: {line}", *waiting, *(f"  {p}" for p in self.problems())]
 
     def audit(self) -> list[str]:
         """What a pass would retire, hold or leave; changes nothing."""
@@ -748,8 +931,19 @@ class Cleaner:
         lines = []
         for tree in self.worktrees():
             merged = self.merged_as(tree, branches)
+            record = self.services.owner(tree.git_dir)
+            database = f", database {record.database}" if record else ""
             if merged is None:
-                lines.append(f"KEEP {tree.path} [{tree.branch or 'detached'}]")
+                branch = self.branch_of(tree)
+                verdict = self.retention(tree, branch)
+                where = f"{tree.path} [{branch or 'detached'}]"
+                lines.append(f"{verdict.action} {where}: {verdict.why}{database}")
+                continue
+            if not self.deployed(merged):
+                lines.append(
+                    f"KEEP {tree.path} [{merged.branch}] PR #{merged.number}: merged, "
+                    f"deployment not verified{database}"
+                )
                 continue
             held = "locked" if tree.locked else self.new_work(tree, merged)
             names = self.unique_files(tree)
@@ -811,7 +1005,7 @@ def make_module_cache_writable(worktree: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Retire worktrees whose branch is merged.")
+    parser = argparse.ArgumentParser(description="Retire deployed and abandoned worktrees.")
     parser.add_argument("action", choices=("reconcile", "audit", "status"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--workspace", type=Path)
