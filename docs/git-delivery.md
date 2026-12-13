@@ -92,7 +92,7 @@ git switch -c <type>/<short-name>   # before the first commit
 - Create worktrees under `.local/worktrees/<task>` (or `.claude/worktrees/<task>` when Claude Code creates one). Both are worktree roots that [storage lifecycle](operations/storage-lifecycle.md) tracks; worktrees elsewhere, such as `/tmp` or a scratchpad, are not cleaned up.
 - Read-only work (analysis, review, investigation) may stay on the detached HEAD. Create the task branch before the first commit.
 - Continuing a task that already has a worktree means working in that worktree, not creating a second one.
-- The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them.
+- The primary checkout's uncommitted files are not in the new worktree. Copy only the git-ignored local files the task needs (for example `.env`), and never commit them. The primary `.env` holds no operating database credential ([Operating database credentials](architecture.md#operating-database-credentials)); a worktree reads the operating database only through `make operating-sql`.
 - Leave a worktree in place until its PR is merged. Storage lifecycle removes clean, merged worktrees with `git worktree remove`, keeping the branch; do not remove one with `--force`. Once the release agent deploys the PR, the worktree goes with its ignored files and its Compose containers ([deployed pull requests](operations/storage-lifecycle.md#deployed-pull-requests)), so commit and push anything worth keeping before the merge.
 
 ## Local main synchronization

@@ -7,4 +7,4 @@ set +a
 # A name in .env would be copied into every worktree; only the caller sets one.
 MATCHFORGE_COMPOSE_PROJECT=$matchforge_explicit
 . ./scripts/compose-project.sh
-matchforge_compose_env .
+matchforge_compose_env . && . ./scripts/operating-env.sh

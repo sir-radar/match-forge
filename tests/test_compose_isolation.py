@@ -35,7 +35,7 @@ def checkouts(tmp_path: Path) -> tuple[Path, Path, Path]:
     """A primary checkout with two linked worktrees, each with a copied .env."""
     primary = tmp_path / "match-forge"
     (primary / "scripts").mkdir(parents=True)
-    for name in ("compose-project.sh", "compose.sh", "load-env.sh"):
+    for name in ("compose-project.sh", "compose.sh", "load-env.sh", "operating-env.sh"):
         shutil.copy2(ROOT / "scripts" / name, primary / "scripts" / name)
     for name in ("compose.yaml", "compose.worktree.yaml"):
         shutil.copy2(ROOT / name, primary / name)
@@ -118,7 +118,7 @@ def test_a_worktree_cannot_claim_the_operating_project(checkouts) -> None:
 
 def test_a_folder_that_is_not_a_git_checkout_gets_no_project(tmp_path: Path) -> None:
     (tmp_path / "scripts").mkdir()
-    for name in ("compose-project.sh", "load-env.sh"):
+    for name in ("compose-project.sh", "load-env.sh", "operating-env.sh"):
         shutil.copy2(ROOT / "scripts" / name, tmp_path / "scripts" / name)
     (tmp_path / ".env").write_text(ENV)
     with pytest.raises(RuntimeError, match="not a Git checkout"):
