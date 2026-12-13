@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.operational_provider_sync import OperationalProviderSync
 
 TOLERANCE = timedelta(minutes=30)

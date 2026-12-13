@@ -37,8 +37,8 @@ from bs4 import BeautifulSoup
 from psycopg import Connection
 
 from football.contracts.observations_v2 import FixtureObservationV2, TeamObservationV2
+from football.identity.names import fold
 from football.product import official_formats
-from football.product.domain import fold
 from football.product.external_source_http import Page
 from football.product.official_source_catalog import canonical_domain
 

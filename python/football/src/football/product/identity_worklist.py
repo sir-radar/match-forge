@@ -31,8 +31,8 @@ from uuid import UUID
 
 from psycopg import Connection
 
+from football.identity.names import normalize_team_name
 from football.product.competition_identity import competition_scope
-from football.product.domain import normalize_team_name
 
 TWIN_WINDOW_HOURS = 2
 

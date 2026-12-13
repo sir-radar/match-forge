@@ -38,8 +38,8 @@ from football.contracts.observations_v2 import (
     TeamObservationV2,
 )
 from football.contracts.observations_v3 import PeriodScoreObservationV3
+from football.identity.names import fold
 from football.product import kickoff_time
-from football.product.domain import fold
 from football.providers.normalization.common import ObservationCollector
 
 MAX_ROWS = 5000

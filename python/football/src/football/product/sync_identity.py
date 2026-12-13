@@ -9,14 +9,12 @@ from typing import Any, cast
 from uuid import UUID
 
 from football.identity.decisions import Decision, Outcome
+from football.identity.names import normalize_team_name
 from football.identity.resolver import IdentityResolver
 from football.product.api_football import inferred_division
 from football.product.competition_geography import db_geographic_scope
 from football.product.competition_identity import normalize_canonical_competition
-from football.product.domain import (
-    normalize_team_name,
-    stable_id,
-)
+from football.product.domain import stable_id
 from football.product.sync_support import (
     FALLBACK_PROVIDER_CODE,
     PROVIDER_CODE,

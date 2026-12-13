@@ -20,7 +20,7 @@ from uuid import UUID
 
 from psycopg import Cursor
 
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 
 VALID_ALIAS_KINDS = frozenset(
     {

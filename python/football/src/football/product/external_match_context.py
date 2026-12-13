@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Literal
 
+from football.identity.names import fold, normalize_team_name
 from football.product.competition_geography import country_name
 from football.product.competition_identity import WOMEN_WORDS as _WOMEN
 from football.product.competition_identity import (
@@ -19,7 +20,6 @@ from football.product.competition_identity import (
     competition_name_key,
     extract_confederation,
 )
-from football.product.domain import fold, normalize_team_name
 
 NameRule = Literal["EXACT", "VARIANT"]
 CompetitionRelation = Literal["MATCH", "COMPATIBLE", "UNKNOWN", "CONFLICT"]

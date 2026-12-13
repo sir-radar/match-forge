@@ -8,9 +8,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from football.identity.names import similar_names
 from football.product import fixture_duplicate_reports as reports
 from football.product import fixture_matchday_duplicates as matchday
-from football.product.domain import similar_names
 from football.product.fixture_same_event import Facts, Member, TeamEvidence, markers_disagree
 from football.product.season_identity import season_key
 

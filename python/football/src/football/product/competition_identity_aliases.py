@@ -26,6 +26,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from football.identity.names import normalize_team_name
 from football.product.competition_identity import (
     competition_alias_key,
     competition_alias_keys,
@@ -36,7 +37,6 @@ from football.product.competition_identity import (
     normalize_canonical_competition,
     strip_stage_suffix,
 )
-from football.product.domain import normalize_team_name
 from football.product.external_match_context import (
     competition_context,
     competition_relation,

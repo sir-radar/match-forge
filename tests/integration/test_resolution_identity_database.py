@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
-from football.product.domain import normalize_team_name
+from football.identity.names import normalize_team_name
 from football.product.identity_correction import correct_team_identity, revoke_team_correction
 from football.product.resolution_identity import mapping_detail
 

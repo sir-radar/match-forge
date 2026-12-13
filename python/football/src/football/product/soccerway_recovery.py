@@ -36,6 +36,7 @@ from uuid import UUID
 
 from psycopg import Error
 
+from football.identity.names import normalize_team_name
 from football.product.competition_identity import (
     CONTINENTS,
     CompetitionNameKey,
@@ -45,7 +46,7 @@ from football.product.competition_identity import (
     names_agree,
 )
 from football.product.competition_redirects import SYNC_PROVIDERS, clubs_agree, name_tokens
-from football.product.domain import normalize_team_name, stable_id
+from football.product.domain import stable_id
 from football.product.fixture_reconciliation import (
     reconcile_product_fixtures,
     settle_fixture_identity,
