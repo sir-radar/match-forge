@@ -53,7 +53,7 @@ from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
 from football.product import fixture_duplicate_reports as reports
-from football.product import fixture_reschedule, matchday_integrity
+from football.product import fixture_reschedule, matchday_integrity, pair_failures
 from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import normalize_team_name, similar_names
@@ -250,7 +250,12 @@ class _Tally:
     aliases: list[dict[str, Any]] = field(default_factory=list)
     remaining: list[dict[str, Any]] = field(default_factory=list)
     dismissed: list[dict[str, Any]] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
+    # Classified failures (``pair_failures``): one pair's, or a whole stage's when its
+    # fixture IDs are empty. Each was rolled back alone; the rest of the day went on.
+    failures: list[dict[str, Any]] = field(default_factory=list)
+
+    def failed_sets(self) -> set[frozenset[str]]:
+        return {frozenset(item["fixture_ids"]) for item in self.failures if item["fixture_ids"]}
 
     def add(self, key: str, record: dict[str, Any], rule: str) -> None:
         self.outcomes[key] = self.outcomes.get(key, 0) + 1
@@ -275,6 +280,15 @@ def _idle(connection: Connection[Any]) -> None:
         connection.commit()
 
 
+def _stage[T](
+    connection: Connection[Any], tally: _Tally, name: str, work: Callable[[], T]
+) -> T | None:
+    """Run one stage; a failure outside any one pair (its scan) is recorded and the
+    day's other stages still run. Each stage is idempotent, so a later run redoes it."""
+    _idle(connection)
+    return pair_failures.contain(connection, tally.failures, name, (), work)[1]
+
+
 def _candidates(connection: Connection[Any], tally: _Tally, ids: list[UUID], apply: bool) -> None:
     if len(ids) > reports.MAX_FIXTURES:
         tally.add("TOO_MANY_COPIES", {}, POLICY)
@@ -283,19 +297,13 @@ def _candidates(connection: Connection[Any], tally: _Tally, ids: list[UUID], app
             | _remaining(connection, ids)
         )
         return
-    try:
-        record = reports._automatic(connection, ids, apply, ACCEPTED_WARNINGS, ACTOR)
-    except (
-        ValueError,
-        ResolutionError,
-        psycopg.errors.OperationalError,
-        psycopg.errors.CheckViolation,
-    ) as error:
-        # Contained: the cluster's own transaction rolled back, the others continue. A
-        # database guard (dependents, provider permission) refuses with CheckViolation.
-        if connection.info.transaction_status != TransactionStatus.IDLE:
-            connection.rollback()
-        tally.errors.append(f"{','.join(map(str, ids))}: {error}")
+    # Contained: the cluster's own transaction rolled back, the others continue. A
+    # database guard (dependents, provider permission) refuses with CheckViolation.
+    done, record = pair_failures.contain(
+        connection, tally.failures, "candidates", ids,
+        lambda: reports._automatic(connection, ids, apply, ACCEPTED_WARNINGS, ACTOR),
+    )  # fmt: skip
+    if not done or record is None:
         tally.add("ERROR", {}, POLICY)
         return
     key = _summary_of(record)
@@ -387,8 +395,9 @@ def _resolve_matchday_orphans(
     apply: bool,
 ) -> tuple[int, set[UUID], set[str]]:
     orphan_entries = matchday_integrity.consolidate_reassigned_orphans(
-        connection, fixture_ids=sorted(anchors, key=str), apply=apply, actor=ACTOR
-    )
+        connection, fixture_ids=sorted(anchors, key=str), apply=apply, actor=ACTOR,
+        failures=tally.failures,
+    )  # fmt: skip
     moved_dates: set[str] = set()
     remediated: set[UUID] = set()
     count = 0
@@ -420,9 +429,13 @@ def _resolve_awaiting_reschedules(
         return 0, set()
     if apply:
         _idle(connection)
+        first_new = len(tally.failures)
         written = fixture_reschedule.resolve_reschedules(
-            connection, fixture_ids=[d.member for d in eligible], limit=len(eligible)
-        )
+            connection, fixture_ids=[d.member for d in eligible], limit=len(eligible),
+            failures=tally.failures,
+        )  # fmt: skip
+        held = {UUID(i) for item in tally.failures[first_new:] for i in item["fixture_ids"]}
+        eligible = [d for d in eligible if d.member not in held]
     else:
         written = len(eligible)
     remediated: set[UUID] = set()
@@ -437,6 +450,24 @@ def _group_priority_key(
 ) -> tuple[int, list[str]]:
     best = min(priority_by_id.get(fid, matchday_integrity.PRIORITY_REMAINING) for fid in group)
     return best, [str(fid) for fid in group]
+
+
+def _candidate_rows(
+    connection: Connection[Any],
+    scan: tuple[datetime, datetime],
+    competition_root: UUID | None,
+    anchor_teams: list[UUID],
+) -> list[dict[str, Any]]:
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(
+            _FIXTURES,
+            {
+                "start": scan[0],
+                "end": scan[1],
+                "competition_root": competition_root,
+                "anchor_teams": anchor_teams,
+            },
+        ).fetchall()
 
 
 def resolve_matchday(
@@ -491,49 +522,44 @@ def resolve_matchday(
         for row in anchor_rows
     }
 
-    orphans_consolidated, remediated_ids, orphan_moved_dates = _resolve_matchday_orphans(
-        connection, anchors, tally, apply
-    )
+    orphans_consolidated, remediated_ids, orphan_moved_dates = _stage(
+        connection, tally, "orphans",
+        lambda: _resolve_matchday_orphans(connection, anchors, tally, apply),
+    ) or (0, set[UUID](), set[str]())  # fmt: skip
     report("orphans", {"consolidated": orphans_consolidated})
 
-    _idle(connection)  # 1. Same canonical pairing on one UTC day.
+    # 1. Same canonical pairing on one UTC day.
     unsettled: list[list[UUID]] = []
-    for record in same_day.resolve_same_day(
-        connection,
-        start=scan[0],
-        end=scan[1],
-        competition_root=competition_root,
-        apply=apply,
-    ):
+    for record in _stage(
+        connection, tally, "same_day",
+        lambda: same_day.resolve_same_day(
+            connection, start=scan[0], end=scan[1], competition_root=competition_root,
+            apply=apply, failures=tally.failures,
+        ),
+    ) or []:  # fmt: skip
         _settled(tally, unsettled, record, same_day.RESOLUTION_VERSION)
         if _summary_of(record) in SETTLED:
             remediated_ids.update(UUID(str(i)) for i in record.get("fixture_ids", []))
     report("same_day", dict(tally.outcomes))
 
-    _idle(connection)  # 2. Same pairing, root and season across midnight.
-    for record in reports.resolve_cross_kickoff(
-        connection,
-        start=scan[0],
-        end=scan[1],
-        competition_root=competition_root,
-        apply=apply,
-    ):
+    # 2. Same pairing, root and season across midnight.
+    for record in _stage(
+        connection, tally, "cross_kickoff",
+        lambda: reports.resolve_cross_kickoff(
+            connection, start=scan[0], end=scan[1], competition_root=competition_root,
+            apply=apply, failures=tally.failures,
+        ),
+    ) or []:  # fmt: skip
         _settled(tally, unsettled, record, reports.AUTOMATIC_POLICY)
         if _summary_of(record) in SETTLED:
             remediated_ids.update(UUID(str(i)) for i in record.get("fixture_ids", []))
     report("cross_kickoff", dict(tally.outcomes))
 
-    _idle(connection)  # 3. Alias, identifier & competition candidates (Awaiting Results first).
-    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(
-            _FIXTURES,
-            {
-                "start": scan[0],
-                "end": scan[1],
-                "competition_root": competition_root,
-                "anchor_teams": anchor_teams,
-            },
-        ).fetchall()
+    # 3. Alias, identifier & competition candidates (Awaiting Results first).
+    rows = _stage(
+        connection, tally, "candidates",
+        lambda: _candidate_rows(connection, scan, competition_root, anchor_teams),
+    ) or []  # fmt: skip
     groups = sorted(
         (sorted(g, key=str) for g in clusters(candidate_pairs(rows, anchors))),
         key=lambda g: _group_priority_key(g, priority_by_id),
@@ -543,29 +569,42 @@ def resolve_matchday(
         (ids for ids in unsettled if not set(ids) <= covered),
         key=lambda g: _group_priority_key(g, priority_by_id),
     )
+    # A pair that failed in an earlier stage is not attempted again in this run: its
+    # failure is recorded once, and a later run retries it.
+    failed = tally.failed_sets()
     for ids in groups[:MAX_CLUSTERS] + carried:
+        if frozenset(map(str, ids)) in failed:
+            continue
         before_resolved = tally.outcomes.get("RESOLVED", 0)
         _candidates(connection, tally, ids, apply)
         if tally.outcomes.get("RESOLVED", 0) > before_resolved:
             remediated_ids.update(ids)
     report("candidates", dict(tally.outcomes))
 
-    _idle(connection)  # 4. Team identity prerequisites, then one more assessment.
+    # 4. Team identity prerequisites, then one more assessment.
     identity = (
-        _team_prerequisites(connection, tally, apply)
+        _stage(connection, tally, "identity",
+               lambda: _team_prerequisites(connection, tally, apply)) or {"failed": True}
         if prerequisites
         else {"seeds": len(_split_pairs(tally.remaining)), "skipped": "R08_BATCHES"}
-    )
+    )  # fmt: skip
     report("identity", identity)
 
     # 5. Consolidate remaining Awaiting Results reschedule twins and recover retained scores.
-    reschedule_resolved, resched_ids = _resolve_awaiting_reschedules(
-        connection, sorted(awaiting_ids - remediated_ids, key=str), tally, apply
-    )
+    reschedule_resolved, resched_ids = _stage(
+        connection, tally, "reschedule",
+        lambda: _resolve_awaiting_reschedules(
+            connection, sorted(awaiting_ids - remediated_ids, key=str), tally, apply
+        ),
+    ) or (0, set[UUID]())  # fmt: skip
     remediated_ids.update(resched_ids)
-    retained = matchday_integrity.recover_retained_observations(
-        connection, sorted(anchors, key=str), now=datetime.now(UTC), apply=apply
-    )
+    retained = _stage(
+        connection, tally, "retained_scores",
+        lambda: matchday_integrity.recover_retained_observations(
+            connection, sorted(anchors, key=str), now=datetime.now(UTC), apply=apply,
+            failures=tally.failures,
+        ),
+    ) or {"scores_recovered": 0, "statuses_corrected": 0, "fixture_ids": []}  # fmt: skip
     remediated_ids.update(UUID(fid) for fid in retained["fixture_ids"])
 
     moved = {
@@ -597,7 +636,15 @@ def resolve_matchday(
         "dispositions": _dispositions(tally),
         "team_identity": identity,
         "unexamined_clusters": max(0, len(groups) - MAX_CLUSTERS),
-        "cluster_errors": tally.errors[:20],
+        # Failed pairs (and stages) by class; each is retried by a later run. Permission
+        # refusals name the provider so a run after its access returns can retry them.
+        "failures": tally.failures[:200],
+        "failure_counts": pair_failures.counts(tally.failures),
+        "permission_refusals": pair_failures.permission_refusals(tally.failures)[:200],
+        "cluster_errors": [
+            f"{','.join(item['fixture_ids']) or item['stage']}: {item['class']}: {item['reason']}"
+            for item in tally.failures[:20]
+        ],
         "duration_ms": round((clock.monotonic() - started) * 1000),
         # Kickoff corrections can move fixtures to other days; the page refreshes these.
         "affected_dates": sorted({day.isoformat()} | moved),

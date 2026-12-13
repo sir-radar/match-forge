@@ -310,3 +310,40 @@ def test_a_postponed_round_placeholder_resolves_into_the_earlier_played_match(
 
     assert resolve_reschedules(c) == 1
     assert not _served(c, copy) and _served(c, played)
+
+
+def test_one_failing_copy_holds_only_itself_and_resolves_on_retry(
+    c: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch that fails is written copy by copy; only the failing copy is held."""
+    from football.product import fixture_reschedule
+
+    copies = []
+    for number, home in ((1, SPURS_A), (3, OPPONENTS_A[0])):
+        copy = _fixture(c, number, POSTPONED_AT, "POSTPONED", home=home, provider=PROVIDER_A,
+                        native=f"old{number}")  # fmt: skip
+        _observe(c, PROVIDER_A, f"old{number}", POSTPONED_AT, "POSTPONED")
+        _fixture(c, number + 1, POSTPONED_AT + timedelta(days=3), "FINISHED", score=(2, 1),
+                 home=home, provider=PROVIDER_A, native=f"new{number}")  # fmt: skip
+        copies.append(copy)
+    c.commit()
+    write = fixture_reschedule._write
+
+    def refused(db: Connection[Any], decision: Any) -> bool:
+        if decision.member == copies[0]:
+            raise psycopg.errors.CheckViolation("would be hidden with its dependents")
+        return write(db, decision)
+
+    monkeypatch.setattr(fixture_reschedule, "_write", refused)
+    # Without a failure list a caller keeps today's behaviour: the error is raised.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        resolve_reschedules(c)
+    assert _served(c, copies[0]) and _served(c, copies[1])
+    failures: list[dict[str, Any]] = []
+    assert resolve_reschedules(c, failures=failures) == 1
+    assert [(f["stage"], f["class"], f["fixture_ids"]) for f in failures] == [
+        ("reschedule", "DATABASE_REJECTED", [str(copies[0])])]  # fmt: skip
+    assert _served(c, copies[0]) and not _served(c, copies[1])
+    monkeypatch.setattr(fixture_reschedule, "_write", write)
+    assert resolve_reschedules(c, failures=failures) == 1 and len(failures) == 1
+    assert resolve_reschedules(c, failures=failures) == 0 and not _served(c, copies[0])

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from football.product import fixture_kickoff_authority as kickoff_authority
+from football.product import pair_failures
 from football.product.domain import sha256_json
 from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_same_day import REVERSED, SERVED
@@ -418,8 +420,14 @@ def consolidate_reassigned_orphans(
     limit: int = 500,
     apply: bool = True,
     actor: str = "system:matchday-integrity",
+    failures: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Consolidate served fixtures with 0 active mappings whose historical mapping moved."""
+    """Consolidate served fixtures with 0 active mappings whose historical mapping moved.
+
+    Each member is written in its own transaction. A dependents backstop refusal is
+    recorded on its entry; with ``failures``, any other containable failure of one
+    member is classified there too (``pair_failures``) and the others still go on.
+    """
     if fixture_ids is not None and len(fixture_ids) == 0:
         return []
     _idle(connection)
@@ -475,25 +483,47 @@ def consolidate_reassigned_orphans(
             entry["applied"] = True
             results.append(entry)
             continue
-        try:
-            _idle(connection)
-            with bounded_critical_section(
-                connection,
-                (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
-                operation="reassigned_orphan_consolidation",
-            ):
-                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
-                written = _write_orphan_resolution(
-                    connection, member_id, rep_id, first["rep_competition_id"], evidence
+        if failures is None:
+            try:
+                entry["applied"] = _consolidate_orphan(
+                    connection, member_id, rep_id, first, evidence
                 )
-                connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
-            entry["applied"] = written
-        except CheckViolation:
-            if connection.info.transaction_status != TransactionStatus.IDLE:
-                connection.rollback()
-            entry["refusal"] = "BACKSTOP_REFUSED"
+            except CheckViolation:
+                if connection.info.transaction_status != TransactionStatus.IDLE:
+                    connection.rollback()
+                entry["refusal"] = "BACKSTOP_REFUSED"
+        else:
+            _idle(connection)
+            done, written = pair_failures.contain(
+                connection, failures, "orphans", (member_id, rep_id),
+                partial(_consolidate_orphan, connection, member_id, rep_id, first, evidence),
+            )  # fmt: skip
+            entry["applied"] = bool(written)
+            if not done:
+                entry["refusal"] = failures[-1]["class"]
         results.append(entry)
     return results
+
+
+def _consolidate_orphan(
+    connection: Connection[Any],
+    member_id: UUID,
+    rep_id: UUID,
+    first: dict[str, Any],
+    evidence: dict[str, Any],
+) -> bool:
+    _idle(connection)
+    with bounded_critical_section(
+        connection,
+        (IDENTITY_ADMISSION_LOCK, FIXTURE_CROSSWALK_LOCK),
+        operation="reassigned_orphan_consolidation",
+    ):
+        connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents IMMEDIATE")
+        written = _write_orphan_resolution(
+            connection, member_id, rep_id, first["rep_competition_id"], evidence
+        )
+        connection.execute("SET CONSTRAINTS football.enforce_fixture_dependents DEFERRED")
+    return bool(written)
 
 
 def _choose_final(matching: Sequence[tuple[Any, ...]]) -> tuple[Any, ...] | None:
@@ -575,8 +605,13 @@ def recover_retained_observations(
     *,
     now: datetime,
     apply: bool = True,
+    failures: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Recover verified final scores or non-played statuses from retained DB observations."""
+    """Recover verified final scores or non-played statuses from retained DB observations.
+
+    Each fixture is updated in its own transaction; with ``failures`` one fixture's
+    containable failure is classified there (``pair_failures``) and the others go on.
+    """
     if not fixture_ids:
         return {"scores_recovered": 0, "statuses_corrected": 0, "fixture_ids": []}
     _idle(connection)
@@ -611,7 +646,15 @@ def recover_retained_observations(
         ]
         if not matching:
             continue
-        scored, status_chg = _apply_retained_observation(connection, row, matching, now, apply)
+        if failures is None:
+            scored, status_chg = _apply_retained_observation(connection, row, matching, now, apply)
+        else:
+            _idle(connection)
+            done, changed = pair_failures.contain(
+                connection, failures, "retained_scores", (fid,),
+                partial(_apply_retained_observation, connection, row, matching, now, apply),
+            )  # fmt: skip
+            scored, status_chg = changed if done and changed is not None else (0, 0)
         if scored or status_chg:
             scores_recovered += scored
             statuses_corrected += status_chg

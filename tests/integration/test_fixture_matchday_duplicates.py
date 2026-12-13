@@ -412,4 +412,150 @@ def test_a_refused_cluster_does_not_stop_the_day(
     result = matchday.resolve_matchday(c, DAY)
     assert result["resolved"] == 1 and result["outcomes"]["ERROR"] == 1, result
     assert len(result["cluster_errors"]) == 1 and str(refused) in result["cluster_errors"][0]
+    [failure] = result["failures"]
+    assert (failure["stage"], failure["class"]) == ("candidates", "DATABASE_REJECTED")
     assert _served(c, refused, refused_copy, final, copy) == {refused, refused_copy, final}
+
+
+PERMISSION_REFUSED = (
+    "provider same_event_b may not write fixture_identity_resolutions: CANONICAL permission "
+    "is NONE (suspended (OPERATIONAL) at PROVIDER *)"
+)
+
+
+def _midnight_pairs(c: Connection[Any]) -> tuple[tuple[UUID, UUID], tuple[UUID, UUID]]:
+    """Two matches, each listed again two hours late across midnight UTC (stage 2)."""
+    night = SATURDAY.replace(hour=23)
+    pairs = []
+    for number, (home, away) in ((1, (SPURS_A, IPSWICH_A)), (3, (BODO, LUDOGORETS))):
+        final = _fixture(c, number, home, away, night, score=(3, 1), verified=True,
+                         provider=PROVIDER_A)  # fmt: skip
+        copy = _fixture(c, number + 1, home, away, night + timedelta(hours=2), score=(3, 1),
+                        verified=False, provider=PROVIDER_B)  # fmt: skip
+        pairs.append((final, copy))
+    c.commit()
+    return pairs[0], pairs[1]
+
+
+def test_a_permission_refusal_is_recorded_and_resolves_once_access_returns(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage 2 used to stop the whole day on a database guard; now only its pair is held."""
+    c = connection
+    (refused, refused_copy), (final, copy) = _midnight_pairs(c)
+    consolidate = duplicates._consolidate
+
+    def guarded(db: Connection[Any], assessment: dict[str, Any], *rest: Any) -> Any:
+        outcome = consolidate(db, assessment, *rest)
+        if str(refused) in assessment["fixture_ids"]:
+            raise psycopg.errors.CheckViolation(PERMISSION_REFUSED)
+        return outcome
+
+    monkeypatch.setattr(duplicates, "_consolidate", guarded)
+    result = matchday.resolve_matchday(c, DAY)
+    assert result["resolved"] == 1, result
+    # Rolled back: both copies of the refused pair are still served, nothing is lost.
+    assert _served(c, refused, refused_copy, final, copy) == {refused, refused_copy, final}
+    [failure] = result["failures"]
+    assert failure["stage"] == "cross_kickoff" and failure["class"] == "PERMISSION_REFUSED"
+    assert failure["fixture_ids"] == sorted(map(str, (refused, refused_copy)))
+    assert (failure["provider"], failure["level"], failure["retryable"]) == (
+        "same_event_b", "NONE", True)  # fmt: skip
+    assert result["permission_refusals"] == [failure]
+    assert result["failure_counts"]["PERMISSION_REFUSED"] == 1
+    # Not attempted twice in one run: the candidates stage skips the failed pair.
+    assert "ERROR" not in result["outcomes"]
+
+    # Access returns: the next run resolves the held pair once, and a repeat does nothing.
+    monkeypatch.setattr(duplicates, "_consolidate", consolidate)
+    again = matchday.resolve_matchday(c, DAY)
+    assert again["resolved"] == 1 and again["failures"] == [], again
+    assert _served(c, refused, refused_copy, final, copy) == {refused, final}
+    third = matchday.resolve_matchday(c, DAY)
+    assert third["resolved"] == 0 and third["failures"] == [] and third["remaining"] == []
+
+
+@pytest.mark.parametrize(
+    ("stage", "owner", "attribute"),
+    [
+        ("orphans", matchday, "_resolve_matchday_orphans"),
+        ("same_day", matchday.same_day, "resolve_same_day"),
+        ("cross_kickoff", duplicates, "resolve_cross_kickoff"),
+        ("candidates", matchday, "_candidate_rows"),
+        ("reschedule", matchday, "_resolve_awaiting_reschedules"),
+        ("retained_scores", matchday.matchday_integrity, "recover_retained_observations"),
+    ],
+)
+def test_a_failed_stage_is_recorded_and_the_other_stages_still_run(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch, stage: str, owner: Any,
+    attribute: str,
+) -> None:  # fmt: skip
+    c = connection
+    _midnight_pairs(c)
+
+    def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError(f"{stage} broke")
+
+    monkeypatch.setattr(owner, attribute, broken)
+    result = matchday.resolve_matchday(c, DAY)
+    assert [(f["stage"], f["class"], f["fixture_ids"]) for f in result["failures"]] == [
+        (stage, "UNEXPECTED", [])]  # fmt: skip
+    # Both pairs still resolve: in stage 2, or in stage 3 when stage 2 is the one that failed.
+    assert result["resolved"] == 2, result
+    assert result["cluster_errors"] == [f"{stage}: UNEXPECTED: {stage} broke"]
+
+
+def test_failures_in_two_stages_hold_only_their_own_pairs(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock timeout in stage 1 and a dependents refusal in stage 2 on one day."""
+    c = connection
+    (held, held_copy), (final, copy) = _midnight_pairs(c)
+    same_final = _fixture(c, 5, SPURS_B, IPSWICH_B, SATURDAY, score=(1, 0), verified=True,
+                          provider=PROVIDER_A)  # fmt: skip
+    same_copy = _fixture(c, 6, SPURS_B, IPSWICH_B, SATURDAY + timedelta(hours=1), score=(1, 0),
+                         verified=False, provider=PROVIDER_B)  # fmt: skip
+    c.commit()
+    apply_same_day = matchday.same_day._apply
+
+    def locked(db: Connection[Any], decision: Any) -> Any:
+        if same_final in decision.members:
+            raise psycopg.errors.LockNotAvailable("lock timeout")
+        return apply_same_day(db, decision)
+
+    consolidate = duplicates._consolidate
+
+    def guarded(db: Connection[Any], assessment: dict[str, Any], *rest: Any) -> Any:
+        if str(held) in assessment["fixture_ids"]:
+            raise psycopg.errors.CheckViolation("would be hidden with its dependents")
+        return consolidate(db, assessment, *rest)
+
+    monkeypatch.setattr(matchday.same_day, "_apply", locked)
+    monkeypatch.setattr(duplicates, "_consolidate", guarded)
+    result = matchday.resolve_matchday(c, DAY)
+    classes = {(f["stage"], f["class"], f["retryable"]) for f in result["failures"]}
+    assert classes == {("same_day", "DATABASE_REJECTED", True),
+                       ("cross_kickoff", "DATABASE_REJECTED", False)}, result  # fmt: skip
+    assert result["resolved"] == 1
+    served = _served(c, held, held_copy, final, copy, same_final, same_copy)
+    assert served == {held, held_copy, final, same_final, same_copy}
+
+    # A retry once the lock is free resolves the same-day pair and repeats nothing.
+    monkeypatch.setattr(matchday.same_day, "_apply", apply_same_day)
+    again = matchday.resolve_matchday(c, DAY)
+    assert again["resolved"] == 1 and [f["stage"] for f in again["failures"]] == ["cross_kickoff"]
+    assert same_copy not in _served(c, same_final, same_copy)
+
+
+def test_a_lost_connection_is_never_contained(
+    connection: Connection[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = connection
+    _midnight_pairs(c)
+
+    def lost(*_: Any, **__: Any) -> Any:
+        raise psycopg.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(duplicates, "_consolidate", lost)
+    with pytest.raises(psycopg.OperationalError):
+        matchday.resolve_matchday(c, DAY)

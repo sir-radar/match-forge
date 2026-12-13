@@ -264,7 +264,8 @@ func duplicateResolutionView(run SyncRun, reused bool) duplicateResolutionStatus
 			"awaiting_results_resolved", "reassigned_orphans_consolidated", "reschedule_twins_consolidated",
 			"scores_recovered", "statuses_corrected", "unique_fixtures_remediated", "resolved", "outcomes",
 			"kickoff_corrections", "aliases", "remaining", "dismissed", "dispositions", "team_identity",
-			"unexamined_clusters", "cluster_errors", "duration_ms", "affected_dates", "window"} {
+			"unexamined_clusters", "cluster_errors", "failures", "failure_counts", "permission_refusals",
+			"duration_ms", "affected_dates", "window"} {
 			if value, ok := run.Summary[key]; ok {
 				view.Result[key] = value
 			}
