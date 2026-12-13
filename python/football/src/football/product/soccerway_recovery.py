@@ -2197,7 +2197,11 @@ def _catalog_discovery_targets(sync: OperationalProviderSync) -> list[_Target]:
     competitions = sync.connection.execute(
         """SELECT c.competition_id,c.name,COALESCE(c.geographic_scope,c.country,''),
                   -- Names other providers list it under: mapped or aligned to it.
-                  ARRAY(SELECT DISTINCT a.provider_competition_name
+                  ARRAY(SELECT v.alias_name FROM football.canonical_competition_aliases v
+                        WHERE v.active AND v.provider_code IS NULL
+                          AND football.product_competition_root(v.competition_id)=c.competition_id
+                        UNION
+                        SELECT DISTINCT a.provider_competition_name
                         FROM football.product_provider_competition_alignments a
                         WHERE a.provider_competition_name<>''
                           AND (a.candidate_competition_id=c.competition_id
