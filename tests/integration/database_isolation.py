@@ -175,9 +175,10 @@ class IsolationPolicy:
             return None
         if identity.system_identifier != self.cluster:
             return f"{label} is on a cluster this test run did not verify"
-        if identity.oid not in self.preexisting_oids:
-            return None
-        if not identity.has_football_schema:
+        if identity.oid not in self.preexisting_oids or not identity.has_football_schema:
+            foreign = (identity.comment or "").startswith("matchforge-")
+            if foreign and identity.comment != owned_marker_for(self.token):
+                return f"{label} belongs to another worktree or test run on this server"
             return None
         return f"{label} existed before this test run and is not marked disposable"
 
@@ -408,6 +409,22 @@ def register_lifecycle(operating_url: str, policy: IsolationPolicy, name: str) -
     return True
 
 
+def record_shared_run(policy: IsolationPolicy) -> None:
+    """On the shared development server, record the run's owner and markers so that
+    scripts/dev_services.py drops its databases if the run is killed before its own cleanup."""
+    state = os.environ.get("MATCHFORGE_DEV_SERVICES_STATE")
+    if not state:
+        return
+    owner = _owner_process()
+    markers = [marker_for(policy.token), owned_marker_for(policy.token)]
+    directory = Path(state) / "test-runs"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    name = markers[0].rsplit(":", 1)[1][:16]
+    temporary = directory / f"{name}.tmp"
+    temporary.write_text(json.dumps(owner | {"markers": markers}))
+    temporary.replace(directory / f"{name}.json")
+
+
 def _protected_from(url: str | None) -> list[str]:
     """Identities of databases that register themselves as authoritative, if reachable."""
     if not url:
@@ -504,6 +521,7 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == "prepare":
         operating = argv[2] if len(argv) > 2 else None
         policy = prepare(argv[1], _protected_from(operating))
+        record_shared_run(policy)
         if operating:
             _register_or_warn(operating, policy, argv[1])
         for key, value in policy.environment().items():
