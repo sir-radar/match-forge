@@ -395,16 +395,40 @@ request's branch and final commit. Then:
 - Worktree removal is blocked when it overlaps the operating data root or a
   policy `protected_paths` entry.
 
-#### Merged worktrees
+#### Deployed and abandoned worktrees
 
 `scripts/worktree_cleanup.py` retires every worktree of a branch whose pull request is
-merged, with its development database. It runs after `make agent-merge` and, for merges
+deployed, with its development database. It runs after `make agent-merge` and, for merges
 made any other way or while this machine was off, after each release-agent cycle (at most
-once a minute, two worktrees a pass). It does not wait for the deployment; the deployed
-pull request rules above cover what it leaves, such as `.local/tmp/` directories.
+once a minute, two worktrees a pass). The deployed pull request rules above cover what it
+leaves, such as `.local/tmp/` directories.
 
-A merge is a pull request GitHub reports as merged, so squash and rebase merges and
-deleted branches count, and one closed without merging never does. The branch each
+A merge counts only once it is deployed (#1247): the release agent lists the pull request
+in `.local/release-agent/released-pulls.json`, which it writes only after the release
+passed its health, readiness and commit checks, and the merge commit is part of the
+running release in `state.json`. A merge still deploying, a failed or rolled-back release,
+and a later rollback to an older release all keep the worktree; a retirement that has not
+started removing it is withdrawn and planned again once the merge is served. A merge is a
+pull request GitHub reports as merged, so squash and rebase merges and deleted branches
+count.
+
+Worktrees with no deployed merge follow a retention policy, checked at most hourly:
+
+| Condition | Action |
+| --- | --- |
+| Pull request open | Kept |
+| Merged, deployment not verified | Kept |
+| Merged and deployed | Retired as above |
+| Pull request closed without merging | Retired 7 days after the later of the closing and the last activity |
+| No pull request, no activity for 14 days | Retired |
+| Processes running in it, or locked | Kept, whatever its age |
+| Branch unknown (detached) or pull requests unreadable | Kept and reported as `WORKTREE REVIEW` |
+
+Activity is the newest commit, checkout or reflog entry and the newest changed or untracked
+file; the index is left out because status commands rewrite it. Nothing is retired within
+7 days of activity. Abandoned worktrees are archived the same way, always with a manifest
+recording the path, branch, commit, pull request, reason and last activity, and every
+commit `main` does not hold is bundled; the branch itself is kept. The branch each
 worktree is on is recorded while it is open, so a later detached checkout still belongs
 to it. In order, it:
 
@@ -412,7 +436,8 @@ to it. In order, it:
 2. waits up to an hour while an agent, editor or interactive shell works in the worktree
    (these are never stopped), then stops the other processes there;
 3. archives uncommitted, untracked and unique ignored files, and commits the pull request
-   does not hold, in `.local/recovery/worktrees/<name>-pr<number>-<key>/`, reads the
+   does not hold, in `.local/recovery/worktrees/<name>-pr<number>-<key>/` (or
+   `<name>-closed-<key>/` and `<name>-abandoned-<key>/`), reads the
    archive back and compares checksums. `.env` is never archived, because an old copy
    may hold a credential. Archives are deleted after 30 days;
 4. drops the database, its role and the Redis namespace, and the worktree's own
@@ -428,8 +453,13 @@ merge. A database whose worktree was removed by hand is dropped at once when its
 merged, otherwise after 24 hours. The primary checkout, the shared servers, the migration
 templates and the operating project are never selected.
 
+A pass yields like release-directory pruning (`scripts/maintenance_budget.py`): after its
+first retirement it stops once two minutes are spent or a merge is waiting to deploy, and
+the next pass resumes.
+
 `make worktree-cleanup` shows the state, `ACTION=audit` lists what a pass would do without
-changing anything, and `ACTION=reconcile` runs one now.
+changing anything (each worktree as `RETIRE`, `HOLD`, `KEEP` or `REVIEW`, with the reason
+and its database), and `ACTION=reconcile` runs one now.
 
 #### Idle worktree services
 

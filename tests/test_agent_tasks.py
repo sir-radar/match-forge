@@ -7,6 +7,7 @@ GitHub's Issue/PR API is simulated; its merges are real Git merges.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -896,7 +897,18 @@ def test_post_merge_cleanup_retires_the_worktree_and_its_branches(
     git(tree, "push", "-q", "origin", "fix/merged")
     worker = agent(world, 1)
     number = world["github"].create_pull("fix/merged", "main", "t", "b", False)
-    world["github"].items[number].update(merged_at=datetime.now(UTC).isoformat())
+    head = git(tree, "rev-parse", "HEAD")
+    world["github"].items[number].update(
+        merged_at=datetime.now(UTC).isoformat(), merge_commit_sha=head, state="closed"
+    )
+    report = worker.clean("fix/merged", number)
+    # The worktree, and so its branch, waits for the verified deployment (#1247).
+    assert tree.is_dir() and any("verified deployment" in line for line in report)
+    assert git(clone, "branch", "--list", "fix/merged")
+    state = clone / ".local/release-agent"
+    state.mkdir(parents=True)
+    (state / "released-pulls.json").write_text(json.dumps([{"number": number, "merge_sha": head}]))
+    (state / "state.json").write_text(json.dumps({"running": {"sha": head}}))
     report = worker.clean("fix/merged", number)
     assert not tree.exists() and any("COMPLETED" in line for line in report)
     assert not git(clone, "branch", "--list", "fix/merged")

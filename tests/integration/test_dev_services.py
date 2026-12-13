@@ -214,7 +214,11 @@ def test_a_merged_branch_takes_its_database_and_nothing_else(world: World) -> No
         "-c", "SELECT pg_sleep(600)",
     )  # fmt: skip
     head = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True)
-    pull = Pull(7, "feat/merged", head.strip(), "", iso(time.time() + 60))
+    pull = Pull(7, "feat/merged", head.strip(), head.strip(), iso(time.time() + 60))
+    state = world.primary / ".local/release-agent"  # a verified release serves the merge
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "released-pulls.json").write_text(json.dumps([{"number": 7, "merge_sha": pull.merge}]))
+    (state / "state.json").write_text(json.dumps({"running": {"sha": pull.merge}}))
     cleaner = Cleaner(world.primary, services, lambda _: ([pull], ""))
     sessions = f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{merged.database}'"
     assert int(services.sql(sessions)) == 1

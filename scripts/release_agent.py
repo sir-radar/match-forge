@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlencode
 
-from scripts import pitr_archive
+from scripts import maintenance_budget, pitr_archive
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
@@ -773,15 +773,7 @@ class Git:
         An unreachable remote or a missing mirror reports no waiting merge, so a
         network fault never stops maintenance; the next fetch decides.
         """
-        try:
-            local = self.run("rev-parse", f"refs/heads/{self.branch}", timeout=15)
-            listing = self.run(
-                "ls-remote", self.remote_url, f"refs/heads/{self.branch}", timeout=15
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        remote = listing.split()[0] if listing else ""
-        return bool(remote) and remote != local
+        return maintenance_budget.merge_waiting(self.mirror, self.remote_url, self.branch)
 
     def merged_since(self, base: str) -> list[str]:
         """First-parent commits on the branch after ``base``, oldest first."""
@@ -3091,7 +3083,7 @@ class Agent:
             )
             self.maintain_build_cache(idle)
             pruning = self.maintain_release_dirs(idle)
-            if pruning.get("stopped") == "DEPLOYMENT_WAITING":
+            if pruning.get("stopped") == maintenance_budget.DEPLOYMENT_WAITING:
                 # Deploy first: the next cycle releases the merge, then maintenance resumes.
                 return "OK"
             self.maintain_artifacts(idle)
@@ -3987,17 +3979,6 @@ class Agent:
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates, leftovers
 
-    def _prune_stop_reason(self, started: float, last_check: list[float]) -> str | None:
-        """Why pruning must yield before the next directory, if it must."""
-        now = time.monotonic()
-        if now - started >= RELEASE_DIR_PRUNE_BUDGET.total_seconds():
-            return "BUDGET"
-        if now - last_check[0] >= RELEASE_DIR_MERGE_CHECK_SECONDS:
-            last_check[0] = now
-            if self.git.new_merge_waiting():
-                return "DEPLOYMENT_WAITING"
-        return None
-
     def _remove_release_dirs(
         self, doomed: list[Path], leftovers: list[Path]
     ) -> tuple[list[str], int, int, str | None]:
@@ -4009,10 +3990,13 @@ class Agent:
         removed: list[str] = []
         freed = 0
         queue = leftovers + doomed
-        started = time.monotonic()
-        last_check = [started]
+        budget = maintenance_budget.Budget(
+            RELEASE_DIR_PRUNE_BUDGET.total_seconds(),
+            self.git.new_merge_waiting,
+            RELEASE_DIR_MERGE_CHECK_SECONDS,
+        )
         for index, path in enumerate(queue):
-            if index and (stopped := self._prune_stop_reason(started, last_check)):
+            if index and (stopped := budget.stop_reason()):
                 return removed, freed, len(queue) - index, stopped
             try:
                 size = directory_bytes(path)
