@@ -142,7 +142,7 @@ class Cleanup:
     detected_at: float
     born: float = 0.0
     state: str = RETIRING
-    removing: bool = False  # everything is preserved; only deletion is left
+    removing: bool = False  # Git may have deleted part of the worktree already
     attempts: int = 0
     next_attempt: float = 0.0
     detail: str = ""
@@ -506,6 +506,7 @@ class Cleaner:
     def advance(self, cleanup: Cleanup) -> str | None:
         """Run every remaining step. Returns "" when verified complete, what it waits
         for, or None when the retirement no longer applies."""
+        archived: dict[str, str] = {}
         tree = next((t for t in self.worktrees() if str(t.path) == cleanup.path), None)
         taken = tree is not None and tree.born != cleanup.born  # by a newer worktree
         if tree is not None and not taken:
@@ -518,12 +519,16 @@ class Cleaner:
             record = self.services.owner(tree.git_dir)
             if record is not None:  # perhaps provisioned after the merge was recorded
                 cleanup.dev_id, cleanup.database = record.id, record.database
-            if not cleanup.removing:
-                self.preserve(cleanup, tree)
+            # Repeated at every attempt, so work added while one failed is archived too.
+            archived = {} if cleanup.removing else self.preserve(cleanup, tree)
         self.drop_database(cleanup)
-        ours = cleanup.removing and not taken
+        ours = (tree is not None or cleanup.removing) and not taken
         if ours:
             self.drop_dedicated_stack(Path(cleanup.path))
+            if tree is not None and not cleanup.removing:
+                self.unchanged(tree, archived)
+                cleanup.removing = True
+                self.save(cleanup)
             self.remove_worktree(cleanup)
         self.verify(cleanup, ours)
         return ""
@@ -604,20 +609,28 @@ class Cleaner:
         elif plain != ".env" or not same_content(path, self.workspace / ".env"):
             yield plain
 
-    def preserve(self, cleanup: Cleanup, tree: Worktree) -> None:
-        """Archive what only this worktree holds, read it back, and only then allow removal."""
+    def unchanged(self, tree: Worktree, archived: dict[str, str]) -> None:
+        """Refuse to delete a worktree that differs from what was archived."""
+        now = next((t for t in self.worktrees() if t.path == tree.path), None)
+        names = self.unique_files(tree) if tree.path.is_dir() else []
+        if now is None or now.head != tree.head or file_hashes(tree, names) != archived:
+            raise CleanupError("the worktree changed after it was archived")
+
+    def preserve(self, cleanup: Cleanup, tree: Worktree) -> dict[str, str]:
+        """Archive what only this worktree holds and read it back; returns file hashes."""
         present = tree.path.is_dir()  # false when only its folder was deleted by hand
         names = self.unique_files(tree) if present else []
         patch = self.git("diff", "--binary", "HEAD", cwd=tree.path) if present else ""
         pull = next(p for p in self.stored_pulls()[cleanup.branch] if p.number == cleanup.pull)
         extra = self.extra_commits(tree.head, pull)
+        hashes = file_hashes(tree, names)
         if names or patch or extra:
             target = self.workspace / ".local/recovery/worktrees"
             target /= f"{tree.path.name}-pr{cleanup.pull}-{cleanup.key}"
             # An unfinished copy from an earlier attempt is rebuilt from the intact source.
             shutil.rmtree(target, ignore_errors=True)
             target.mkdir(mode=0o700, parents=True)
-            hashes = archive_files(tree, names, target)
+            archive_files(tree, hashes, target)
             manifest = {
                 "worktree": str(tree.path), "branch": cleanup.branch, "head": tree.head,
                 "pull_request": cleanup.pull, "files": hashes,
@@ -639,10 +652,8 @@ class Cleaner:
             cleanup.steps.append(
                 f"archived {len(names)} file(s) and {len(extra)} commit(s) to {target}"
             )
-            if present and (self.unique_files(tree) != names or file_hashes(tree, names) != hashes):
-                raise CleanupError("the worktree changed while it was archived")
-        cleanup.removing = True
-        self.save(cleanup)
+            self.save(cleanup)
+        return hashes
 
     # -- removing ------------------------------------------------------------
 
@@ -779,11 +790,10 @@ def file_hashes(tree: Worktree, names: list[str]) -> dict[str, str]:
     return hashes
 
 
-def archive_files(tree: Worktree, names: list[str], target: Path) -> dict[str, str]:
-    """Write files.tar.gz and prove every member reads back as the file on disk."""
-    hashes = file_hashes(tree, names)
+def archive_files(tree: Worktree, hashes: dict[str, str], target: Path) -> None:
+    """Write files.tar.gz and prove every member reads back as the file that was hashed."""
     if not hashes:
-        return hashes
+        return
     with tarfile.open(target / "files.tar.gz", "w:gz") as archive:
         for name in hashes:
             archive.add(tree.path / name, arcname=name, recursive=False)
@@ -797,7 +807,6 @@ def archive_files(tree: Worktree, names: list[str], target: Path) -> dict[str, s
                 stored[member.name] = "link:" + member.linkname
     if stored != hashes:
         raise CleanupError("the recovery archive does not match the worktree")
-    return hashes
 
 
 def make_module_cache_writable(worktree: Path) -> None:

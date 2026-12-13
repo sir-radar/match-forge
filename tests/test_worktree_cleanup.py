@@ -237,11 +237,27 @@ def test_failures_are_retried_reported_and_never_claimed_complete(world: World) 
         assert world.passes() == [wc.RETIRING]
         assert world.passes() == [wc.RETIRING]  # not due again yet
         world.time += 3600
+        (tree / "late.txt").write_text(f"added after attempt {world.time}")
     assert "does not answer after 3 attempts" in world.cleaner().problems()[0]
     assert tree.is_dir() and world.services.records()
     world.services.down = False
     assert world.passes() == [wc.COMPLETED]
     assert not tree.exists() and not world.services.records() and not world.cleaner().problems()
+    with tarfile.open(Path(world.cleaner().cleanups()[0].archive) / "files.tar.gz") as files:
+        assert files.getnames() == ["late.txt"]
+
+
+def test_work_added_during_removal_stops_it(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = world.worktree("busy")
+    world.merge("busy")
+
+    def write(*_: Any) -> None:
+        (tree / "new.txt").write_text("written after the archive")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(wc.Cleaner, "drop_dedicated_stack", write)
+        assert world.passes() == [wc.RETIRING]
+    assert (tree / "new.txt").exists() and "changed" in world.cleaner().cleanups()[0].detail
 
 
 @pytest.mark.parametrize("step", ["drop_database", "drop_dedicated_stack", "remove_worktree"])
