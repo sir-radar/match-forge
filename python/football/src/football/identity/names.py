@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Set
 
 MIN_NAME_TOKEN = 4
 
@@ -105,7 +106,7 @@ def _token_matches(left: str, right: str) -> bool:
     return min(len(left), len(right)) >= 5 and (left.startswith(right) or right.startswith(left))
 
 
-def similar_names(left: set[str], right: set[str]) -> bool:
+def similar_names(left: Set[str], right: Set[str]) -> bool:
     """Equal normalized names or aliases, or one name's distinctive words inside the
     other's, handling umlaut spelling, Arabic El/Al/-ah, plural -s, and stem prefixes.
     Only a reason to look closer: schedules and occurrence evidence decide."""
