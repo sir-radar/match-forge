@@ -8,9 +8,7 @@ export FOOTBALL_PROJECT_ROOT
 cd "$FOOTBALL_PROJECT_ROOT"
 
 [ -f .env ] || { printf '[doctor] FAIL env                missing .env\n' >&2; exit 3; }
-set -a
-. ./.env
-set +a
+. ./scripts/load-env.sh
 : "${POSTGRES_USER:?Set POSTGRES_USER in .env}"
 : "${POSTGRES_DB:?Set POSTGRES_DB in .env}"
 

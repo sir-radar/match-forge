@@ -50,6 +50,9 @@ def identity(**changes: object) -> DatabaseIdentity:
         (identity(name="football_storage_test_1"), "not marked disposable"),
         (identity(comment=marker_for("b" * 64)), "not marked disposable"),
         (identity(system_identifier="other", oid=12), "did not verify"),
+        # Created during this run by someone else on a shared server.
+        (identity(oid=901, comment=marker_for("b" * 64)), "another worktree or test run"),
+        (identity(oid=901, comment="matchforge-dev-worktree:v1:ab"), "another worktree"),
     ],
 )
 def test_rejections(database: DatabaseIdentity, reason: str) -> None:

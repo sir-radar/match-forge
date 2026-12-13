@@ -510,6 +510,32 @@ exceptions are versions the agent recorded as compatible with that build and
 reviewed dispositions. Both services report the commit, version, build time,
 release ID and launch time. The API also reports the migration version.
 
+#### Lock waits and cluster identity
+
+Goose runs with `lock_timeout` (`migration_lock_timeout_seconds`, 10 s) beside
+the `statement_timeout`, so a migration statement never queues behind a long
+reader, such as a `pg_dump` holding every table, while blocking every later
+query. Goose runs each file in one transaction and `NO TRANSACTION` files are
+refused, so a timeout rolls that file back; files before it stay applied and the
+release fails through the usual compatible-schema recovery. Before cutover the
+drain also waits for sessions holding a lock on a migration target table (any
+table when the targets are not fully known) or idle in a transaction for over
+30 s, and blocks with the previous API serving when they remain.
+PostgreSQL hides other roles' sessions, so this check uses the migration login,
+whose owner role has `pg_read_all_stats`, and blocks if it cannot see them. A
+running `pg_dump` blocks before the API is paused.
+
+`infrastructure/release/operating-cluster.json` pins the operating cluster's
+`system_identifier`. It is not a secret. Change it in a reviewed PR when the
+operating cluster is rebuilt (a logical restore gets a new identifier; a physical
+one keeps it). Before a release backup and
+before migrating, the read and migration connections must reach it; every
+backup capture checks the `pg_dump` source the same way; a restore rehearsal
+refuses a container that reaches it. An unset or different identifier blocks
+with nothing backed up or migrated. `make migrate` runs
+`python -m scripts.cluster_identity refuse-operating`, which refuses a
+`DATABASE_URL` that reaches the pinned cluster.
+
 ### Backups and recovery readiness
 
 Code-only releases need no new backup: application rollback restores code and
@@ -1415,6 +1441,6 @@ Each release compares the deployed commit against the candidate commit (`scripts
 - **Risk-based backup classification (`scripts/release_agent.py`):**
   - **NONE (no migrations):** no deployment backup required.
   - **LOW (`ADDITIVE_MIGRATION` / compatible `BEHAVIOR_CHANGE` without immediate data mutation):** reuses a verified routine recovery point captured within `backup_schedule_hours` (24h); automatically escalates to a full checksum-verified backup if stale.
-  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have triggers or rules all count as unaccounted. A targeted point is recorded only after the stored archive, read back from Restic, lists the rows of every expected table.
+  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have rules all count as unaccounted. Existing triggers are followed instead of escalating (`scripts/trigger_closure.py`): the backup adds every table that a trigger function, a function called by a column default or CHECK constraint, or any project function they call writes, then follows those tables' foreign key actions and triggers until no table is added (at most 20 rounds). Dynamic SQL (`EXECUTE`), a language other than SQL or PL/pgSQL, a write whose table depends on the caller's `search_path`, and a write whose table cannot be read still fall back to a full backup. A targeted point is recorded only after the stored archive, read back from Restic, lists the rows of every expected table.
   - **HIGH (`DESTRUCTIVE` or `irreversible`):** requires `VERIFIED_RESTORE` (reusing an identical `VERIFIED_RESTORE` point within `high_risk_backup_reuse_minutes` if available).
 - **Background retention and priority:** Restic retention (`forget` / `prune` / `check`) runs in `maintain(idle=True)` between releases, and background operation backups yield the `release-backups` lock when a release is active.
