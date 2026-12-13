@@ -915,7 +915,7 @@ and 2.35 on 117 MB of WAL.
 
 | Schedule | Most fulls held | Most WAL held | Repository ceiling |
 | --- | --- | --- | --- |
-| Daily full (proposed) | 9 × 7.05 GB | 9 days × 6.43 GB | about 121 GB |
+| Daily full (proposed) | 10 × 7.05 GB | 9 days × 6.43 GB | about 128 GB |
 | Weekly full, daily incremental | 3 × 7.05 GB | 15 days × 6.43 GB | 137–179 GB |
 
 WAL is kept back to the oldest retained full, so a longer interval between fulls
@@ -953,6 +953,11 @@ the Mac's internal SSD and does not protect against its loss.
 The [disposable test](../tests/test_pitr_rehearsal.py) runs this
 configuration on a simulated clock. Activation still needs a restore of the
 full-size cluster, timed and checked against the operating database.
+
+A physical restore keeps the operating cluster's `system_identifier`, so an identity
+check cannot tell the copy from the original. Restore into a container with no network,
+its own data directory and `archive_mode=off`, so it can neither serve clients nor write
+to the archive.
 
 ### Official kickoff corrections
 

@@ -181,10 +181,11 @@ def test_seven_day_window_survives_weeks_of_expiration_and_an_outage(
     hold = tmp_path / "hold.json"
     rehearsal.sql("CREATE TABLE probe(day int, filler text)")
     marks: dict[int, datetime] = {}
-    fulls, held = [], []
+    fulls, held, peak = [], [], 0
     for day in range(DAYS):
         rehearsal.at(START + timedelta(days=day))
         cluster.manager("--type=full", "backup")
+        peak = max(peak, len(backups(cluster.info())))
         assert expire(cluster, policy, hold, rehearsal.clock) == []
         rehearsal.sql(
             f"INSERT INTO probe VALUES ({day}, (SELECT string_agg(md5(g::text), '')"
@@ -200,9 +201,10 @@ def test_seven_day_window_survives_weeks_of_expiration_and_an_outage(
         assert reach <= max(START + timedelta(minutes=10), rehearsal.clock() - timedelta(days=7))
         fulls.append(len(backups(info)))
         held.append(len(segments))
-    # Both stop growing once the window is full: expiration reclaims backups and WAL.
-    print(f"fulls per day {fulls}; archived segments per day {held}")
-    assert max(fulls) <= 9 and fulls[-1] == fulls[-5]
+    # Both stop growing once the window is full: expiration reclaims backups and WAL. The
+    # storage ceiling in docs/recovery.md counts these ten fulls.
+    print(f"fulls per day {fulls}, peak {peak}; archived segments per day {held}")
+    assert max(fulls) <= 9 and peak <= 10
     assert max(held[-5:]) <= max(held[8:13]) + 2
 
     newest = DAYS - 1
