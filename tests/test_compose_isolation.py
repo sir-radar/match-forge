@@ -194,6 +194,32 @@ def test_the_wrapper_never_removes_operating_volumes(checkouts, tmp_path: Path, 
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI unavailable")
+def test_the_pitr_archive_applies_only_when_the_operating_checkout_turns_it_on(checkouts) -> None:
+    primary, first, _ = checkouts
+    for checkout in (primary, first):
+        folder = checkout / "infrastructure" / "pitr"
+        folder.mkdir(parents=True)
+        shutil.copy2(ROOT / "infrastructure/pitr/compose.pitr.yaml", folder)
+
+    def config(checkout: Path, **env: str) -> str:
+        result = subprocess.run(
+            ["./scripts/compose.sh", "config"],
+            cwd=checkout,
+            env=os.environ | {"MATCHFORGE_PITR_IMAGE": "i", "MATCHFORGE_PITR_REPOSITORY": "/r",
+                              "MATCHFORGE_PITR_CONFIG": "/c"} | env,
+            capture_output=True,
+            text=True,
+        )  # fmt: skip
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert "archive_mode" not in config(primary)
+    assert "archive_mode" not in config(first, MATCHFORGE_PITR_ARCHIVE="on")
+    active = config(primary, MATCHFORGE_PITR_ARCHIVE="on")
+    assert "archive_mode=on" in active and "init: true" in active
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="Docker CLI unavailable")
 def test_compose_resolves_distinct_projects_and_refuses_plain_use(checkouts) -> None:
     """`docker compose config` reads the file only; it touches no container."""
     primary, first, second = checkouts

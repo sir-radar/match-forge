@@ -4,6 +4,8 @@
   "recovery_window_days": 7,
   "rpo_seconds": 300,
   "max_full_age_hours": 30,
+  "rto_seconds": 3600,
+  "max_restore_proof_age_days": 31,
   "thresholds_percent": {
     "notice": 60,
     "warning": 75,

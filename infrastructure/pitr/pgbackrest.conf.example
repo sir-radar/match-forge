@@ -32,11 +32,16 @@ repo1-retention-full=7
 # first and the recovery window afterwards.
 expire-auto=n
 
-# Asynchronous push keeps archive_command fast. No archive-push-queue-max: when the
-# archive is unreachable, WAL accumulates in pg_wal rather than being discarded, and
-# the storage guard raises RPO and pg_wal alerts. Dropping WAL is an owner decision.
-archive-async=y
-spool-path=/var/spool/pgbackrest
+# Never asynchronous here. PostgreSQL is process 1 in its container, so it adopts the
+# background push process; when that exits with an error, PostgreSQL treats it as a crashed
+# backend and restarts every session, about every 10 seconds for as long as the archive
+# fails (reproduced 13 December 2026). At the measured peak, one segment every 16 seconds,
+# a synchronous push keeps up. compose.pitr.yaml also runs an init process as process 1.
+#
+# No archive-push-queue-max: when the archive is unreachable, WAL accumulates in pg_wal
+# rather than being discarded, and the storage guard raises RPO and pg_wal alerts.
+# Dropping WAL is an owner decision.
+archive-async=n
 # PostgreSQL also needs archive_mode=on (restart) and archive_timeout=60s: without the
 # second, a quiet database leaves its last segment unarchived and breaks the RPO.
 
@@ -45,3 +50,5 @@ log-level-file=info
 
 [operating]
 pg1-path=/var/lib/postgresql/18/docker
+# The operating cluster has no "postgres" role; "football" is its only superuser.
+pg1-user=football
