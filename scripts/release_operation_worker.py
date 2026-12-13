@@ -27,6 +27,7 @@ from football.product import (
     competition_standardization,
     pair_failures,
     provider_admission,
+    provider_assessed_admission,
     provider_integrity_holds,
     provider_kickoff_corrections,
     result_review,
@@ -44,6 +45,7 @@ from football.product.external_prediction_recovery import (
 )
 from football.product.fixture_date_audit import fixture_date_census
 from football.product.prediction_integrity import prediction_integrity_census
+from football.product.provider_admission import ProviderDecisionError
 from football.product.provider_integrity import openfootball as integrity_assessment
 from football.product.provider_integrity import policies as integrity_policies
 from football.product.resolution_errors import ResolutionError
@@ -82,6 +84,8 @@ BACKUP_LOCK_BUSY = 75
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
+# A result published wrong at full time is usually corrected by the provider's next recheck.
+REASSESS_AFTER = timedelta(hours=6)
 # One planning transaction loads every candidate fixture for a batch's prediction
 # days; on a busy host that takes up to a minute. SET LOCAL ends with the transaction.
 PLANNING_STATEMENT_TIMEOUT = "SET LOCAL statement_timeout = '5min'"
@@ -1495,6 +1499,7 @@ class Worker:
             operations.DECLARED_PROVIDER_HOLD_HANDLER: self.apply_provider_holds,
             operations.PROVIDER_KICKOFF_HANDLER: self.correct_provider_kickoffs,
             operations.PROVIDER_ASSESSMENT_HANDLER: self.assess_provider_integrity,
+            operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
         }.get(handler)
@@ -3100,6 +3105,62 @@ class Worker:
             running,
             f"Policy v{policy.version} registered; OpenFootball FULL {runs['FULL']} and"
             f" VERIFICATION {runs['VERIFICATION']} completed.",
+        )
+
+    def admit_assessed_provider(
+        self, operation: dict[str, Any], progress: dict[str, Any], running: dict[str, Any]
+    ) -> bool:
+        """Assess a new provider and record the owner's decision when it is clean.
+
+        Writes assessment rows and one append-only decision, so no backup is taken. An open
+        finding admits nothing; the provider is assessed again after REASSESS_AFTER.
+        """
+        key = operation["id"]
+        manifest = provider_assessed_admission.load_manifest(
+            self.reviewed_input(operation, running, operations.provider_hold_manifest(operation))
+        )
+        policy = integrity_policies.load_policy(
+            self.reviewed_input(operation, running, integrity_policies.POLICY_V1)
+        )
+        provider = manifest["provider"]
+        with self.connect(read_only=False, statement_timeout="10min") as db:
+            operating_identity(db)
+            state = provider_assessed_admission.state(db, provider, key)
+            db.commit()
+            if state == "DECIDED":
+                raise Block(f"{provider} already has a later provider decision; it stands.")
+            if state == "NEW":
+                held = progress.get("held_at")
+                if held and self.now() - datetime.fromisoformat(held) < REASSESS_AFTER:
+                    raise Prerequisite(progress["held_reason"])
+                self.require_reviewed_target(running, operation)
+                with db.transaction():
+                    integrity_policies.register(db, policy)
+                try:
+                    result = provider_assessed_admission.admit(db, manifest, policy, key)
+                except ProviderDecisionError as error:
+                    # Too few verified records, or a decision made during the assessment.
+                    raise (Prerequisite if error.stale else Block)(
+                        f"{provider} not admitted: {error}"
+                    ) from error
+                progress["admission"] = result
+                if result["findings"]:
+                    progress["held_at"] = self.now().isoformat()
+                    progress["held_reason"] = (
+                        f"{provider} not admitted: {result['findings']} open findings in"
+                        f" assessment {result['assessment_id']} (records"
+                        f" {', '.join(result['records'])}). It is assessed again after"
+                        f" {REASSESS_AFTER.total_seconds() / 3600:.0f} hours."
+                    )
+                    self.save(key, progress)
+                    raise Prerequisite(progress["held_reason"])
+                self.save(key, progress)
+        return self.complete(
+            key,
+            progress,
+            running,
+            f"{provider} admitted CONDITIONAL, canonical {manifest['canonical_level']}, model"
+            f" input {manifest['model_input_level']}, on its clean FULL assessment.",
         )
 
     @staticmethod
