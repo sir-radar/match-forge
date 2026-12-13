@@ -309,6 +309,13 @@ Of the rest, the ten newest are kept, and no directory younger than two days
 is removed. `.superseded` and `.incomplete` builds are untouched.
 `state.json` records each pass under `release_dir_gc`.
 
+Pruning gives way to deployment (#1244). Between directories it stops once it
+has run for three minutes in a cycle, or as soon as the remote branch has a
+merge newer than the fetched head. When a merge is waiting, the cycle also
+skips the rest of its maintenance, so the next cycle deploys first. Interrupted
+removals finish first on the next idle cycle, and `release_dir_gc` records
+`stopped` and `deferred_count` for the directories still waiting.
+
 Skipping final builds on documentation-only and component-only merges
 requires cross-commit reuse. The Go binary embeds the commit and dependency
 lock hash. The Next.js build ID and version route embed the commit too.

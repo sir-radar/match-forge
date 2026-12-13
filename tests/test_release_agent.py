@@ -2807,6 +2807,80 @@ def test_maintain_release_dirs_keeps_protected_newest_and_young(
     assert (root / "current").resolve() == root / current
 
 
+def _stale_release_dirs(harness: Harness, count: int) -> list[str]:
+    import os
+
+    root = harness.config.releases_root
+    old = harness.agent().clock().timestamp() - 10 * 86400
+    shas = []
+    for index in range(count):
+        sha = f"{0xABC000 + index:040x}"
+        (root / sha / "web").mkdir(parents=True)
+        (root / sha / "web" / "file.txt").write_text(sha)
+        os.utime(root / sha, (old - index, old - index))
+        shas.append(sha)
+    return shas
+
+
+def test_release_dir_pruning_stops_at_budget_and_resumes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_agent as module
+
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 0)
+    monkeypatch.setattr(module, "RELEASE_DIR_PRUNE_BUDGET", module.timedelta(0))
+    stale = _stale_release_dirs(harness, 3)
+    leftover = root / ".pruning-release-interrupted"
+    leftover.mkdir()
+
+    summary = agent.maintain_release_dirs(idle=True)
+    # The interrupted removal finishes first; the rest waits for later cycles.
+    assert not leftover.exists()
+    assert all((root / sha).is_dir() for sha in stale)
+    assert summary["stopped"] == "BUDGET"
+    assert summary["deferred_count"] == 3
+
+    for _ in stale:
+        summary = agent.maintain_release_dirs(idle=True)
+    assert not any((root / sha).exists() for sha in stale)
+    assert summary["stopped"] is None
+    assert summary["deferred_count"] == 0
+
+
+def test_release_dir_pruning_yields_to_waiting_merge(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import release_agent as module
+
+    harness.cycle()
+    agent = harness.agent()
+    agent.state = agent.load()
+    root = harness.config.releases_root
+    monkeypatch.setattr(module, "RELEASE_DIR_KEEP", 0)
+    monkeypatch.setattr(module, "RELEASE_DIR_MERGE_CHECK_SECONDS", 0.0)
+    stale = _stale_release_dirs(harness, 3)
+    assert not harness.git.new_merge_waiting()
+
+    # A merge lands on the remote after this cycle fetched the branch.
+    harness.origin.merge({"go/waiting.go": "package x\n"})
+    assert harness.git.new_merge_waiting()
+    summary = agent.maintain_release_dirs(idle=True)
+    assert summary["stopped"] == "DEPLOYMENT_WAITING"
+    assert summary["removed_count"] == 1
+    assert sum((root / sha).is_dir() for sha in stale) == 2
+
+    collected: list[bool] = []
+    monkeypatch.setattr(agent, "maintain_artifacts", lambda idle: collected.append(idle))
+    monkeypatch.setattr(agent, "process_releases", lambda: False)
+    monkeypatch.setattr(agent, "open_records", lambda: [])
+    assert agent.cycle() == "OK"
+    # Later maintenance waits too, so the next cycle deploys the merge first.
+    assert collected == []
+
+
 def test_idle_maintenance_skips_redundant_state_saves(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
