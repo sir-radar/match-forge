@@ -33,7 +33,7 @@ from psycopg import Connection
 from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.history_corrections import correct_stale_history
-from football.product.live_resources import SAME_FEED
+from football.product.live_resources import feed_family
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 SUPERSEDED = "SAME_PROVIDER_FINAL_SUPERSEDED"
@@ -115,7 +115,7 @@ def supersede_provider_finals(
     ``fixtures`` limits the pass to those fixtures; ``None`` covers every fixture
     with an open provider-final quarantine. Returns the fixtures changed.
     """
-    family = sorted(SAME_FEED) if provider in SAME_FEED else [provider]
+    family = feed_family(provider)
     acquire_locks(connection, (IDENTITY_ADMISSION_LOCK,))
     candidates = connection.execute(
         _CANDIDATES, {"provider": provider, "fixtures": fixtures, "family": family}

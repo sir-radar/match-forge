@@ -86,6 +86,7 @@ from football.product.soccervital_sync import (
 )
 from football.product.soccervital_sync import (
     recover_soccervital_results,
+    run_post_match,
     run_soccervital_live,
     sync_soccervital,
 )
@@ -605,7 +606,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Register the integrity policy or run a read-only provider integrity assessment",
     )
     integrity.add_argument("action", choices=("register-policy", "assess", "trial"))
-    integrity.add_argument("--provider", default="openfootball", choices=("openfootball",))
+    integrity.add_argument(
+        "--provider", default="openfootball", choices=("openfootball", "soccervital")
+    )
     integrity.add_argument("--kind", choices=("FULL", "VERIFICATION"), default="FULL")
     integrity.add_argument("--basis", type=UUID, help="the FULL run a VERIFICATION re-derives")
     integrity.add_argument(
@@ -2061,6 +2064,8 @@ def _soccervital_sync_cmd(
     through_date = args.date or (today + timedelta(days=1))
     from_date = args.from_date or (args.date or (today - timedelta(days=1)))
     sync, client = _soccervital_sync(connection, args.data_root)
+    if args.mode == "post_match":
+        return run_post_match(sync, client)
     return sync_soccervital(
         sync,
         client,
@@ -3246,7 +3251,7 @@ def _run_result_quarantine(args: argparse.Namespace) -> int:
 def _run_provider_integrity(args: argparse.Namespace) -> int:
     """Assessments read product data and write only provider integrity rows."""
     from football.product.provider_integrity import openfootball as assessment
-    from football.product.provider_integrity import policies
+    from football.product.provider_integrity import policies, soccervital
 
     policy = policies.load_policy(args.policy)
     with psycopg.connect(args.database_url) as connection:
@@ -3260,7 +3265,11 @@ def _run_provider_integrity(args: argparse.Namespace) -> int:
         else:
             policy = policies.registered(connection, policy.version, expected=policy.sha256)
             connection.commit()
-            if args.action == "trial":
+            if args.provider == "soccervital":
+                if args.action != "assess" or args.kind != "FULL":
+                    raise SystemExit("SoccerVital has only a FULL assessment")
+                result = soccervital.assess(connection, policy=policy, actor=args.actor)
+            elif args.action == "trial":
                 if args.mirror is None:
                     raise SystemExit("trial requires --mirror")
                 result = assessment.trial(

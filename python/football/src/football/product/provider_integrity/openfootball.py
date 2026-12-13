@@ -798,7 +798,7 @@ def assess(
             "summary": summary,
         }
 
-    return _persisted(
+    return persisted(
         connection,
         policy,
         body,
@@ -814,7 +814,7 @@ class AssessmentCancelled(Exception):
     """A release waited; nothing but the failed run record was written."""
 
 
-def _persisted(
+def persisted(
     connection: Connection[Any],
     policy: Policy,
     body: Callable[[], dict[str, Any]],
@@ -947,7 +947,7 @@ def trial(
             "summary": {"revision": found},
         }
 
-    return _persisted(
+    return persisted(
         connection,
         policy,
         body,

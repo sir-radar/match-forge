@@ -1,8 +1,10 @@
-"""Idempotent operational fixture sync for FotMob and PitchAPI."""
+"""Idempotent operational fixture sync for FotMob, PitchAPI and republished feeds."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
 from football.product.operational_details import OperationalDetailMixin
 from football.product.operational_reviewed import OperationalReviewedMappingMixin
@@ -12,6 +14,8 @@ from football.product.pitchapi_live import (
     DEFAULT_LIVE_MAX_MATCHES,
     PitchApiLivePollMixin,
 )
+from football.product.provider_admission import provider_permission
+from football.product.shared_feed_identity import FEED_ORIGIN, origin_fixture
 
 __all__ = ["FixtureObservation", "OperationalProviderSync"]
 from football.providers.fotmob import (
@@ -22,11 +26,67 @@ from football.providers.pitchapi import (
     PitchApiClient,
     normalize_pitchapi_matches,
 )
+from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 
 
 class OperationalProviderSync(
     PitchApiLivePollMixin, OperationalReviewedMappingMixin, OperationalDetailMixin
 ):
+    def _resolve_fixture(
+        self, row: FixtureObservation, snapshot_id: UUID | None = None
+    ) -> UUID | None:
+        if self.provider_code in FEED_ORIGIN:
+            if snapshot_id is not None:
+                acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
+            return self._resolve_republished_fixture(row, snapshot_id)
+        return super()._resolve_fixture(row, snapshot_id)
+
+    def _resolve_republished_fixture(
+        self, row: FixtureObservation, snapshot_id: UUID | None
+    ) -> UUID | None:
+        """Bind a republished feed's match to the fixture its origin provider serves."""
+        origin = FEED_ORIGIN[self.provider_code]
+        fixture_id, reason = origin_fixture(self.connection, origin, row, self.kickoff_tolerance)
+        if fixture_id is None or snapshot_id is None:
+            return fixture_id
+        if not provider_permission(self.connection, self.provider_code, "CANONICAL").allows("FULL"):
+            return None  # Staging only: keep the observation, bind nothing.
+        provider: Any = self.connection.execute(
+            "SELECT id FROM football.providers WHERE code = %s", (self.provider_code,)
+        ).fetchone()
+        provider_id = provider[0]
+        bound = self.connection.execute(
+            """SELECT match_id FROM football.match_provider_mappings
+                WHERE provider_id = %s AND provider_match_id = %s AND valid_to IS NULL""",
+            (provider_id, row.provider_match_id),
+        ).fetchone()
+        if bound is not None and bound[0] == fixture_id:
+            return fixture_id
+        now = datetime.now(UTC)
+        if bound is not None:
+            # The origin's accepted mapping moved, for example after a duplicate was resolved.
+            self.connection.execute(
+                """UPDATE football.match_provider_mappings SET valid_to = %s
+                    WHERE provider_id = %s AND provider_match_id = %s AND valid_to IS NULL""",
+                (now, provider_id, row.provider_match_id),
+            )
+        self.connection.execute(
+            """INSERT INTO football.match_provider_mappings (
+                   match_id, provider_id, provider_match_id, valid_from, first_seen_at,
+                   last_seen_at, mapping_method, mapping_confidence, source_snapshot_id)
+               VALUES (%s, %s, %s, %s, %s, %s, 'explicit_crosswalk', 1, %s)""",
+            (fixture_id, provider_id, row.provider_match_id, now, now, now, snapshot_id),
+        )
+        self._record_mapping_decision(
+            row,
+            snapshot_id,
+            fixture_id,
+            "AUTO_ACCEPTED",
+            reason,
+            {"rule": "REPUBLISHED_FEED_NATIVE_ID", "origin_provider": origin},
+        )
+        return fixture_id
+
     def sync_fotmob(
         self,
         client: FotmobClient,

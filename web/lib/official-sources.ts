@@ -45,8 +45,21 @@ export type OfficialAutomation = {
   next_attempt_at: string | null; repaired: number; scopes_with_snapshots: number; fixtures: number; results: number;
   last_acquired_at: string | null;
   working: { verified: number; awaiting_acquisition: number; with_results: number; fixtures_only: number } | null;
-  scheduled_retries: number;
+  scheduled_retries: number; daily_cycle: OfficialDailyCycle | null;
 };
+
+// Today's reconciliation over the enabled sources; it opens at 07:00 Africa/Lagos.
+export type OfficialDailyCycle = {
+  opened_at: string; completed_at: string | null; last_success_at: string | null;
+  scopes: number; succeeded: number; failed: number; pending: number; competitions: number;
+  records_checked: number; corrections_found: number; corrections_applied: number; conflicts: number;
+};
+
+// Automatic runs share one daily slot, so an interval counts whole days.
+export function scheduleText(hours: number): string {
+  const days = Math.max(1, Math.ceil(hours / 24));
+  return days === 1 ? "Daily from 07:00 Lagos" : `Every ${days} days from 07:00 Lagos`;
+}
 
 // Plain-language diagnoses; anything else falls back to the code.
 const DIAGNOSIS_TEXT: Record<string, string> = {
@@ -239,6 +252,19 @@ function parseDiagnosis(value: unknown): OfficialDiagnosis | null {
   return { code: text(item.code, "diagnosis code"), detail: typeof item.detail === "string" ? item.detail : "" };
 }
 
+function parseDailyCycle(value: unknown): OfficialDailyCycle | null {
+  if (value === null || value === undefined) return null;
+  const item = object(value, "daily_cycle");
+  const count = (key: string) => integer(item[key], `daily_cycle.${key}`);
+  return {
+    opened_at: text(item.opened_at, "daily_cycle.opened_at"), completed_at: nullableText(item.completed_at, "daily_cycle.completed_at"),
+    last_success_at: nullableText(item.last_success_at, "daily_cycle.last_success_at"),
+    scopes: count("scopes"), succeeded: count("succeeded"), failed: count("failed"), pending: count("pending"), competitions: count("competitions"),
+    records_checked: count("records_checked"), corrections_found: count("corrections_found"),
+    corrections_applied: count("corrections_applied"), conflicts: count("conflicts"),
+  };
+}
+
 function parseAutomation(value: unknown): OfficialAutomation | null {
   if (value === null || value === undefined) return null;
   const item = object(value, "automation");
@@ -258,6 +284,7 @@ function parseAutomation(value: unknown): OfficialAutomation | null {
     fixtures: integer(item.fixtures, "fixtures"), results: integer(item.results, "results"),
     last_acquired_at: nullableText(item.last_acquired_at, "last_acquired_at"),
     working: parseWorking(item.working),
+    daily_cycle: parseDailyCycle(item.daily_cycle),
     scheduled_retries: item.scheduled_retries === undefined ? 0 : integer(item.scheduled_retries, "scheduled_retries"),
   };
 }
