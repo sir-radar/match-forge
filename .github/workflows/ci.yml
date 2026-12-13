@@ -573,11 +573,19 @@ jobs:
           test -n "$postgres_image"
           {
             printf 'FROM %s\n' "$postgres_image"
-            printf '%s\n' 'RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=2.60.0-1.pgdg12+1 && rm -rf /var/lib/apt/lists/*'
+            printf '%s\n' 'RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=2.60.0-1.pgdg12+1 faketime && rm -rf /var/lib/apt/lists/*'
           } | docker build -t matchforge-pitr-ci -
           docker run --rm --network none --tmpfs /tmp:rw,size=1g,mode=1777 \
             --user postgres --entrypoint sh -i matchforge-pitr-ci \
             -s -- --retention < scripts/rehearse_pitr.sh
+
+      - name: Set up locked Python environment
+        uses: ./.github/actions/setup-python
+
+      - name: Rehearse the bounded archive on a simulated clock
+        env:
+          MATCHFORGE_PITR_IMAGE: matchforge-pitr-ci
+        run: uv run --locked --no-sync pytest -q tests/test_pitr_rehearsal.py
 
   check:
     # Scheduled results must never satisfy the release agent's check on main.
