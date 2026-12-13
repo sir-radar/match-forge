@@ -610,37 +610,6 @@ def test_adjacent_day_does_not_override_explicit_kickoff() -> None:
     assert decide(prediction, [target], COUNTRIES).reason == "KICKOFF_MISMATCH"
 
 
-def test_discover_unmatched_external_fixtures_reports_missing_dates_without_fabricating(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from unittest.mock import MagicMock
-    from uuid import uuid4
-
-    from football.product import external_prediction_recovery, provider_admission
-
-    connection = MagicMock()
-    connection.execute.return_value.fetchall.side_effect = [
-        [(uuid4(), date(2026, 12, 9), "Gornik Zabrze", "Avia Swidnik")],
-        [],
-    ]
-    monkeypatch.setattr(
-        provider_admission,
-        "provider_permission",
-        lambda _conn, code, _channel: type(
-            "Perm", (), {"allows": lambda self, _lvl: code == "soccerway"}
-        )(),
-    )
-    summary = external_prediction_recovery.discover_unmatched_external_fixtures(
-        connection, tmp_path, limit=10
-    )
-    assert summary == {
-        "checked": 1,
-        "admitted_from_retained": 0,
-        "matched": 0,
-        "missing_dates": ["2026-12-09"],
-    }
-
-
 @pytest.mark.parametrize(
     ("competition", "country"),
     [

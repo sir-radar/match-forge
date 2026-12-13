@@ -65,6 +65,7 @@ from football.product.competition_identity import competition_markers
 from football.product.competition_structure import RoundStructure, normalize_round
 from football.product.domain import fold, sha256_json
 from football.product.external_match_context import match_name, name_form
+from football.product.fixture_same_day import WITHDRAWN
 from football.product.live_resources import independent_providers
 from football.storage.locks import FIXTURE_CROSSWALK_LOCK, IDENTITY_ADMISSION_LOCK, acquire_locks
 
@@ -150,7 +151,8 @@ SELECT e.fixture_id,e.competition_id,c.name AS competition,e.kickoff_at,
        h.fixture_id IS NOT NULL AS has_history,
        EXISTS (SELECT 1 FROM football.fixture_identity_resolutions old
                WHERE old.member_fixture_id=e.fixture_id AND NOT old.active
-                 AND old.resolution_version=ANY(%s)) AS reversed,
+                 AND old.resolution_version=ANY(%s)
+                 AND {withdrawn}) AS reversed,
        coalesce(h.source_kickoff_precision,'EXACT') AS kickoff_precision,
        coalesce((SELECT array_agg(DISTINCT p.code ORDER BY p.code)
                  FROM football.match_provider_mappings mm
@@ -215,7 +217,7 @@ JOIN football.product_teams away ON away.team_id=e.away_team_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=e.fixture_id AND r.active
 LEFT JOIN football.product_team_match_history h ON h.fixture_id=e.fixture_id
 WHERE e.fixture_id=ANY(%s::uuid[])
-"""
+""".replace("{withdrawn}", WITHDRAWN.format(d="old"))
 
 # The newest exact observation for each active native binding. An unbound final
 # must carry the same native identity tuple already observed on this member.

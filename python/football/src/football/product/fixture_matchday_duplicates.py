@@ -52,8 +52,13 @@ from psycopg import Connection
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 
+from football.product import (
+    competition_redirects,
+    fixture_reschedule,
+    matchday_integrity,
+    pair_failures,
+)
 from football.product import fixture_duplicate_reports as reports
-from football.product import fixture_reschedule, matchday_integrity, pair_failures
 from football.product import fixture_same_day as same_day
 from football.product import team_identity_reconciliation as team_identity
 from football.product.domain import normalize_team_name, similar_names
@@ -128,6 +133,18 @@ FROM football.product_fixtures f
 WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s AND {served}
   AND (%(competition_root)s::uuid IS NULL
        OR football.product_competition_root(f.competition_id)=%(competition_root)s)
+""".format(
+    home=canonical_pairing("f")[0], away=canonical_pairing("f")[1], served=SERVED.format(f="f")
+)
+
+
+# The named fixtures still served, as the anchors of a targeted resolution.
+_ANCHORS = """
+SELECT f.fixture_id,f.kickoff_at,football.product_competition_root(f.competition_id) AS root,
+       {home} AS home,{away} AS away
+FROM football.product_fixtures f
+WHERE f.fixture_id=ANY(%(fixtures)s::uuid[]) AND {served}
+ORDER BY f.fixture_id
 """.format(
     home=canonical_pairing("f")[0], away=canonical_pairing("f")[1], served=SERVED.format(f="f")
 )
@@ -650,6 +667,111 @@ def resolve_matchday(
         "affected_dates": sorted({day.isoformat()} | moved),
         **({"competition_id": str(competition_root)} if competition_root is not None else {}),
     }
+
+
+def _served_anchors(
+    connection: Connection[Any], fixture_ids: Sequence[UUID]
+) -> list[dict[str, Any]]:
+    with connection.transaction(), connection.cursor(row_factory=dict_row) as cursor:
+        return cursor.execute(_ANCHORS, {"fixtures": list(fixture_ids)}).fetchall()
+
+
+def _anchored_groups(
+    connection: Connection[Any], anchors: Sequence[dict[str, Any]]
+) -> list[list[UUID]]:
+    """The candidate clusters around ``anchors``, plus the anchors together when no
+    cluster already holds them all: the caller saw them as one match, so the assessment
+    says what keeps them apart."""
+    kickoffs = [row["kickoff_at"] for row in anchors]
+    scan = (min(kickoffs) - WINDOW, max(kickoffs) + WINDOW + timedelta(microseconds=1))
+    teams = sorted({row[side] for row in anchors for side in ("home", "away")}, key=str)
+    rows: dict[UUID, dict[str, Any]] = {}
+    for root in sorted({row["root"] for row in anchors}, key=str):
+        rows |= {r["fixture_id"]: r for r in _candidate_rows(connection, scan, root, teams)}
+    ids = {row["fixture_id"] for row in anchors}
+    groups = [sorted(g, key=str) for g in clusters(candidate_pairs(list(rows.values()), ids))]
+    if len(ids) > 1 and not any(ids <= set(group) for group in groups):
+        groups.append(sorted(ids, key=str))
+    return sorted(groups, key=lambda group: [str(item) for item in group])
+
+
+def _competition_prerequisites(
+    connection: Connection[Any], tally: _Tally, roots: set[UUID], apply: bool
+) -> int:
+    """Join the competition copies that keep the remaining clusters apart, where the
+    reviewed competition rules prove them one competition. Returns the redirects."""
+    if not any(
+        str(code).split(":")[0] == "DIFFERENT_COMPETITION_ROOTS"
+        for cluster in tally.remaining for code in cluster["blockers"]
+    ):  # fmt: skip
+        return 0
+    redirects = competition_redirects.provisional_canonical_candidates(connection, roots)
+    joined = {item.competition: item.root for item in redirects}
+    _idle(connection)
+    if len({joined.get(root, root) for root in roots}) == len(roots):
+        return 0
+    return competition_redirects.record(connection, redirects) if apply else len(redirects)
+
+
+def resolve_fixtures(
+    connection: Connection[Any], fixture_ids: Sequence[UUID], *, apply: bool = True
+) -> dict[str, Any]:
+    """Resolve Duplicates for the named fixtures only, by the matchday's own rules.
+
+    For a caller that found several fixtures for one match (an external prediction with
+    multiple candidates): only the clusters around those fixtures are assessed, never the
+    day. A competition copy that keeps a cluster apart is redirected first when the
+    competition rules prove it, then the clusters are assessed once more. Split team
+    identities stay with R08's backup-gated batches. Safe to repeat.
+    """
+    tally = _Tally()
+    _idle(connection)
+    anchors = _served_anchors(connection, fixture_ids)
+    redirected = 0
+    if len(anchors) > 1:
+        ids = [row["fixture_id"] for row in anchors]
+        _stage(connection, tally, "orphans",
+               lambda: _resolve_matchday_orphans(connection, set(ids), tally, apply))  # fmt: skip
+        for record in _stage(
+            connection, tally, "same_day",
+            lambda: same_day.resolve_same_day(
+                connection, fixture_ids=ids, apply=apply, failures=tally.failures
+            ),
+        ) or []:  # fmt: skip
+            _settled(tally, [], record, same_day.RESOLUTION_VERSION)
+        anchors = _served_anchors(connection, fixture_ids) if apply else anchors
+    if len(anchors) > 1:
+        _assess_groups(connection, tally, anchors, apply)
+        roots = {row["root"] for row in anchors}
+        redirected = (
+            _stage(connection, tally, "competition",
+                   lambda: _competition_prerequisites(connection, tally, roots, apply)) or 0
+        )  # fmt: skip
+        if redirected and apply:
+            tally.remaining.clear()
+            tally.dismissed.clear()
+            anchors = _served_anchors(connection, fixture_ids)
+            _assess_groups(connection, tally, anchors, apply)
+    return {
+        "policy_version": POLICY,
+        "applied": apply,
+        "served": len(_served_anchors(connection, fixture_ids)),
+        "resolved": tally.outcomes.get("RESOLVED", 0),
+        "competition_redirects": redirected,
+        "remaining": tally.remaining,
+        "dismissed": tally.dismissed,
+        "failures": tally.failures,
+    }
+
+
+def _assess_groups(
+    connection: Connection[Any], tally: _Tally, anchors: Sequence[dict[str, Any]], apply: bool
+) -> None:
+    for group in (
+        _stage(connection, tally, "candidates", lambda: _anchored_groups(connection, anchors)) or []
+    ):
+        if frozenset(map(str, group)) not in tally.failed_sets():
+            _candidates(connection, tally, group, apply)
 
 
 # UTC days where one served team ID plays twice within the window (any competition),

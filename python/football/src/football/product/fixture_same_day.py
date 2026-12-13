@@ -78,15 +78,39 @@ SERVED = """NOT EXISTS (
         WHERE q.fixture_id={f}.fixture_id AND q.released_at IS NULL
         OFFSET 0)"""
 
+# An inactive duplicate decision was reversed, not only superseded by a newer one (a chain
+# re-pointed at its final survivor). A recorded reversal names the decision's request;
+# without one, a later active duplicate decision of the copy shows it was superseded, as
+# does one that hides the old survivor behind the copy. A reversal that restores an
+# earlier decision keeps that decision's creation time.
+WITHDRAWN = """(NOT EXISTS (
+                   SELECT 1 FROM football.fixture_identity_resolutions later
+                   WHERE later.active AND later.resolution_status='DUPLICATE_RESOLVED'
+                     AND later.representative_fixture_id<>later.member_fixture_id
+                     AND ((later.member_fixture_id={d}.member_fixture_id
+                           AND later.created_at>{d}.created_at)
+                          OR (later.member_fixture_id={d}.representative_fixture_id
+                              AND later.representative_fixture_id={d}.member_fixture_id)))
+               OR EXISTS (
+                   SELECT 1 FROM football.resolution_review_events undone
+                   WHERE undone.action='CORRECT'
+                     AND undone.detail->>'reverses_request_id'
+                         =split_part({d}.resolution_version,':',2)))"""
+
 # The fixture was hidden by a governed duplicate decision that was later reversed.
-REVERSED = """EXISTS (
+REVERSED = (
+    """EXISTS (
         SELECT 1 FROM football.fixture_identity_resolutions reversed
         WHERE reversed.member_fixture_id={f} AND NOT reversed.active
           AND reversed.resolution_status='DUPLICATE_RESOLVED'
           AND reversed.representative_fixture_id<>reversed.member_fixture_id
           AND (reversed.resolution_version='ProductFixtureSameDayV1'
                OR reversed.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
-               OR reversed.resolution_version LIKE 'FixtureCrossKickoffV1:%%'))"""
+               OR reversed.resolution_version LIKE 'FixtureCrossKickoffV1:%%')
+          AND """
+    + WITHDRAWN.format(d="reversed")
+    + ")"
+)
 
 # Served copies of one pairing on one UTC day with more than one kickoff. Grouping every
 # fixture first is cheap (~1.5 s for 320k fixtures); served checks run only inside the

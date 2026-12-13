@@ -21,8 +21,10 @@ import pytest
 from football.product import fixture_duplicate_reports as duplicates
 from football.product import fixture_matchday_duplicates as matchday
 from football.product.fixture_lineage import served_fixture_for
-from football.product.fixture_same_event import MIN_CORROBORATING_KICKOFFS, team_evidence
+from football.product.fixture_same_day import REVERSED
+from football.product.fixture_same_event import _MEMBERS, MIN_CORROBORATING_KICKOFFS, team_evidence
 from psycopg import Connection
+from psycopg.rows import dict_row
 
 from tests.integration.test_fixture_duplicate_reports import OWNER, _bridge, _observe, _served
 from tests.integration.test_fixture_same_event import (
@@ -136,6 +138,75 @@ def test_a_reversed_resolution_is_never_redone(connection: Connection[Any]) -> N
     assert result["resolved"] == 0
     assert [r["refusal"] for r in result["remaining"]] == ["PREVIOUSLY_REVERSED_DECISION"]
     assert _served(c, final, copy) == {final, copy}
+
+
+def test_a_superseded_decision_is_not_a_reversal(connection: Connection[Any]) -> None:
+    """A chain re-pointed at its final survivor leaves an inactive decision behind. Lecce v
+    Sassuolo and 39 other copies stayed unresolved because it read as an owner reversal."""
+    c = connection
+    _earlier_schedule(c, MIN_CORROBORATING_KICKOFFS)
+    final, copy = _pair(c)
+    c.commit()
+    assert matchday.resolve_matchday(c, DAY)["resolved"] == 1
+
+    def reversed_now() -> tuple[bool, bool]:
+        """The shared check and the cluster assessment's own member query."""
+        versions = [row[0] for row in c.execute(
+            "SELECT resolution_version FROM football.fixture_identity_resolutions "
+            "WHERE member_fixture_id=%s", (copy,))]  # fmt: skip
+        shared = c.execute(f"SELECT {REVERSED.format(f='%s')}", (copy,)).fetchone()
+        with c.cursor(row_factory=dict_row) as cursor:
+            member = cursor.execute(_MEMBERS, (versions, [copy])).fetchone()
+        assert shared is not None and member is not None
+        return shared[0], member["reversed"]
+
+    assert reversed_now() == (False, False)
+    # A newer decision hides the same copy; the first is deactivated, not reversed.
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=false WHERE member_fixture_id=%s",
+        (copy,),
+    )
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           SELECT canonical_real_fixture_id,member_fixture_id,representative_fixture_id,
+                  resolution_status,selected_competition_id,resolution_reason,evidence_json,
+                  evidence_sha256,'FixtureCrossKickoffV1:'||gen_random_uuid(),true,
+                  created_at+interval '1 hour'
+           FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND representative_fixture_id=%s""",
+        (copy, final),
+    )
+    c.commit()
+    assert reversed_now() == (False, False)
+    # With that decision withdrawn and nothing newer in force, it is a reversal again.
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=false WHERE member_fixture_id=%s",
+        (copy,),
+    )
+    assert reversed_now() == (True, True)
+    # A newer decision may keep the copy instead (Monza v Como): still one match.
+    c.execute(
+        "UPDATE football.fixture_identity_resolutions SET active=false WHERE member_fixture_id=%s",
+        (final,),
+    )
+    c.execute(
+        """INSERT INTO football.fixture_identity_resolutions (canonical_real_fixture_id,
+               member_fixture_id,representative_fixture_id,resolution_status,
+               selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+               resolution_version,active,created_at)
+           SELECT DISTINCT ON (member_fixture_id) canonical_real_fixture_id,
+                  representative_fixture_id,member_fixture_id,resolution_status,
+                  selected_competition_id,resolution_reason,evidence_json,evidence_sha256,
+                  'FixtureCrossKickoffV1:'||gen_random_uuid(),true,created_at+interval '2 hours'
+           FROM football.fixture_identity_resolutions
+           WHERE member_fixture_id=%s AND representative_fixture_id=%s""",
+        (copy, final),
+    )
+    assert reversed_now() == (False, False)
+    c.rollback()
 
 
 def test_candidate_pairs_need_a_selected_day_copy_and_similar_sides() -> None:

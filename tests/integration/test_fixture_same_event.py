@@ -806,10 +806,11 @@ def test_rehomed_anchor_season_is_not_a_season_conflict(connection: Connection[A
     assert _served(connection) == 1
 
 
-def test_provider_season_rows_conflict_only_when_dated_apart(
+def test_provider_season_rows_never_separate_copies_at_one_kickoff(
     connection: Connection[Any],
 ) -> None:
-    """Providers keep their own season rows; a dated row excluding the kickoff conflicts."""
+    """Providers keep their own season rows, sometimes with stale dates. At one exact
+    kickoff two rows are one season, even when one row's dates exclude it."""
     verified = _fixture(connection, 62, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
                         verified=True, provider=PROVIDER_A)  # fmt: skip
     other = _fixture(connection, 63, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
@@ -818,17 +819,6 @@ def test_provider_season_rows_conflict_only_when_dated_apart(
     connection.execute(
         "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
         (date(2025, 8, 1), date(2026, 5, 31), OTHER_SEASON),
-    )
-    decision = _classify(connection, [verified, other])
-    assert decision["classification"] == "CONFLICT"
-    assert decision["reasons"] == ["SEASON_CONFLICT"]
-    with connection.transaction():
-        assert resolve_new_fixtures(connection, [other]) == 0
-    assert _served(connection) == 2
-    # The same provider row dated around the kickoff is one season under two rows.
-    connection.execute(
-        "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
-        (date(2026, 8, 1), date(2027, 5, 31), OTHER_SEASON),
     )
     assert _classify(connection, [verified, other])["classification"] == "AUTO_ELIGIBLE"
     with connection.transaction():
@@ -903,7 +893,7 @@ def test_provisional_copies_hold_unresolved_reschedules_and_conflicts(
         assert resolve_new_fixtures(connection, [other]) == 0
 
 
-def test_dated_season_rows_still_separate_provisional_copies(
+def test_stale_season_dates_do_not_separate_provisional_copies(
     connection: Connection[Any],
 ) -> None:
     first = _fixture(connection, 75, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0),
@@ -915,9 +905,7 @@ def test_dated_season_rows_still_separate_provisional_copies(
         "UPDATE football.seasons SET start_date=%s,end_date=%s WHERE id=%s",
         (date(2027, 8, 1), date(2028, 5, 31), OTHER_SEASON),
     )
-    decision = _classify(connection, [first, other])
-    assert decision["classification"] == "CONFLICT"
-    assert decision["reasons"] == ["SEASON_CONFLICT"]
+    assert _classify(connection, [first, other])["classification"] == "AUTO_ELIGIBLE"
 
 
 def _queue(c: Connection[Any], fixtures: list[UUID]) -> None:
