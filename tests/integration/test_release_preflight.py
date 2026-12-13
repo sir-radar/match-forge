@@ -11,7 +11,7 @@ import pytest
 from football.work.contracts import RetryPolicy, WorkRequest, WorkType
 from football.work.storage import WorkRegistry
 
-from scripts.release_agent import IncompleteTargets, PostgresDatabase
+from scripts.release_agent import Fail, IncompleteTargets, PostgresDatabase
 from scripts.release_preflight import observe_database, validate_operating
 from scripts.release_sql import analyze
 
@@ -188,7 +188,7 @@ def test_behavior_change_ddl_only_affects_subsequent_writes() -> None:
         ).fetchone() == (107,)
 
 
-def test_backup_tables_follow_foreign_keys_and_refuse_hidden_writes() -> None:
+def test_backup_tables_follow_foreign_keys_and_trigger_writes() -> None:
     url = os.environ["TEST_DATABASE_URL"]
     database = PostgresDatabase({"DATABASE_URL": url}, Path(".tools"))
     with psycopg.connect(url, autocommit=True) as connection:
@@ -202,9 +202,29 @@ def test_backup_tables_follow_foreign_keys_and_refuse_hidden_writes() -> None:
             CREATE TABLE child (id int PRIMARY KEY, a_id int REFERENCES a ON DELETE CASCADE);
             CREATE TABLE grandchild (child_id int REFERENCES child ON DELETE SET NULL);
             CREATE TABLE unrelated (id int);
-            CREATE TABLE triggered (id int);
+            CREATE TABLE quiet (id int);
             CREATE FUNCTION noop() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
-            CREATE TRIGGER t AFTER UPDATE ON triggered FOR EACH ROW EXECUTE FUNCTION noop();
+            CREATE TRIGGER t AFTER UPDATE ON quiet FOR EACH ROW EXECUTE FUNCTION noop();
+            -- triggered -> queue (through a called function) -> audit (a chained trigger)
+            CREATE TABLE triggered (id int);
+            CREATE TABLE queue (id int);
+            CREATE TABLE audit (n int);
+            CREATE FUNCTION backup_scope.enqueue(item int) RETURNS void LANGUAGE sql
+                AS 'INSERT INTO backup_scope.queue VALUES (item)';
+            CREATE FUNCTION on_triggered() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM backup_scope.enqueue(NEW.id); RETURN NEW; END $$;
+            CREATE TRIGGER t AFTER UPDATE ON triggered
+                FOR EACH ROW EXECUTE FUNCTION on_triggered();
+            CREATE FUNCTION on_queue() RETURNS trigger LANGUAGE plpgsql
+                SET search_path = backup_scope, pg_temp AS $$
+                BEGIN INSERT INTO audit VALUES (1); RETURN NEW; END $$;
+            CREATE TRIGGER t AFTER INSERT ON queue FOR EACH ROW EXECUTE FUNCTION on_queue();
+            CREATE TABLE dynamic (id int);
+            CREATE FUNCTION on_dynamic() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN EXECUTE 'DELETE FROM backup_scope.unrelated'; RETURN NEW; END $$;
+            CREATE TRIGGER t AFTER UPDATE ON dynamic FOR EACH ROW EXECUTE FUNCTION on_dynamic();
+            CREATE TABLE ruled (id int);
+            CREATE RULE r AS ON UPDATE TO ruled DO ALSO DELETE FROM unrelated;
             CREATE TABLE parts (id int) PARTITION BY RANGE (id);
             """
         )
@@ -212,13 +232,64 @@ def test_backup_tables_follow_foreign_keys_and_refuse_hidden_writes() -> None:
             assert database.backup_tables(["backup_scope.a"]) == [
                 f"backup_scope.{name}" for name in ("a", "child", "grandchild", "parent")
             ]
+            assert database.backup_tables(["backup_scope.quiet"]) == ["backup_scope.quiet"]
+            assert database.backup_tables(["backup_scope.triggered"]) == [
+                f"backup_scope.{name}" for name in ("audit", "queue", "triggered")
+            ]
             for name, reason in {
                 "backup_scope.missing": "Not existing",
                 "of": "Not existing",
-                "backup_scope.triggered": "Triggers",
+                "backup_scope.dynamic": "dynamic SQL",
+                "backup_scope.ruled": "Rules",
                 "backup_scope.parts": "Not plain",
             }.items():
                 with pytest.raises(IncompleteTargets, match=reason):
                     database.backup_tables(["backup_scope.a", name])
         finally:
             connection.execute("DROP SCHEMA backup_scope CASCADE")
+
+
+def test_lock_holders_and_lock_timeout_roll_back_the_waiting_migration(tmp_path: Path) -> None:
+    """A reader holding a target table is named; a migration queued behind it stops and
+    leaves nothing behind (its file runs in one transaction)."""
+    url = os.environ["TEST_DATABASE_URL"]
+    tools = Path(os.environ.get("MATCHFORGE_TOOLS", ".tools")).resolve()
+    database = PostgresDatabase({"DATABASE_URL": url}, tools, 60, 1)
+    version = 99991231235959
+    (tmp_path / "infrastructure/migrations").mkdir(parents=True)
+    (tmp_path / f"infrastructure/migrations/{version}_locked.sql").write_text(
+        "-- +goose Up\nCREATE TABLE lock_scope.marker (id int);\n"
+        "ALTER TABLE lock_scope.held ADD COLUMN extra int;\n"
+        "-- +goose Down\nSELECT 1;\n"
+    )
+    with (
+        psycopg.connect(url, autocommit=True) as admin,
+        psycopg.connect(url, application_name="lock-holder") as holder,
+    ):
+        admin.execute("DROP SCHEMA IF EXISTS lock_scope CASCADE")
+        admin.execute("CREATE SCHEMA lock_scope; CREATE TABLE lock_scope.held (id int)")
+        try:
+            assert database.lock_holders(["lock_scope.held"]) == []
+            holder.execute("SELECT count(*) FROM lock_scope.held")  # keeps AccessShareLock
+            held = database.lock_holders(["lock_scope.held"])
+            assert len(held) == 1 and "lock-holder" in held[0]
+            assert "AccessShareLock on lock_scope.held" in held[0]
+            assert database.lock_holders(["lock_scope.other"]) == []
+            assert held[0] in database.lock_holders(None), "unknown targets count every table"
+            with pytest.raises(Fail, match="waiting 1 s for a lock; Goose rolled that file back"):
+                database.migrate(tmp_path)
+            assert admin.execute("SELECT to_regclass('lock_scope.marker')").fetchone() == (None,)
+            assert version not in database.applied()
+        finally:
+            holder.rollback()
+            admin.execute("DROP SCHEMA lock_scope CASCADE")
+            admin.execute("DELETE FROM goose_db_version WHERE version_id = %s", (version,))
+
+
+def test_system_identifiers_name_the_connected_cluster() -> None:
+    url = os.environ["TEST_DATABASE_URL"]
+    database = PostgresDatabase({"DATABASE_URL": url}, Path(".tools"))
+    with psycopg.connect(url) as connection:
+        row = connection.execute("SELECT system_identifier::text FROM pg_control_system()")
+        expected = row.fetchone()[0]  # type: ignore[index]
+    assert database.system_identifiers() == {"read": expected, "migration": expected}
