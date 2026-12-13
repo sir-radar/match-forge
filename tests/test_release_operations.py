@@ -1620,6 +1620,67 @@ def test_a_failed_standing_operation_recovers_once_per_release_with_bounded_retr
     assert paused["status"] == operations.PAUSED
 
 
+PLANNING = (
+    "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    "SET LOCAL statement_timeout = '5min'",
+)
+
+
+def test_external_replay_planning_alone_gets_the_longer_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read-only snapshot raises its statement limit; the write connection keeps 15 s."""
+    from scripts import release_operation_worker as module
+
+    operation = ledger_operation(id="v3-external-fixture-resolution")
+    state = serving_state(operation, releases=[])
+    worker = stub_worker(tmp_path, state)
+    prediction = UUID(int=1)
+    audit = worker.directory / "operation-evidence" / operation["id"]
+    audit.mkdir(parents=True)
+    write_private(
+        audit / "before.json",
+        {"cases": [{"prediction_id": str(prediction)}], "database": {"database": "football"}},
+    )
+    sessions: list[tuple[bool, list[str]]] = []
+
+    class Database(FakeConnection):
+        def __init__(self, read_only: bool) -> None:
+            self.statements: list[str] = []
+            sessions.append((read_only, self.statements))
+
+        def execute(self, sql: str, params: object = None) -> None:
+            self.statements.append(sql)
+
+        def transaction(self):
+            return nullcontext()
+
+    def apply(db, at, preview):
+        assert sessions[-1][0] is False
+        return {"outcomes": {}}
+
+    monkeypatch.setattr(worker, "connect", lambda read_only=True: Database(read_only))
+    monkeypatch.setattr(worker, "backup", lambda *args: None)
+    monkeypatch.setattr(worker, "require_reviewed_target", lambda *args: None)
+    monkeypatch.setattr(module, "operating_identity", lambda db: {"database": "football"})
+    monkeypatch.setattr(module, "check_v4_protections", lambda db: None)
+    monkeypatch.setattr(external_fixtures, "replay_terminal_dispositions", lambda *args: {})
+    monkeypatch.setattr(
+        external_fixtures, "plan", lambda db, picks: {"cases": [], "evidence_sha256": "e" * 64}
+    )
+    monkeypatch.setattr(external_fixtures, "lock_replay_cases", lambda *args: {})
+    monkeypatch.setattr(external_fixtures, "apply_batch", apply)
+    monkeypatch.setattr(external_fixtures, "confirmed_duplicate_members", lambda *args: [])
+    progress: dict[str, Any] = {"status": "PENDING"}
+    activation = {"cutoff": NOW.isoformat()}
+    assert worker.reconcile_external_fixtures(operation, activation, progress, state["running"])
+    assert progress["next_prediction"] == 1
+    (planning, planned), (writing, written) = sessions
+    assert (planning, writing) == (True, False)
+    assert tuple(planned) == PLANNING
+    assert not any("statement_timeout" in sql for sql in written)
+
+
 def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1639,7 +1700,7 @@ def test_external_fixture_replay_checkpoints_committed_batch_and_converges(
 
     class Database(FakeConnection):
         def execute(self, command: str, params: tuple[Any, ...] = ()) -> Any:
-            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+            if command in PLANNING:
                 return None
             assert "FROM football.fixture_identity_resolutions" in command
             assert params == ([duplicate], external_fixtures.RESOLUTION_VERSION, NOW)
@@ -1751,7 +1812,7 @@ def test_external_replay_skips_cases_terminalized_after_the_frozen_census(
 
     class Database(FakeConnection):
         def execute(self, sql: str) -> None:
-            assert sql == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            assert sql in PLANNING
 
         def transaction(self):
             return nullcontext()
@@ -1906,7 +1967,7 @@ def test_external_fixture_replay_appends_a_post_activation_case(
 
     class Database(FakeConnection):
         def execute(self, command: str) -> SimpleNamespace:
-            if command == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+            if command in PLANNING:
                 return SimpleNamespace()
             assert command == "SELECT transaction_timestamp()"
             return SimpleNamespace(fetchone=lambda: (verified_through,))

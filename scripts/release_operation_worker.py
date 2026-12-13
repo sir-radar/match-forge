@@ -78,6 +78,9 @@ BACKUP_LOCK_BUSY = 75
 REHOMING_BUDGET = timedelta(minutes=15)
 ADMISSION_BUDGET = timedelta(minutes=20)
 HOLD_BATCH_BUDGET = timedelta(minutes=20)
+# One planning transaction loads every candidate fixture for a batch's prediction
+# days; on a busy host that takes up to a minute. SET LOCAL ends with the transaction.
+PLANNING_STATEMENT_TIMEOUT = "SET LOCAL statement_timeout = '5min'"
 TEAM_PLAN_MAX_AGE = timedelta(hours=6)
 # The R08 cycle's stages as Admin shows them, and how often a long step saves progress.
 TEAM_STAGES = ("prepare", "plan", "backup", "batch")
@@ -1467,8 +1470,7 @@ class Worker:
         before_path = audit / "before.json"
         discovered_path = audit / "discovered.json"
         cutoff = parse_time(activation["cutoff"])
-        with self.connect() as db:
-            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.planning() as db:
             identity = operating_identity(db)
             check_v4_protections(db)
             if before_path.exists():
@@ -1545,6 +1547,18 @@ class Worker:
         )
         self.save(key, progress)
         return True
+
+    @contextlib.contextmanager
+    def planning(self) -> Iterator[psycopg.Connection[Any]]:
+        """The external recheck's read-only snapshot, with a limit for its slow reads.
+
+        Only this transaction gets the longer limit: the write connection keeps the
+        default 15 s statement and 1 s lock limits.
+        """
+        with self.connect() as db:
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            db.execute(PLANNING_STATEMENT_TIMEOUT)
+            yield db
 
     def verify_external_fixtures(
         self,
