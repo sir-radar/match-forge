@@ -243,3 +243,4 @@ storage tests/integration/test_external_match_recovery.py
 storage tests/integration/test_soccervital_activation.py
 storage tests/integration/test_migration_20261213114007.py
 storage tests/integration/test_migration_20261213130000.py
+storage tests/integration/test_migration_20261213171827.py

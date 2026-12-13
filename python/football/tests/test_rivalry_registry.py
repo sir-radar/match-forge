@@ -6,7 +6,13 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from football.rivalries.bindings import Club, Team, country_keys, match_teams
+from football.rivalries.bindings import (
+    Club,
+    Team,
+    club_country_keys,
+    country_keys,
+    match_teams,
+)
 from football.rivalries.discovery import parse_wikidata, slug
 from football.rivalries.registry import (
     DEFAULT_REGISTRY_PATH,
@@ -131,6 +137,24 @@ def test_match_teams_needs_country_evidence_and_skips_squad_sides() -> None:
     matches, ambiguous = match_teams([ARSENAL, GLASGOW, ENUGU], teams)
     assert matches == []
     assert ambiguous == {}
+
+
+def test_clubs_in_a_neighbours_league_match_there_only() -> None:
+    toronto = Club("wikidata:Q98", "Canada", frozenset({"toronto"}))
+    teams = [_team(1, {"toronto"}, {"USA"}), _team(2, {"toronto"}, {"England"})]
+    matches, _ = match_teams([toronto], teams)
+    assert [match.team_id.int for match in matches] == [1]
+    assert not club_country_keys("USA") & country_keys("Canada")  # one direction only
+
+
+def test_registry_names_identify_one_club_per_country() -> None:
+    """A common name shared by two clubs of one country would leave both unlinked."""
+    owners: dict[tuple[str, str], set[str]] = {}
+    for club in load_registry(DEFAULT_REGISTRY_PATH).clubs:
+        for country in country_keys(club["country"]):
+            for alias in normalized_aliases(club):
+                owners.setdefault((country, alias), set()).add(club["club_key"])
+    assert {key: clubs for key, clubs in owners.items() if len(clubs) > 1} == {}
 
 
 def test_match_teams_reports_ambiguous_teams() -> None:
