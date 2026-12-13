@@ -606,10 +606,13 @@ func (store *PostgresProductStore) standingsAt(
 	ctx context.Context, competitionID string, cutoff time.Time,
 ) ([]StandingRow, error) {
 	rows, err := store.pool.Query(ctx, `
-		SELECT s.position, s.team_id::text, t.name, s.played, s.won, s.drawn, s.lost,
+		SELECT s.position, t.team_id::text, t.name, s.played, s.won, s.drawn, s.lost,
 		       s.goals_for, s.goals_against, s.goal_difference, s.points, s.source_provider_code
 		FROM football.product_standings s
-		JOIN football.product_teams t ON t.team_id = s.team_id
+		-- A provider table names the team its mapping held; serve the team it is now,
+		-- so a merge shows the club once and a reversal restores the team it named.
+		JOIN football.product_teams t
+		  ON t.team_id = football.product_team_merge_at(s.team_id, statement_timestamp())
 		WHERE s.competition_id::text = $1 AND s.updated_at < $2
 		ORDER BY s.position`, competitionID, cutoff)
 	if err != nil {
