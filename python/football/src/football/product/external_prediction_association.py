@@ -42,6 +42,19 @@ TEAM_ALIAS_ENTRY = """jsonb_build_object(
              FROM unnest(a.same_club_team_ids || a.team_id) club(team_id))
 )"""
 
+# Governed decisions that two records are one match: their member stands for its
+# representative. The other kinds (a reschedule, a reassigned provider mapping, a season
+# calendar) can move the match weeks away, so they never vouch for the source's date.
+_SAME_MATCH = """(r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
+           OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
+           OR r.resolution_version LIKE 'reviewed-fixture:%%'
+           OR r.resolution_version LIKE 'operator-review%%'
+           OR r.resolution_version LIKE 'team-merge:%%'
+           OR r.resolution_version IN ('ProductFixtureSameDayV1',
+                                       'ProductFixtureSameEventV1',
+                                       'ProductFixtureSameEventV2',
+                                       'ProductFixtureSameEventV3'))"""
+
 CANDIDATE_FIXTURES = """
 WITH selected AS (
     SELECT fixture_id FROM football.product_fixtures
@@ -63,12 +76,7 @@ WITH selected AS (
       ON r.member_fixture_id=selected.fixture_id AND r.active
     WHERE r.resolution_status='DUPLICATE_RESOLVED'
       AND r.representative_fixture_id<>selected.fixture_id
-      AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
-           OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
-           OR r.resolution_version LIKE 'reviewed-fixture:%%'
-           OR r.resolution_version IN ('ProductFixtureSameEventV1',
-                                       'ProductFixtureSameEventV2',
-                                       'ProductFixtureSameEventV3'))
+      AND {SAME_MATCH}
       AND NOT EXISTS (
           SELECT 1 FROM football.fixture_identity_resolutions other
           WHERE other.member_fixture_id=r.representative_fixture_id AND other.active
@@ -84,12 +92,7 @@ WITH selected AS (
                 WHERE r.member_fixture_id=f.fixture_id AND r.active
                   AND r.resolution_status='DUPLICATE_RESOLVED'
                   AND r.representative_fixture_id<>f.fixture_id
-                  AND (r.resolution_version LIKE 'OwnerFixtureDuplicateV1:%%'
-                       OR r.resolution_version LIKE 'FixtureCrossKickoffV1:%%'
-                       OR r.resolution_version LIKE 'reviewed-fixture:%%'
-                       OR r.resolution_version IN ('ProductFixtureSameEventV1',
-                                                   'ProductFixtureSameEventV2',
-                                                   'ProductFixtureSameEventV3'))
+                  AND {SAME_MATCH}
                   AND NOT EXISTS (
                       SELECT 1 FROM football.fixture_identity_resolutions other
                       WHERE other.member_fixture_id=r.representative_fixture_id AND other.active
@@ -234,7 +237,11 @@ SELECT f.fixture_id,f.kickoff_at,f.identity_status,f.competition_root AS competi
     s.start_date AS season_start,s.end_date AS season_end,
     ARRAY[home.name]||coalesce(home_alias.names,'{}') AS home_names,
     ARRAY[away.name]||coalesce(away_alias.names,'{}') AS away_names,
-    c.name AS competition_name,c.country,c.competition_type,c.division,
+    c.name AS competition_name,
+    -- A competition admitted from one provider keeps its country only as its scope.
+    CASE WHEN c.country='Unknown' THEN coalesce(c.geographic_scope,c.country)
+         ELSE c.country END AS country,
+    c.competition_type,c.division,
     CASE WHEN r.resolution_status='DUPLICATE_RESOLVED'
               AND r.representative_fixture_id<>f.fixture_id AND f.representative_id IS NULL
          THEN 'AMBIGUOUS_QUARANTINED' ELSE r.resolution_status END AS resolution_status,
@@ -260,7 +267,7 @@ LEFT JOIN schedule_changes ON schedule_changes.fixture_id=f.fixture_id
 LEFT JOIN football.fixture_identity_resolutions r ON r.member_fixture_id=f.fixture_id AND r.active
 WHERE NOT EXISTS (SELECT 1 FROM superseded WHERE fixture_id=f.fixture_id)
 ORDER BY f.kickoff_at,f.fixture_id
-""".replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY)
+""".replace("{TEAM_ALIAS_ENTRY}", TEAM_ALIAS_ENTRY).replace("{SAME_MATCH}", _SAME_MATCH)
 
 SOURCE_FACTS = """
 SELECT ep.prediction_id,ep.source_code,ep.prediction_date,ep.competition_text,
@@ -307,7 +314,7 @@ def load_known_team_index(cursor: Cursor[dict[str, Any]]) -> TeamIndex:
         f"""SELECT {TEAM_ALIAS_ENTRY} AS entry FROM football.canonical_team_aliases a
             WHERE a.active ORDER BY a.alias_id"""  # noqa: S608 - fixed fragment above
     ).fetchall():
-        for entry in _alias_entries([row["entry"]]):
+        for entry in team_alias_entries([row["entry"]]):
             claims[normalize_team_name(entry.name)].append(entry)
     return TeamIndex(
         {name: tuple(sorted(teams, key=str)) for name, teams in names.items()},
@@ -390,7 +397,7 @@ def contextual_decision(
     )
 
 
-def _alias_entries(raw: list[dict[str, Any]] | None) -> tuple[TeamAliasEntry, ...]:
+def team_alias_entries(raw: list[dict[str, Any]] | None) -> tuple[TeamAliasEntry, ...]:
     if not raw:
         return ()
     return tuple(
@@ -432,8 +439,8 @@ def _candidate(row: dict[str, Any]) -> CandidateFixture:
         season_id=row["season_id"],
         season_start=row["season_start"],
         season_end=row["season_end"],
-        home_aliases=_alias_entries(row.get("home_canonical_aliases")),
-        away_aliases=_alias_entries(row.get("away_canonical_aliases")),
+        home_aliases=team_alias_entries(row.get("home_canonical_aliases")),
+        away_aliases=team_alias_entries(row.get("away_canonical_aliases")),
         competition_aliases=tuple(
             CompetitionAliasEntry(item["name"], item["provider_code"], item["provenance"])
             for item in row["competition_aliases"]
