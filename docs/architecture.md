@@ -1800,8 +1800,10 @@ decisions:
   another club claims the name or an unreviewed catalogue team holds it (for a
   country alias, unless that team is known to be from another country). An alias
   matches its full name only and must agree with the team's category.
-- Copies that a fixture review declared equivalent (`reviewed-fixture:`) count as
-  one fixture, as owner and same-event duplicates do.
+- Copies that a governed decision declared one match count as one fixture: owner,
+  matchday, same-day and same-event duplicates, fixture and operator reviews, and
+  team merges. Reschedules, reassigned provider mappings and season calendars do
+  not, because they can move a match away from the date the source printed.
 - One exact team on the source's day in the named (or translated) competition
   leaves one opponent. A differently spelled opponent is accepted as `VARIANT`
   with provenance `COMPETITION_DAY_OPPONENT` when the fixture is verified, the
@@ -1844,6 +1846,41 @@ through the existing settlement queue. A changed team alias also wakes original
 kickoff days retained for its verified fixtures when a provider-native identity
 is accepted. The matching policy still checks observed schedule changes before
 associating the pick.
+
+#### Recovery of open matches
+
+`external_match_recovery.recover` repairs what kept the policy from deciding and
+then runs the policy again. It never picks a candidate, creates an alias or
+changes an accepted mapping. It runs after queued settlement (every minute while a
+case is due), in a provider sync (missing fixtures only) and in the nightly
+coverage repair. `football.external_match_recovery` holds one row per open
+prediction:
+
+| Category    | Decision reason                                             | Repair                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AMBIGUOUS` | Several candidates, or an unresolved canonical identity     | `fixture_matchday_duplicates.resolve_fixtures` assesses only the candidates and their clusters under the matchday rules. A provider's copy of a competition is redirected first when the competition rules prove it.      |
+| `MISSING`   | No fixture, no fixture that day, or only one team confirmed | A retained provider observation that the policy itself pairs with the prediction is replayed through governed admission. No fixture is created when one exact team already plays that day, because it would be a duplicate. |
+| `MISMATCH`  | One fixture with an unconfirmed competition, category, date | Matched again; the reason is kept as the cause.                                                                                                                                                                          |
+
+An open case keeps a `cause` and its evidence, shown as `recovery` in the Resolution
+Center case detail:
+
+- Duplicates: `DUPLICATE_AWAITING_EVIDENCE`, `DUPLICATE_NEEDS_OWNER`,
+  `DISTINCT_FIXTURES`, `CANDIDATES_NOT_DUPLICATES`, or
+  `DUPLICATE_RESOLUTION_<failure class>`.
+- Missing fixtures: `HELD_IN_PROVIDER_VALIDATION` (with the provider's reason),
+  `SOURCE_DATE_MISMATCH`, `TEAM_NAME_UNVERIFIED`, `TEAM_NAME_UNKNOWN`,
+  `DATE_NOT_ACQUIRED`, `NOT_LISTED_BY_PROVIDERS`, `PROVIDER_ACCESS_UNAVAILABLE` or
+  `PROVIDER_OBSERVATIONS_DISAGREE`.
+
+A case is due again when its facts change (reason, candidates or provider
+permissions) or its backoff ends: 30 minutes doubling to one day, and weekly for a
+match more than 14 days past. Alias, competition, fixture and resolution changes
+reach it through the settlement queue, which refreshes the decision. Attempts are
+saved before the work, so an interrupted run resumes without looping. Predictions of
+one match share one repair, one recovery runs at a time, and each case commits on its
+own. A settled pick held by its legacy policy stays `HELD`. Split team identities
+stay with R08's backup-gated merges.
 
 The release replay keeps the original open cohort and records newly opened
 cases with their own preservation digests. It resumes from the first appended
