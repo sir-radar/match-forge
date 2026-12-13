@@ -244,6 +244,30 @@ def test_a_provider_copy_of_the_competition_is_joined_before_the_fixtures(
     assert matchday.resolve_fixtures(c, [final, copy])["competition_redirects"] == 0
 
 
+def test_proven_competition_copies_are_redirected_without_r08(c: Connection[Any]) -> None:
+    """The nightly repair records a proven copy's redirect itself, once."""
+    _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=(2, 0), verified=True,
+             provider=PROVIDER_A)  # fmt: skip
+    copy = _fixture(c, 2, SPURS_A, IPSWICH_A, SATURDAY + timedelta(hours=30), score=None,
+                    verified=False, provider=PROVIDER_B)  # fmt: skip
+    _fixture(c, 3, BODO, LUDOGORETS, SATURDAY - timedelta(days=90), score=(1, 1),
+             verified=True)  # fmt: skip
+    shared = _fixture(c, 4, BODO, LUDOGORETS, SATURDAY - timedelta(days=90), score=None,
+                      verified=False)  # fmt: skip
+    _split_competition(c, "Premier League", "Premier League - Play Offs", copy)
+    c.execute("UPDATE football.product_fixtures SET competition_id=%s WHERE fixture_id=%s",
+              (OTHER_LEAGUE, shared))  # fmt: skip
+    c.execute("UPDATE football.matches SET competition_id=%s,season_id=%s WHERE id=%s",
+              (OTHER_LEAGUE, OTHER_SEASON, shared))  # fmt: skip
+    c.commit()
+    first = competition_redirects.record_proven_copies(c)
+    assert (first["recorded"], first["refused"]) == (1, []), first
+    assert competition_redirects.record_proven_copies(c)["recorded"] == 0
+    assert c.execute(
+        "SELECT competition_id,root_competition_id FROM football.competition_identity_redirects"
+    ).fetchall() == [(OTHER_LEAGUE, LEAGUE)]
+
+
 def test_a_cup_is_never_joined_to_the_league_it_is_named_after(c: Connection[Any]) -> None:
     left = _fixture(c, 1, SPURS_A, IPSWICH_A, SATURDAY, score=None, verified=True,
                     provider=PROVIDER_A)  # fmt: skip

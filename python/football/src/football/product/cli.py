@@ -1749,6 +1749,7 @@ def _repair_coverage_gaps(
     connection: psycopg.Connection[Any], data_root: Path
 ) -> dict[str, object]:
     """Replay eligible held observations and discover unmatched external fixtures."""
+    from football.product import competition_redirects
     from football.product.external_match_recovery import recover
     from football.product.mapping_convergence import converge_all_providers
     from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
@@ -1758,6 +1759,8 @@ def _repair_coverage_gaps(
     )
     aliases = _refresh_identity_aliases(connection)
     convergence = converge_all_providers(connection, data_root, limit=200)
+    # Proven competition copies first, so recovery sees their fixtures as one competition.
+    redirects = competition_redirects.record_proven_copies(connection)
     external_discovery = recover(connection, data_root, limit=200, budget=timedelta(minutes=10))
     fotmob_remediation: dict[str, object] = {}
     if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
@@ -1787,6 +1790,7 @@ def _repair_coverage_gaps(
         "soccerway_coverage_repair": sw_coverage_repair,
         "identity_aliases": aliases,
         "mapping_convergence": convergence,
+        "competition_redirects": redirects,
         "external_discovery": external_discovery,
         "fotmob_remediation": fotmob_remediation,
     }

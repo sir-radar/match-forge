@@ -30,6 +30,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo, available_timezones
 
+import psycopg
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
@@ -1130,6 +1131,29 @@ def plan(connection: Connection[Any]) -> list[Redirect]:
     roots = {redirect.root for redirect in found.values()}
     # One level only: a copy that is also another copy's root waits for the next pass.
     return [redirect for redirect in found.values() if redirect.competition not in roots]
+
+
+def record_proven_copies(connection: Connection[Any]) -> dict[str, Any]:
+    """Record every provisional copy's redirect the rules prove, without waiting for R08.
+
+    R08 records redirects in its prepare stage, so while R08 waits or fails, copies such
+    as Soccerway's "LaLiga" keep their fixtures apart from the verified competition's
+    (57 such copies on 13 December 2026). Each redirect commits on its own; one refused
+    by the database (another worker recorded it first) does not stop the others.
+    """
+    planned = provisional_canonical_candidates(connection)
+    connection.commit()
+    roots = {redirect.root for redirect in planned}
+    recorded, refused = 0, []
+    for redirect in planned:
+        if redirect.competition in roots:
+            continue  # one level at a time, as plan()
+        try:
+            recorded += record(connection, [redirect])
+        except psycopg.Error as error:
+            refused.append({"competition_id": str(redirect.competition),
+                            "sqlstate": error.sqlstate})  # fmt: skip
+    return {"planned": len(planned), "recorded": recorded, "refused": refused[:20]}
 
 
 def record(connection: Connection[Any], redirects: Sequence[Redirect]) -> int:

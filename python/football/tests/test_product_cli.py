@@ -363,6 +363,7 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
     from unittest.mock import MagicMock
 
     from football.product import (
+        competition_redirects,
         external_match_recovery,
         mapping_convergence,
         provider_coverage_recovery,
@@ -392,9 +393,13 @@ def test_repair_coverage_gaps_runs_convergence_and_external_discovery(
         "recover",
         lambda _conn, _root, *, limit, budget: {"matched": 2, "limit": limit},
     )
+    monkeypatch.setattr(
+        competition_redirects, "record_proven_copies", lambda _conn: {"recorded": 4}
+    )
     monkeypatch.delenv("MATCHFORGE_FOTMOB_ENABLED", raising=False)
     connection = MagicMock()
     summary = cli._repair_coverage_gaps(connection, tmp_path)
+    assert summary["competition_redirects"] == {"recorded": 4}
     assert summary["soccerway_repair"] == {"checked": 2, "applied": 1, "limit": 25}
     assert summary["mapping_convergence"] == {"bound": 3, "limit": 200}
     assert summary["external_discovery"] == {"matched": 2, "limit": 200}
