@@ -397,6 +397,11 @@ request's branch and final commit. Then:
 
 #### Idle worktree services
 
+Worktrees now share the development servers, project `mf-dev`
+([Compose projects](../../README.md#compose-projects)), which this job never stops.
+It covers the dedicated stacks that remain: local CI checkouts, and worktrees that
+have not merged `main` since the change.
+
 A running Compose service blocks worktree removal, and before Issue #468 nothing
 stopped one: stacks stayed up for days and filled swap on the 16 GB host. After
 each cycle the release-agent supervisor runs `scripts/worktree_services.py reap`,
