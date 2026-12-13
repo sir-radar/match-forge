@@ -40,6 +40,7 @@ from urllib.parse import urlencode
 from scripts import release_operations as operations
 from scripts.actions_attempt import actions_budget_refusal
 from scripts.backup_destination import BackupError, Restic
+from scripts.cluster_identity import operating_identifier
 from scripts.pr_assessment import REPOSITORY
 from scripts.pr_ci_window import Verification
 from scripts.pr_policy import GitTree
@@ -367,8 +368,9 @@ class Config:
     # behind a long reader (a pg_dump holds every table) while blocking all later
     # queries. Goose runs each file in one transaction, so a timeout rolls the file back.
     migration_lock_timeout_seconds: int = 10
-    # pg_control_system().system_identifier of the operating cluster. Every migration
-    # and backup connection must reach it; unset, migrations and backups are blocked.
+    # pg_control_system().system_identifier of the operating cluster, pinned in
+    # infrastructure/release/operating-cluster.json. Every migration and backup
+    # connection must reach it; unset, migrations and backups are blocked.
     database_system_identifier: str | None = None
     backup_destinations: tuple[dict[str, Any], ...] = ()
     backup_role_env: Path | None = None
@@ -414,11 +416,7 @@ class Config:
             migration_lock_timeout_seconds=max(
                 1, int(value.get("migration_lock_timeout_seconds", 10))
             ),
-            database_system_identifier=(
-                str(value["database_system_identifier"])
-                if value.get("database_system_identifier") is not None
-                else None
-            ),
+            database_system_identifier=operating_identifier(),
             moderate_backup_reuse_minutes=max(
                 0,
                 int(
@@ -451,10 +449,6 @@ class Config:
             raise ValueError("The workspace and releases root must not contain whitespace.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config.repository):
             raise ValueError("repository must be OWNER/NAME.")
-        if config.database_system_identifier is not None and not re.fullmatch(
-            r"[0-9]{1,20}", config.database_system_identifier
-        ):
-            raise ValueError("database_system_identifier must be the cluster's decimal id.")
         return config
 
 
@@ -944,7 +938,7 @@ WHERE d.classid = 'pg_constraint'::regclass AND d.refclassid = 'pg_proc'::regcla
 # Every function outside the system schemas, and whether an extension ships it.
 PROJECT_FUNCTIONS = """
 SELECT p.oid, n.nspname AS schema, p.proname AS name, l.lanname AS language,
-    COALESCE(p.prosrc, '') AS source, p.proconfig AS config,
+    COALESCE(pg_get_function_sqlbody(p.oid), p.prosrc, '') AS source, p.proconfig AS config,
     EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
             AND d.objid = p.oid AND d.deptype = 'e') AS extension
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -979,6 +973,9 @@ WHERE a.pid <> pg_backend_pid() AND a.datname = current_database()
 ORDER BY 1
 """
 IDLE_TRANSACTION_SECONDS = 30
+# Application names of dumps. Stopping the API never ends one, so a release does not
+# pause the API to wait for it.
+DUMP_APPLICATIONS = ("pg_dump", "matchforge-release-backup")
 # Rounds of "triggers write more tables" before the closure is declared unknown.
 MAX_TRIGGER_ROUNDS = 20
 
@@ -1157,9 +1154,32 @@ class PostgresDatabase:
 
         A session holding any lock on a target table, and any session idle in a
         transaction for over IDLE_TRANSACTION_SECONDS. ``None`` means the targets could
-        not all be named, so a lock on any table counts.
+        not all be named, so a lock on any table counts. PostgreSQL hides other roles'
+        sessions from the read role, so this uses the migration connection and blocks
+        when that one cannot see them either.
         """
-        with self.connect() as conn:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(
+            with_statement_timeout(
+                self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+                or self.environment["DATABASE_URL"],
+                15,
+            ),
+            row_factory=dict_row,
+            connect_timeout=5,
+            application_name="matchforge-release-agent-locks",
+        ) as conn:
+            conn.read_only = True
+            seen = conn.execute(
+                "SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS visible"
+            ).fetchone()
+            if seen is None or not seen["visible"]:
+                raise Block(
+                    "The migration login cannot see other sessions (pg_read_all_stats), so the"
+                    " locks a migration would wait for are unknown."
+                )
             rows = conn.execute(
                 LOCK_HOLDERS,
                 {
@@ -5204,6 +5224,13 @@ class Agent:
     def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
         # Before anything stops: a wrong cluster leaves the serving release untouched.
         self.require_cluster("migrated")
+        holders = self.migration_lock_holders(record)
+        dumps = [h for h in holders if any(f"({name}," in h for name in DUMP_APPLICATIONS)]
+        if dumps and not record.get("api_stopped"):
+            raise Block(
+                f"A database dump holds locks the migration needs: {dumps[0]}."
+                " Migration retries next cycle."
+            )
         self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
         self.check_objects(record["sha"])

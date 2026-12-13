@@ -521,17 +521,20 @@ release fails through the usual compatible-schema recovery. Before cutover the
 drain also waits for sessions holding a lock on a migration target table (any
 table when the targets are not fully known) or idle in a transaction for over
 30 s, and blocks with the previous API serving when they remain.
+PostgreSQL hides other roles' sessions, so this check uses the migration login,
+whose owner role has `pg_read_all_stats`, and blocks if it cannot see them. A
+running `pg_dump` blocks before the API is paused.
 
-The agent configuration names the operating cluster in
-`database_system_identifier` (`SELECT system_identifier::text FROM
-pg_control_system()` on the operating database). Before a release backup and
+`infrastructure/release/operating-cluster.json` pins the operating cluster's
+`system_identifier`. It is not a secret. Change it in a reviewed PR when the
+operating cluster is rebuilt (a logical restore gets a new identifier; a physical
+one keeps it). Before a release backup and
 before migrating, the read and migration connections must reach it; every
 backup capture checks the `pg_dump` source the same way; a restore rehearsal
 refuses a container that reaches it. An unset or different identifier blocks
 with nothing backed up or migrated. `make migrate` runs
 `python -m scripts.cluster_identity refuse-operating`, which refuses a
-`DATABASE_URL` that reaches the operating cluster named in
-`~/.config/matchforge/release-agent.json` (or `MATCHFORGE_RELEASE_AGENT_CONFIG`).
+`DATABASE_URL` that reaches the pinned cluster.
 
 ### Backups and recovery readiness
 

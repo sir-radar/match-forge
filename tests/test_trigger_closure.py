@@ -108,6 +108,18 @@ def test_extension_functions_and_unknown_roots() -> None:
     assert "oid 99" in gaps[0]
 
 
+def test_comment_and_quote_markers_inside_each_other_never_hide_a_write() -> None:
+    for prefix in (
+        "x := 'a -- b';",
+        "x := '/*';",
+        "x := E'it\\'s --';",
+        "-- don't\n",
+        'x := "o\'k";',
+    ):
+        tables, _ = run(fn(1, f"BEGIN {prefix} DELETE FROM football.audit; END"))
+        assert tables == {"football.audit"}, prefix
+
+
 def test_helpers() -> None:
     assert search_path(['search_path="football", pg_temp']) == ("football", "pg_temp")
     assert search_path(["work_mem=4MB"]) is None
@@ -122,7 +134,9 @@ def test_cluster_identity_requires_configuration_and_a_match(tmp_path: Path) -> 
     require({"read": "1", "migration": "1"}, "1")
 
     config = tmp_path / "agent.json"
-    assert operating_identifier(config) is None
+    with pytest.raises(ValueError, match="does not pin"):
+        operating_identifier(config)
+    assert operating_identifier() == "7679328148388241450"
     config.write_text('{"database_system_identifier": "7679328148388241450"}')
     assert operating_identifier(config) == "7679328148388241450"
     config.write_text('{"database_system_identifier": "prod"}')
@@ -131,4 +145,3 @@ def test_cluster_identity_requires_configuration_and_a_match(tmp_path: Path) -> 
 
     assert refusal("7679328148388241450", "7679328148388241450")
     assert refusal("7718750379369582633", "7679328148388241450") is None
-    assert refusal("7679328148388241450", None) is None

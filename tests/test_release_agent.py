@@ -2795,7 +2795,7 @@ def test_cluster_changed_after_backup_blocks_before_the_api_stops(harness: Harne
 
 def test_lock_holders_block_the_migration_and_restore_the_serving_api(harness: Harness) -> None:
     harness.database.holders = [
-        "pid 7 (pg_dump, active, transaction 900 s) holds AccessShareLock on football.example"
+        "pid 7 (worker, active, transaction 900 s) holds AccessShareLock on football.example"
     ]
     sha = harness.merge(MIGRATION)
     harness.cycle()
@@ -2811,6 +2811,16 @@ def test_lock_holders_block_the_migration_and_restore_the_serving_api(harness: H
     harness.database.holders = []
     assert harness.cycle()["running"]["sha"] == sha
     assert harness.database.versions == [202611200100]
+
+
+def test_a_running_dump_blocks_the_migration_without_pausing_the_api(harness: Harness) -> None:
+    harness.database.holders = ["pid 8 (pg_dump, active, transaction 900 s)"]
+    sha = harness.merge(MIGRATION)
+    harness.cycle()
+    record = harness.record(sha)
+    assert record["state"] == "BLOCKED" and "database dump" in record["blocked_reason"]
+    assert "WRITERS_PAUSED" not in [event["event"] for event in record["events"]]
+    assert harness.database.versions == []
 
 
 def test_migration_connection_carries_lock_and_statement_timeouts(
@@ -2836,23 +2846,19 @@ def test_migration_connection_carries_lock_and_statement_timeouts(
     assert options == "-c statement_timeout=900000 -c lock_timeout=7000"
 
 
-def test_config_validates_the_operating_cluster_identifier(tmp_path: Path) -> None:
-    base = {
+def test_config_takes_the_operating_cluster_from_the_reviewed_pin(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    settings = {
         "repository": "o/r",
         "remote_url": "unused",
         "workspace": str(tmp_path / "w"),
         "releases_root": str(tmp_path / "r"),
         "runtime_env": str(tmp_path / "runtime.env"),
         "services": {"api": {}, "web": {}},
+        "database_system_identifier": "1",
     }
-    path = tmp_path / "agent.json"
-    for value, ok in ((OPERATING_CLUSTER, True), ("prod-db", False)):
-        path.write_text(json.dumps({**base, "database_system_identifier": value}))
-        path.chmod(0o600)
-        if ok:
-            config = Config.load(path)
-            assert config.database_system_identifier == OPERATING_CLUSTER
-            assert config.migration_lock_timeout_seconds == 10
-        else:
-            with pytest.raises(ValueError, match="decimal id"):
-                Config.load(path)
+    path.write_text(json.dumps(settings))
+    path.chmod(0o600)
+    config = Config.load(path)
+    assert config.database_system_identifier == OPERATING_CLUSTER
+    assert config.migration_lock_timeout_seconds == 10

@@ -10,8 +10,10 @@ import psycopg
 import pytest
 from football.work.contracts import RetryPolicy, WorkRequest, WorkType
 from football.work.storage import WorkRegistry
+from psycopg import sql as pgsql
+from psycopg.conninfo import make_conninfo
 
-from scripts.release_agent import Fail, IncompleteTargets, PostgresDatabase
+from scripts.release_agent import Block, Fail, IncompleteTargets, PostgresDatabase
 from scripts.release_preflight import observe_database, validate_operating
 from scripts.release_sql import analyze
 
@@ -219,6 +221,14 @@ def test_backup_tables_follow_foreign_keys_and_trigger_writes() -> None:
                 SET search_path = backup_scope, pg_temp AS $$
                 BEGIN INSERT INTO audit VALUES (1); RETURN NEW; END $$;
             CREATE TRIGGER t AFTER INSERT ON queue FOR EACH ROW EXECUTE FUNCTION on_queue();
+            -- an SQL-standard body is stored parsed, with an empty prosrc
+            CREATE TABLE atomic_source (id int);
+            CREATE FUNCTION atomic_write(item int) RETURNS void LANGUAGE sql
+                BEGIN ATOMIC INSERT INTO backup_scope.unrelated VALUES (item); END;
+            CREATE FUNCTION on_atomic() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM backup_scope.atomic_write(NEW.id); RETURN NEW; END $$;
+            CREATE TRIGGER t AFTER UPDATE ON atomic_source
+                FOR EACH ROW EXECUTE FUNCTION on_atomic();
             CREATE TABLE dynamic (id int);
             CREATE FUNCTION on_dynamic() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN EXECUTE 'DELETE FROM backup_scope.unrelated'; RETURN NEW; END $$;
@@ -235,6 +245,10 @@ def test_backup_tables_follow_foreign_keys_and_trigger_writes() -> None:
             assert database.backup_tables(["backup_scope.quiet"]) == ["backup_scope.quiet"]
             assert database.backup_tables(["backup_scope.triggered"]) == [
                 f"backup_scope.{name}" for name in ("audit", "queue", "triggered")
+            ]
+            assert database.backup_tables(["backup_scope.atomic_source"]) == [
+                "backup_scope.atomic_source",
+                "backup_scope.unrelated",
             ]
             for name, reason in {
                 "backup_scope.missing": "Not existing",
@@ -284,6 +298,38 @@ def test_lock_holders_and_lock_timeout_roll_back_the_waiting_migration(tmp_path:
             holder.rollback()
             admin.execute("DROP SCHEMA lock_scope CASCADE")
             admin.execute("DELETE FROM goose_db_version WHERE version_id = %s", (version,))
+
+
+def test_lock_holders_block_a_login_that_cannot_see_other_sessions() -> None:
+    """PostgreSQL hides other roles' sessions; an empty answer would look like no locks."""
+    url = os.environ["TEST_DATABASE_URL"]
+    role = f"mf_lock_view_{uuid4().hex[:12]}"
+    with (
+        psycopg.connect(url, autocommit=True) as admin,
+        psycopg.connect(url, application_name="hidden-holder") as holder,
+    ):
+        admin.execute(pgsql.SQL("CREATE ROLE {} NOLOGIN").format(pgsql.Identifier(role)))
+        # The isolation guard reads football as this role; that shows no other session.
+        admin.execute(pgsql.SQL("GRANT pg_read_all_data TO {}").format(pgsql.Identifier(role)))
+        try:
+            database = PostgresDatabase(
+                {
+                    "DATABASE_URL": url,
+                    "MATCHFORGE_MIGRATION_DATABASE_URL": make_conninfo(
+                        url, options=f"-c role={role}"
+                    ),
+                },
+                Path(".tools"),
+            )
+            holder.execute("SELECT count(*) FROM football.work_items")
+            with pytest.raises(Block, match="cannot see other sessions"):
+                database.lock_holders(["football.work_items"])
+            admin.execute(pgsql.SQL("GRANT pg_read_all_stats TO {}").format(pgsql.Identifier(role)))
+            held = database.lock_holders(["football.work_items"])
+            assert any("hidden-holder" in entry for entry in held)
+        finally:
+            holder.rollback()
+            admin.execute(pgsql.SQL("DROP ROLE {}").format(pgsql.Identifier(role)))
 
 
 def test_system_identifiers_name_the_connected_cluster() -> None:

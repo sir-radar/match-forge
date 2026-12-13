@@ -21,9 +21,14 @@ SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
 
 _IDENT = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z_0-9$]*)'
 _NAME = rf"{_IDENT}(?:\s*\.\s*{_IDENT})?"
-_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
-_DOLLAR = re.compile(r"\$([A-Za-z_][A-Za-z_0-9]*)?\$.*?\$\1\$", re.DOTALL)
-_STRING = re.compile(r"[EeBbXxUu]?&?'(?:[^']|'')*'")
+# One pass, so a quote inside a comment or "--" inside a string cannot hide later code.
+_TOKEN = re.compile(
+    r"--[^\n]*|/\*.*?\*/"
+    r"|\$(?P<tag>(?:[A-Za-z_][A-Za-z_0-9]*)?)\$.*?\$(?P=tag)\$"
+    r"|\b[Ee]'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'"
+    r'|(?P<keep>"(?:[^"]|"")*")',
+    re.DOTALL,
+)
 # Clauses that contain a write keyword without writing a table.
 _NOT_WRITES = re.compile(
     r"\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b|\bDO\s+UPDATE\b"
@@ -96,9 +101,7 @@ def search_path(config: Iterable[str] | None) -> tuple[str, ...] | None:
 
 def code_only(source: str) -> str:
     """The body without comments, strings or nested dollar-quoted text."""
-    for pattern in (_COMMENT, _DOLLAR, _STRING):
-        source = pattern.sub(" ", source)
-    return source
+    return _TOKEN.sub(lambda match: match.group("keep") or " ", source)
 
 
 def body_effects(
