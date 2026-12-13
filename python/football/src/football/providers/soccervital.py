@@ -263,7 +263,7 @@ def _has_class(node: _Node, name: str) -> bool:
 
 
 def parse_scoresgo_json(body: str) -> tuple[dict[str, str], ...]:
-    """Parse POST /scoresgo JSON delta rows."""
+    """Parse POST /scoresgo JSON delta rows; a started match's value is an HTML fragment."""
     try:
         payload = json.loads(body)
     except ValueError as exc:
@@ -277,7 +277,7 @@ def parse_scoresgo_json(body: str) -> tuple[dict[str, str], ...]:
         rows.append(
             {
                 "fixture_id": str(item["fixture_id"]).strip(),
-                "value": str(item.get("value", "")),
+                "value": _node_text(_parse_tree(str(item.get("value", "")))),
                 "goalsgame": str(item.get("goalsgame", "")),
             }
         )
