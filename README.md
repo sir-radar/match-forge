@@ -274,6 +274,8 @@ runs it too.
 - **Integration runs** use the development superuser, because the tests create roles
   and databases. The harness guard, not the server, confines them: it refuses any
   database another worktree or run owns. `make up` drops the databases of killed runs.
+- **Removal** is automatic: when the branch's pull request is merged, the worktree and
+  its database go together ([merged worktrees](docs/operations/storage-lifecycle.md#merged-worktrees)).
 
 | Task | Command |
 | --- | --- |
