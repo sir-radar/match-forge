@@ -676,6 +676,40 @@ def test_lock_contention_waits_without_spending_retries_and_stays_bounded(
     assert "lock_waits" not in progress and "retry_attempts" not in progress
 
 
+def test_connection_timeouts_during_a_detached_backup_wait_without_spending_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """13 December 2026: R08 backup-stage ConnectionTimeouts reached 2 of 3 retries."""
+    from scripts.release_agent import Config
+
+    worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
+    worker.agent.config.max_attempts = Config.max_attempts  # type: ignore[attr-defined]
+    worker.agent.config.retry_seconds = 300  # type: ignore[attr-defined]
+    directory = worker.job_directory("r08.backup")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private(directory / "job.json", {"job_id": "j1", "pid": 1})
+    alive = {"value": True}
+    monkeypatch.setattr(worker, "job_alive", lambda job: alive["value"])
+    progress: dict[str, Any] = {"status": "WAITING_FOR_PREREQUISITES", "retry_attempts": 1}
+    timeout = psycopg.errors.ConnectionTimeout("connection timeout expired")
+    for wait in range(1, Config.max_attempts + 2):
+        worker.record_failure("r08", progress, timeout, standing=True)
+        assert progress["status"] == "WAITING_FOR_PREREQUISITES"
+        assert progress["connection_waits"] == wait and progress["retry_attempts"] == 1
+        assert "failure" not in progress and "j1" in progress["reason"]
+    # A refused statement is not a connection failure and still counts.
+    worker.record_failure("r08", progress, psycopg.errors.QueryCanceled(), standing=True)
+    assert progress["retry_attempts"] == 2
+    # Once the job has ended, connection failures count again.
+    alive["value"] = False
+    worker.record_failure("r08", progress, timeout, standing=True)
+    assert progress["status"] == "FAILED" and progress["retry_attempts"] == 3
+    # A step that succeeds clears the wait count.
+    progress["status"] = "RUNNING"
+    worker.clear_recovered("r08", progress)
+    assert "connection_waits" not in progress
+
+
 def test_r08_stages_show_the_running_step_and_survive_lock_waits(tmp_path: Path) -> None:
     """Admin showed R08 as PENDING for hours while it prepared and planned (#900)."""
     worker = stub_worker(tmp_path, serving_state(ledger_operation(id="r08"), releases=[]))
