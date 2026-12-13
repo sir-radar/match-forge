@@ -1221,7 +1221,7 @@ def test_sync_dates_isolates_single_day_fetch_failure(monkeypatch: pytest.Monkey
     monkeypatch.setattr(operational_details, "settle_fixture_identity", lambda *_a, **_kw: None)
     monkeypatch.setattr(operational_details, "supersede_provider_finals", lambda *_a, **_kw: None)
     monkeypatch.setattr(
-        operational_details, "discover_unmatched_external_fixtures", lambda *_a, **_kw: {}
+        operational_details.external_match_recovery, "recover", lambda *_a, **_kw: {}
     )
     monkeypatch.setattr(operational_details, "settle_external_predictions", lambda *_a, **_kw: {})
     monkeypatch.setattr(

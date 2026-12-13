@@ -587,6 +587,11 @@ def build_parser() -> argparse.ArgumentParser:
     settlement.add_argument(
         "--pending-only", action="store_true", help="Process queued automatic work"
     )
+    settlement.add_argument(
+        "--data-root",
+        type=Path,
+        default=Path(os.environ.get("FOOTBALL_DATA_ROOT", ".local/football-data")),
+    )
     match_audit = commands.add_parser(
         "external-match-audit",
         help="Read-only census of external prediction associations under the contextual policy",
@@ -1741,7 +1746,7 @@ def _repair_coverage_gaps(
     connection: psycopg.Connection[Any], data_root: Path
 ) -> dict[str, object]:
     """Replay eligible held observations and discover unmatched external fixtures."""
-    from football.product.external_prediction_recovery import discover_unmatched_external_fixtures
+    from football.product.external_match_recovery import recover
     from football.product.mapping_convergence import converge_all_providers
     from football.product.provider_coverage_recovery import repair_provider_coverage_gaps
 
@@ -1750,7 +1755,7 @@ def _repair_coverage_gaps(
     )
     aliases = _refresh_identity_aliases(connection)
     convergence = converge_all_providers(connection, data_root, limit=200)
-    external_discovery = discover_unmatched_external_fixtures(connection, data_root, limit=50)
+    external_discovery = recover(connection, data_root, limit=200, budget=timedelta(minutes=10))
     fotmob_remediation: dict[str, object] = {}
     if os.environ.get("MATCHFORGE_FOTMOB_ENABLED", "false") == "true":
         from football.product.fotmob_details import (
@@ -3147,7 +3152,7 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
         if args.pending_only:
             if args.audit_only or args.date or args.from_date or args.source:
                 raise ValueError("queued settlement cannot be combined with audit or manual scope")
-            result = _run_queued_external_settlement(connection, requested_at)
+            result = _run_queued_external_settlement(connection, requested_at, args.data_root)
         elif args.audit_only:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
@@ -3182,10 +3187,12 @@ def _run_external_settlement(args: argparse.Namespace) -> int:
 
 
 def _run_queued_external_settlement(
-    connection: psycopg.Connection[Any], requested_at: datetime
+    connection: psycopg.Connection[Any], requested_at: datetime, data_root: Path
 ) -> dict[str, Any]:
+    """Settle queued predictions, then repair and rematch the ones still without a fixture."""
     from collections import Counter
 
+    from football.product.external_match_recovery import recover
     from football.product.external_prediction_recovery import settle_pending_predictions
 
     counts: Counter[str] = Counter()
@@ -3196,6 +3203,7 @@ def _run_queued_external_settlement(
             FROM football.external_prediction_refresh_work WHERE generation>completed_generation"""
         ).fetchone()
     assert pending is not None
+    recovery = recover(connection, data_root)
     return {
         "mode": "QUEUED",
         "examined": sum(counts.values()),
@@ -3204,6 +3212,7 @@ def _run_queued_external_settlement(
         "pending": pending[0],
         "oldest_pending_at": pending[1].isoformat() if pending[1] else None,
         "pending_with_failures": pending[2],
+        "match_recovery": recovery,
     }
 
 

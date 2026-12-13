@@ -77,7 +77,7 @@ def test_live_date_sync_does_not_replay_bulk_history(
         lambda _connection, _now: 0,
     )
     monkeypatch.setattr(
-        "football.product.operational_details.discover_unmatched_external_fixtures",
+        "football.product.operational_details.external_match_recovery.recover",
         lambda *_args, **_kwargs: {},
     )
     response = PitchApiResponse(

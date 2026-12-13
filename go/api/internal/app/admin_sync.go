@@ -562,6 +562,9 @@ func (runner *CommandSyncRunner) PendingExternalSettlement(ctx context.Context) 
 		WHERE generation>completed_generation AND retry_at<=statement_timestamp()
 	) OR EXISTS (
 		SELECT 1 FROM football.external_context_pending_days
+	) OR EXISTS (
+		SELECT 1 FROM football.external_match_recovery
+		WHERE state IN ('PENDING','WAITING','NEEDS_REVIEW') AND next_attempt_at<=statement_timestamp()
 	)`).Scan(&pending)
 	return pending, err
 }
