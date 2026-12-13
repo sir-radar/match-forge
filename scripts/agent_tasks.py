@@ -1183,6 +1183,9 @@ def retire_worktrees(primary: Path, pull: dict[str, Any]) -> list[str]:
         found = cleaner.reconcile(only=merged.number, wait=60)
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         return [f"Worktree cleanup did not run and will be retried automatically: {error}"]
+    if not found:
+        # Retirement waits for the release agent to verify the deployment (#1247).
+        return [f"Worktree cleanup of PR #{merged.number} waits for its verified deployment."]
     return [f"Worktree {c.path}: {c.state}" + (f", {c.detail}" if c.detail else "") for c in found]
 
 
