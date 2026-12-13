@@ -37,9 +37,7 @@ _WRITE = re.compile(
     re.IGNORECASE,
 )
 # A bare write keyword whose table could not be read (for example "UPDATE (...)").
-_WRITE_KEYWORD = re.compile(
-    r"\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|COPY)\b", re.IGNORECASE
-)
+_WRITE_KEYWORD = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|COPY)\b", re.IGNORECASE)
 _DYNAMIC = re.compile(r"\bEXECUTE\b", re.IGNORECASE)
 _CALL = re.compile(rf"({_NAME})\s*\(")
 
@@ -123,29 +121,7 @@ def body_effects(
     if function.language == "plpgsql" and _DYNAMIC.search(code):
         gaps.append(f"{where} runs dynamic SQL (EXECUTE).")
     code = _NOT_WRITES.sub(" ", code)
-    tables: set[str] = set()
-    resolved_spans: list[tuple[int, int]] = []
-    for match in _WRITE.finditer(code):
-        resolved_spans.append(match.span())
-        schema, name = _split_name(match.group(1))
-        if schema is None:
-            schema = _resolve(name, function.search_path, relations)
-            if schema is None:
-                gaps.append(
-                    f"{where} writes {name} without a schema, so the table depends on"
-                    " the caller's search_path."
-                )
-                continue
-        if schema in SYSTEM_SCHEMAS:
-            gaps.append(f"{where} writes the system table {schema}.{name}.")
-            continue
-        tables.add(f"{schema}.{name}")
-    for keyword in _WRITE_KEYWORD.finditer(code):
-        if not any(start <= keyword.start() < end for start, end in resolved_spans):
-            gaps.append(
-                f"{where} has a {keyword.group(0).upper()} whose table could not be read."
-            )
-            break
+    tables = _writes(function, code, relations, gaps)
     calls: set[int] = set()
     for match in _CALL.finditer(code):
         schema, name = _split_name(match.group(1))
@@ -153,6 +129,34 @@ def body_effects(
             if schema is None or candidate.schema == schema:
                 calls.add(candidate.oid)
     return tables, calls, gaps
+
+
+def _writes(
+    function: Function, code: str, relations: Mapping[str, frozenset[str]], gaps: list[str]
+) -> set[str]:
+    """Tables the statements in ``code`` write; appends what cannot be named to ``gaps``."""
+    where = f"{function.qualified} (oid {function.oid})"
+    tables: set[str] = set()
+    spans: list[tuple[int, int]] = []
+    for match in _WRITE.finditer(code):
+        spans.append(match.span())
+        schema, name = _split_name(match.group(1))
+        if schema is None:
+            schema = _resolve(name, function.search_path, relations)
+        if schema is None:
+            gaps.append(
+                f"{where} writes {name} without a schema, so the table depends on"
+                " the caller's search_path."
+            )
+        elif schema in SYSTEM_SCHEMAS:
+            gaps.append(f"{where} writes the system table {schema}.{name}.")
+        else:
+            tables.add(f"{schema}.{name}")
+    for keyword in _WRITE_KEYWORD.finditer(code):
+        if not any(start <= keyword.start() < end for start, end in spans):
+            gaps.append(f"{where} has a {keyword.group(0).upper()} whose table could not be read.")
+            break
+    return tables
 
 
 def _resolve(
@@ -175,8 +179,8 @@ def closure(
 ) -> Closure:
     """Follow ``roots`` and every project function they may call; collect writes and gaps."""
     by_name: dict[str, list[Function]] = {}
-    for function in functions.values():
-        by_name.setdefault(function.name, []).append(function)
+    for known in functions.values():
+        by_name.setdefault(known.name, []).append(known)
     result = Closure()
     pending = list(roots)
     while pending:

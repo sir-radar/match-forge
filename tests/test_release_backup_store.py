@@ -30,6 +30,12 @@ POLICY = StorePolicy(
 )
 
 
+@pytest.fixture(autouse=True)
+def _operating_dump_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests replace pg_dump; the source cluster check has its own tests."""
+    monkeypatch.setattr(ResticBackups, "require_dump_cluster", lambda self, database: None)
+
+
 def snapshot(sid: str, at: datetime) -> dict[str, Any]:
     return {"id": sid, "time": at.isoformat().replace("+00:00", ".123456789+00:00")}
 

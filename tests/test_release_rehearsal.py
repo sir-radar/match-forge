@@ -39,6 +39,12 @@ GIB = 1024**3
 needs_restic = pytest.mark.skipif(not RESTIC.exists(), reason="pinned Restic is not installed")
 
 
+@pytest.fixture(autouse=True)
+def _operating_dump_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests replace pg_dump; the source cluster check has its own tests."""
+    monkeypatch.setattr(ResticBackups, "require_dump_cluster", lambda self, database: None)
+
+
 def restic(repo: Path, password: Path, *args: str, stdin: bytes | None = None) -> str:
     return subprocess.run(
         [str(RESTIC), "--repo", str(repo), "--password-file", str(password), "--no-cache", *args],

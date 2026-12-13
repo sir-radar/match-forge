@@ -363,6 +363,13 @@ class Config:
     migration_budget_seconds: int = 300
     migration_rehearsal_factor: float = 2.0
     migration_statement_timeout_seconds: int = 900
+    # A migration statement waits at most this long for a lock, so it can never queue
+    # behind a long reader (a pg_dump holds every table) while blocking all later
+    # queries. Goose runs each file in one transaction, so a timeout rolls the file back.
+    migration_lock_timeout_seconds: int = 10
+    # pg_control_system().system_identifier of the operating cluster. Every migration
+    # and backup connection must reach it; unset, migrations and backups are blocked.
+    database_system_identifier: str | None = None
     backup_destinations: tuple[dict[str, Any], ...] = ()
     backup_role_env: Path | None = None
     protected_paths: tuple[Path, ...] = ()
@@ -404,6 +411,14 @@ class Config:
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
             ci_window=Path(value["ci_window"]) if value.get("ci_window") else None,
+            migration_lock_timeout_seconds=max(
+                1, int(value.get("migration_lock_timeout_seconds", 10))
+            ),
+            database_system_identifier=(
+                str(value["database_system_identifier"])
+                if value.get("database_system_identifier") is not None
+                else None
+            ),
             moderate_backup_reuse_minutes=max(
                 0,
                 int(
@@ -436,6 +451,10 @@ class Config:
             raise ValueError("The workspace and releases root must not contain whitespace.")
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config.repository):
             raise ValueError("repository must be OWNER/NAME.")
+        if config.database_system_identifier is not None and not re.fullmatch(
+            r"[0-9]{1,20}", config.database_system_identifier
+        ):
+            raise ValueError("database_system_identifier must be the cluster's decimal id.")
         return config
 
 
@@ -859,15 +878,19 @@ class Database(Protocol):
     def object_problems(self, release: Path | None = None) -> list[str]: ...
     def observe(self) -> dict[str, Any]: ...
     def backup_tables(self, tables: list[str]) -> list[str]: ...
+    def lock_holders(self, tables: list[str] | None) -> list[str]: ...
+    def system_identifiers(self) -> dict[str, str]: ...
 
 
-def with_statement_timeout(url: str, seconds: int) -> str:
-    """Add a server-side statement_timeout to a URL or key=value connection string."""
+def with_statement_timeout(url: str, seconds: int, lock_seconds: int = 0) -> str:
+    """Add a server-side statement_timeout, and lock_timeout when given, to a connection."""
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
     params = conninfo_to_dict(url)
     options = str(params.get("options") or "").strip()
     setting = f"-c statement_timeout={int(seconds) * 1000}"
+    if lock_seconds > 0:
+        setting += f" -c lock_timeout={int(lock_seconds) * 1000}"
     params["options"] = f"{options} {setting}".strip()
     return make_conninfo("", **params)
 
@@ -901,20 +924,78 @@ SELECT n.nspname || '.' || c.relname AS name,
         AND NOT EXISTS (SELECT FROM pg_inherits i WHERE c.oid IN (i.inhparent, i.inhrelid))
         AS plain,
     EXISTS (SELECT FROM changed WHERE changed.oid = c.oid) AS changed,
-    EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND NOT t.tgisinternal)
-        OR EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class = c.oid) AS triggers
+    EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class = c.oid) AS rules,
+    c.oid AS oid
 FROM related JOIN pg_class c ON c.oid = related.oid JOIN pg_namespace n ON n.oid = c.relnamespace
 """
+# Functions that run when rows of the given tables change: user triggers, and the
+# functions their column defaults and CHECK constraints call.
+CHANGE_FUNCTIONS = """
+SELECT t.tgfoid AS oid FROM pg_trigger t WHERE t.tgrelid = ANY(%(oids)s) AND NOT t.tgisinternal
+UNION
+SELECT d.refobjid FROM pg_depend d JOIN pg_attrdef a ON a.oid = d.objid
+WHERE d.classid = 'pg_attrdef'::regclass AND d.refclassid = 'pg_proc'::regclass
+    AND a.adrelid = ANY(%(oids)s)
+UNION
+SELECT d.refobjid FROM pg_depend d JOIN pg_constraint k ON k.oid = d.objid
+WHERE d.classid = 'pg_constraint'::regclass AND d.refclassid = 'pg_proc'::regclass
+    AND k.conrelid = ANY(%(oids)s)
+"""
+# Every function outside the system schemas, and whether an extension ships it.
+PROJECT_FUNCTIONS = """
+SELECT p.oid, n.nspname AS schema, p.proname AS name, l.lanname AS language,
+    COALESCE(p.prosrc, '') AS source, p.proconfig AS config,
+    EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+            AND d.objid = p.oid AND d.deptype = 'e') AS extension
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+JOIN pg_language l ON l.oid = p.prolang
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+"""
+RELATIONS = """
+SELECT n.nspname AS schema, c.relname AS name FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    AND n.nspname NOT IN ('information_schema') AND n.nspname !~ '^pg_(toast|temp)'
+"""
+# Sessions a migration's locks would queue behind: any lock on a target table (any table
+# when the targets are unknown), and transactions left idle for over %(idle)s seconds.
+LOCK_HOLDERS = """
+SELECT DISTINCT a.pid, a.application_name, a.state,
+    EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start) AS age_seconds,
+    n.nspname || '.' || c.relname AS relation, l.mode
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE l.locktype = 'relation' AND l.granted AND a.pid <> pg_backend_pid()
+    AND a.datname = current_database() AND a.backend_type = 'client backend'
+    AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+    AND (%(any_table)s OR n.nspname || '.' || c.relname = ANY(%(tables)s))
+UNION
+SELECT a.pid, a.application_name, a.state,
+    EXTRACT(EPOCH FROM clock_timestamp() - a.xact_start), NULL, NULL
+FROM pg_stat_activity a
+WHERE a.pid <> pg_backend_pid() AND a.datname = current_database()
+    AND a.backend_type = 'client backend' AND a.state LIKE 'idle in transaction%%'
+    AND a.state_change < clock_timestamp() - make_interval(secs => %(idle)s)
+ORDER BY 1
+"""
+IDLE_TRANSACTION_SECONDS = 30
+# Rounds of "triggers write more tables" before the closure is declared unknown.
+MAX_TRIGGER_ROUNDS = 20
 
 
 class PostgresDatabase:
     """Read-only observations plus Goose for the migrations a release carries."""
 
     def __init__(
-        self, environment: dict[str, str], tools: Path, statement_timeout_seconds: int = 900
+        self,
+        environment: dict[str, str],
+        tools: Path,
+        statement_timeout_seconds: int = 900,
+        lock_timeout_seconds: int = 10,
     ) -> None:
         self.environment, self.tools = environment, tools
         self.statement_timeout_seconds = statement_timeout_seconds
+        self.lock_timeout_seconds = lock_timeout_seconds
 
     def connect(self) -> Any:
         import psycopg
@@ -958,6 +1039,7 @@ class PostgresDatabase:
                         self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
                         or self.environment["DATABASE_URL"],
                         self.statement_timeout_seconds,
+                        self.lock_timeout_seconds,
                     ),
                     "up",
                 ],
@@ -967,7 +1049,14 @@ class PostgresDatabase:
                 timeout=3600,
             )
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or error.stdout or "").strip().splitlines()
+            output = error.stderr or error.stdout or ""
+            detail = output.strip().splitlines()
+            if "lock timeout" in output:
+                raise Fail(
+                    f"Migration stopped after waiting {self.lock_timeout_seconds} s for a lock;"
+                    " Goose rolled that file back. Earlier files of this release stay applied."
+                    " Find the session holding the lock before retrying."
+                ) from error
             raise Fail(
                 "Migration failed: " + (detail[-1][:300] if detail else "no output")
             ) from error
@@ -1063,30 +1152,125 @@ class PostgresDatabase:
             "governed_point": dict(governed) if governed else None,
         }
 
-    def backup_tables(self, tables: list[str]) -> list[str]:
-        """Return ``tables``, every table a foreign key action can change, and their FK relatives.
+    def lock_holders(self, tables: list[str] | None) -> list[str]:
+        """Other sessions a migration on ``tables`` would queue behind. Read-only.
 
-        Raises ``IncompleteTargets`` when a write could reach a table this cannot name: an
-        unknown table, a trigger or rule, or a partitioned or inherited table.
+        A session holding any lock on a target table, and any session idle in a
+        transaction for over IDLE_TRANSACTION_SECONDS. ``None`` means the targets could
+        not all be named, so a lock on any table counts.
+        """
+        with self.connect() as conn:
+            rows = conn.execute(
+                LOCK_HOLDERS,
+                {
+                    "tables": tables or [],
+                    "any_table": tables is None,
+                    "idle": IDLE_TRANSACTION_SECONDS,
+                },
+            ).fetchall()
+        return [
+            f"pid {row['pid']} ({row['application_name'] or 'unnamed'}, {row['state']},"
+            f" transaction {int(row['age_seconds'] or 0)} s)"
+            + (f" holds {row['mode']} on {row['relation']}" if row["relation"] else "")
+            for row in rows
+        ]
+
+    def system_identifiers(self) -> dict[str, str]:
+        """The cluster each operating connection reaches, by connection role. Read-only."""
+        import psycopg
+
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        urls = {
+            "read": self.environment.get("MATCHFORGE_RELEASE_READ_DATABASE_URL")
+            or self.environment["DATABASE_URL"],
+            "migration": self.environment.get("MATCHFORGE_MIGRATION_DATABASE_URL")
+            or self.environment["DATABASE_URL"],
+        }
+        found: dict[str, str] = {}
+        for role, url in urls.items():
+            try:
+                with psycopg.connect(
+                    url,
+                    connect_timeout=5,
+                    options="-c default_transaction_read_only=on -c statement_timeout=15000",
+                    application_name="matchforge-release-agent-identity",
+                ) as conn:
+                    row = conn.execute(IDENTITY_SQL).fetchone()
+            except psycopg.Error as error:
+                raise Retry(
+                    f"Could not read the {role} connection's cluster identity: {str(error)[:200]}"
+                ) from error
+            found[role] = str(row[0]) if row else ""
+        return found
+
+    def backup_tables(self, tables: list[str]) -> list[str]:
+        """Return ``tables``, every table their writes can reach, and their FK relatives.
+
+        Writes are followed through foreign key actions, user triggers, and the functions
+        triggers, column defaults and CHECK constraints call (``scripts.trigger_closure``),
+        until no new table appears. Raises ``IncompleteTargets`` when a write could reach a
+        table this cannot name: an unknown table, a rule, dynamic SQL, an unreadable function
+        body, a partitioned or inherited table, or a closure that does not settle.
         """
         import psycopg
 
         try:
             with self.connect() as conn:
-                rows = conn.execute(BACKUP_TABLES, {"tables": tables}).fetchall()
+                return self._backup_closure(conn, tables)
         except psycopg.Error as error:
             raise IncompleteTargets(
                 f"Could not read the tables this migration affects: {str(error)[:200]}"
             ) from error
-        if unknown := sorted(set(tables) - {row["name"] for row in rows}):
-            raise IncompleteTargets(f"Not existing tables: {', '.join(unknown)}.")
-        if unsafe := sorted(row["name"] for row in rows if not row["plain"]):
-            raise IncompleteTargets(f"Not plain tables: {', '.join(unsafe)}.")
-        if active := sorted(row["name"] for row in rows if row["changed"] and row["triggers"]):
-            raise IncompleteTargets(
-                f"Triggers or rules may write other tables from {', '.join(active)}."
+
+    @staticmethod
+    def _backup_closure(conn: Any, tables: list[str]) -> list[str]:
+        from scripts import trigger_closure
+
+        functions = {
+            row["oid"]: trigger_closure.Function(
+                oid=row["oid"],
+                schema=row["schema"],
+                name=row["name"],
+                language=row["language"],
+                source=row["source"],
+                search_path=trigger_closure.search_path(row["config"]),
+                extension=row["extension"],
             )
-        return sorted(row["name"] for row in rows)
+            for row in conn.execute(PROJECT_FUNCTIONS).fetchall()
+        }
+        relations: dict[str, set[str]] = {}
+        for row in conn.execute(RELATIONS).fetchall():
+            relations.setdefault(row["schema"], set()).add(row["name"])
+        frozen = {schema: frozenset(names) for schema, names in relations.items()}
+        targets = list(dict.fromkeys(tables))
+        for _ in range(MAX_TRIGGER_ROUNDS):
+            rows = conn.execute(BACKUP_TABLES, {"tables": targets}).fetchall()
+            if unknown := sorted(set(targets) - {row["name"] for row in rows}):
+                raise IncompleteTargets(f"Not existing tables: {', '.join(unknown)}.")
+            changed = [row for row in rows if row["changed"]]
+            if ruled := sorted(row["name"] for row in changed if row["rules"]):
+                raise IncompleteTargets(f"Rules may write other tables from {', '.join(ruled)}.")
+            roots = [
+                row["oid"]
+                for row in conn.execute(
+                    CHANGE_FUNCTIONS, {"oids": [row["oid"] for row in changed]}
+                ).fetchall()
+            ]
+            found = trigger_closure.closure(roots, functions, frozen)
+            if found.gaps:
+                raise IncompleteTargets(
+                    "Triggers may write tables that cannot be named: " + found.gaps[0]
+                )
+            new = sorted(found.tables - set(targets))
+            if not new:
+                if unsafe := sorted(row["name"] for row in rows if not row["plain"]):
+                    raise IncompleteTargets(f"Not plain tables: {', '.join(unsafe)}.")
+                return sorted(row["name"] for row in rows)
+            targets += new
+        raise IncompleteTargets(
+            f"Trigger writes did not settle within {MAX_TRIGGER_ROUNDS} rounds."
+        )
 
 
 class Services(Protocol):
@@ -2016,9 +2200,54 @@ class ResticBackups:
         self, database: str, extra_dump_args: tuple[str, ...] = ()
     ) -> tuple[list[str], dict[str, str]]:
         dump_args = ("--dbname", database, "--format=custom", "--compress=0", *extra_dump_args)
+        return self.database_command("pg_dump", dump_args)
+
+    def dump_cluster(self, database: str) -> str:
+        """The cluster pg_dump would read, through the same container, role and port."""
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        command, environment = self.database_command(
+            "psql",
+            (
+                "--dbname",
+                database,
+                "--no-psqlrc",
+                "--tuples-only",
+                "--no-align",
+                "--command",
+                IDENTITY_SQL,
+            ),
+        )
+        try:
+            result = subprocess.run(
+                command,
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise Retry("Could not read the cluster identity of the backup source.") from error
+        return result.stdout.strip()
+
+    def require_dump_cluster(self, database: str) -> None:
+        from scripts.cluster_identity import IdentityMismatch, require
+
+        try:
+            require({"backup": self.dump_cluster(database)}, self.config.database_system_identifier)
+        except IdentityMismatch as error:
+            raise Block(f"{error} Nothing was backed up.") from None
+
+    def database_command(
+        self, program: str, args: tuple[str, ...]
+    ) -> tuple[list[str], dict[str, str]]:
+        """Run ``program`` against the operating database as the backup role."""
+        dump_args = args
         environment = {**os.environ, **self.environment}
         if self.config.backup_role_env is None:
-            return self.compose("pg_dump", *dump_args), environment
+            return self.compose(program, *dump_args), environment
 
         from scripts.capture_architecture_v2_baseline import compose_command
 
@@ -2033,7 +2262,7 @@ class ResticBackups:
 
         environment.update(PGPASSWORD=password, PGAPPNAME="matchforge-release-backup")
         command = compose_command(
-            "pg_dump",
+            program,
             "--host",
             "127.0.0.1",
             "--port",
@@ -2054,6 +2283,7 @@ class ResticBackups:
         extra_dump_args: tuple[str, ...] = (),
         extra_tags: tuple[str, ...] = (),
     ) -> tuple[str, int, str]:
+        self.require_dump_cluster(database)
         dump_command, dump_environment = self.release_dump(
             database, extra_dump_args=extra_dump_args
         )
@@ -2335,14 +2565,48 @@ class ResticBackups:
             raise Retry("Isolated restore differs from the operating database.")
         return int(tables), rehearsed
 
+    def require_rehearsal_cluster(self, name: str, user: str, database: str) -> None:
+        from scripts.cluster_identity import IDENTITY_SQL
+
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                name,
+                "psql",
+                "-X",
+                "-At",
+                "-U",
+                user,
+                "-d",
+                database,
+                "-c",
+                IDENTITY_SQL,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        found = result.stdout.strip()
+        if result.returncode != 0 or not found:
+            raise Retry("Could not read the rehearsal server's cluster identity.")
+        if found == self.config.database_system_identifier:
+            raise Block(
+                f"The rehearsal container {name} reaches the operating cluster {found};"
+                " no migration was rehearsed."
+            )
+
     def rehearse_migrations(
         self, name: str, user: str, database: str, migrations: list[Path]
     ) -> dict[str, Any]:
         """Apply each migration's Up section to the restored copy, one transaction each.
 
         The copy is the release point itself, so row counts and triggers are production's.
-        A migration that does not finish within the budget is stopped there.
+        A migration that does not finish within the budget is stopped there. It refuses
+        a container that reaches the operating cluster.
         """
+        self.require_rehearsal_cluster(name, user, database)
         budget = self.config.migration_budget_seconds
         results: list[dict[str, Any]] = []
         status = "PASS"
@@ -4767,6 +5031,7 @@ class Agent:
             return
         self.refresh_target(record)
         self.check_environment(record, {"runtime", "build"})
+        self.require_cluster("backed up")
 
         reused, requirement = self._try_reuse_backup_point(record, requirement, decision)
         if reused:
@@ -4927,7 +5192,18 @@ class Agent:
             + ". The API keeps serving; a faster forward migration is needed."
         )
 
+    def require_cluster(self, action: str) -> None:
+        """Block unless every operating connection reaches the configured cluster."""
+        from scripts.cluster_identity import IdentityMismatch, require
+
+        try:
+            require(self.database.system_identifiers(), self.config.database_system_identifier)
+        except IdentityMismatch as error:
+            raise Block(f"{error} Nothing was {action}.") from None
+
     def apply_migrations(self, record: dict[str, Any], pending: list[int]) -> None:
+        # Before anything stops: a wrong cluster leaves the serving release untouched.
+        self.require_cluster("migrated")
         self.check_migration_rehearsal(record)
         self.check_ledger(record["sha"])
         self.check_objects(record["sha"])
@@ -4945,7 +5221,7 @@ class Agent:
             self.pause_api(
                 record, "WRITERS_FENCED", "Stopped the API before an incompatible migration."
             )
-        if self.database.busy():
+        if self.database.busy() or self.migration_lock_holders(record):
             self.drain_writers(record)
         try:
             self.begin_deployment(record, prefix)
@@ -4989,19 +5265,47 @@ class Agent:
         waited = 0.0
         intervals = iter((0.25, 0.5))
         while waited < budget:
-            if not self.database.busy():
+            if not self.database.busy() and not self.migration_lock_holders(record):
                 return
             interval = min(next(intervals, 1.0), budget - waited)
             self.sleep(interval)
             waited += interval
-        if self.database.busy():
+        busy = self.database.busy()
+        holders = self.migration_lock_holders(record)
+        if busy or holders:
             if not record["writers_fenced"]:
                 self.restore_previous_api(record)
+            if busy:
+                raise Block(
+                    "Database work outside the API is still active"
+                    f" {self.config.drain_timeout_seconds} s after pausing the API;"
+                    " migration retries next cycle."
+                )
             raise Block(
-                "Database work outside the API is still active"
-                f" {self.config.drain_timeout_seconds} s after pausing the API;"
-                " migration retries next cycle."
+                f"The migration would wait for locks {self.config.drain_timeout_seconds} s"
+                f" after pausing the API: {'; '.join(holders[:3])}. Migration retries next cycle."
             )
+
+    def migration_lock_holders(self, record: dict[str, Any]) -> list[str]:
+        """Sessions the pending migrations' locks would queue behind (empty if none).
+
+        Targets come from the release's own analysis; a migration without a complete
+        analysis makes a lock on any table count.
+        """
+        applied = set(self.database.applied())
+        pending = [v for v in record.get("added_migrations") or [] if v not in applied]
+        if not pending:
+            return []
+        analyses = record.get("migration_analysis") or {}
+        tables: list[str] | None = []
+        for version in pending:
+            analysis = analyses.get(str(version))
+            if not analysis or analysis.get("target_gaps") is None or analysis["target_gaps"]:
+                tables = None
+                break
+            assert tables is not None
+            tables += [t for t in analysis.get("target_tables") or [] if t not in tables]
+        return self.database.lock_holders(tables)
 
     def after_failed_migration(self, record: dict[str, Any]) -> None:
         """Goose applies each file in its own transaction; restore service on what remains."""
@@ -5342,7 +5646,10 @@ def build_agent(config: Config) -> Agent:
     environment = load_environment(config.runtime_env)
     mirror = config.state_dir / "mirror.git"
     database = PostgresDatabase(
-        environment, config.workspace / ".tools", config.migration_statement_timeout_seconds
+        environment,
+        config.workspace / ".tools",
+        config.migration_statement_timeout_seconds,
+        config.migration_lock_timeout_seconds,
     )
     return Agent(
         config=config,
