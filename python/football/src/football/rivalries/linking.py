@@ -28,7 +28,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from football.product.domain import normalize_team_name
-from football.rivalries.bindings import SQUAD_MARKER, country_keys
+from football.rivalries.bindings import SQUAD_MARKER, club_country_keys, country_keys
 
 RULE = "name-variant-meeting-v1"
 # Words that never identify a club on their own.
@@ -295,7 +295,7 @@ def _blocking_reason(
         return "SEVERAL_CLUBS_MATCH"
     if team.team_id in linked_elsewhere:
         return "TEAM_LINKED_ELSEWHERE"
-    if not frozenset().union(*(country_keys(c) for c in team.countries)) & country_keys(
+    if not frozenset().union(*(country_keys(c) for c in team.countries)) & club_country_keys(
         club.country
     ):
         return "NO_COUNTRY_EVIDENCE"
@@ -309,7 +309,7 @@ def _country(club: TargetClub, team: Candidate) -> bool | None:
     known = frozenset().union(*(country_keys(country) for country in team.countries))
     if not known:
         return None
-    return bool(known & country_keys(club.country))
+    return bool(known & club_country_keys(club.country))
 
 
 def _target_clubs(connection: Connection[Any]) -> dict[str, TargetClub]:

@@ -1,6 +1,6 @@
 {
  "schema_version": "rivalry-registry-v1",
- "registry_version": "2026-11-15.3",
+ "registry_version": "2026-12-13.1",
  "curated_at": "2026-11-15T14:00:00Z",
  "curated_by": "matchforge-rivalry-registry-v1",
  "verification_policy": "VERIFIED entries cite a dedicated English Wikipedia rivalry article or a cited independent press report; other entries are CANDIDATE and need Admin review.",
@@ -20,6 +20,8 @@
    "name": "Borussia Mönchengladbach",
    "country": "Germany",
    "aliases": [
+    "Bor. Mönchengladbach",
+    "Borussia M'gladbach",
     "Borussia Mönchengladbach"
    ],
    "founded": "1900-01-01",
@@ -224,6 +226,7 @@
    "name": "Shandong Taishan F.C.",
    "country": "China",
    "aliases": [
+    "Shandong Luneng",
     "Shandong Taishan F.C."
    ],
    "founded": "1993-01-01",
@@ -276,6 +279,7 @@
    "country": "Morocco",
    "aliases": [
     "Raja CA",
+    "Raja Casablanca",
     "Raja Club Athletic"
    ],
    "founded": "1949-03-20",
@@ -286,6 +290,8 @@
    "name": "Ceará Sporting Club",
    "country": "Brazil",
    "aliases": [
+    "Ceará",
+    "Ceará SC",
     "Ceará Sporting Club"
    ],
    "founded": "1914-01-01",
@@ -438,6 +444,7 @@
    "name": "PFC Lokomotiv Plovdiv",
    "country": "Bulgaria",
    "aliases": [
+    "Lokomotiv Plovdiv",
     "PFC Lokomotiv Plovdiv"
    ],
    "founded": "1926-07-26",
@@ -509,6 +516,7 @@
    "name": "HIFK Fotboll",
    "country": "Finland",
    "aliases": [
+    "HIFK",
     "HIFK Fotboll"
    ],
    "founded": "1897-01-01",
@@ -601,7 +609,10 @@
    "name": "AaB Fodbold",
    "country": "Denmark",
    "aliases": [
-    "AaB Fodbold"
+    "AaB",
+    "AaB Fodbold",
+    "Aalborg",
+    "Aalborg BK"
    ],
    "founded": "1885-05-13",
    "dissolved": null
@@ -703,6 +714,8 @@
    "name": "Örgryte IS Fotboll",
    "country": "Sweden",
    "aliases": [
+    "Örgryte",
+    "Örgryte IS",
     "Örgryte IS Fotboll"
    ],
    "founded": null,
@@ -786,7 +799,10 @@
    "name": "Racing de Santander",
    "country": "Spain",
    "aliases": [
-    "Racing de Santander"
+    "Racing Santander",
+    "Racing de Santander",
+    "Real Racing Club de Santander",
+    "Santander"
    ],
    "founded": "1913-02-23",
    "dissolved": null
@@ -837,7 +853,8 @@
    "name": "Doxa Drama F.C.",
    "country": "Greece",
    "aliases": [
-    "Doxa Drama F.C."
+    "Doxa Drama F.C.",
+    "Doxa Dramas"
    ],
    "founded": "1918-01-01",
    "dissolved": null
@@ -867,6 +884,7 @@
    "name": "FC Dynamo Saint Petersburg",
    "country": "Russia",
    "aliases": [
+    "Dinamo St. Petersburg",
     "FC Dynamo Saint Petersburg"
    ],
    "founded": "1922-01-01",
@@ -1008,6 +1026,7 @@
    "name": "Tonnerre Yaoundé",
    "country": "Cameroon",
    "aliases": [
+    "Tonnerre",
     "Tonnerre Yaoundé"
    ],
    "founded": "1974-01-01",
@@ -1018,6 +1037,7 @@
    "name": "Olympique de Marseille",
    "country": "France",
    "aliases": [
+    "Olympique Marseille",
     "Olympique de Marseille"
    ],
    "founded": "1899-08-31",
@@ -1080,6 +1100,7 @@
    "name": "Hapoel Ramat Gan Giv'atayim F.C.",
    "country": "Israel",
    "aliases": [
+    "Hapoel Ramat Gan",
     "Hapoel Ramat Gan Giv'atayim F.C.",
     "Hapoel Ramat Gan Givatayim F.C."
    ],
@@ -1173,6 +1194,7 @@
    "name": "FUS de Rabat",
    "country": "Morocco",
    "aliases": [
+    "FUS Rabat",
     "FUS de Rabat",
     "Fath Union Sport"
    ],
@@ -1224,7 +1246,8 @@
    "name": "Independiente Santa Fe",
    "country": "Colombia",
    "aliases": [
-    "Independiente Santa Fe"
+    "Independiente Santa Fe",
+    "Santa Fe"
    ],
    "founded": "1941-01-01",
    "dissolved": null
@@ -1244,6 +1267,7 @@
    "name": "ŠD NŠ Mura 05",
    "country": "Slovenia",
    "aliases": [
+    "Mura",
     "NŠ Mura",
     "ŠD NŠ Mura 05"
    ],
@@ -1490,8 +1514,9 @@
   {
    "club_key": "wikidata:Q15732501",
    "name": "Europa FC",
-   "country": "United-Kingdom",
+   "country": "Gibraltar",
    "aliases": [
+    "Europa",
     "Europa F.C.",
     "Europa FC"
    ],
@@ -1820,6 +1845,7 @@
    "name": "KSZO Ostrowiec Świętokrzyski",
    "country": "Poland",
    "aliases": [
+    "KSZO 1929",
     "KSZO Ostrowiec Świętokrzyski"
    ],
    "founded": "1929-01-01",
@@ -1850,6 +1876,7 @@
    "name": "GNK Dinamo Zagreb",
    "country": "Croatia",
    "aliases": [
+    "Dinamo Zagreb",
     "GNK Dinamo Zagreb"
    ],
    "founded": "1911-01-01",
@@ -1882,7 +1909,9 @@
    "country": "Brazil",
    "aliases": [
     "CR Flamengo",
-    "Clube de Regatas do Flamengo"
+    "Clube de Regatas do Flamengo",
+    "Flamengo",
+    "Flamengo RJ"
    ],
    "founded": "1895-11-15",
    "dissolved": null
@@ -2116,7 +2145,10 @@
    "name": "Club de Gimnasia y Esgrima La Plata",
    "country": "Argentina",
    "aliases": [
-    "Club de Gimnasia y Esgrima La Plata"
+    "Club de Gimnasia y Esgrima La Plata",
+    "Gimnasia L.P.",
+    "Gimnasia La Plata",
+    "Gimnasia de La Plata"
    ],
    "founded": "1887-06-03",
    "dissolved": null
@@ -2480,7 +2512,8 @@
    "name": "FC Guria Lanchkhuti",
    "country": "Georgia",
    "aliases": [
-    "FC Guria Lanchkhuti"
+    "FC Guria Lanchkhuti",
+    "Guria"
    ],
    "founded": "1924-01-01",
    "dissolved": null
@@ -2621,6 +2654,8 @@
    "name": "Esporte Clube Bahia",
    "country": "Brazil",
    "aliases": [
+    "Bahia",
+    "EC Bahia",
     "Esporte Clube Bahia"
    ],
    "founded": "1931-01-01",
@@ -2753,7 +2788,9 @@
    "name": "AC ChievoVerona",
    "country": "Italy",
    "aliases": [
-    "AC ChievoVerona"
+    "AC ChievoVerona",
+    "Chievo",
+    "Chievo Verona"
    ],
    "founded": "1929-01-01",
    "dissolved": null
@@ -2763,6 +2800,7 @@
    "name": "Red Bull New York",
    "country": "USA",
    "aliases": [
+    "New York RB",
     "New York Red Bulls",
     "Red Bull New York"
    ],
@@ -2917,6 +2955,7 @@
    "name": "Helsingborgs IF",
    "country": "Sweden",
    "aliases": [
+    "Helsingborg",
     "Helsingborgs IF"
    ],
    "founded": "1907-06-04",
@@ -2979,6 +3018,8 @@
    "name": "Helsingin Jalkapalloklubi",
    "country": "Finland",
    "aliases": [
+    "HJK",
+    "HJK Helsinki",
     "Helsingin Jalkapalloklubi"
    ],
    "founded": "1907-01-01",
@@ -3020,6 +3061,7 @@
    "name": "NK Maribor",
    "country": "Slovenia",
    "aliases": [
+    "Maribor",
     "NK Maribor"
    ],
    "founded": "1960-01-01",
@@ -3070,6 +3112,8 @@
    "name": "Latina Calcio 1932",
    "country": "Italy",
    "aliases": [
+    "Latina",
+    "Latina Calcio",
     "Latina Calcio 1932"
    ],
    "founded": "1945-01-01",
@@ -3090,6 +3134,7 @@
    "name": "Tromsø IL",
    "country": "Norway",
    "aliases": [
+    "Tromsø",
     "Tromsø IL"
    ],
    "founded": "1920-09-20",
@@ -3120,6 +3165,8 @@
    "name": "Estudiantes de La Plata",
    "country": "Argentina",
    "aliases": [
+    "Estudiantes L.P.",
+    "Estudiantes La Plata",
     "Estudiantes de La Plata"
    ],
    "founded": "1905-08-04",
@@ -3130,7 +3177,8 @@
    "name": "Club Atlético Independiente",
    "country": "Argentina",
    "aliases": [
-    "Club Atlético Independiente"
+    "Club Atlético Independiente",
+    "Independiente"
    ],
    "founded": "1905-01-01",
    "dissolved": null
@@ -3140,7 +3188,8 @@
    "name": "Club Atlético Vélez Sarsfield",
    "country": "Argentina",
    "aliases": [
-    "Club Atlético Vélez Sarsfield"
+    "Club Atlético Vélez Sarsfield",
+    "Vélez Sarsfield"
    ],
    "founded": "1910-01-01",
    "dissolved": null
@@ -3222,7 +3271,9 @@
    "name": "Sport Club do Recife",
    "country": "Brazil",
    "aliases": [
-    "Sport Club do Recife"
+    "SC Recife",
+    "Sport Club do Recife",
+    "Sport Recife"
    ],
    "founded": "1905-01-01",
    "dissolved": null
@@ -3282,7 +3333,9 @@
    "name": "AIK Fotboll",
    "country": "Sweden",
    "aliases": [
-    "AIK Fotboll"
+    "AIK",
+    "AIK Fotboll",
+    "AIK Stockholm"
    ],
    "founded": "1896-01-01",
    "dissolved": null
@@ -3292,7 +3345,9 @@
    "name": "Grêmio FBPA",
    "country": "Brazil",
    "aliases": [
-    "Grêmio FBPA"
+    "Grêmio",
+    "Grêmio FBPA",
+    "Grêmio Porto Alegre"
    ],
    "founded": "1903-09-15",
    "dissolved": null
@@ -3374,7 +3429,9 @@
    "name": "TPS Turku",
    "country": "Finland",
    "aliases": [
+    "TPS",
     "TPS Turku",
+    "Turku PS",
     "Turun Palloseura"
    ],
    "founded": "1922-01-01",
@@ -3541,6 +3598,7 @@
    "name": "U.S. Olbia 1905",
    "country": "Italy",
    "aliases": [
+    "Olbia",
     "Olbia Calcio 1905",
     "U.S. Olbia 1905"
    ],
@@ -3715,7 +3773,8 @@
    "name": "Club Deportivo El Nacional",
    "country": "Ecuador",
    "aliases": [
-    "Club Deportivo El Nacional"
+    "Club Deportivo El Nacional",
+    "El Nacional"
    ],
    "founded": "1964-01-01",
    "dissolved": null
@@ -3807,6 +3866,7 @@
    "name": "SS Lazio",
    "country": "Italy",
    "aliases": [
+    "Lazio",
     "SS Lazio"
    ],
    "founded": "1900-01-09",
@@ -3828,7 +3888,8 @@
    "name": "Polonia Warsaw",
    "country": "Poland",
    "aliases": [
-    "Polonia Warsaw"
+    "Polonia Warsaw",
+    "Polonia Warszawa"
    ],
    "founded": "1911-11-19",
    "dissolved": null
@@ -3848,7 +3909,8 @@
    "name": "NK Veres Rivne",
    "country": "Ukraine",
    "aliases": [
-    "NK Veres Rivne"
+    "NK Veres Rivne",
+    "Veres Rivne"
    ],
    "founded": "1957-01-01",
    "dissolved": null
@@ -3889,6 +3951,7 @@
    "name": "Goytacaz Futebol Clube",
    "country": "Brazil",
    "aliases": [
+    "Goytacaz",
     "Goytacaz Futebol Clube"
    ],
    "founded": "1912-01-01",
@@ -3909,6 +3972,7 @@
    "name": "Ferroviário Atlético Clube",
    "country": "Brazil",
    "aliases": [
+    "Ferroviário",
     "Ferroviário Atlético Clube",
     "Ferroviário Atlético Clube (CE)"
    ],
@@ -4062,7 +4126,8 @@
    "name": "AS Roma",
    "country": "Italy",
    "aliases": [
-    "AS Roma"
+    "AS Roma",
+    "Roma"
    ],
    "founded": "1927-06-07",
    "dissolved": null
@@ -4104,7 +4169,8 @@
    "name": "AS Real Bamako",
    "country": "Mali",
    "aliases": [
-    "AS Real Bamako"
+    "AS Real Bamako",
+    "Réal Bamako"
    ],
    "founded": "1960-01-01",
    "dissolved": null
@@ -4301,7 +4367,8 @@
    "name": "AC Bellinzona",
    "country": "Switzerland",
    "aliases": [
-    "AC Bellinzona"
+    "AC Bellinzona",
+    "Bellinzona"
    ],
    "founded": "1904-01-01",
    "dissolved": null
@@ -4342,6 +4409,7 @@
    "name": "Asociación Deportiva Carmelita",
    "country": "Costa-Rica",
    "aliases": [
+    "AD Carmelita",
     "Asociación Deportiva Carmelita"
    ],
    "founded": "1936-01-01",
@@ -4425,6 +4493,7 @@
    "name": "Club Atlético Brown",
    "country": "Argentina",
    "aliases": [
+    "Brown de Adrogué",
     "Club Atlético Brown"
    ],
    "founded": "1945-03-03",
@@ -4488,6 +4557,8 @@
    "name": "Aarhus Gymnastikforening",
    "country": "Denmark",
    "aliases": [
+    "AGF",
+    "Aarhus",
     "Aarhus Gymnastikforening"
    ],
    "founded": "1880-01-01",
@@ -4726,7 +4797,8 @@
    "name": "NK Olimpija Ljubljana",
    "country": "Slovenia",
    "aliases": [
-    "NK Olimpija Ljubljana"
+    "NK Olimpija Ljubljana",
+    "Olimpija Ljubljana"
    ],
    "founded": "2005-01-01",
    "dissolved": null
@@ -4888,6 +4960,8 @@
    "name": "FC Ararat Yerevan",
    "country": "Armenia",
    "aliases": [
+    "Ararat",
+    "Ararat Yerevan",
     "FC Ararat Yerevan"
    ],
    "founded": "1935-05-10",
@@ -4898,7 +4972,9 @@
    "name": "FK Vardar",
    "country": "Macedonia",
    "aliases": [
-    "FK Vardar"
+    "FK Vardar",
+    "Vardar",
+    "Vardar Skopje"
    ],
    "founded": "1947-01-01",
    "dissolved": null
@@ -5053,7 +5129,8 @@
    "name": "CD Ebro",
    "country": "Spain",
    "aliases": [
-    "CD Ebro"
+    "CD Ebro",
+    "Ebro"
    ],
    "founded": "1942-01-01",
    "dissolved": null
@@ -5138,7 +5215,8 @@
    "name": "FK Pelister",
    "country": "Macedonia",
    "aliases": [
-    "FK Pelister"
+    "FK Pelister",
+    "Pelister"
    ],
    "founded": "1945-01-01",
    "dissolved": null
@@ -5188,7 +5266,8 @@
    "name": "Hakoah Amidar Ramat Gan F.C.",
    "country": "Israel",
    "aliases": [
-    "Hakoah Amidar Ramat Gan F.C."
+    "Hakoah Amidar Ramat Gan F.C.",
+    "Hakoah Ramat Gan"
    ],
    "founded": "1959-01-01",
    "dissolved": null
@@ -5198,6 +5277,7 @@
    "name": "Gimnástica de Torrelavega",
    "country": "Spain",
    "aliases": [
+    "Gimnástica Torrelavega",
     "Gimnástica de Torrelavega"
    ],
    "founded": "1907-01-01",
@@ -5340,7 +5420,9 @@
    "name": "FC Kairat",
    "country": "Kazakhstan",
    "aliases": [
-    "FC Kairat"
+    "FC Kairat",
+    "FK Kairat",
+    "Kairat Almaty"
    ],
    "founded": "1954-01-01",
    "dissolved": null
@@ -5567,6 +5649,7 @@
    "name": "FK Bodø/Glimt",
    "country": "Norway",
    "aliases": [
+    "Bodø/Glimt",
     "FK Bodø/Glimt",
     "Glimt"
    ],
@@ -5774,6 +5857,7 @@
    "name": "Club Nacional de Football",
    "country": "Uruguay",
    "aliases": [
+    "Club Nacional",
     "Club Nacional de Football"
    ],
    "founded": "1899-05-14",
@@ -5784,7 +5868,8 @@
    "name": "CR Vasco da Gama",
    "country": "Brazil",
    "aliases": [
-    "CR Vasco da Gama"
+    "CR Vasco da Gama",
+    "Vasco da Gama"
    ],
    "founded": "1898-08-21",
    "dissolved": null
@@ -5794,7 +5879,9 @@
    "name": "C.D. Guadalajara",
    "country": "Mexico",
    "aliases": [
-    "C.D. Guadalajara"
+    "C.D. Guadalajara",
+    "Deportivo Guadalajara",
+    "Guadalajara Chivas"
    ],
    "founded": "1906-05-08",
    "dissolved": null
@@ -6114,7 +6201,8 @@
    "name": "Shanghai Port F.C.",
    "country": "China",
    "aliases": [
-    "Shanghai Port F.C."
+    "Shanghai Port F.C.",
+    "Shanghai SIPG"
    ],
    "founded": "2005-12-25",
    "dissolved": null
@@ -6391,6 +6479,9 @@
    "name": "Mohun Bagan Super Giant",
    "country": "India",
    "aliases": [
+    "ATK Mohun Bagan",
+    "Mohun Bagan",
+    "Mohun Bagan SG",
     "Mohun Bagan Super Giant"
    ],
    "founded": null,
@@ -6997,7 +7088,8 @@
    "name": "Newcastle Jets FC",
    "country": "Australia",
    "aliases": [
-    "Newcastle Jets FC"
+    "Newcastle Jets FC",
+    "Newcastle United Jets"
    ],
    "founded": "2000-01-01",
    "dissolved": null
@@ -7068,7 +7160,9 @@
    "name": "Clube Náutico Capibaribe",
    "country": "Brazil",
    "aliases": [
-    "Clube Náutico Capibaribe"
+    "Clube Náutico Capibaribe",
+    "Náutico",
+    "Náutico Recife"
    ],
    "founded": "1901-01-01",
    "dissolved": null
@@ -7203,6 +7297,7 @@
    "name": "Quilmes Atlético Club",
    "country": "Argentina",
    "aliases": [
+    "Quilmes",
     "Quilmes Atlético Club"
    ],
    "founded": "1887-11-27",
@@ -7325,7 +7420,9 @@
    "name": "Club Atlético Colón",
    "country": "Argentina",
    "aliases": [
-    "Club Atlético Colón"
+    "Club Atlético Colón",
+    "Colón Santa Fe",
+    "Colón de Santa Fe"
    ],
    "founded": "1905-05-05",
    "dissolved": null
@@ -7647,7 +7744,8 @@
    "name": "Bohemians 1905",
    "country": "Czech-Republic",
    "aliases": [
-    "Bohemians 1905"
+    "Bohemians 1905",
+    "Bohemians Praha 1905"
    ],
    "founded": "1905-01-01",
    "dissolved": null
@@ -7891,7 +7989,11 @@
    "name": "Deportivo de A Coruña",
    "country": "Spain",
    "aliases": [
-    "Deportivo de A Coruña"
+    "Deportivo A Coruña",
+    "Deportivo La Coruña",
+    "Deportivo de A Coruña",
+    "La Coruña",
+    "RC Deportivo La Coruña"
    ],
    "founded": "1906-03-02",
    "dissolved": null
@@ -7901,6 +8003,8 @@
    "name": "RCD Espanyol de Barcelona",
    "country": "Spain",
    "aliases": [
+    "Espanyol",
+    "Espanyol Barcelona",
     "RCD Espanyol",
     "RCD Espanyol de Barcelona"
    ],
@@ -7992,6 +8096,7 @@
    "name": "Persita Tangerang",
    "country": "Indonesia",
    "aliases": [
+    "Persita",
     "Persita Tangerang"
    ],
    "founded": "1953-01-01",
@@ -8138,6 +8243,7 @@
    "name": "RB Linense",
    "country": "Spain",
    "aliases": [
+    "Linense",
     "RB Linense",
     "Real Balompédica Linense"
    ],
@@ -21878,7 +21984,7 @@
    "rivalry_types": [
     "SAME_CITY"
    ],
-   "geographic_scope": "INTERNATIONAL",
+   "geographic_scope": "CITY",
    "competition_scope": [
     "LEAGUE",
     "CUP"

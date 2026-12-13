@@ -1,11 +1,12 @@
 """Bind canonical MatchForge teams to registry clubs.
 
 Rule ``name-country-v1``: a team binds to a club when one of the team's names
-(its product name or any provider alias, normalized with ``normalize_team_name``)
+(its product name, a provider alias or a canonical alias, all normalized with
+``normalize_team_name``)
 equals one of the club's curated aliases, and the club's country is among the
 team's countries (product team, provider aliases, or league competitions it
-played in). A team that matches more than one club is left unbound and reported.
-Admin bindings and rejections are never changed here.
+played in; a few clubs play in a neighbour's league). A team that matches more
+than one club is left unbound and reported. Admin bindings and rejections are never changed here.
 """
 
 from __future__ import annotations
@@ -36,6 +37,9 @@ _COUNTRY_SYNONYMS = {
     "turkiye": "turkey",
     "peoplesrepublicofchina": "china",
 }
+# Clubs that play in a neighbouring country's league, which is the only country
+# evidence some of their teams have (Toronto FC in MLS, Wellington Phoenix in the A-League).
+_NEIGHBOUR_LEAGUES = {"canada": "usa", "newzealand": "australia"}
 # Women's, youth and reserve sides share club names in provider aliases. They are
 # never bound automatically; an Admin can bind them to a dedicated club.
 SQUAD_MARKER = re.compile(
@@ -54,6 +58,12 @@ def country_keys(value: str | None) -> frozenset[str]:
     if key in _NOT_A_COUNTRY:
         return frozenset()
     return _UNITED_KINGDOM if key in _UNITED_KINGDOM else frozenset({key})
+
+
+def club_country_keys(value: str) -> frozenset[str]:
+    """Countries whose teams can be this club: its own, and a neighbour's league it plays in."""
+    keys = country_keys(value)
+    return keys | {_NEIGHBOUR_LEAGUES[key] for key in keys if key in _NEIGHBOUR_LEAGUES}
 
 
 @dataclass(frozen=True)
@@ -105,7 +115,7 @@ def _team_matches(team: Team, by_alias: Mapping[str, list[Club]]) -> dict[str, M
     found: dict[str, Match] = {}
     for name in sorted(team.names):
         for club in by_alias.get(name, ()):
-            if country_keys(club.country) & team_keys and club.club_key not in found:
+            if club_country_keys(club.country) & team_keys and club.club_key not in found:
                 found[club.club_key] = Match(
                     team.team_id, club.club_key, name, tuple(sorted(team.countries))
                 )
@@ -173,8 +183,10 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
             teams.setdefault(team_id, Team(team_id)).names.add(normalized)
     for team_id, name, country in connection.execute(
         "SELECT team_id,normalized_name,country FROM football.product_team_aliases "
-        "WHERE normalized_name = ANY(%s)",
-        (sorted(aliases),),
+        "WHERE normalized_name = ANY(%(names)s) "
+        "UNION SELECT team_id,normalized_name,country FROM football.canonical_team_aliases "
+        "WHERE active AND normalized_name = ANY(%(names)s)",
+        {"names": sorted(aliases)},
     ):
         team = teams.setdefault(team_id, Team(team_id))
         team.names.add(name)
@@ -182,11 +194,11 @@ def load_candidate_teams(connection: Connection[Any], aliases: frozenset[str]) -
             team.countries.add(country)
     for team_id, team in teams.items():
         team.squad_side = team_id in squad_sides
-    _add_team_countries(connection, teams)
+    add_team_countries(connection, teams)
     return list(teams.values())
 
 
-def _add_team_countries(connection: Connection[Any], teams: dict[UUID, Team]) -> None:
+def add_team_countries(connection: Connection[Any], teams: dict[UUID, Team]) -> None:
     ids = list(teams)
     for team_id, country in connection.execute(
         """SELECT team.team_id, t.country FROM unnest(%s::uuid[]) AS team(team_id)
@@ -228,7 +240,7 @@ def _retire_stale(
             "DELETE FROM football.rivalry_team_bindings WHERE club_key=%s AND team_id=%s",
             key,
         )
-        _binding_event(connection, key, "UNBOUND_STALE", actor, {"rule": RULE})
+        binding_event(connection, key, "UNBOUND_STALE", actor, {"rule": RULE})
         del existing[key]
         summary.unbound_stale += 1
 
@@ -265,13 +277,13 @@ def _bind(
         "VALUES (%s,%s,'ACTIVE','NAME_COUNTRY',%s,%s)",
         (match.club_key, match.team_id, Jsonb(evidence), actor),
     )
-    _binding_event(connection, key, "BOUND", actor, evidence)
+    binding_event(connection, key, "BOUND", actor, evidence)
     active_by_team[match.team_id] = match.club_key
     existing[key] = ("ACTIVE", "NAME_COUNTRY")
     summary.bound += 1
 
 
-def _binding_event(
+def binding_event(
     connection: Connection[Any],
     key: tuple[str, UUID],
     action: str,
