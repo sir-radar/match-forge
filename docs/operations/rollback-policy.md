@@ -629,6 +629,8 @@ Restore reuse is not adopted. Treating a rehearsal of a point taken within the
 previous 24 hours as evidence for a new high-risk migration would prove only
 that an older point restores, not the fresh one that protects the migration.
 It stays disabled and unimplemented unless a reviewed recovery policy adopts it.
+A faster fresh point from a physical standby is proposed, not adopted, in the
+[replica-backed recovery investigation](replica-backed-recovery-investigation-2026-12-14.md).
 
 The point that preceded migration `202611200300` on 17 November 2026
 (release `r20261117T143145-64aff324`, 30.3 GB) took 1,854 s for the backup
