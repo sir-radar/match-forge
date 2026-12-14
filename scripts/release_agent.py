@@ -46,13 +46,17 @@ from scripts.pr_assessment import REPOSITORY
 from scripts.pr_ci_window import Verification
 from scripts.pr_policy import GitTree
 from scripts.release_backup_store import (
+    COPY_OVERDUE_INTERVAL_MINUTES,
     LOCAL_DOES_NOT_PROTECT_AGAINST,
     LOCAL_PROTECTS_AGAINST,
     StorePolicy,
     capacity_problem,
+    copy_retry_delay,
     directory_bytes,
     location_problem,
+    restic_error_line,
     retention_plan,
+    volume_identity,
 )
 from scripts.release_environment import (
     CONTRACT_PATH,
@@ -388,6 +392,10 @@ class Config:
     # The point-in-time archive (scripts/pitr_archive.py); inactive unless enabled here.
     pitr: dict[str, Any] | None = None
     backup_schedule_hours: int = 24
+    # Once the oldest point missing from a copy destination is this old, busy
+    # cycles copy the newest pending point (at most hourly) instead of waiting
+    # for an idle cycle that a steady stream of merges may never leave.
+    copy_overdue_hours: int = 6
     restore_rehearsal_days: int = 7
     integrity_check_days: int = 7
     ci_window: Path | None = None
@@ -423,6 +431,7 @@ class Config:
             protected_paths=tuple(Path(p) for p in value.get("protected_paths", ())),
             pitr=value.get("pitr"),
             backup_schedule_hours=int(value.get("backup_schedule_hours", 24)),
+            copy_overdue_hours=max(1, int(value.get("copy_overdue_hours", 6))),
             restore_rehearsal_days=int(value.get("restore_rehearsal_days", 7)),
             integrity_check_days=int(value.get("integrity_check_days", 7)),
             ci_window=Path(value["ci_window"]) if value.get("ci_window") else None,
@@ -1521,8 +1530,15 @@ class ResticBackups:
                 check=True,
                 timeout=timeout,
             ).stdout
-        except (BackupError, OSError, subprocess.SubprocessError) as error:
-            raise Block(f"{target.name}: repository is unreachable.") from error
+        except BackupError as error:
+            raise Block(f"{target.name}: {error.code} — {error}") from error
+        except subprocess.CalledProcessError as error:
+            cause = restic_error_line(error.stderr or "")
+            raise Block(f"{target.name}: Restic exited {error.returncode}: {cause}") from error
+        except subprocess.TimeoutExpired as error:
+            raise Block(f"{target.name}: Restic {args[0]} timed out after {timeout}s.") from error
+        except OSError as error:
+            raise Block(f"{target.name}: repository is unreachable ({error.strerror}).") from error
 
     def reachable(self) -> tuple[list[ResticDestination], dict[str, str]]:
         found, reasons = [], {}
@@ -2040,9 +2056,17 @@ class ResticBackups:
         idle: bool,
         publish_copy: Callable[[str, str], None],
     ) -> dict[str, str]:
-        """Replicate verified points only during maintenance. Persist each verified copy."""
+        """Copy verified points to each attached copy destination and verify each copy.
+
+        Idle cycles copy everything pending. Busy cycles copy only the newest pending
+        point, at most hourly, once the oldest has waited ``copy_overdue_hours``: a
+        steady stream of merges must not leave the newest point on one disk for days.
+        A failed attempt is recorded with its cause and retried after a backoff.
+        """
         catalog = self.catalog()
+        now = self.clock()
         sources = {d.repository_id: d for d in destinations}
+        attempts = catalog.setdefault("copy_attempts", {})
         results: dict[str, str] = {}
         for spec in self.config.backup_destinations:
             if spec.get("copy") is not True:
@@ -2053,33 +2077,161 @@ class ResticBackups:
             if target is None:
                 continue
             pending = self.pending_copies(catalog, target)
+            record = attempts.setdefault(name, {})
             if not pending:
                 results[name] = "COMPLETED"
                 continue
             available = [point for point in pending if point["repository_id"] in sources]
-            if not idle or not available:
+            batch = self.copy_batch(available, record, idle, now)
+            if not batch:
                 continue
             publish_copy(name, "RUNNING")
-            try:
-                self.copy_and_verify(catalog, target, sources, available)
-            except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError):
-                results[name] = "FAILED"
-            else:
-                if len(available) == len(pending):
-                    results[name] = "COMPLETED"
+            done = self.attempt_copy(catalog, target, sources, batch, record, idle)
+            results[name] = (
+                "FAILED" if not done else "COMPLETED" if len(batch) == len(pending) else "PENDING"
+            )
+            self.save_catalog(catalog)
             publish_copy(name, results[name])
         return results
 
+    def attempt_copy(
+        self,
+        catalog: dict[str, Any],
+        target: ResticDestination,
+        sources: dict[str, ResticDestination],
+        batch: list[dict[str, Any]],
+        record: dict[str, Any],
+        idle: bool,
+    ) -> bool:
+        """Copy and verify one batch; record the cause and the next retry on failure."""
+        now = self.clock()
+        record["last_attempt_at"] = iso(now)
+        if not idle:
+            record["last_busy_attempt_at"] = iso(now)
+        try:
+            # Only locks Restic itself judges stale (no refresh for 30 minutes, or a
+            # dead process on this host) are removed; locks of live processes stay.
+            self.run(target, "unlock", timeout=300)
+            self.copy_and_verify(catalog, target, sources, batch)
+        except (Block, Retry, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
+            failures = int(record.get("failures") or 0) + 1
+            record.update(
+                failures=failures,
+                error=str(error)[:400] or type(error).__name__,
+                failed_at=iso(now),
+                next_attempt_at=iso(now + timedelta(minutes=copy_retry_delay(failures))),
+            )
+            return False
+        for key in ("failures", "error", "failed_at", "next_attempt_at"):
+            record.pop(key, None)
+        record["last_success_at"] = iso(self.clock())
+        return True
+
+    def copy_batch(
+        self,
+        available: list[dict[str, Any]],
+        record: dict[str, Any],
+        idle: bool,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        if not available:
+            return []
+        retry = record.get("next_attempt_at")
+        if retry and parse_time(retry) > now:
+            return []
+        if idle:
+            return available
+        oldest = parse_time(available[0]["captured_at"])
+        if now - oldest < timedelta(hours=self.config.copy_overdue_hours):
+            return []
+        busy = record.get("last_busy_attempt_at")
+        if busy and now - parse_time(busy) < timedelta(minutes=COPY_OVERDUE_INTERVAL_MINUTES):
+            return []
+        return available[-1:]
+
     @staticmethod
-    def pending_copies(catalog: dict[str, Any], target: ResticDestination) -> list[dict[str, Any]]:
+    def pending_copies(
+        catalog: dict[str, Any], target: ResticDestination | str
+    ) -> list[dict[str, Any]]:
+        name = target if isinstance(target, str) else target.name
+        own = None if isinstance(target, str) else target.repository_id
         return [
             p
             for p in catalog["points"]
             if p.get("verified_at")
             and not p.get("forgotten_at")
-            and p.get("repository_id") != target.repository_id
-            and (p.get("copies") or {}).get(target.name) != "COPIED"
+            and p.get("repository_id") != own
+            and (p.get("copies") or {}).get(name) != "COPIED"
         ]
+
+    def copy_status(
+        self, spec: dict[str, Any], available: bool, reason: str | None, idle: bool
+    ) -> dict[str, Any]:
+        """Why points are or are not on a copy destination, and what happens next."""
+        catalog = self.catalog()
+        now = self.clock()
+        name = spec["name"]
+        record = (catalog.get("copy_attempts") or {}).get(name) or {}
+        pending = self.pending_copies(catalog, name)
+        copied = [
+            p
+            for p in catalog["points"]
+            if not p.get("forgotten_at") and (p.get("copies") or {}).get(name) == "COPIED"
+        ]
+        newest = [
+            p for p in catalog["points"] if p.get("verified_at") and not p.get("forgotten_at")
+        ]
+        status: dict[str, Any] = {
+            "pending_points": len(pending),
+            "pending_logical_bytes": sum(int(p.get("bytes") or 0) for p in pending),
+            "pending_since": pending[0]["captured_at"] if pending else None,
+            "newest_copied_point": copied[-1]["captured_at"] if copied else None,
+            "newest_point_copied": bool(newest)
+            and (newest[-1].get("copies") or {}).get(name) == "COPIED",
+        } | {
+            key: record[key]
+            for key in (
+                "failures",
+                "error",
+                "failed_at",
+                "next_attempt_at",
+                "last_attempt_at",
+                "last_success_at",
+            )
+            if record.get(key) is not None
+        }
+        overdue_at = (
+            parse_time(pending[0]["captured_at"]) + timedelta(hours=self.config.copy_overdue_hours)
+            if pending
+            else None
+        )
+        retry = record.get("next_attempt_at")
+        if not pending:
+            state, detail = "COMPLETED", "Every retained verified point has a verified copy."
+        elif not available:
+            state = "WAITING_FOR_DESTINATION"
+            detail = (
+                f"{len(pending)} verified point(s) exist only on the primary repository"
+                f" (oldest {pending[0]['captured_at']})."
+                f" {reason or 'The destination is unavailable.'}"
+                " Copies start automatically once it is attached and identified."
+            )
+        elif retry and parse_time(retry) > now:
+            state = "RETRY_SCHEDULED"
+            detail = (
+                f"Attempt {record.get('failures')} failed at {record.get('failed_at')}:"
+                f" {record.get('error')} Next attempt at {retry}."
+            )
+        elif idle or (overdue_at is not None and now >= overdue_at):
+            state = "DUE"
+            detail = "Copying starts in the next agent cycle that holds the backup lock."
+        else:
+            state = "WAITING_FOR_IDLE"
+            detail = (
+                "Copies run between releases; if releases keep the agent busy, the newest"
+                f" point is copied anyway from {iso(overdue_at) if overdue_at else 'soon'}."
+            )
+        return status | {"state": state, "detail": detail}
 
     def copy_and_verify(
         self,
@@ -2169,6 +2321,14 @@ class ResticBackups:
             publish(status)
 
         status["copies"] = self.copy_points(destinations, idle, publish_copy)
+        available = {d.name for d in destinations}
+        status["copy_status"] = {
+            spec["name"]: self.copy_status(
+                spec, spec["name"] in available, reasons.get(spec["name"]), idle
+            )
+            for spec in self.config.backup_destinations
+            if spec.get("copy") is True
+        }
         if idle:
             try:
                 self.check_integrity(destinations)
@@ -2197,6 +2357,7 @@ class ResticBackups:
                 "role": "COPY" if spec.get("copy") else "PRIMARY",
                 "available": target is not None,
                 "reason": reasons.get(spec["name"]),
+                "location": self.location(spec, target),
             }
             if target is not None:
                 mine = [
@@ -2221,6 +2382,38 @@ class ResticBackups:
                 entry["does_not_protect_against"] = list(LOCAL_DOES_NOT_PROTECT_AGAINST)
             entries.append(entry)
         return entries
+
+    def location(self, spec: dict[str, Any], target: ResticDestination | None) -> dict[str, Any]:
+        """Where a destination physically writes: path, volume, internal or external."""
+        if target is not None and target.path is not None:
+            path: Path | None = target.path
+        elif spec["kind"] == "ENROLLED_DRIVE":
+            mount = self.environment.get("MATCHFORGE_BACKUP_MOUNT") or os.environ.get(
+                "MATCHFORGE_BACKUP_MOUNT"
+            )
+            path = Path(mount) / "MatchForgeBackup" if mount else None
+        else:
+            repository = str(spec.get("repository", ""))
+            path = Path(repository) if repository.startswith("/") else None
+        if path is None:
+            return {"path": None, "mounted": False, "storage": "UNKNOWN"}
+        if target is None and spec["kind"] == "ENROLLED_DRIVE" and not os.path.ismount(path.parent):
+            # Never describe the internal disk under an unmounted /Volumes path.
+            entry: dict[str, Any] = {"path": str(path), "mounted": False, "storage": "UNKNOWN"}
+        else:
+            entry = volume_identity(path if path.exists() else path.parent)
+            entry["path"] = str(path)
+        if spec["kind"] == "ENROLLED_DRIVE":
+            expected = self.environment.get("MATCHFORGE_BACKUP_VOLUME_UUID") or os.environ.get(
+                "MATCHFORGE_BACKUP_VOLUME_UUID"
+            )
+            entry["expected_volume_uuid"] = expected
+            entry["identity_verified"] = (
+                target is not None
+                and entry.get("storage") == "EXTERNAL"
+                and entry.get("volume_uuid") == expected
+            )
+        return entry
 
     def check_integrity(self, destinations: list[ResticDestination]) -> None:
         """Read a twentieth of each primary repository's data at the configured interval."""

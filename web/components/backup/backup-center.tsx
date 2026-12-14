@@ -77,7 +77,9 @@ function Recovery({ view }: { view: BackupView }) {
       <Fact label="Covers">{latest ? backupScopeLabel(latest.scope) : "Not recorded"}</Fact>
       <Fact label="Point-in-time recovery">{view.wal && view.wal.archive_status !== "DISABLED" ? "Not verified" : "Off: changes after a backup cannot be restored"}</Fact>
       {copies?.destinations.map((copy) => <Fact key={copy.name} label={`Release safety copy · ${copy.name}`}>
-        {copy.latest_point ? formatDate(copy.latest_point.captured_at) : "None"}{!copy.available && " · not available now"}</Fact>)}
+        {copy.latest_point ? formatDate(copy.latest_point.captured_at) : "None"}{!copy.available && " · not available now"}
+        {copies.copy_status?.[copy.name] && copies.copy_status[copy.name].state !== "COMPLETED" &&
+          <span className="mf-muted block text-xs">{copies.copy_status[copy.name].pending_points} newer point(s) not yet copied: {copies.copy_status[copy.name].detail}</span>}</Fact>)}
       {readiness && <Fact label="Release check">{releaseDecisionLabel(readiness.decision)}<span className="mf-muted block text-xs">{readiness.reason}</span></Fact>}
     </dl>
     <p className="mf-muted text-sm">Every backup is restored into a separate test database before it counts. This page never restores over the live database; follow the recovery guide in docs/recovery.md for that.</p>

@@ -263,6 +263,19 @@ export type ReleaseBackupDestination = {
   latest_point?: { snapshot_id: string; kind: string; captured_at: string; verified_at: string; bytes: number; restore_rehearsal: string | null };
   last_integrity_check_at?: string | null; repository_bytes?: number; free_bytes?: number; max_repository_bytes?: number; min_free_bytes?: number;
   keep_last?: number; keep_daily?: number; keep_weekly?: number; protects_against?: string[]; does_not_protect_against?: string[];
+  location?: ReleaseBackupLocation;
+};
+// Where a destination physically writes; storage is INTERNAL or EXTERNAL only when macOS reports it.
+export type ReleaseBackupLocation = {
+  path: string | null; mounted: boolean; storage: "INTERNAL" | "EXTERNAL" | "UNKNOWN";
+  mount_point?: string; volume_name?: string; volume_uuid?: string; filesystem?: string; bus?: string;
+  free_bytes?: number; capacity_bytes?: number; expected_volume_uuid?: string; identity_verified?: boolean;
+};
+export type ReleaseBackupCopyStatus = {
+  state: "COMPLETED" | "WAITING_FOR_DESTINATION" | "WAITING_FOR_IDLE" | "DUE" | "RETRY_SCHEDULED";
+  detail: string; pending_points: number; pending_logical_bytes: number; pending_since: string | null;
+  newest_copied_point: string | null; newest_point_copied: boolean;
+  failures?: number; error?: string; failed_at?: string; next_attempt_at?: string; last_attempt_at?: string; last_success_at?: string;
 };
 // Issue #465: the supervisor's record of the operation worker, current even during a long build.
 export type ReleaseOperationWorker = {
@@ -277,7 +290,7 @@ export type ReleaseBackupProgress = {
   started_at: string; phase: string | null; phase_started_at: string | null;
   completed: { phase: string; seconds: number }[]; finished_at?: string;
 };
-export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string> };
+export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string>; copy_status?: Record<string, ReleaseBackupCopyStatus> };
 export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target" | "next-build";
 export type BuildCacheRequest = { request_id: string; requested_at: string; caches: BuildCacheName[]; waiting_for?: string };
 export type ReleaseBuildCache = {
@@ -612,6 +625,12 @@ export function parseReleaseView(value: unknown): ReleaseView {
   }
   if (isObject(value.backups) && value.backups.copies !== undefined &&
       (!isObject(value.backups.copies) || Object.values(value.backups.copies).some((copy) => typeof copy !== "string"))) {
+    throw new ContractError("Invalid backup copy status");
+  }
+  if (isObject(value.backups) && value.backups.copy_status !== undefined &&
+      (!isObject(value.backups.copy_status) || Object.values(value.backups.copy_status).some((status) =>
+        !isObject(status) || typeof status.state !== "string" || typeof status.detail !== "string" ||
+        typeof status.pending_points !== "number" || typeof status.newest_point_copied !== "boolean"))) {
     throw new ContractError("Invalid backup copy status");
   }
   if (value.deployment_pause !== undefined && !isDeploymentPause(value.deployment_pause)) {

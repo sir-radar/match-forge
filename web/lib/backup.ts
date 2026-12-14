@@ -48,7 +48,7 @@ export type BackupView = {
   retention: BackupRetention | null; last_cleanup: { at?: string; removed?: number } | null;
   destination: { configured: BackupLocation | null; check: DestinationCheck | null; last_upload_at: string | null };
   reminder_due: boolean; drive_in_use: boolean;
-  release_copies: { destinations: { name: string; available: boolean; points: number; latest_point?: { captured_at: string } | null }[] } | null;
+  release_copies: { destinations: { name: string; available: boolean; points: number; latest_point?: { captured_at: string } | null }[]; copy_status?: Record<string, { state: string; detail: string; pending_points: number }> } | null;
   wal?: { observed_at: string; active_bytes: number; archive_status: string };
   release_readiness?: { decision: ReleaseDecision; risk: string; observed_at: string; reason: string; pitr: string };
 };
