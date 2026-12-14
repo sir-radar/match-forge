@@ -3,7 +3,10 @@ acceptance run (scripts/replica_acceptance.py) covers the real servers."""
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -355,3 +358,25 @@ def test_a_missing_volume_is_rebuilt_without_starting_an_empty_cluster(
 def test_a_healthy_standby_is_left_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     result, calls = repair_with(monkeypatch, tmp_path, ["HEALTHY"], volume=True)
     assert result["action"] == "NONE" and calls == []
+
+
+def test_a_copy_that_stops_moving_is_stopped_and_reported() -> None:
+    """A docker client can hold its stdout open after its container exited."""
+    reader, writer = os.pipe()
+    os.write(writer, b"x" * 1024)  # some data, then nothing and no end
+    source = os.fdopen(reader, "rb", buffering=0)
+    stopped: list[bool] = []
+
+    def stop() -> None:
+        stopped.append(True)
+        os.close(writer)  # what killing the source process does to the pipe
+
+    with pytest.raises(ReplicaError) as raised:
+        rr.tee_digest(source, io.BytesIO(), 0.5, stop, "ARCHIVE_STALLED")
+    assert raised.value.code == "ARCHIVE_STALLED" and stopped and "1024 bytes" in str(raised.value)
+
+
+def test_a_copy_that_keeps_moving_is_hashed_whole() -> None:
+    data = b"y" * (3 << 20)
+    digest, total = rr.tee_digest(io.BytesIO(data), io.BytesIO(), 0.5)
+    assert total == len(data) and digest == hashlib.sha256(data).hexdigest()

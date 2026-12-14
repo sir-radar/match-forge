@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -552,7 +553,13 @@ SELECT 'SPCMAP|' || length(:'spcmap');
         )
         assert source.stdout is not None and backup.stdin is not None
         try:
-            digest, total = tee_digest(source.stdout, backup.stdin)
+            digest, total = tee_digest(
+                source.stdout,
+                backup.stdin,
+                self.config.stall_seconds,
+                lambda: kill_all(source, backup),
+                "ARCHIVE_STALLED",
+            )
             backup.stdin.close()
         except BrokenPipeError:
             digest, total = "", 0
@@ -626,7 +633,13 @@ SELECT 'SPCMAP|' || length(:'spcmap');
         )
         assert dump.stdout is not None and untar.stdin is not None
         try:
-            digest, _ = tee_digest(dump.stdout, untar.stdin)
+            digest, _ = tee_digest(
+                dump.stdout,
+                untar.stdin,
+                self.config.stall_seconds,
+                lambda: kill_all(dump, untar),
+                "RESTORE_STALLED",
+            )
             untar.stdin.close()
         except BrokenPipeError:
             digest = ""
@@ -1039,12 +1052,50 @@ def tail(handle: IO[bytes], size: int = 300) -> str:
     return " ".join(errors or lines[-2:])[-size:]
 
 
-def tee_digest(source: IO[bytes], sink: IO[bytes]) -> tuple[str, int]:
+def kill_all(*processes: subprocess.Popen[bytes]) -> None:
+    for process in processes:
+        with contextlib.suppress(OSError):
+            process.kill()
+
+
+def tee_digest(
+    source: IO[bytes],
+    sink: IO[bytes],
+    stall_seconds: float | None = None,
+    stop: Callable[[], None] = lambda: None,
+    code: str = "STALLED",
+) -> tuple[str, int]:
+    """Copy source to sink, hashing it; raise ``code`` when no byte moves for stall_seconds.
+
+    A docker client whose container has already exited can keep its stdout open
+    forever, so a blocked read is not proof of work. On a stall the watchdog calls
+    ``stop`` (which kills the processes on both ends, unblocking the copy).
+    """
     digest, total = hashlib.sha256(), 0
-    while chunk := source.read(1 << 20):
-        digest.update(chunk)
-        sink.write(chunk)
-        total += len(chunk)
+    moved, done, stalled = [time.monotonic()], threading.Event(), threading.Event()
+
+    def watch() -> None:
+        while stall_seconds is not None and not done.wait(min(5.0, stall_seconds)):
+            if time.monotonic() - moved[0] >= stall_seconds:
+                stalled.set()
+                stop()
+                return
+
+    watchdog = threading.Thread(target=watch, daemon=True)
+    watchdog.start()
+    try:
+        while chunk := source.read(1 << 20):
+            digest.update(chunk)
+            sink.write(chunk)
+            total += len(chunk)
+            moved[0] = time.monotonic()
+    except (BrokenPipeError, ValueError, OSError):
+        if not stalled.is_set():
+            raise
+    finally:
+        done.set()
+    if stalled.is_set():
+        raise ReplicaError(code, f"No data moved for {stall_seconds:g}s after {total} bytes.")
     return digest.hexdigest(), total
 
 
