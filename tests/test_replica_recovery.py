@@ -3,10 +3,10 @@ acceptance run (scripts/replica_acceptance.py) covers the real servers."""
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
-import os
+import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -360,23 +360,79 @@ def test_a_healthy_standby_is_left_alone(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert result["action"] == "NONE" and calls == []
 
 
-def test_a_copy_that_stops_moving_is_stopped_and_reported() -> None:
-    """A docker client can hold its stdout open after its container exited."""
-    reader, writer = os.pipe()
-    os.write(writer, b"x" * 1024)  # some data, then nothing and no end
-    source = os.fdopen(reader, "rb", buffering=0)
-    stopped: list[bool] = []
+def test_restic_progress_counts_its_counters_not_its_clock() -> None:
+    report, log = io.BytesIO(), io.BytesIO()
+    report.write(b'{"message_type":"status","seconds_elapsed":5,"files_done":3,"bytes_done":10}\n')
+    first = rr.progress_mark(report, log)
+    report.write(b'{"message_type":"status","seconds_elapsed":9,"files_done":3,"bytes_done":10}\n')
+    assert rr.progress_mark(report, log) == first  # waiting is not progress
+    report.write(b'{"message_type":"status","seconds_elapsed":11,"files_done":4,"bytes_done":90}\n')
+    assert rr.progress_mark(report, log) != first
 
-    def stop() -> None:
-        stopped.append(True)
-        os.close(writer)  # what killing the source process does to the pipe
 
+def test_a_restic_run_that_stops_progressing_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "restic"
+    binary.write_text("")
+    recovery = Recovery(config(tmp_path, stall_seconds=1, restic_vm_binary=str(binary)))
+    killed: list[list[str]] = []
+    real_run = subprocess.run
+
+    def fake_run(arguments: list[str], **kwargs: Any) -> Any:
+        if arguments[:2] == ["docker", "kill"]:
+            killed.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0)
+        if arguments[:2] == ["docker", "rm"]:
+            return subprocess.CompletedProcess(arguments, 0)
+        return real_run(arguments, **kwargs)
+
+    class Hung:
+        def __init__(self, *_: Any, **__: Any) -> None:
+            self.calls = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.calls += 1
+            if killed:
+                return 137
+            raise subprocess.TimeoutExpired("docker", timeout or 0)
+
+    clock = Clock()
+    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    monkeypatch.setattr(rr.subprocess, "Popen", Hung)
+    monkeypatch.setattr(rr.time, "sleep", clock.sleep)
+    original_wait = Hung.wait
+
+    def ticking(self: Hung, timeout: float | None = None) -> int:
+        clock.now += 5
+        return original_wait(self, timeout)
+
+    monkeypatch.setattr(Hung, "wait", ticking)
     with pytest.raises(ReplicaError) as raised:
-        rr.tee_digest(source, io.BytesIO(), 0.5, stop, "ARCHIVE_STALLED")
-    assert raised.value.code == "ARCHIVE_STALLED" and stopped and "1024 bytes" in str(raised.value)
+        recovery.vm_restic("n", "archive", [], ["backup"], io.BytesIO(), io.BytesIO(), "ARCHIVE")
+    assert raised.value.code == "ARCHIVE_STALLED" and killed
 
 
-def test_a_copy_that_keeps_moving_is_hashed_whole() -> None:
-    data = b"y" * (3 << 20)
-    digest, total = rr.tee_digest(io.BytesIO(data), io.BytesIO(), 0.5)
-    assert total == len(data) and digest == hashlib.sha256(data).hexdigest()
+def test_a_missing_vm_restic_is_reported_before_anything_runs(tmp_path: Path) -> None:
+    recovery = Recovery(config(tmp_path, restic_vm_binary=str(tmp_path / "absent")))
+    with pytest.raises(ReplicaError) as raised:
+        recovery.vm_restic("n", "archive", [], ["backup"], io.BytesIO(), io.BytesIO(), "ARCHIVE")
+    assert raised.value.code == "RESTIC_VM_MISSING"
+
+
+def test_a_full_read_is_forced_once_per_window(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    recovery = Recovery(config(tmp_path, full_read_hours=24), clock=lambda: now)
+    assert recovery.full_read_due()  # nothing archived yet
+    recovery.catalog.save(
+        Point(
+            point_id="p1",
+            state="VERIFIED",
+            finished_at="2026-12-15T01:00:00Z",
+            archive={"full_read": True},
+        )
+    )
+    assert not recovery.full_read_due()
+    later = Recovery(config(tmp_path, full_read_hours=6), clock=lambda: now)
+    assert later.full_read_due()

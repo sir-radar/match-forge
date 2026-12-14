@@ -28,22 +28,23 @@ import argparse
 import base64
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
-import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any
 
 TAG = "matchforge-physical-point"
+# The Restic host of every physical point, so each finds the previous one as its parent.
+ARCHIVE_HOST = "matchforge-standby"
 VOLUME_ROOT = "/var/lib/postgresql"
 SNAPSHOTS = f"{VOLUME_ROOT}/mf-snapshots"
 LABEL = "matchforge.replica"
@@ -120,6 +121,13 @@ class ReplicaConfig:
     restic_repository: str
     restic_password_file: Path
     restic_binary: str = "restic"
+    # The Linux Restic that runs in the Docker VM and reads snapshot files directly
+    # (scripts/install_restic.py --docker-vm), and its cache on the host.
+    restic_vm_binary: str = ""
+    restic_vm_cache: str = ""
+    # Restic skips files whose size and mtime match the previous point. At least once
+    # in this many hours a point re-reads every file instead.
+    full_read_hours: float = 24
     image: str = "postgres:18.6-bookworm"
     database: str = "football"
     user: str = "postgres"
@@ -165,8 +173,10 @@ class Point:
     migration_version: int | None = None
     database_bytes: int | None = None
     snapshot_id: str | None = None
+    # The Restic snapshot's root tree ID: a SHA-256 that binds every file's content.
     archive_sha256: str | None = None
     archive_bytes: int | None = None
+    archive: dict[str, Any] = field(default_factory=dict)
     verification: dict[str, Any] = field(default_factory=dict)
     timings: dict[str, float] = field(default_factory=dict)
     reason: str | None = None
@@ -503,78 +513,162 @@ SELECT 'SPCMAP|' || length(:'spcmap');
     # 3. durable copy ----------------------------------------------------------------
 
     def archive(self, point: Point) -> None:
-        # Output goes to files, never unread pipes: restic --json prints a status line
-        # every second, and a full stdout pipe stops it reading the stream (it stalled
-        # after about 1.5 GB at full size).
-        with stderr_file() as source_log, stderr_file() as backup_log, stderr_file() as report:
-            self._archive(point, source_log, backup_log, report)
+        """Back the snapshot up with Restic running in the VM, reading its files directly.
 
-    def _archive(
-        self, point: Point, source_log: IO[bytes], backup_log: IO[bytes], report: IO[bytes]
+        Every point is mounted at the same path, /point, so Restic finds the previous
+        point as its parent and skips files whose size and mtime are unchanged (the
+        reflink copy keeps mtimes; inode and ctime differ by design and are ignored).
+        A point re-reads every file once per ``full_read_hours``.
+        """
+        force = self.full_read_due()
+        arguments = [
+            "backup",
+            "/point",
+            "--json",
+            "--host",
+            ARCHIVE_HOST,
+            "--tag",
+            TAG,
+            "--tag",
+            point.point_id,
+            "--ignore-inode",
+            "--ignore-ctime",
+            "--compression",
+            "auto",
+            *(["--force"] if force else []),
+        ]
+        snapshot = (
+            f"type=volume,src={self.config.standby_volume},dst=/point,"
+            f"volume-subpath={SNAPSHOTS.removeprefix(VOLUME_ROOT + '/')}/{point.point_id},readonly"
+        )
+        with stderr_file() as report, stderr_file() as log:
+            self.vm_restic(
+                f"mfreplica-archive-{point.point_id}",
+                "archive",
+                ["--mount", snapshot],
+                arguments,
+                report,
+                log,
+                "ARCHIVE",
+            )
+            report.seek(0)
+            lines = report.read().decode(errors="replace").splitlines()
+        summaries = [json.loads(line) for line in lines if '"summary"' in line]
+        if not summaries:
+            raise ReplicaError("ARCHIVE_FAILED", "Restic reported no snapshot.")
+        summary = summaries[-1]
+        point.snapshot_id = summary["snapshot_id"]
+        point.archive_sha256 = self.snapshot_tree(point.snapshot_id)
+        point.archive_bytes = summary.get("total_bytes_processed")
+        point.archive = {
+            "method": "RESTIC_DIRECT_FILES",
+            "full_read": force,
+            "files_new": summary.get("files_new"),
+            "files_changed": summary.get("files_changed"),
+            "files_unmodified": summary.get("files_unmodified"),
+            "data_added_bytes": summary.get("data_added"),
+            "bytes_processed": summary.get("total_bytes_processed"),
+        }
+
+    def full_read_due(self) -> bool:
+        horizon = self.clock() - timedelta(hours=self.config.full_read_hours)
+        for entry in reversed(self.catalog.load()["points"]):
+            if entry.get("state") == "VERIFIED" and (entry.get("archive") or {}).get("full_read"):
+                finished = datetime.fromisoformat(entry["finished_at"].replace("Z", "+00:00"))
+                return finished < horizon
+        return True
+
+    def snapshot_tree(self, snapshot_id: str) -> str:
+        listed = json.loads(run(self.restic("snapshots", "--json", "--no-lock", snapshot_id)))
+        if len(listed) != 1 or not listed[0].get("tree"):
+            raise ReplicaError("ARCHIVE_FAILED", f"Restic snapshot {snapshot_id} is not listed.")
+        return str(listed[0]["tree"])
+
+    def vm_restic(
+        self,
+        name: str,
+        kind: str,
+        mounts: list[str],
+        arguments: list[str],
+        report: IO[bytes],
+        log: IO[bytes],
+        stage: str,
+        shell_after: str | None = None,
     ) -> None:
-        source = subprocess.Popen(
+        """Run Restic in a network-less container with the repository bind-mounted.
+
+        Output goes to files, never unread pipes. A run whose progress stops for
+        ``stall_seconds`` (from its status lines, or its files) is killed and fails as
+        ``<stage>_STALLED``; any other failure is ``<stage>_FAILED``.
+        """
+        binary = self.config.restic_vm_binary
+        if not binary or not Path(binary).is_file():
+            raise ReplicaError(
+                "RESTIC_VM_MISSING",
+                "The Docker VM's Restic is missing; run scripts/install_restic.py --docker-vm.",
+            )
+        cache = Path(self.config.restic_vm_cache or self.config.state_dir / "restic-cache-vm")
+        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        restic = [
+            "restic",
+            "--repo",
+            "/repo",
+            "--password-file",
+            "/run/restic-password",
+            "--cache-dir",
+            "/cache",
+            *arguments,
+        ]
+        command = ["sh", "-ec", f"{shlex.join(restic)}\n{shell_after}"] if shell_after else restic
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        process = subprocess.Popen(
             [
                 "docker",
                 "run",
                 "--rm",
-                "-i",
+                "--name",
+                name,
+                "--label",
+                f"{LABEL}={kind}",
                 "--network",
                 "none",
                 "--user",
-                "postgres",
-                "--label",
-                f"{LABEL}=archive",
+                "root",
+                "-e",
+                "RESTIC_PROGRESS_FPS=0.5",
                 "-v",
-                f"{self.config.standby_volume}:{VOLUME_ROOT}:ro",
+                f"{binary}:/usr/local/bin/restic:ro",
+                "-v",
+                f"{self.config.restic_repository}:/repo",
+                "-v",
+                f"{self.config.restic_password_file}:/run/restic-password:ro",
+                "-v",
+                f"{cache}:/cache",
+                *mounts,
                 self.config.image,
-                "tar",
-                "-C",
-                f"{SNAPSHOTS}/{point.point_id}",
-                "-cf",
-                "-",
-                ".",
+                *command,
             ],
-            stdout=subprocess.PIPE,
-            stderr=source_log,
-        )
-        backup = subprocess.Popen(
-            self.restic(
-                "backup",
-                "--json",
-                "--stdin",
-                "--stdin-filename",
-                f"{point.point_id}.tar",
-                "--tag",
-                TAG,
-                "--tag",
-                point.point_id,
-                "--compression",
-                "auto",
-            ),
-            stdin=subprocess.PIPE,
             stdout=report,
-            stderr=backup_log,
+            stderr=log,
         )
-        assert source.stdout is not None and backup.stdin is not None
-        try:
-            digest, total = tee_digest(
-                source.stdout,
-                backup.stdin,
-                self.config.stall_seconds,
-                lambda: kill_all(source, backup),
-                "ARCHIVE_STALLED",
-            )
-            backup.stdin.close()
-        except BrokenPipeError:
-            digest, total = "", 0
-        backup.wait(timeout=7200)
-        if source.wait(timeout=600) != 0 or backup.returncode != 0:
-            raise ReplicaError("ARCHIVE_FAILED", tail(backup_log) or tail(source_log))
-        report.seek(0)
-        lines = report.read().decode(errors="replace").splitlines()
-        summary = [json.loads(line) for line in lines if '"summary"' in line]
-        point.snapshot_id = summary[-1]["snapshot_id"]
-        point.archive_sha256, point.archive_bytes = digest, total
+        progress, moved = (-1, -1), time.monotonic()
+        while True:
+            try:
+                code = process.wait(timeout=5)
+                break
+            except subprocess.TimeoutExpired:
+                current = progress_mark(report, log)
+                if current != progress:
+                    progress, moved = current, time.monotonic()
+                elif time.monotonic() - moved >= self.config.stall_seconds:
+                    subprocess.run(["docker", "kill", name], capture_output=True)
+                    process.wait(timeout=60)
+                    raise ReplicaError(
+                        f"{stage}_STALLED",
+                        f"Restic made no progress for {self.config.stall_seconds}s.",
+                    ) from None
+        if code != 0:
+            raise ReplicaError(f"{stage}_FAILED", f"Restic exited {code}: {tail(log)}")
 
     # 4. isolated restore from Restic ---------------------------------------------
 
@@ -589,73 +683,40 @@ SELECT 'SPCMAP|' || length(:'spcmap');
             subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
 
     def restore(self, point: Point | dict[str, Any], volume: str) -> None:
-        """Restore a point from Restic into a new volume; never over an existing one."""
+        """Restore a point from Restic into a new volume; never over an existing one.
+
+        Restic runs in the VM and writes the files straight into the new volume,
+        checking every blob's hash as it decrypts it. The snapshot must still have
+        the root tree recorded when the point was archived.
+        """
         record = point if isinstance(point, dict) else asdict(point)
         exists = subprocess.run(["docker", "volume", "inspect", volume], capture_output=True)
         if exists.returncode == 0:
             raise ReplicaError("TARGET_EXISTS", f"Volume {volume} exists; restore into a new one.")
+        try:
+            tree = self.snapshot_tree(record["snapshot_id"])
+        except ReplicaError as error:
+            raise ReplicaError("RESTORE_FAILED", str(error)) from error
+        if tree != record["archive_sha256"]:
+            raise ReplicaError(
+                "CHECKSUM_MISMATCH", "The Restic snapshot differs from the one archived."
+            )
         run(["docker", "volume", "create", "--label", f"{LABEL}=verify", volume])
         started = time.monotonic()
-        with stderr_file() as dump_log, stderr_file() as untar_log:
-            digest = self._stream_restore(record, volume, dump_log, untar_log)
-        if digest != record["archive_sha256"]:
-            raise ReplicaError(
-                "CHECKSUM_MISMATCH", "Restored archive differs from the archived one."
+        pgdata = self.config.pgdata
+        with stderr_file() as report, stderr_file() as log:
+            self.vm_restic(
+                f"mfreplica-restore-{record['point_id']}-{volume[-8:]}",
+                "restore",
+                ["-v", f"{volume}:{VOLUME_ROOT}"],
+                ["restore", f"{record['snapshot_id']}:/point", "--target", pgdata, "--json"],
+                report,
+                log,
+                "RESTORE",
+                shell_after=(f"chown -R postgres:postgres {VOLUME_ROOT} && chmod 700 {pgdata}"),
             )
         if isinstance(point, Point):
             point.timings["restore_seconds"] = round(time.monotonic() - started, 1)
-
-    def _stream_restore(
-        self, record: dict[str, Any], volume: str, dump_log: IO[bytes], untar_log: IO[bytes]
-    ) -> str:
-        dump = subprocess.Popen(
-            self.restic("dump", record["snapshot_id"], f"/{record['point_id']}.tar"),
-            stdout=subprocess.PIPE,
-            stderr=dump_log,
-        )
-        pgdata = self.config.pgdata
-        untar = subprocess.Popen(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-i",
-                "--network",
-                "none",
-                "--user",
-                "root",
-                "--label",
-                f"{LABEL}=restore",
-                "-v",
-                f"{volume}:{VOLUME_ROOT}",
-                self.config.image,
-                "sh",
-                "-ec",
-                f"mkdir -p {pgdata} && tar -C {pgdata} -xf -"
-                f" && chown -R postgres:postgres {VOLUME_ROOT} && chmod 700 {pgdata}",
-            ],
-            stdin=subprocess.PIPE,
-            stderr=untar_log,
-        )
-        assert dump.stdout is not None and untar.stdin is not None
-        try:
-            digest, _ = tee_digest(
-                dump.stdout,
-                untar.stdin,
-                self.config.stall_seconds,
-                lambda: kill_all(dump, untar),
-                "RESTORE_STALLED",
-            )
-            untar.stdin.close()
-        except BrokenPipeError:
-            digest = ""
-            dump.kill()
-        if dump.wait(timeout=7200) != 0 or untar.wait(timeout=600) != 0:
-            raise ReplicaError(
-                "RESTORE_FAILED",
-                f"Restic dump or extraction failed: {tail(dump_log) or tail(untar_log)}",
-            )
-        return digest
 
     def boot(self, point: Point, name: str, volume: str) -> None:
         assert point.stop_lsn and point.target_lsn
@@ -1058,51 +1119,31 @@ def tail(handle: IO[bytes], size: int = 300) -> str:
     return " ".join(errors or lines[-2:])[-size:]
 
 
-def kill_all(*processes: subprocess.Popen[bytes]) -> None:
-    for process in processes:
-        with contextlib.suppress(OSError):
-            process.kill()
+def progress_mark(*handles: IO[bytes]) -> tuple[int, int]:
+    """How far a Restic run has got: its last status line's counters, else output size.
 
-
-def tee_digest(
-    source: IO[bytes],
-    sink: IO[bytes],
-    stall_seconds: float | None = None,
-    stop: Callable[[], None] = lambda: None,
-    code: str = "STALLED",
-) -> tuple[str, int]:
-    """Copy source to sink, hashing it; raise ``code`` when no byte moves for stall_seconds.
-
-    A docker client whose container has already exited can keep its stdout open
-    forever, so a blocked read is not proof of work. On a stall the watchdog calls
-    ``stop`` (which kills the processes on both ends, unblocking the copy).
+    A status line repeats while Restic waits, so only its counters count as progress.
     """
-    digest, total = hashlib.sha256(), 0
-    moved, done, stalled = [time.monotonic()], threading.Event(), threading.Event()
-
-    def watch() -> None:
-        while stall_seconds is not None and not done.wait(min(5.0, stall_seconds)):
-            if time.monotonic() - moved[0] >= stall_seconds:
-                stalled.set()
-                stop()
-                return
-
-    watchdog = threading.Thread(target=watch, daemon=True)
-    watchdog.start()
-    try:
-        while chunk := source.read(1 << 20):
-            digest.update(chunk)
-            sink.write(chunk)
-            total += len(chunk)
-            moved[0] = time.monotonic()
-    except (BrokenPipeError, ValueError, OSError):
-        if not stalled.is_set():
-            raise
-    finally:
-        done.set()
-    if stalled.is_set():
-        raise ReplicaError(code, f"No data moved for {stall_seconds:g}s after {total} bytes.")
-    return digest.hexdigest(), total
+    sizes = []
+    for handle in handles:
+        handle.flush()
+        sizes.append(handle.seek(0, os.SEEK_END))
+    report = handles[0]
+    report.seek(max(0, sizes[0] - 4096))
+    for line in reversed(report.read().decode(errors="replace").splitlines()):
+        with contextlib.suppress(ValueError):
+            status = json.loads(line)
+            if status.get("message_type") == "status":
+                # Scanned, done, restored and skipped counters; not the clock fields.
+                done = sum(
+                    value
+                    for key, value in status.items()
+                    if isinstance(value, int) and not key.startswith(("seconds", "percent"))
+                )
+                return (done, 0)
+            if status.get("message_type") in {"summary", "verbose_status"}:
+                return (sizes[0], 1)
+    return (sum(sizes), 2)
 
 
 # -- standby lifecycle (disposable clusters and, after owner approval, operating) --

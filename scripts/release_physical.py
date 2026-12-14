@@ -17,7 +17,6 @@ restore passed, so it is copied to the enrolled drive and protected like any oth
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import subprocess
 import tempfile
@@ -44,9 +43,11 @@ from scripts.replica_recovery import (
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / "infrastructure/replica/production.json"
 MODES = ("OFF", "STANDBY", "GATE")
-FORMAT = "PHYSICAL_TAR"
-# Files every physical archive must hold, as tar lists them.
-REQUIRED_MEMBERS = ("./backup_label", "./global/pg_control", "./matchforge-snapshot.json")
+FORMAT = "PHYSICAL_FILES"
+# Files every physical point must hold, relative to its root.
+REQUIRED_MEMBERS = ("backup_label", "global/pg_control", "matchforge-snapshot.json")
+# Where a physical point's files are inside its Restic snapshot.
+SNAPSHOT_ROOT = "point"
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class PhysicalPoints:
         password_file: str,
         operating_identifier: str | None,
         settings: Settings | None = None,
+        tools: Path = ROOT / ".tools",
     ) -> PhysicalPoints | None:
         settings = settings or Settings.load()
         if settings.mode == "OFF":
@@ -109,7 +111,8 @@ class PhysicalPoints:
             state_dir=state_dir / "physical",
             restic_repository=repository,
             restic_password_file=Path(password_file),
-            restic_binary=str(ROOT / ".tools/bin/restic"),
+            restic_binary=str(tools / "bin/restic"),
+            restic_vm_binary=str(vm_restic(tools)),
             image=settings.image,
             database=environment.get("POSTGRES_DB", "football"),
             user=environment.get("POSTGRES_USER", "postgres"),
@@ -260,9 +263,11 @@ class PhysicalPoints:
             "repository_id": destination["repository_id"],
             "skipped_destinations": [],
             "snapshot_id": point.snapshot_id,
-            "filename": f"{point.point_id}.tar",
+            "filename": SNAPSHOT_ROOT,
+            # The Restic root tree ID: a SHA-256 binding every file's content.
             "sha256": point.archive_sha256,
             "bytes": point.archive_bytes,
+            "archive": point.archive,
             "encrypted": True,
             "scope": "CLUSTER",
             "scope_note": (
@@ -311,30 +316,35 @@ def require_isolated_clone(name: str, operating_container: str) -> None:
         )
 
 
-def verify_physical_copy(read_back: subprocess.Popen[bytes], digest: str) -> int:
-    """Hash a read-back archive and list it; returns the number of members.
+def verify_physical_copy(read_back: subprocess.Popen[bytes]) -> int:
+    """Read a copied point back in full and list it; returns the number of members.
 
+    Restic checks every blob's hash as it decrypts it, so a dump that completes has
+    read every byte intact; the caller has already matched the snapshot's root tree.
     tar's listing goes to a file, never an unread pipe: a cluster has thousands of
     files, and a full pipe would stop tar reading the stream.
     """
     with tempfile.TemporaryFile() as listing:
         tar = subprocess.Popen(["tar", "-tf", "-"], stdin=subprocess.PIPE, stdout=listing)
         assert read_back.stdout is not None and tar.stdin is not None
-        hasher = hashlib.sha256()
         with contextlib.suppress(BrokenPipeError):
             while chunk := read_back.stdout.read(1 << 20):
-                hasher.update(chunk)
                 tar.stdin.write(chunk)
             tar.stdin.close()
         if read_back.wait(timeout=3600) != 0 or tar.wait(timeout=600) != 0:
-            raise ValueError("The physical archive could not be read back.")
+            raise ValueError("The physical point could not be read back.")
         listing.seek(0)
-        names = set(listing.read().decode(errors="replace").split())
-    if hasher.hexdigest() != digest:
-        raise ValueError("The physical archive read back differs from the one archived.")
-    if missing := [m for m in REQUIRED_MEMBERS if m not in names]:
-        raise ValueError(f"The physical archive lacks {missing[0]}.")
+        names = {n.strip("/").removeprefix("./") for n in listing.read().decode().split()}
+    for member in REQUIRED_MEMBERS:
+        if not any(n == member or n.endswith(f"/{member}") for n in names):
+            raise ValueError(f"The physical point lacks {member}.")
     return len(names)
+
+
+def vm_restic(tools: Path) -> Path:
+    """The Docker VM's Restic, installed by scripts/install_restic.py --docker-vm."""
+    found = sorted(tools.glob("linux-*/restic"))
+    return found[0] if found else tools / "linux-aarch64/restic"
 
 
 def _summary(point: dict[str, Any] | None) -> dict[str, Any] | None:

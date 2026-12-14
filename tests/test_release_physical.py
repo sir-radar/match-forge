@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import subprocess
@@ -112,15 +111,16 @@ def read_back(data: bytes) -> subprocess.Popen[bytes]:
     return process
 
 
-def test_a_physical_copy_must_match_its_checksum_and_hold_a_cluster() -> None:
-    good = archive(*rp.REQUIRED_MEMBERS, "./base/1/1259")
-    digest = hashlib.sha256(good).hexdigest()
-    assert rp.verify_physical_copy(read_back(good), digest) == 4
-    with pytest.raises(ValueError, match="differs"):
-        rp.verify_physical_copy(read_back(good), "0" * 64)
-    partial = archive("./backup_label", "./matchforge-snapshot.json")
-    with pytest.raises(ValueError, match="lacks ./global/pg_control"):
-        rp.verify_physical_copy(read_back(partial), hashlib.sha256(partial).hexdigest())
+def test_a_physical_copy_must_read_back_whole_and_hold_a_cluster() -> None:
+    members = [f"point/{m}" for m in rp.REQUIRED_MEMBERS]
+    good = archive(*members, "point/base/1/1259")
+    assert rp.verify_physical_copy(read_back(good)) == 4
+    partial = archive("point/backup_label", "point/matchforge-snapshot.json")
+    with pytest.raises(ValueError, match="lacks global/pg_control"):
+        rp.verify_physical_copy(read_back(partial))
+    failing = subprocess.Popen(["sh", "-c", "exit 1"], stdout=subprocess.PIPE)
+    with pytest.raises(ValueError, match="could not be read back"):
+        rp.verify_physical_copy(failing)
 
 
 def inspected(network: str, label: str | None, ports: Any = None) -> str:
@@ -180,9 +180,7 @@ def test_retention_keeps_the_newest_archives_and_every_referenced_point(
 def test_a_cluster_sized_listing_does_not_stall_the_read_back() -> None:
     """Thousands of member names overflow a pipe nobody reads until the end."""
     names = [
-        *rp.REQUIRED_MEMBERS,
-        *(f"./base/16384/{n}_long_relation_file_name" for n in range(6000)),
+        *(f"point/{m}" for m in rp.REQUIRED_MEMBERS),
+        *(f"point/base/16384/{n}_long_relation_file_name" for n in range(6000)),
     ]
-    data = archive(*names)
-    process = read_back(data)
-    assert rp.verify_physical_copy(process, hashlib.sha256(data).hexdigest()) == len(names)
+    assert rp.verify_physical_copy(read_back(archive(*names))) == len(names)

@@ -1785,6 +1785,7 @@ class ResticBackups:
                 target.repository,
                 target.environment["RESTIC_PASSWORD_FILE"],
                 self.config.database_system_identifier,
+                tools=self.config.workspace / ".tools",
             )
         except (OSError, ValueError, KeyError):
             return None
@@ -2364,9 +2365,13 @@ class ResticBackups:
                 snapshot.get("original") or snapshot["id"]: snapshot["id"] for snapshot in snapshots
             }
             if point.get("format") == PHYSICAL_FORMAT:
+                # The root tree ID binds every file's content; the full read-back proves
+                # every blob on the drive decrypts and matches its hash.
+                trees = {snapshot["id"]: snapshot.get("tree") for snapshot in snapshots}
+                if trees.get(copied[point["snapshot_id"]]) != point["sha256"]:
+                    raise ValueError("The copied physical point's tree differs from the source.")
                 verify_physical_copy(
-                    self.read_back(target, copied[point["snapshot_id"]], point["filename"]),
-                    point["sha256"],
+                    self.read_back(target, copied[point["snapshot_id"]], point["filename"])
                 )
             else:
                 self.verify(

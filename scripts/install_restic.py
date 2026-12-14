@@ -1,4 +1,9 @@
-"""Install tested Restic 0.19.1 from checksum-pinned Homebrew bottles, without root."""
+"""Install tested Restic 0.19.1 from checksum-pinned Homebrew bottles, without root.
+
+``--docker-vm`` also installs the Linux build for the Docker VM's architecture into
+``.tools/linux-<arch>/restic``: physical points are archived by Restic running in a
+container that reads the snapshot files directly (see scripts/replica_recovery.py).
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -20,8 +26,32 @@ BOTTLES = {
 }
 
 
+def docker_vm_machine() -> str:
+    machine = subprocess.run(
+        ["docker", "info", "--format", "{{.Architecture}}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return {"arm64": "aarch64", "amd64": "x86_64"}.get(machine, machine)
+
+
+def vm_restic_path(machine: str) -> Path:
+    return ROOT / f".tools/linux-{machine}/restic"
+
+
 def main() -> None:
-    target = ROOT / ".tools/bin/restic"
+    if "--docker-vm" in sys.argv[1:]:
+        machine = docker_vm_machine()
+        install(vm_restic_path(machine), ("Linux", machine), check_version=False)
+    else:
+        install(ROOT / ".tools/bin/restic", (platform.system(), platform.machine()))
+
+
+def install(target: Path, system: tuple[str, str], check_version: bool = True) -> None:
+    if target.exists() and not check_version:
+        print(f"Restic for {system[0]} {system[1]} already installed")
+        return
     if target.exists():
         result = subprocess.run(
             [str(target), "version"], capture_output=True, text=True, check=True
@@ -30,7 +60,7 @@ def main() -> None:
             print("Restic 0.19.1 already installed")
             return
         raise ValueError("existing Restic differs; inspect it before replacement")
-    digest = BOTTLES[(platform.system(), platform.machine())]
+    digest = BOTTLES[system]
     with urllib.request.urlopen(
         "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/restic:pull",
         timeout=30,

@@ -28,6 +28,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from scripts.install_restic import docker_vm_machine, vm_restic_path
 from scripts.replica_recovery import (
     SNAPSHOTS,
     Point,
@@ -47,6 +48,7 @@ from scripts.replica_recovery import (
 
 ROOT = Path(__file__).resolve().parents[1]
 RESTIC = str(ROOT / ".tools/bin/restic")
+RESTIC_VM = str(vm_restic_path(docker_vm_machine()))
 IMAGE = "postgres:18.6-bookworm"
 ALL = (
     "logical_baseline",
@@ -105,6 +107,7 @@ class Harness:
             restic_repository=str(self.repository),
             restic_password_file=self.password,
             restic_binary=RESTIC,
+            restic_vm_binary=RESTIC_VM,
             min_vm_free_bytes=5 * 1024**3,
             min_host_free_bytes=20 * 1024**3,
             verify_tables=("public.pgbench_accounts",) if args.scale <= 100 else (),
@@ -358,6 +361,7 @@ class Harness:
             reason=result.get("reason"),
             timings=result["timings"],
             archive_bytes=result.get("archive_bytes"),
+            archive=result.get("archive"),
             repository_bytes_added=repository_bytes(self.repository) - before,
             # verifying_seconds already contains restore, boot and amcheck.
             time_to_verified_point_seconds=round(
