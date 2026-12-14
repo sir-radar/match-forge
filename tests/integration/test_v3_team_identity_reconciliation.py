@@ -8,6 +8,7 @@ and a failed after-merge check reverses the merge and reopens them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -712,3 +713,67 @@ def test_a_released_pair_that_fails_again_is_quarantined_again(
         assert [item.reversal for item in held] == [second]
         # Ordinary reversals (an owner's undo) are not quarantined.
         assert all("after-merge check failed" in item.reason for item in held)
+
+
+def test_an_owner_held_pair_is_never_merged_by_plan_route_or_stale_plan(database: str) -> None:
+    """The owner's hold (config/team-merge-holds.json) works like a quarantine with no
+    merge before it: the pair and any route joining it are held from every plan, and a
+    plan made before the hold is refused at apply."""
+    third, fourth, fifth = UUID(int=9790), UUID(int=9791), UUID(int=9792)
+    holds = [reconciliation.OwnerHeldPair(LATE, EARLY, "owner instruction")]
+    with _seeded(database) as c:
+        for team, name in ((third, "Third"), (fourth, "Fourth"), (fifth, "Fifth")):
+            _team(c, team, name)
+        c.commit()
+        direct = _eligible(LATE, EARLY)
+        route = [_eligible(third, EARLY), _eligible(LATE, third)]
+        unrelated = _eligible(fourth, fifth)
+        assert reconciliation.hold_owner_pairs(c, [direct, *route, unrelated], holds) == holds
+        hold = f"{reconciliation.OWNER_HOLD}:{EARLY}"
+        assert all(item.status == "HELD" and hold in item.reasons for item in [direct, *route])
+        assert unrelated.eligible
+        # The repository's holds are read from the versioned file.
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(reconciliation, "owner_held_pairs", lambda path=None: holds)
+        try:
+            # A stale plan from before the hold: refused at apply, nothing written.
+            result = reconciliation.run_batch(c, [_eligible(LATE, EARLY)], 5)
+            c.commit()
+        finally:
+            monkeypatch.undo()
+        [record] = result["applied"]
+        assert record["apply"]["status"] == "REFUSED_OWNER_HOLD"
+        assert record["apply"]["applied"] is False
+        assert c.execute(
+            """SELECT count(*) FROM football.product_team_merge_decisions
+               WHERE absorbed_team_id=%s""",
+            (EARLY,),
+        ).fetchone() == (0,)
+        # Merging EARLY into a third team is not refused on its own; joining that
+        # club to LATE afterwards is.
+        assert reconciliation.owner_hold_refusal(c, third, EARLY, holds) is None
+        assert reconciliation.owner_hold_refusal(c, EARLY, LATE, holds) == holds[0]
+
+
+def test_the_owner_hold_file_is_valid_and_fails_closed(tmp_path: Any) -> None:
+    held = reconciliation.owner_held_pairs()
+    assert {frozenset((pair.survivor, pair.absorbed)) for pair in held} == {
+        frozenset(
+            (
+                UUID("e06e311d-646c-5445-a3bf-2c1c72bcc0a3"),
+                UUID("1d1d4020-3069-57f9-8d1e-ca75a6285005"),
+            )
+        ),
+        frozenset(
+            (
+                UUID("358f6332-0798-53dd-b142-c89877926064"),
+                UUID("3db90750-7473-5fab-bb6b-6c1c06758676"),
+            )
+        ),
+    }
+    broken = tmp_path / "holds.json"
+    broken.write_text(
+        json.dumps({"version": 1, "holds": [{"teams": [str(EARLY), str(LATE)], "reference": " "}]})
+    )
+    with pytest.raises(ValueError):
+        reconciliation.owner_held_pairs(broken)
