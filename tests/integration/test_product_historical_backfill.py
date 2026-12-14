@@ -1333,7 +1333,13 @@ def test_fixture_sync_creates_new_season_for_existing_competition(
         },
         "goals": {"home": 2, "away": 1},
     }
-    sync._store_fixtures([corrected_fixture], snapshot_id, observed_at)
+    # A correction arrives in a later response, which is its own snapshot.
+    corrected_at = observed_at + timedelta(hours=1)
+    corrected_snapshot = sync._record_response(
+        "fixtures-2026-10-03",
+        ApiResponse("/fixtures", corrected_at, b'{"corrected":true}', (), None),
+    )
+    sync._store_fixtures([corrected_fixture], corrected_snapshot, corrected_at)
 
     new_season_id = stable_id("season", competition_id, 2026)
     with connection.cursor() as cursor:

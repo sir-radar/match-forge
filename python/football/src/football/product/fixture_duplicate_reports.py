@@ -50,6 +50,7 @@ import json
 import os
 import re
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -69,6 +70,7 @@ from football.product import fixture_kickoff_authority as kickoff_authority
 from football.product import pair_failures
 from football.product.competition_identity import competition_markers
 from football.product.domain import sha256_json
+from football.product.fixture_attribution import fixture_attribution, undo_attribution
 from football.product.fixture_lineage import canonical_pairing
 from football.product.fixture_reschedule import _NATIVES, Native, _round_relation
 from football.product.fixture_reschedule import assess as reschedule_assess
@@ -1939,14 +1941,46 @@ def _restore_result(
     ).fetchone()
     if own is not None:
         return None
-    connection.execute(
-        """UPDATE football.product_fixtures
-              SET status=%s,home_score=%s,away_score=%s,result_score_basis=%s,
-                  updated_at=clock_timestamp()
-            WHERE fixture_id=%s""",
-        (*before, survivor),
-    )
+    with _restored_source(connection, survivor, current, before):
+        connection.execute(
+            """UPDATE football.product_fixtures
+                  SET status=%s,home_score=%s,away_score=%s,result_score_basis=%s,
+                      updated_at=clock_timestamp()
+                WHERE fixture_id=%s""",
+            (*before, survivor),
+        )
     return list(before)
+
+
+def _restored_source(
+    connection: Connection[Any], survivor: UUID, current: Sequence[Any], before: Sequence[Any]
+) -> AbstractContextManager[None]:
+    """The journaled change being undone or, from before the journal, the survivor's own report."""
+    effect = connection.execute(
+        """SELECT effect_id FROM football.product_fixture_effects
+           WHERE fixture_id=%s AND old_status IS NOT NULL
+             AND (new_status,new_home_score,new_away_score,new_score_basis)
+                 IS NOT DISTINCT FROM (%s::text,%s::int,%s::int,%s::text)
+             AND (old_status,old_home_score,old_away_score,old_score_basis)
+                 IS NOT DISTINCT FROM (%s::text,%s::int,%s::int,%s::text)
+           ORDER BY effect_id DESC LIMIT 1""",
+        (survivor, *current[:4], *before),
+    ).fetchone()
+    if effect is not None:
+        return undo_attribution(connection, effect[0])
+    source = connection.execute(
+        """SELECT o.source_snapshot_id
+           FROM football.product_provider_fixture_observations o
+           WHERE o.canonical_fixture_id=%s AND o.canonical_status=%s
+             AND o.home_score IS NOT DISTINCT FROM %s AND o.away_score IS NOT DISTINCT FROM %s
+             AND football.provider_may_write_fixture(
+                     o.provider_code,o.canonical_fixture_id,o.source_snapshot_id)
+           ORDER BY o.observed_at DESC,o.observation_id DESC LIMIT 1""",
+        (survivor, before[0], before[1], before[2]),
+    ).fetchone()
+    if source is None:
+        raise ValueError("no journaled change or retained report supplies the restored result")
+    return fixture_attribution(connection, source[0])
 
 
 def _verify_reversal(connection: Connection[Any], detail: dict[str, Any]) -> dict[str, Any]:

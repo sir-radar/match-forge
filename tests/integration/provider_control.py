@@ -13,18 +13,32 @@ test database has no providers at that point, so it recreates that state:
   ``conftest.py`` and by ``_migrate(url, "up")``; a database migrated to an earlier
   version (migration tests) never gets it.
 * ``admit_provider`` registers one provider and gives it the baseline explicitly.
+* ``install_test_seeds`` lets test *files* seed product fixtures and observations directly.
+  From migration 20261214082708 the database refuses a fixture write that names no source.
+  Application code stays refused in every integration test: ``mark_test_seeds`` marks only
+  a statement whose immediate caller is a file under ``tests/``, and the replaced
+  ``refuse_protected_write`` excuses only a marked statement. ``enforced()`` turns the
+  marking off for a test of the refusal itself.
 
-Both append the decision with triggers suspended (``session_replication_role = replica``,
+The first two append the decision with triggers suspended (``session_replication_role = replica``,
 superuser only), exactly as the rollout appended it before the transition trigger existed.
 Nothing here exists in an operating database.
 """
 
 from __future__ import annotations
 
+import re
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
 from typing import Any
 
+import psycopg
 from football.product.domain import stable_id
 from psycopg import Connection
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 _BASELINE = """
@@ -130,3 +144,105 @@ def rename_provider(connection: Connection[Any], old: str, new: str) -> None:
         )
         connection.execute("UPDATE football.providers SET code = %s WHERE code = %s", (new, old))
         connection.execute("SET LOCAL session_replication_role = origin")
+
+
+def last_effect(connection: Connection[Any]) -> int:
+    """The newest effect journal entry, to read only the changes a step makes after it."""
+    row = connection.execute("SELECT max(effect_id) FROM football.product_fixture_effects")
+    found = row.fetchone()
+    return int(found[0] or 0) if found else 0
+
+
+def fixture_attributions(connection: Connection[Any], fixture_id: Any, after: int = 0) -> list[str]:
+    """How the effect journal attributed each change to the fixture, oldest first."""
+    return [
+        row[0]
+        for row in connection.execute(
+            """SELECT attribution FROM football.product_fixture_effects
+               WHERE fixture_id=%s AND effect_id>%s ORDER BY effect_id""",
+            (fixture_id, after),
+        ).fetchall()
+    ]
+
+
+_SEEDS = """
+DO $install$ BEGIN
+    IF to_regprocedure('football.refuse_protected_write(text)') IS NULL THEN RETURN; END IF;
+    CREATE OR REPLACE FUNCTION football.refuse_protected_write(p_message text) RETURNS void
+    LANGUAGE plpgsql SET search_path = pg_catalog, football AS $test$
+    BEGIN
+        IF current_setting('matchforge.test_seed', true) = 'on' THEN RETURN; END IF;
+        RAISE EXCEPTION '%', p_message USING ERRCODE = 'check_violation';
+    END
+    $test$;
+END $install$
+"""
+_SEEDED = re.compile(
+    r"(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(TABLE\s+)?(football\.)?"
+    r"(product_fixtures|product_team_match_history|product_provider_fixture_observations)\b",
+    re.IGNORECASE,
+)
+_TESTS = str(Path(__file__).resolve().parents[1])
+_PSYCOPG = str(Path(psycopg.__file__).resolve().parent)
+_enforced = False
+
+
+def install_test_seeds(connection: Connection[Any]) -> None:
+    """Let statements marked as test seeds name no source in this disposable database."""
+    with connection.transaction():
+        connection.execute(_SEEDS)
+
+
+@contextmanager
+def enforced() -> Iterator[None]:
+    """Hold the test file's own statements to the rule too."""
+    global _enforced
+    previous, _enforced = _enforced, True
+    try:
+        yield
+    finally:
+        _enforced = previous
+
+
+def _called_from_tests() -> bool:
+    frame = sys._getframe(2)
+    while frame is not None and frame.f_code.co_filename.startswith(_PSYCOPG):
+        frame = frame.f_back  # type: ignore[assignment]
+    return frame is not None and frame.f_code.co_filename.startswith(_TESTS)
+
+
+def mark_test_seeds() -> None:
+    """Mark the protected-table statements that a test file itself executes."""
+
+    def marking(original: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(original)
+        def run(self: psycopg.Cursor[Any], query: Any, *args: Any, **kwargs: Any) -> Any:
+            text = query if isinstance(query, str) else (
+                query.decode() if isinstance(query, bytes) else query.as_string(self)
+            )  # fmt: skip
+            if _enforced or not _SEEDED.search(text) or not _called_from_tests():
+                return original(self, query, *args, **kwargs)
+            marker = psycopg.Cursor(self.connection)
+            execute(marker, "SELECT set_config('matchforge.test_seed', 'on', false)")
+            try:
+                return original(self, query, *args, **kwargs)
+            finally:
+                if self.connection.info.transaction_status != TransactionStatus.INERROR:
+                    execute(marker, "SELECT set_config('matchforge.test_seed', '', false)")
+
+        return run
+
+    execute = psycopg.Cursor.execute
+    if hasattr(execute, "__wrapped__"):
+        return
+    psycopg.Cursor.execute = marking(execute)  # type: ignore[method-assign]
+    psycopg.Cursor.executemany = marking(psycopg.Cursor.executemany)  # type: ignore[method-assign]
+
+
+if __name__ == "__main__":  # For the Go database tests' disposable database.
+    from tests.integration.database_isolation import IsolationPolicy, install
+
+    # Only a database the harness proved disposable for this run can get the exemption.
+    install(IsolationPolicy.from_environment())
+    with psycopg.connect(sys.argv[1]) as target:
+        install_test_seeds(target)

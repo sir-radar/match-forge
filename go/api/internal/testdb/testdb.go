@@ -204,10 +204,27 @@ func URL(t testing.TB) string {
 	if err := Verify(ctx, url, os.Getenv); err != nil {
 		t.Fatal(err)
 	}
+	// Python children the test starts run application code: they get the plain URL.
 	t.Setenv("DATABASE_URL", url)
 	t.Setenv(activeEnv, "1")
 	t.Setenv("PYTHONPATH", PythonPath(os.Getenv("PYTHONPATH")))
-	return url
+	return SeedURL(url)
+}
+
+// SeedURL marks the test's own connections as test seeds, which a disposable database
+// lets write product fixtures without naming a source
+// (tests/integration/provider_control.py). The Go service writes none of those tables,
+// and an operating database has no such exemption.
+func SeedURL(url string) string {
+	const option = "-c matchforge.test_seed=on"
+	if strings.Contains(url, "://") {
+		separator := "?"
+		if strings.Contains(url, "?") {
+			separator = "&"
+		}
+		return url + separator + "options=" + strings.ReplaceAll(option, " ", "%20")
+	}
+	return url + " options='" + option + "'"
 }
 
 // PythonPath prepends the Python child-process guard to path, once.
