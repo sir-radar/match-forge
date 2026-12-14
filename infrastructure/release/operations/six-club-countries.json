@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "verify-six-club-countries",
+      "handler": "verify-migration-ledger@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify that the six club records filed under World now carry their domestic country.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": ["20261214080000"],
+      "depends_on": []
+    }
+  ]
+}
