@@ -16,7 +16,8 @@ def _release(tmp_path: Path, runtimes: tuple[str, ...] = ("app-page", "app-route
         (compiled / f"{runtime}.runtime.prod.js").write_text("")
     (next_pkg / "dist/bin").mkdir()
     (next_pkg / "dist/bin/next").write_text(
-        "console.log(JSON.stringify({nodePath: process.env.NODE_PATH, args: process.argv.slice(2)}));\n"
+        "const args = process.argv.slice(2);\n"
+        "console.log(JSON.stringify({nodePath: process.env.NODE_PATH, args}));\n"
     )
     (artifacts / "web-build/key/server").mkdir(parents=True)
     web = tmp_path / "releases" / ("a" * 40) / "web"
