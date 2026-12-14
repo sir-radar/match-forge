@@ -826,7 +826,13 @@ class Harness:
             self.record("machine_loss", False, reason="no --separate drive given")
             return
         point = self.baseline()
-        assert point is not None
+        if point is None:  # run on its own: take the point it will recover from
+            taken = Recovery(self.config).run_point()
+            if taken["state"] != "VERIFIED":
+                self.record("machine_loss", False, reason=f"no verified point: {taken['reason']}")
+                return
+            point = self.baseline()
+            assert point is not None
         remote = Path(self.separate) / self.run_id / "restic"
         remote.parent.mkdir(mode=0o700, parents=True)
         run(
