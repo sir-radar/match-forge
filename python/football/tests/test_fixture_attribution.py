@@ -12,7 +12,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCES = (ROOT / "python/football/src/football", ROOT / "scripts")
-ATTRIBUTIONS = {"fixture_attribution", "correction_attribution", "undo_attribution", "_restored_source"}
+ATTRIBUTIONS = {
+    "fixture_attribution",
+    "correction_attribution",
+    "undo_attribution",
+    "_restored_source",
+}
 WRITE = re.compile(r"(UPDATE|INSERT INTO)\s+football\.product_fixtures\b", re.IGNORECASE)
 GUARDED = re.compile(r"\b(status|kickoff_at|home_score|away_score|result_score_basis)\s*=")
 
@@ -95,9 +100,7 @@ def test_every_fixture_writer_is_attributed() -> None:
 def test_the_scan_finds_a_bare_write() -> None:
     bare = 'def f(c):\n    c.execute("UPDATE football.product_fixtures SET kickoff_at=%s")\n'
     assert _unattributed(bare) == (1, [2])
-    constant = (
-        'Q = "INSERT INTO football.product_fixtures (x)"\ndef f(c):\n    c.execute(Q)\n'
-    )
+    constant = 'Q = "INSERT INTO football.product_fixtures (x)"\ndef f(c):\n    c.execute(Q)\n'
     assert _unattributed(constant) == (1, [3])
     forecast = (
         'X = "UPDATE football.product_fixtures SET forecast_availability=%s WHERE status=%s"\n'
