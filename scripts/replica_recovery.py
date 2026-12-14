@@ -365,6 +365,9 @@ def classify(status: dict[str, Any], has_slot: bool, max_lag_bytes: int) -> str:
 class Recovery:
     def __init__(self, config: ReplicaConfig, clock: Callable[[], datetime] = utcnow) -> None:
         self.config, self.clock = config, clock
+        # Called with the promoted, verified clone's name before it is removed, for
+        # checks the caller owns (the release agent rehearses its migrations there).
+        self.after_verify: Callable[[str], dict[str, Any]] | None = None
         self.catalog = Catalog(config.state_dir)
 
     def ask(self, container: str, sql: str, timeout: float = 120) -> str:
@@ -759,6 +762,10 @@ SELECT 'SPCMAP|' || length(:'spcmap');
         ]
         if problems:
             raise ReplicaError("VERIFICATION_FAILED", "; ".join(problems))
+        if self.after_verify is not None:
+            started = time.monotonic()
+            checks["after_verify"] = self.after_verify(name)
+            point.timings["after_verify_seconds"] = round(time.monotonic() - started, 1)
 
     # 5. cleanup and retention ------------------------------------------------------
 
