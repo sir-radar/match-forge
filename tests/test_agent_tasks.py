@@ -712,6 +712,8 @@ def test_merge_verifies_the_exact_integrated_revision(world: dict[str, Any]) -> 
         {"status": "success", "plan": ["python", "storage"], "jobs": [passed]},
         {"status": "success", "jobs": [passed]},
         {"status": "success", "plan": ["python"], "only": ["python"], "jobs": [passed]},
+        # "not_run" (an interrupted or stopped job) never passes, even for setup.
+        {"status": "success", "plan": [], "jobs": [{"name": "dependencies", "status": "not_run"}]},
     ):
         ci[(main, head)] = record
         with pytest.raises(at.Blocked, match="did not verify every applicable job"):
@@ -1059,3 +1061,16 @@ def test_a_mother_pr_merges_only_through_full_ci(world: dict[str, Any]) -> None:
     number = gh.create_pull("integration/prog", "main", "mother", "", True)
     with pytest.raises(at.Blocked, match="mother PR; it merges only through full CI"):
         worker.merge(number, targeted=True)
+
+
+def test_documentation_only_evidence_is_verified() -> None:
+    """A documentation-only change plans no environment, so local CI records its setup job
+    as not applicable; that verdict passes, while an interrupted job's not_run blocks."""
+    jobs = [
+        {"name": "release-safety", "status": "success"},
+        {"name": "dependencies", "status": "not_applicable"},
+        {"name": "baseline", "status": "success"},
+    ]
+    assert at.unverified_jobs({"status": "success", "plan": [], "jobs": jobs}) == []
+    jobs[1]["status"] = "not_run"
+    assert at.unverified_jobs({"status": "success", "plan": [], "jobs": jobs}) == ["dependencies"]

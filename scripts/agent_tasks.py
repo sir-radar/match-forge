@@ -84,7 +84,9 @@ SCOPES = (SINGLE, MULTI, UNKNOWN)
 STALE = timedelta(hours=6)
 CACHE = Path(".local/agent-task.json")
 PASSED = ("success", "neutral", "skipped")
-VERDICTS = ("success", "reused", "failure")  # local CI jobs that ran (or were reused)
+# Local CI jobs that ran, were reused, or that the plan did not need ("not_applicable":
+# environment setup for a documentation-only change). "not_run" is never a verdict.
+VERDICTS = ("success", "reused", "failure", "not_applicable")
 ATTEMPTS, BACKOFF, BACKOFF_CAP = 5, 1.0, 16.0  # at most about 15 s of waiting per call
 TRANSIENT = re.compile(
     r"HTTP (?:5\d\d|429)|rate limit|abuse detection|timed? ?out|connection (?:refused|reset)"
