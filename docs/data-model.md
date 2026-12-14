@@ -64,7 +64,7 @@ So no total is split across a merged pair, none is counted twice, and a reversal
 
 ### Owner-held team pairs
 
-`config/team-merge-holds.json` lists team pairs the owner has held. R08 treats each like a quarantined merge that never happened: every plan (`plan`, `targeted_plan`) holds a unit that would join the two teams into one club, directly or through other teams, with reason `OWNER_HELD_TEAM_PAIR`, and `apply` refuses such a merge on current roots (`REFUSED_OWNER_HOLD`), so a plan made before the hold is refused too. A malformed file stops planning instead of being ignored. Removing a pair from the file, in a reviewed change, lets the next plan judge it again under every gate.
+`python/football/src/football/product/team_merge_holds.json` lists team pairs the owner has held. R08 treats each like a quarantined merge that never happened: every plan (`plan`, `targeted_plan`) holds a unit that would join the two teams into one club, directly or through other teams, with reason `OWNER_HELD_TEAM_PAIR`, and `apply` refuses such a merge on current roots (`REFUSED_OWNER_HOLD`), so a plan made before the hold is refused too. A malformed file stops planning instead of being ignored. Removing a pair from the file, in a reviewed change, lets the next plan judge it again under every gate.
 
 Every consumer imports name rules from `identity.names`. Searches that only propose candidates for review, such as the Resolution Center's mapping search (`resolution_identity`), keep their own queries: a match there never links.
 

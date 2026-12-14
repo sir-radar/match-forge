@@ -716,7 +716,7 @@ def test_a_released_pair_that_fails_again_is_quarantined_again(
 
 
 def test_an_owner_held_pair_is_never_merged_by_plan_route_or_stale_plan(database: str) -> None:
-    """The owner's hold (config/team-merge-holds.json) works like a quarantine with no
+    """The owner's hold (team_merge_holds.json) works like a quarantine with no
     merge before it: the pair and any route joining it are held from every plan, and a
     plan made before the hold is refused at apply."""
     third, fourth, fifth = UUID(int=9790), UUID(int=9791), UUID(int=9792)

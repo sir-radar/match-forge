@@ -2421,10 +2421,10 @@ def hold_quarantined(
     return quarantine
 
 
-# Team pairs the owner has held (config/team-merge-holds.json): never one club, by that
+# Team pairs the owner has held (product/team_merge_holds.json): never one club, by that
 # pair or by any route, until the owner removes the hold. Unlike a quarantine no merge
 # preceded it, so it has no reversal decision; the versioned file is the record.
-OWNER_HOLDS_PATH = Path(__file__).resolve().parents[5] / "config/team-merge-holds.json"
+OWNER_HOLDS_PATH = Path(__file__).with_name("team_merge_holds.json")
 OWNER_HOLD = "OWNER_HELD_TEAM_PAIR"
 
 
