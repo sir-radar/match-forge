@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupDestination, type ReleaseBackupPoint, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const count = (value: number) => value.toLocaleString("en-GB");
@@ -759,30 +759,64 @@ function RecoveryReadiness({ view }: { view: ReleaseView }) {
 const PROTECTION: Record<string, string> = { DATABASE_CORRUPTION: "database corruption", OPERATIONAL_MISTAKE: "operational mistakes", DISK_FAILURE: "disk failure", DEVICE_LOSS: "device loss" };
 const protection = (values: string[] | undefined) => (values ?? []).map((value) => PROTECTION[value] ?? value).join(" and ");
 
-function copyStatus(copy: string | undefined, available: boolean) {
+function copyStatus(copy: string | undefined, available: boolean, status?: ReleaseBackupCopyStatus) {
+  if (copy === "RUNNING") return "Running · copying and verifying";
+  if (status) {
+    const pending = `${status.pending_points.toLocaleString("en-GB")} point${status.pending_points === 1 ? "" : "s"} not yet copied${status.pending_since ? ` (oldest ${date(status.pending_since)})` : ""}`;
+    switch (status.state) {
+      case "COMPLETED": return "Completed · every retained verified point has a verified copy";
+      case "WAITING_FOR_DESTINATION": return `Waiting for the drive · ${pending}`;
+      case "RETRY_SCHEDULED": return `Failed · ${pending}; retry ${status.next_attempt_at ? date(status.next_attempt_at) : "scheduled"}`;
+      case "DUE": return `Due · ${pending}; copying in the next agent cycle`;
+      case "WAITING_FOR_IDLE": return `Waiting for a quiet moment · ${pending}`;
+    }
+  }
   if (copy === "PENDING" || copy === "WAITING_FOR_DESTINATION") {
     return available ? "Pending · queued for backup maintenance" : "Pending · waiting for the drive";
   }
-  if (copy === "RUNNING") return "Running · copying and verifying";
   if (copy === "COMPLETED") return "Completed · copies are current";
   if (copy === "CURRENT") return "Current · checksums not recorded by this agent version";
   if (copy === "FAILED" || copy?.startsWith("COPY_FAILED:")) return "Failed · will retry automatically";
   return "Not yet observed";
 }
 
-function BackupDestination({ destination: d, copy }: { destination: ReleaseBackupDestination; copy?: string }) {
+const STORAGE: Record<ReleaseBackupLocation["storage"], string> = { INTERNAL: "internal storage of this Mac", EXTERNAL: "external drive", UNKNOWN: "storage not identified" };
+
+function Location({ location: l }: { location?: ReleaseBackupLocation }) {
+  if (!l) return null;
+  if (!l.mounted) return <p><strong>Not mounted</strong>{l.path && <> · expected at <code>{l.path}</code></>}{l.expected_volume_uuid && <> · enrolled volume <code>{l.expected_volume_uuid}</code></>}</p>;
+  return <p>
+    Writes to <code>{l.path}</code> on {l.volume_name ? <>volume <strong>{l.volume_name}</strong> </> : null}({STORAGE[l.storage]}{l.bus ? `, ${l.bus}` : ""}{l.filesystem ? `, ${l.filesystem}` : ""})
+    {l.volume_uuid && <> · UUID <code>{l.volume_uuid}</code></>}
+    {l.identity_verified !== undefined && (l.identity_verified ? " · identity verified" : <strong> · identity NOT verified</strong>)}
+    {l.free_bytes !== undefined && l.capacity_bytes !== undefined && ` · ${gb(l.free_bytes)} free of ${gb(l.capacity_bytes)}`}
+  </p>;
+}
+
+function BackupDestination({ destination: d, copy, status }: { destination: ReleaseBackupDestination; copy?: string; status?: ReleaseBackupCopyStatus }) {
   const point = d.latest_point;
   return <div>
     <dt>{d.name} · {d.role === "COPY" ? "copy destination" : "primary"}</dt>
     <dd>
       {d.available ? "Available" : <strong>Unavailable{d.role === "COPY" ? " — releases continue; copies catch up when it is attached" : ""}</strong>}{!d.available && d.reason && <> · {d.reason}</>}
+      <Location location={d.location} />
       {point && <p>Latest point <code>{shortSha(point.snapshot_id)}</code> · {point.kind.toLowerCase()} · verified {date(point.verified_at)}{point.restore_rehearsal && ` · restore rehearsal ${point.restore_rehearsal.toLowerCase()}`}</p>}
       {d.available && <p>{d.points.toLocaleString("en-GB")} retained points{d.last_integrity_check_at && ` · integrity checked ${date(d.last_integrity_check_at)}`}</p>}
       {d.max_repository_bytes !== undefined && d.repository_bytes !== undefined && <p>{gb(d.repository_bytes)} of {gb(d.max_repository_bytes)} allocation · {gb(d.free_bytes ?? 0)} free on disk, floor {gb(d.min_free_bytes ?? 0)} · keeps last {d.keep_last}, {d.keep_daily} daily, {d.keep_weekly} weekly and always the newest verified point</p>}
       {d.protects_against && <p>Protects against {protection(d.protects_against)}; not against {protection(d.does_not_protect_against)}.</p>}
-      {d.role === "COPY" && <p role="status">Copy status: {copyStatus(copy, d.available)}</p>}
+      {d.role === "COPY" && <p role="status">Copy status: {copyStatus(copy, d.available, status)}</p>}
+      {d.role === "COPY" && status && status.state !== "COMPLETED" && <p>{status.detail}{status.error && status.state !== "RETRY_SCHEDULED" && <> Last failure: {status.error}</>}</p>}
     </dd>
   </div>;
+}
+
+function OffMachine({ backups }: { backups: ReleaseBackups }) {
+  const copies = Object.entries(backups.copy_status ?? {});
+  if (!copies.length) return null;
+  const protectedNow = copies.some(([, s]) => s.newest_point_copied);
+  return <p role="status">{protectedNow
+    ? <>The newest verified point has a verified copy off this Mac&apos;s internal disk ({copies.filter(([, s]) => s.newest_point_copied).map(([n]) => n).join(", ")}).</>
+    : <strong>The newest verified point exists only on this Mac&apos;s internal disk. It is not protected against disk failure or loss of the Mac until a copy is verified.</strong>}</p>;
 }
 
 function BackupStorage({ view }: { view: ReleaseView }) {
@@ -790,7 +824,8 @@ function BackupStorage({ view }: { view: ReleaseView }) {
   return <section className={panel} aria-labelledby="release-backups">
     <h2 id="release-backups">Backup storage</h2>
     {!backups ? <p>Not yet observed by the release agent.</p> : <>
-      <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} />)}</dl>
+      <OffMachine backups={backups} />
+      <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} status={backups.copy_status?.[d.name]} />)}</dl>
       {backups.activity === "MAINTAINING" && <p role="status">Backup maintenance in progress.</p>}
       {backups.message && <p role="status">{backups.message}</p>}
     </>}

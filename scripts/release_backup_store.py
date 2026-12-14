@@ -142,3 +142,74 @@ def retention_plan(
             weeks.add(week)
             keep.add(item["id"])
     return keep, [s["id"] for s in ordered if s["id"] not in keep]
+
+
+# -- destination identity and copy catch-up ------------------------------------
+
+# Retry delays after consecutive copy failures; the last repeats.
+COPY_RETRY_MINUTES = (15, 60, 240)
+# A non-idle cycle copies at most the newest pending point this often.
+COPY_OVERDUE_INTERVAL_MINUTES = 60
+_ERROR_LINES = (
+    re.compile(r"^(fatal|panic|error)\b", re.I),
+    re.compile(r"(unable|cannot|could not|failed|no space|denied|input/output)", re.I),
+)
+
+
+def volume_identity(path: Path) -> dict[str, Any]:
+    """Name the physical volume a path is written to, as macOS reports it.
+
+    ``storage`` is ``INTERNAL`` or ``EXTERNAL`` only when diskutil says so; any
+    failure reports ``UNKNOWN`` rather than guessing.
+    """
+    import plistlib
+    import shutil
+    import subprocess
+
+    entry: dict[str, Any] = {"path": str(path), "mounted": False, "storage": "UNKNOWN"}
+    try:
+        listing = subprocess.run(
+            ["df", "-P", str(path)], capture_output=True, text=True, check=True, timeout=15
+        )
+        mount = listing.stdout.strip().splitlines()[-1].split(None, 5)[5]
+        info = plistlib.loads(
+            subprocess.run(
+                ["diskutil", "info", "-plist", mount], capture_output=True, check=True, timeout=15
+            ).stdout
+        )
+        usage = shutil.disk_usage(path)
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
+        return entry
+    internal = info.get("Internal")
+    return entry | {
+        "mounted": True,
+        "mount_point": mount,
+        "volume_name": info.get("VolumeName"),
+        "volume_uuid": info.get("VolumeUUID"),
+        "filesystem": info.get("FilesystemType"),
+        "bus": info.get("BusProtocol"),
+        "storage": {True: "INTERNAL", False: "EXTERNAL"}.get(internal, "UNKNOWN"),
+        "free_bytes": usage.free,
+        "capacity_bytes": usage.total,
+    }
+
+
+def restic_error_line(stderr: str) -> str:
+    """The line that says what went wrong, not the end of a Go stack trace."""
+    lines = [
+        line.strip()
+        for line in stderr.splitlines()
+        if line.strip() and not line.strip().startswith(("github.com/", "golang.org/", "runtime/"))
+    ]
+    for pattern in _ERROR_LINES:
+        for line in lines:
+            if pattern.search(line):
+                return line[:240]
+    if lines:
+        return lines[0][:240]
+    return stderr.strip().splitlines()[0][:240] if stderr.strip() else "no error output"
+
+
+def copy_retry_delay(failures: int) -> int:
+    """Minutes to wait after ``failures`` consecutive failed copy attempts."""
+    return COPY_RETRY_MINUTES[min(max(failures, 1), len(COPY_RETRY_MINUTES)) - 1]

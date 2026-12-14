@@ -211,27 +211,44 @@ def test_local_repository_capacity_retention_and_copies(
     backups.clock = lambda: datetime(2026, 11, 17, 1, tzinfo=UTC)
     events: list[tuple[str, str]] = []
 
+    reports: list[dict[str, Any]] = []
+
     def maintain(idle: bool) -> dict[str, str]:
         report = backups.maintain(
             idle, lambda status: events.append(("ntc", status["copies"]["ntc"]))
         )
+        reports.append(report)
         return report["copies"]  # type: ignore[no-any-return]
 
     detached = tmp_path / "detached"
     shutil.move(second, detached)
     assert maintain(True) == {"ntc": "PENDING"} and not events
+    waiting = reports[-1]["copy_status"]["ntc"]
+    assert waiting["state"] == "WAITING_FOR_DESTINATION" and waiting["pending_points"] == 1
+    assert "unavailable" in waiting["detail"] and not waiting["newest_point_copied"]
     shutil.move(detached, second)
+    # Busy and not yet overdue: no copy, and the status says when it will happen.
     assert maintain(False) == {"ntc": "PENDING"} and not events
+    assert reports[-1]["copy_status"]["ntc"]["state"] == "WAITING_FOR_IDLE"
     assert json.loads(restic(second, second_password, "snapshots", "--json")) == []
 
     assert maintain(True) == {"ntc": "FAILED"}
     assert events == [("ntc", "RUNNING"), ("ntc", "FAILED")]
+    failed = reports[-1]["copy_status"]["ntc"]
+    assert failed["state"] == "RETRY_SCHEDULED" and failed["failures"] == 1
+    assert "checksum" in failed["error"] and failed["next_attempt_at"] == "2026-11-17T01:15:00Z"
     catalog = backups.catalog()
     assert catalog["points"][0]["copies"] == {}
     catalog["points"][0]["sha256"] = hashlib.sha256(payload).hexdigest()
     backups.save_catalog(catalog)
 
+    # The backoff holds even on an idle cycle, then the retry succeeds.
+    events.clear()
+    assert maintain(True) == {"ntc": "PENDING"} and not events
+    backups.clock = lambda: datetime(2026, 11, 17, 1, 16, tzinfo=UTC)
     assert maintain(True) == {"ntc": "COMPLETED"}
+    done = reports[-1]["copy_status"]["ntc"]
+    assert done["state"] == "COMPLETED" and done["newest_point_copied"] and "error" not in done
     assert events[-2:] == [("ntc", "RUNNING"), ("ntc", "COMPLETED")]
     snapshots = json.loads(restic(second, second_password, "snapshots", "--json"))
     assert len(snapshots) == 1 and snapshots[0]["original"] == ids[0]
@@ -267,3 +284,75 @@ def test_verification_hashes_the_whole_stream_after_the_lister_stops(tmp_path: P
         digest, size = stream_digest(handle, lister.stdin, sink_may_stop=True)
     assert lister.wait(timeout=10) == 0
     assert (digest, size) == (hashlib.sha256(payload).hexdigest(), len(payload))
+
+
+def _backups(tmp_path: Path, **overrides: Any) -> ResticBackups:
+    config = Config(
+        repository="o/r",
+        remote_url="unused",
+        workspace=tmp_path,
+        releases_root=tmp_path / "releases",
+        runtime_env=tmp_path / "runtime.env",
+        services={},
+        **overrides,
+    )
+    return ResticBackups(config, {}, NoDatabase())  # type: ignore[arg-type]
+
+
+def test_busy_cycles_copy_the_newest_point_once_the_oldest_is_overdue(tmp_path: Path) -> None:
+    backups = _backups(tmp_path, copy_overdue_hours=6)
+    now = datetime(2026, 12, 14, 12, tzinfo=UTC)
+    points = [{"snapshot_id": f"s{i}", "captured_at": f"2026-12-14T0{i}:00:00Z"} for i in range(3)]
+    record: dict[str, Any] = {}
+    assert backups.copy_batch(points, record, idle=True, now=now) == points
+    # Oldest is 12 h old: a busy cycle takes only the newest point.
+    assert backups.copy_batch(points, record, idle=False, now=now) == points[-1:]
+    # At most hourly on busy cycles.
+    record["last_busy_attempt_at"] = "2026-12-14T11:30:00Z"
+    assert backups.copy_batch(points, record, idle=False, now=now) == []
+    record["last_busy_attempt_at"] = "2026-12-14T10:59:00Z"
+    assert backups.copy_batch(points, record, idle=False, now=now) == points[-1:]
+    # Not overdue yet: busy cycles wait for an idle one.
+    fresh = [{"snapshot_id": "n", "captured_at": "2026-12-14T09:00:00Z"}]
+    assert backups.copy_batch(fresh, {}, idle=False, now=now) == []
+    # A scheduled retry holds every cycle until it is due.
+    assert backups.copy_batch(points, {"next_attempt_at": "2026-12-14T12:05:00Z"}, True, now) == []
+
+
+def test_restic_failures_name_their_cause_not_the_stack_trace() -> None:
+    from scripts.release_backup_store import copy_retry_delay, restic_error_line
+
+    stderr = (
+        "repository abc opened\n"
+        "Fatal: unable to save snapshot: write /Volumes/NTC/x: no space left on device\n"
+        "github.com/restic/restic/internal/backend/limiter/limiter_backend.go:45\n"
+    )
+    assert "no space left" in restic_error_line(stderr)
+    assert "no space left" in restic_error_line(
+        "Fatal: unable to save snapshot: no space left on device\ngithub.com/x:1\n"
+    )
+    assert restic_error_line("github.com/a\n\truntime/asm.s\n").startswith("github.com/a")
+    assert [copy_retry_delay(n) for n in (1, 2, 3, 9)] == [15, 60, 240, 240]
+
+
+@pytest.mark.skipif(not shutil.which("diskutil"), reason="macOS volume identity")
+def test_locations_name_the_volume_and_never_guess_for_an_unmounted_drive(
+    tmp_path: Path,
+) -> None:
+    backups = _backups(
+        tmp_path, backup_destinations=({"name": "ntc", "kind": "ENROLLED_DRIVE", "copy": True},)
+    )
+    backups.environment = {
+        "MATCHFORGE_BACKUP_MOUNT": str(tmp_path / "Volumes/NTC"),
+        "MATCHFORGE_BACKUP_VOLUME_UUID": "988F99A7-0000",
+    }
+    (tmp_path / "Volumes/NTC").mkdir(parents=True)  # a plain directory, not a mount
+    spec = backups.config.backup_destinations[0]
+    missing = backups.location(spec, None)
+    assert missing["mounted"] is False and missing["storage"] == "UNKNOWN"
+    assert missing["identity_verified"] is False
+    local = backups.location(
+        {"name": "internal-ssd", "kind": "LOCAL_REPOSITORY", "repository": str(tmp_path)}, None
+    )
+    assert local["mounted"] is True and local["storage"] in {"INTERNAL", "EXTERNAL"}
+    assert local["volume_uuid"] and local["free_bytes"] > 0

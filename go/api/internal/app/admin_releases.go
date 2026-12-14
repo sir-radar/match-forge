@@ -423,15 +423,54 @@ type ReleaseBackupDestination struct {
 	KeepWeekly            *int     `json:"keep_weekly,omitempty"`
 	ProtectsAgainst       []string `json:"protects_against,omitempty"`
 	DoesNotProtectAgainst []string `json:"does_not_protect_against,omitempty"`
+	// Location is where the destination physically writes, as macOS reports it.
+	Location *ReleaseBackupLocation `json:"location,omitempty"`
+}
+
+// ReleaseBackupLocation names the volume a destination writes to. Storage is
+// INTERNAL or EXTERNAL only when diskutil says so, otherwise UNKNOWN.
+type ReleaseBackupLocation struct {
+	Path               *string `json:"path"`
+	Mounted            bool    `json:"mounted"`
+	Storage            string  `json:"storage"`
+	MountPoint         *string `json:"mount_point,omitempty"`
+	VolumeName         *string `json:"volume_name,omitempty"`
+	VolumeUUID         *string `json:"volume_uuid,omitempty"`
+	Filesystem         *string `json:"filesystem,omitempty"`
+	Bus                *string `json:"bus,omitempty"`
+	FreeBytes          *int64  `json:"free_bytes,omitempty"`
+	CapacityBytes      *int64  `json:"capacity_bytes,omitempty"`
+	ExpectedVolumeUUID *string `json:"expected_volume_uuid,omitempty"`
+	IdentityVerified   *bool   `json:"identity_verified,omitempty"`
+}
+
+// ReleaseBackupCopyStatus says why verified points are or are not on a copy
+// destination and what happens next; State is COMPLETED, WAITING_FOR_DESTINATION,
+// WAITING_FOR_IDLE, DUE or RETRY_SCHEDULED.
+type ReleaseBackupCopyStatus struct {
+	State               string  `json:"state"`
+	Detail              string  `json:"detail"`
+	PendingPoints       int     `json:"pending_points"`
+	PendingLogicalBytes int64   `json:"pending_logical_bytes"`
+	PendingSince        *string `json:"pending_since"`
+	NewestCopiedPoint   *string `json:"newest_copied_point"`
+	NewestPointCopied   bool    `json:"newest_point_copied"`
+	Failures            *int    `json:"failures,omitempty"`
+	Error               *string `json:"error,omitempty"`
+	FailedAt            *string `json:"failed_at,omitempty"`
+	NextAttemptAt       *string `json:"next_attempt_at,omitempty"`
+	LastAttemptAt       *string `json:"last_attempt_at,omitempty"`
+	LastSuccessAt       *string `json:"last_success_at,omitempty"`
 }
 
 // ReleaseBackups is the agent's latest view of its backup storage.
 type ReleaseBackups struct {
-	ObservedAt   string                     `json:"observed_at"`
-	Activity     string                     `json:"activity"`
-	Message      string                     `json:"message"`
-	Destinations []ReleaseBackupDestination `json:"destinations"`
-	Copies       map[string]string          `json:"copies,omitempty"`
+	ObservedAt   string                             `json:"observed_at"`
+	Activity     string                             `json:"activity"`
+	Message      string                             `json:"message"`
+	Destinations []ReleaseBackupDestination         `json:"destinations"`
+	Copies       map[string]string                  `json:"copies,omitempty"`
+	CopyStatus   map[string]ReleaseBackupCopyStatus `json:"copy_status,omitempty"`
 }
 
 type ReleaseQueue struct {

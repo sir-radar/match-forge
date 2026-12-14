@@ -212,6 +212,37 @@ describe("release Admin", () => {
     expect(screen.getByText(/waiting for the drive/)).toBeVisible();
   });
 
+  it("names the physical destination and never presents an internal-only point as protected off the Mac", () => {
+    const backups = { observed_at: "2026-12-14T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "PENDING" }, destinations: [
+      { name: "internal-ssd", kind: "LOCAL_REPOSITORY", role: "PRIMARY", available: true, reason: null, points: 19,
+        location: { path: "/Users/x/Library/Application Support/MatchForge/release-backups/restic", mounted: true, storage: "INTERNAL", volume_name: "Data", volume_uuid: "65B0", filesystem: "apfs", bus: "Apple Fabric", free_bytes: 450_000_000_000, capacity_bytes: 994_000_000_000 } },
+      { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: true, reason: null, points: 71,
+        location: { path: "/Volumes/NTC/MatchForgeBackup", mounted: true, storage: "EXTERNAL", volume_name: "NTC", volume_uuid: "988F", filesystem: "exfat", bus: "USB", free_bytes: 600_000_000_000, capacity_bytes: 1_000_000_000_000, expected_volume_uuid: "988F", identity_verified: true } },
+    ], copy_status: { ntc: { state: "RETRY_SCHEDULED", detail: "Attempt 2 failed at 2026-12-14T09:00:00Z: ntc: Restic exited 1: Fatal: no space left on device Next attempt at 2026-12-14T10:00:00Z.",
+      pending_points: 8, pending_logical_bytes: 575_000_000_000, pending_since: "2026-12-12T21:25:11Z", newest_copied_point: "2026-12-12T11:42:58Z", newest_point_copied: false,
+      failures: 2, error: "ntc: Restic exited 1: Fatal: no space left on device", next_attempt_at: "2026-12-14T10:00:00Z" } } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const storage = within(screen.getByRole("region", { name: "Backup storage" }));
+    expect(storage.getByText(/internal storage of this Mac, Apple Fabric, apfs/)).toBeVisible();
+    expect(storage.getByText(/external drive, USB, exfat/)).toHaveTextContent("identity verified");
+    expect(storage.getByText(/exists only on this Mac.s internal disk/)).toBeVisible();
+    expect(storage.getByText(/Failed · 8 points not yet copied/)).toBeVisible();
+    expect(storage.getByText(/no space left on device Next attempt/)).toBeVisible();
+    expect(() => parseReleaseView({ ...view(), backups: { ...backups, copy_status: { ntc: { state: "DUE" } } } })).toThrow("Invalid backup copy status");
+  });
+
+  it("shows an unmounted drive as not mounted rather than describing the internal disk", () => {
+    const backups = { observed_at: "2026-12-14T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "PENDING" }, destinations: [
+      { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: false, reason: "ntc: DISCONNECTED — Connect the enrolled external drive and retry.", points: 0,
+        location: { path: "/Volumes/NTC/MatchForgeBackup", mounted: false, storage: "UNKNOWN", expected_volume_uuid: "988F", identity_verified: false } },
+    ], copy_status: { ntc: { state: "WAITING_FOR_DESTINATION", detail: "8 verified point(s) exist only on the primary repository.", pending_points: 8, pending_logical_bytes: 1, pending_since: "2026-12-12T21:25:11Z", newest_copied_point: null, newest_point_copied: false } } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const storage = within(screen.getByRole("region", { name: "Backup storage" }));
+    expect(storage.getByText("Not mounted")).toBeVisible();
+    expect(storage.queryByText(/internal storage of this Mac/)).toBeNull();
+    expect(storage.getByText(/Waiting for the drive · 8 points not yet copied/)).toBeVisible();
+  });
+
   it("reports copy progress and recovery over the release event stream", () => {
     const { source, emit } = fakeSource();
     const backups = {

@@ -744,14 +744,27 @@ the point:
   protects against database corruption and operational mistakes, **not**
   against disk failure or loss of the Mac.
 - `ENROLLED_DRIVE` reuses the NTC drive enrollment. With `"copy": true` it is a
-  secondary. The existing idle maintenance cycle copies verified points when
-  the enrolled drive is attached. The agent reads back each new copy from NTC,
+  secondary. Idle maintenance cycles copy every verified point missing from
+  the attached drive. Busy cycles copy only the newest pending point, at most
+  hourly, once the oldest has waited `copy_overdue_hours` (6). Without this,
+  merges arriving faster than the agent became idle left eight points
+  (12–14 December 2026) on the internal SSD alone. The agent reads back each new copy from NTC,
   checks its full SHA-256 against the primary record and lists the archive to
-  confirm it contains the Goose ledger. Interrupted or failed copies retry
-  automatically. Restic skips copies already present and the agent records each
-  verified copy before moving to the next. Admin → Releases shows Pending,
-  Running, Completed or Failed. A disconnected drive stays Pending and the
-  optional copy runs outside the release backup gate.
+  confirm it contains the Goose ledger. Before copying it runs `restic unlock`,
+  which removes only locks Restic judges stale (no refresh for 30 minutes, or a
+  dead process on this host). A failed attempt keeps its cause (the Restic error
+  line, not a stack trace) and retries after 15 minutes, 1 hour, then every
+  4 hours. Restic skips copies already present and the agent records each
+  verified copy before moving to the next. The copy runs outside the release
+  backup gate and never blocks a release.
+
+  Admin → Releases shows the copy state with its reason:
+  `WAITING_FOR_DESTINATION` (drive not attached or not identified),
+  `WAITING_FOR_IDLE` (with the time the newest point is copied anyway), `DUE`,
+  `RETRY_SCHEDULED` (last error and next attempt) or `COMPLETED`. It also shows
+  the number of uncopied points, the oldest, and whether the newest verified
+  point has a verified copy. While it has none, the page says the point exists
+  only on the Mac's internal disk.
 - `RESTIC_REPOSITORY` destinations (SFTP, S3 or REST) must be marked
   independent, match their enrolled ID and must not share a filesystem with the
   workspace.
@@ -784,9 +797,14 @@ Between releases the agent also:
   `integrity_check_days` (7) with `restic check --read-data-subset`;
 - records each point in `.local/release-agent/backup-catalog.json`.
 
-Admin → Releases shows each destination: availability, latest point and its
-rehearsal, retained points, usage against the allocation and floor, the
-retention policy and what the store does not protect against.
+Admin → Releases shows each destination: availability, where it physically
+writes (path, volume name and UUID, internal or external storage, filesystem,
+bus and free space, as `diskutil` reports them), whether the enrolled drive's
+UUID matched, latest point and its rehearsal, retained points, usage against
+the allocation and floor, the retention policy and what the store does not
+protect against. A drive whose mount point is not mounted is shown as not
+mounted. It is never described from the internal disk that an empty `/Volumes`
+directory sits on.
 
 Keep a copy of the local repository password
 (`~/.config/matchforge/release-backup-password`) in the owner's password

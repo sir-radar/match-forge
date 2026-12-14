@@ -29,8 +29,12 @@ const releaseTestState = `{
        "latest_point": {"snapshot_id": "def", "kind": "SCHEDULED", "captured_at": "2026-11-17T09:00:00Z", "verified_at": "2026-11-17T09:10:00Z", "bytes": 1000, "restore_rehearsal": "PASS"},
        "repository_bytes": 5000, "free_bytes": 90000, "max_repository_bytes": 60000, "min_free_bytes": 40000, "keep_last": 7, "keep_daily": 14, "keep_weekly": 8,
        "protects_against": ["DATABASE_CORRUPTION", "OPERATIONAL_MISTAKE"], "does_not_protect_against": ["DISK_FAILURE", "DEVICE_LOSS"]},
-      {"name": "ntc", "kind": "ENROLLED_DRIVE", "role": "COPY", "available": false, "reason": "ntc: DISCONNECTED", "points": 0}],
-    "copies": {"ntc": "WAITING_FOR_DESTINATION"}},
+      {"name": "ntc", "kind": "ENROLLED_DRIVE", "role": "COPY", "available": false, "reason": "ntc: DISCONNECTED", "points": 0,
+       "location": {"path": "/Volumes/NTC/MatchForgeBackup", "mounted": false, "storage": "UNKNOWN", "expected_volume_uuid": "988F", "identity_verified": false}}],
+    "copies": {"ntc": "WAITING_FOR_DESTINATION"},
+    "copy_status": {"ntc": {"state": "WAITING_FOR_DESTINATION", "detail": "2 verified point(s) exist only on the primary repository.",
+      "pending_points": 2, "pending_logical_bytes": 2000, "pending_since": "2026-11-17T08:00:00Z", "newest_copied_point": null,
+      "newest_point_copied": false, "failures": 1, "error": "ntc: Restic exited 1: Fatal: no space left on device"}}},
   "releases": [
     {"release_id": "base", "sha": "%[1]s", "kind": "BASELINE", "state": "SUCCEEDED", "step": "VERIFY", "gates": {"ci": "PASS"}},
     {"release_id": "r2", "sha": "%[3]s", "kind": "MERGE", "state": "BLOCKED", "step": "BACKUP",
@@ -88,6 +92,14 @@ func TestReleaseProjectionReportsBackupStorage(t *testing.T) {
 	primary, copyTarget := backups.Destinations[0], backups.Destinations[1]
 	if !primary.Available || *primary.MaxRepositoryBytes != 60000 || copyTarget.Available || copyTarget.Role != "COPY" {
 		t.Fatalf("backup destinations not projected: %+v", backups.Destinations)
+	}
+	location := copyTarget.Location
+	if location == nil || location.Mounted || location.Storage != "UNKNOWN" || location.IdentityVerified == nil || *location.IdentityVerified {
+		t.Fatalf("an unmounted drive must not look verified: %+v", location)
+	}
+	status := backups.CopyStatus["ntc"]
+	if status.State != "WAITING_FOR_DESTINATION" || status.PendingPoints != 2 || status.NewestPointCopied || status.Error == nil || status.Failures == nil || *status.Failures != 1 {
+		t.Fatalf("copy status not projected: %+v", status)
 	}
 }
 
