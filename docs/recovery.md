@@ -842,9 +842,15 @@ standby that falls that far behind loses its slot and is rebuilt; the primary
 never fills its disk for it.
 
 **A point.** `pg_backup_start` on the standby, a reflink copy of its data
-directory, `pg_backup_stop`, then the WAL it needs. The archive, with its
-manifest `matchforge-snapshot.json`, goes to the internal Restic repository under
-the tag `matchforge-physical-point`. It is then restored into a network-less
+directory, `pg_backup_stop`, then the WAL it needs, with its manifest
+`matchforge-snapshot.json`. Restic then backs the copy up to the internal
+repository under the tag `matchforge-physical-point`, running in a network-less
+container on the Docker VM (the checksum-pinned Linux build from
+`python scripts/install_restic.py --docker-vm`) with the point mounted read-only at
+`/point`. Because every point has that path, Restic finds the previous point and
+skips files whose size and mtime are unchanged; at least once every 24 hours a
+point re-reads every file. The point's checksum is the Restic root tree ID, which
+binds every file's content. It is then restored into a network-less
 container, recovered to the stop LSN, promoted and checked with `pg_amcheck`, its
 system identifier and migration ledger compared. Only then is it recorded.
 
@@ -865,10 +871,12 @@ references are kept. Logical scheduled points, operation backups and their
 retention are unchanged.
 
 **Copies.** Physical release points are copied to the enrolled drive newest
-first like logical ones. A copy counts only after it is read back, its SHA-256
-matches and it lists `backup_label`, `global/pg_control` and the manifest.
+first like logical ones. A copy counts only when the copied snapshot has the same
+root tree and a full read-back decrypts every blob and lists `backup_label`,
+`global/pg_control` and the manifest.
 
-**Restore.** Restore the archive into an empty data directory and start it with
+**Restore.** Restore the snapshot's `/point` directory (`restic restore
+<snapshot>:/point --target <empty data directory>`) and start it with
 `recovery_target = 'immediate'`, which stops where the copy becomes consistent
 (the manifest's stop LSN) without needing later WAL, then promote it;
 `python -m scripts.replica_recovery restore` does this into an isolated container.
