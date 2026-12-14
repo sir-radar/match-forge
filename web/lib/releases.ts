@@ -290,7 +290,15 @@ export type ReleaseBackupProgress = {
   started_at: string; phase: string | null; phase_started_at: string | null;
   completed: { phase: string; seconds: number }[]; finished_at?: string;
 };
-export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string>; copy_status?: Record<string, ReleaseBackupCopyStatus> };
+// Standby physical release points: mode, standby health, verified points and whether a release may use one.
+export type ReleaseBackupPhysicalPoint = { point_id: string; state: string; reason?: string; started_at?: string; finished_at?: string; stop_lsn?: string; amcheck?: string };
+export type ReleaseBackupPhysical = {
+  mode: "OFF" | "STANDBY" | "GATE";
+  standby: { state: string; lag_bytes?: number; replay_age_seconds?: number; observed_at?: string };
+  newest_verified: ReleaseBackupPhysicalPoint | null; last_attempt: ReleaseBackupPhysicalPoint | null; real_data_evidence: ReleaseBackupPhysicalPoint | null;
+  gate: { open: boolean; reason: string }; error?: string;
+};
+export type ReleaseBackups = { observed_at: string; activity: string; message: string; destinations: ReleaseBackupDestination[]; copies?: Record<string, string>; copy_status?: Record<string, ReleaseBackupCopyStatus>; physical?: ReleaseBackupPhysical };
 export type BuildCacheName = "uv" | "go-build" | "go-modules" | "cargo-target" | "next-build";
 export type BuildCacheRequest = { request_id: string; requested_at: string; caches: BuildCacheName[]; waiting_for?: string };
 export type ReleaseBuildCache = {
@@ -619,6 +627,13 @@ function isDeploymentPause(value: unknown): value is DeploymentPause {
 }
 
 /** Validates the API projection; an unexpected shape is reported, not rendered. */
+function isPhysical(value: unknown): value is ReleaseBackupPhysical {
+  const point = (p: unknown) => p === null || (isObject(p) && typeof p.point_id === "string" && typeof p.state === "string");
+  return isObject(value) && ["OFF", "STANDBY", "GATE"].includes(value.mode as string) &&
+    isObject(value.standby) && typeof value.standby.state === "string" &&
+    isObject(value.gate) && typeof value.gate.open === "boolean" && typeof value.gate.reason === "string" &&
+    point(value.newest_verified) && point(value.last_attempt) && point(value.real_data_evidence);
+}
 export function parseReleaseView(value: unknown): ReleaseView {
   if (!isObject(value) || typeof value.installed !== "boolean" || !Array.isArray(value.releases) || !isObject(value.agent) || !isObject(value.recovery)) {
     throw new ContractError("Invalid release view");
@@ -632,6 +647,9 @@ export function parseReleaseView(value: unknown): ReleaseView {
         !isObject(status) || typeof status.state !== "string" || typeof status.detail !== "string" ||
         typeof status.pending_points !== "number" || typeof status.newest_point_copied !== "boolean"))) {
     throw new ContractError("Invalid backup copy status");
+  }
+  if (isObject(value.backups) && value.backups.physical !== undefined && !isPhysical(value.backups.physical)) {
+    throw new ContractError("Invalid physical backup status");
   }
   if (value.deployment_pause !== undefined && !isDeploymentPause(value.deployment_pause)) {
     throw new ContractError("Invalid deployment pause status");

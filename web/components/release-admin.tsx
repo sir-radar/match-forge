@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const count = (value: number) => value.toLocaleString("en-GB");
@@ -819,6 +819,30 @@ function OffMachine({ backups }: { backups: ReleaseBackups }) {
     : <strong>The newest verified point exists only on this Mac&apos;s internal disk. It is not protected against disk failure or loss of the Mac until a copy is verified.</strong>}</p>;
 }
 
+const STANDBY_LABELS: Record<string, string> = {
+  HEALTHY: "streaming", LAGGING: "behind", DISCONNECTED: "disconnected", STANDBY_DOWN: "stopped",
+  UNREACHABLE: "unreachable", PRIMARY_UNAVAILABLE: "primary unavailable", SLOT_LOST: "slot lost, rebuilding",
+  NOT_REPLAYING: "not replaying", NOT_A_STANDBY: "not a standby", IDENTITY_MISMATCH: "a different cluster",
+};
+
+function PhysicalPoints({ physical: p }: { physical: ReleaseBackupPhysical }) {
+  if (p.mode === "OFF") return null;
+  const newest = p.newest_verified, last = p.last_attempt;
+  return <div role="group" aria-label="Standby snapshot points">
+    <h3>Standby snapshot points</h3>
+    <p role="status">{p.gate.open
+      ? <>Releases use a verified standby snapshot, with the logical backup as fallback.</>
+      : <>Releases use the logical backup. {p.gate.reason}</>}</p>
+    <dl className="grid gap-1 sm:grid-cols-2">
+      <dt>Standby</dt><dd>{STANDBY_LABELS[p.standby.state] ?? p.standby.state}{p.standby.lag_bytes !== undefined && p.standby.lag_bytes > 0 ? ` · ${p.standby.lag_bytes.toLocaleString("en-GB")} bytes behind` : ""}</dd>
+      <dt>Destination</dt><dd>internal repository, then copied to the enrolled drive</dd>
+      <dt>Newest restorable point</dt><dd>{newest ? <>{newest.finished_at ?? newest.point_id} · restored in isolation{newest.amcheck === "PASS" ? ", pg_amcheck passed" : ""}</> : "none yet"}</dd>
+      {last && last.state !== "VERIFIED" && <><dt>Last attempt</dt><dd>{last.state}{last.reason ? `: ${last.reason}` : ""}</dd></>}
+    </dl>
+    {p.error && <p role="alert">Standby maintenance failed: {p.error}</p>}
+  </div>;
+}
+
 function BackupStorage({ view }: { view: ReleaseView }) {
   const backups = view.backups;
   return <section className={panel} aria-labelledby="release-backups">
@@ -826,6 +850,7 @@ function BackupStorage({ view }: { view: ReleaseView }) {
     {!backups ? <p>Not yet observed by the release agent.</p> : <>
       <OffMachine backups={backups} />
       <dl className="grid gap-3 sm:grid-cols-2">{backups.destinations.map((d) => <BackupDestination key={d.name} destination={d} copy={backups.copies?.[d.name]} status={backups.copy_status?.[d.name]} />)}</dl>
+      {backups.physical && <PhysicalPoints physical={backups.physical} />}
       {backups.activity === "MAINTAINING" && <p role="status">Backup maintenance in progress.</p>}
       {backups.message && <p role="status">{backups.message}</p>}
     </>}
