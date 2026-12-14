@@ -37,6 +37,7 @@ from psycopg.types.json import Jsonb
 
 from football.identity.names import normalize_team_name, team_category
 from football.identity.resolver import IdentityResolver
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_schedule import (
     SCHEDULE_REVISION,
     conflicts_with_official_kickoff,
@@ -945,18 +946,19 @@ def _move_rescheduled(
                     raise ValueError(
                         "provider schedule conflicts with the accepted official kickoff"
                     )
-                changed = connection.execute(
-                    """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
-                       WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'
-                         AND (%s='FINISHED' OR status='SCHEDULED')""",
-                    (
-                        row.kickoff_at,
-                        row.observed_at,
-                        fixture.fixture_id,
-                        fixture.kickoff,
-                        row.status,
-                    ),
-                ).rowcount
+                with fixture_attribution(connection, snapshot):
+                    changed = connection.execute(
+                        """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
+                           WHERE fixture_id=%s AND kickoff_at=%s AND status<>'FINISHED'
+                             AND (%s='FINISHED' OR status='SCHEDULED')""",
+                        (
+                            row.kickoff_at,
+                            row.observed_at,
+                            fixture.fixture_id,
+                            fixture.kickoff,
+                            row.status,
+                        ),
+                    ).rowcount
                 if changed != 1:
                     raise ValueError("fixture schedule or result changed")
                 sync._record_mapping_decision(

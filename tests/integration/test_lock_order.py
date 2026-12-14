@@ -12,6 +12,7 @@ import pytest
 from football.storage.locks import LockClass, LockOrderError, LockRequest, acquire_locks
 from psycopg import Connection
 
+from tests.integration.provider_control import admit_provider
 from tests.integration.test_team_identity_correction import isolated_database
 
 
@@ -290,10 +291,19 @@ def test_operational_mutation_waits_for_identity_before_locking_fixture(tmp_path
         )
         sync = OperationalProviderSync(worker, tmp_path, provider_code="fotmob")
         worker.execute("SET statement_timeout='5s'")
+        # The database refuses a fixture write whose snapshot is not stored.
+        admit_provider(owner, "fotmob")
+        snapshot = owner.execute(
+            """INSERT INTO football.source_snapshots (provider_id,source_identity,
+                   source_revision,acquired_at,manifest_path,manifest_sha256,status)
+               SELECT id,'lock-order',%s,%s,'manifest.json',repeat('0',64),'validated'
+               FROM football.providers WHERE code='fotmob' RETURNING id""",
+            (uuid4().hex, now),
+        ).fetchone()[0]
 
         def update() -> int:
             with worker.transaction():
-                return sync._update_canonical_fixture(row, fixture, uuid4())
+                return sync._update_canonical_fixture(row, fixture, snapshot)
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             with owner.transaction():

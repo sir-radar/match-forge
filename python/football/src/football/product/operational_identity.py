@@ -27,6 +27,7 @@ from football.product.competition_identity import (
 from football.product.competition_identity_aliases import CompetitionAliases
 from football.product.competition_language import translated_names_agree
 from football.product.domain import fixture_identity, sha256_json, stable_id
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_deletion import deleted_fixture
 from football.product.fixture_same_event import FINAL_STATUSES
 from football.product.fixture_schedule import (
@@ -306,18 +307,19 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 },
             )
             return None
-        self.connection.execute(
-            """UPDATE football.product_fixtures
-               SET kickoff_at=%s,round_name=COALESCE(round_name,%s),updated_at=%s
-               WHERE fixture_id=%s AND kickoff_at=%s""",
-            (
-                row.kickoff_at,
-                incoming.round_name,
-                incoming.row.observed_at,
-                fixture,
-                current_kickoff,
-            ),
-        )
+        with fixture_attribution(self.connection, snapshot):
+            self.connection.execute(
+                """UPDATE football.product_fixtures
+                   SET kickoff_at=%s,round_name=COALESCE(round_name,%s),updated_at=%s
+                   WHERE fixture_id=%s AND kickoff_at=%s""",
+                (
+                    row.kickoff_at,
+                    incoming.round_name,
+                    incoming.row.observed_at,
+                    fixture,
+                    current_kickoff,
+                ),
+            )
         self._record_mapping_decision(
             row,
             snapshot,
@@ -823,23 +825,31 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
         return cast(UUID, parent[0]) if parent is not None else None
 
     def _materialize_history_fixture(self, fixture_id: UUID, observed_at: datetime) -> UUID | None:
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """INSERT INTO football.product_fixtures (
-                       fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                       status, home_score, away_score, forecast_availability, updated_at,
-                       result_score_basis
-                   ) SELECT fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                            'FINISHED', home_goals, away_goals, 'NOT_ENOUGH_HISTORY', %s,
-                            'REGULATION_90'
-                       FROM football.product_eligible_fixture_history_at(
-                                statement_timestamp(), ARRAY[%s]::uuid[])
-                   ON CONFLICT (fixture_id) DO NOTHING""",
-                (observed_at, fixture_id),
-            )
-            if cursor.rowcount:
+        # The history row's own provider supplies the values, so it must still be permitted.
+        history = self.connection.execute(
+            """SELECT h.source_snapshot_id, h.fixture_id, h.competition_id, h.home_team_id,
+                      h.away_team_id, h.kickoff_at, h.home_goals, h.away_goals
+               FROM football.product_eligible_fixture_history_at(
+                        statement_timestamp(), ARRAY[%s]::uuid[]) h
+               WHERE football.provider_may_write_fixture(
+                         h.source_provider_code, h.fixture_id, h.source_snapshot_id)""",
+            (fixture_id,),
+        ).fetchone()
+        if history is not None:
+            with fixture_attribution(self.connection, history[0]):
+                inserted = self.connection.execute(
+                    """INSERT INTO football.product_fixtures (
+                           fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+                           status, home_score, away_score, forecast_availability, updated_at,
+                           result_score_basis
+                       ) VALUES (%s, %s, %s, %s, %s, 'FINISHED', %s, %s, 'NOT_ENOUGH_HISTORY',
+                                 %s, 'REGULATION_90')
+                       ON CONFLICT (fixture_id) DO NOTHING""",
+                    (*history[1:], observed_at),
+                ).rowcount
+            if inserted:
                 return fixture_id
-        # No insert can mean either an existing parent or an ineligible history row.
+        # No insert: an existing parent, or an ineligible or no longer permitted history row.
         return self._fixture_parent(fixture_id)
 
     def _direct_schedule_representative(
@@ -1615,31 +1625,32 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                    VALUES (%s, %s, %s) ON CONFLICT DO NOTHING""",
                 (fixture_id, competition_id, season_id),
             )
-            cursor.execute(
-                """INSERT INTO football.product_fixtures (
-                       fixture_id, competition_id, home_team_id, away_team_id,
-                       kickoff_at, status, home_score, away_score,
-                       forecast_availability, updated_at, result_score_basis, identity_status,
-                       round_name
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
-                       %s, %s, %s, %s, %s)
-                   ON CONFLICT (fixture_id) DO NOTHING""",
-                (
-                    fixture_id,
-                    competition_id,
-                    home_id,
-                    away_id,
-                    row.kickoff_at,
-                    row.status,
-                    row.home_score,
-                    row.away_score,
-                    "NOT_ENOUGH_HISTORY" if verified else "SOURCE_DATA_INCOMPLETE",
-                    row.source_updated_at or row.observed_at,
-                    row.result_score_basis,
-                    "VERIFIED" if verified else "PROVISIONAL",
-                    row.round_name if isinstance(row, FotmobLiveScore) else None,
-                ),
-            )
+            with fixture_attribution(self.connection, snapshot_id):
+                cursor.execute(
+                    """INSERT INTO football.product_fixtures (
+                           fixture_id, competition_id, home_team_id, away_team_id,
+                           kickoff_at, status, home_score, away_score,
+                           forecast_availability, updated_at, result_score_basis, identity_status,
+                           round_name
+                       ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
+                           %s, %s, %s, %s, %s)
+                       ON CONFLICT (fixture_id) DO NOTHING""",
+                    (
+                        fixture_id,
+                        competition_id,
+                        home_id,
+                        away_id,
+                        row.kickoff_at,
+                        row.status,
+                        row.home_score,
+                        row.away_score,
+                        "NOT_ENOUGH_HISTORY" if verified else "SOURCE_DATA_INCOMPLETE",
+                        row.source_updated_at or row.observed_at,
+                        row.result_score_basis,
+                        "VERIFIED" if verified else "PROVISIONAL",
+                        row.round_name if isinstance(row, FotmobLiveScore) else None,
+                    ),
+                )
             created = cursor.rowcount == 1
         candidate = (
             fixture_id,
@@ -2157,11 +2168,12 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
             or report[5] not in {None, fixture}
         ):
             return None
-        moved = self.connection.execute(
-            """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
-               WHERE fixture_id=%s AND kickoff_at=%s""",
-            (row.kickoff_at, max(row.observed_at, report[2]), fixture, prior_kickoff),
-        ).rowcount
+        with fixture_attribution(self.connection, snapshot):
+            moved = self.connection.execute(
+                """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=%s
+                   WHERE fixture_id=%s AND kickoff_at=%s""",
+                (row.kickoff_at, max(row.observed_at, report[2]), fixture, prior_kickoff),
+            ).rowcount
         if moved != 1:
             return None
         self._persist_deterministic_mapping(

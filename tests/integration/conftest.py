@@ -21,6 +21,7 @@ from tests.integration.database_isolation import (
     install,
     worker_database_url,
 )
+from tests.integration.provider_control import mark_test_seeds
 
 if os.environ.get("MATCHFORGE_INTEGRATION_WORKER_DBS") == "1" and (
     _worker := os.environ.get("PYTEST_XDIST_WORKER")
@@ -41,6 +42,7 @@ except DatabaseIsolationError as error:
     raise pytest.UsageError(str(error)) from error
 
 install(_POLICY)
+mark_test_seeds()
 os.environ.update(child_environment(_POLICY))
 
 
@@ -49,12 +51,13 @@ def _provider_rollout_baseline() -> None:
     """Providers this run registers get the control rollout's baseline (provider_control.py)."""
     import psycopg
 
-    from tests.integration.provider_control import install_rollout_baseline
+    from tests.integration.provider_control import install_rollout_baseline, install_test_seeds
 
     url = os.environ.get("TEST_DATABASE_URL")
     if url:
         with psycopg.connect(url) as connection:
             install_rollout_baseline(connection)
+            install_test_seeds(connection)
 
 
 _MIGRATION_TEST = re.compile(r"test_migration_[0-9]+[.]py")

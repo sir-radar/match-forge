@@ -98,3 +98,15 @@ func TestMultiplePreparedWorkerDatabasesAccepted(t *testing.T) {
 		t.Fatalf("expected non-prepared OID to be rejected, got %q", got)
 	}
 }
+
+func TestSeedURLMarksOnlyTheTestConnection(t *testing.T) {
+	for url, want := range map[string]string{
+		"postgres://u@h/db":     "postgres://u@h/db?options=-c%20matchforge.test_seed=on",
+		"postgres://u@h/db?a=b": "postgres://u@h/db?a=b&options=-c%20matchforge.test_seed=on",
+		"host=h dbname=db":      "host=h dbname=db options='-c matchforge.test_seed=on'",
+	} {
+		if got := SeedURL(url); got != want {
+			t.Errorf("SeedURL(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
