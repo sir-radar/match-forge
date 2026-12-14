@@ -101,6 +101,9 @@ RESUMABLE = frozenset({"success", "failure", "running", "error"})
 # What a merge gate accepts as a finished run of every planned job.
 FINISHED = frozenset({"success", "failure"})
 TARGETED, FULL_CI_NOT_RUN = "targeted", "NOT_RUN"
+# A job the change does not need, decided by the plan: a verdict, unlike "not_run",
+# which an interrupted or stopped run leaves behind.
+NOT_APPLICABLE = "not_applicable"
 TARGETED_POLICY = "TARGETED_CI issue-1252/v1"
 # Jobs whose checks cannot be narrowed to the changed files: their selection disqualifies
 # the targeted pathway, so the full plan (make local-ci) is the only way to merge.
@@ -1058,7 +1061,7 @@ class Runner:
             path.chmod(0o600)
         if not commands:
             self.setup_seconds = 0.0
-            self.record("dependencies", "not_run", 0.0, "no environments required")
+            self.record("dependencies", NOT_APPLICABLE, 0.0, "no environments required")
             return
         started = time.monotonic()
         try:
