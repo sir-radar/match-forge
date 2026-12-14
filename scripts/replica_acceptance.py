@@ -61,11 +61,12 @@ ALL = (
     "failed_restore",
     "concurrent",
     "logical_intact",
-    "machine_loss",
     "standby_restart",
     "primary_restart",
     "wal_limit",
     "failover",
+    # Destroys the local primary, standby and repository: always last.
+    "machine_loss",
 )
 
 
@@ -1121,7 +1122,11 @@ def main() -> None:
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--scenarios", default=",".join(ALL))
     args = parser.parse_args()
-    chosen = [s for s in args.scenarios.split(",") if s]
+    requested = {s for s in args.scenarios.split(",") if s}
+    if unknown := requested - set(ALL):
+        parser.error(f"unknown scenarios: {', '.join(sorted(unknown))}")
+    # Run in ALL's order whatever order was asked: machine_loss destroys the cluster.
+    chosen = [s for s in ALL if s in requested]
     with harness(args) as h:
         try:
             h.up()
