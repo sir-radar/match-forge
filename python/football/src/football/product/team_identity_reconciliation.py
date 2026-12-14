@@ -27,7 +27,8 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from pathlib import Path
+from typing import Any, Protocol
 from uuid import UUID
 
 from psycopg import Connection
@@ -1795,6 +1796,7 @@ def plan(
     # Last, so no path above can make a quarantined club eligible again.
     step("holding quarantined merges")
     quarantine = hold_quarantined(connection, evaluations, released)
+    hold_owner_pairs(connection, evaluations)
     counts = Counter((item.contract or "NONE", item.status) for item in evaluations)
     reasons = Counter(reason.split(":")[0] for item in evaluations for reason in set(item.reasons))
     return {
@@ -1893,6 +1895,7 @@ def _targeted_plan(
     )
     # Only R08's own plan reads the owner's releases; here every quarantine holds.
     hold_quarantined(connection, evaluations)
+    hold_owner_pairs(connection, evaluations)
     return {
         "pairs": len(evaluations),
         "eligible": sum(item.eligible for item in evaluations),
@@ -1924,6 +1927,15 @@ def apply(
     if not evaluation.eligible or evaluation.survivor is None or evaluation.absorbed is None:
         raise ValueError("only an eligible evaluation can be applied")
     in_group = group_decisions is not None
+    owner_held = owner_hold_refusal(connection, evaluation.survivor, evaluation.absorbed)
+    if owner_held is not None:
+        return {
+            "survivor_team_id": str(evaluation.survivor),
+            "absorbed_team_id": str(evaluation.absorbed),
+            "applied": False,
+            "status": "REFUSED_OWNER_HOLD",
+            "failures": [f"{OWNER_HOLD}:{owner_held.absorbed}", owner_held.reference],
+        }
     if evaluation.contract == team_native_continuity.CONTRACT:
         return team_native_continuity.apply(connection, evaluation)
     if evaluation.contract == SHARED_POLICY:
@@ -2325,6 +2337,13 @@ QUARANTINE_HOLD = "QUARANTINED_AFTER_FAILED_MERGE"
 QUARANTINE_REVIEW_LIMIT = 3
 
 
+class _HeldPair(Protocol):
+    @property
+    def survivor(self) -> UUID: ...
+    @property
+    def absorbed(self) -> UUID: ...
+
+
 @dataclass(frozen=True, slots=True)
 class QuarantinedMerge:
     reversal: UUID
@@ -2373,9 +2392,9 @@ def _roots(connection: Connection[Any], teams: Iterable[UUID]) -> dict[UUID, UUI
     return {team: root for team, root in rows}
 
 
-def _joins_quarantined(
-    roots: set[UUID], quarantine: Sequence[QuarantinedMerge], root: dict[UUID, UUID]
-) -> QuarantinedMerge | None:
+def _joins_quarantined[Held: _HeldPair](
+    roots: set[UUID], quarantine: Sequence[Held], root: dict[UUID, UUID]
+) -> Held | None:
     """The quarantined merge whose two clubs ``roots`` would make one, if any."""
     for held in quarantine:
         left, right = root[held.survivor], root[held.absorbed]
@@ -2396,9 +2415,81 @@ def hold_quarantined(
     is held; every other unit stays eligible. Returns the quarantine in force.
     """
     quarantine = quarantined_merges(connection, released)
+    _hold_joining(
+        connection, evaluations, quarantine, lambda held: f"{QUARANTINE_HOLD}:{held.reversal}"
+    )
+    return quarantine
+
+
+# Team pairs the owner has held (product/team_merge_holds.json): never one club, by that
+# pair or by any route, until the owner removes the hold. Unlike a quarantine no merge
+# preceded it, so it has no reversal decision; the versioned file is the record.
+OWNER_HOLDS_PATH = Path(__file__).with_name("team_merge_holds.json")
+OWNER_HOLD = "OWNER_HELD_TEAM_PAIR"
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerHeldPair:
+    survivor: UUID  # either team; named as in QuarantinedMerge for the shared join check
+    absorbed: UUID
+    reference: str
+
+
+def owner_held_pairs(path: Path | None = None) -> list[OwnerHeldPair]:
+    """The owner's held team pairs; a malformed file fails closed (raises)."""
+    document = json.loads((path or OWNER_HOLDS_PATH).read_text())
+    if document.get("version") != 1:
+        raise ValueError("unsupported team-merge-holds version")
+    holds = []
+    for hold in document["holds"]:
+        left, right = (UUID(team) for team in hold["teams"])
+        reference = str(hold["reference"]).strip()
+        if left == right or not reference:
+            raise ValueError(f"invalid team-merge hold: {hold}")
+        holds.append(OwnerHeldPair(left, right, reference))
+    return holds
+
+
+def hold_owner_pairs(
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    holds: Sequence[OwnerHeldPair] | None = None,
+) -> list[OwnerHeldPair]:
+    """Hold every eligible unit that would bring an owner-held pair into one club."""
+    held = owner_held_pairs() if holds is None else list(holds)
+    _hold_joining(connection, evaluations, held, lambda pair: f"{OWNER_HOLD}:{pair.absorbed}")
+    return held
+
+
+def owner_hold_refusal(
+    connection: Connection[Any],
+    survivor: UUID,
+    absorbed: UUID,
+    holds: Sequence[OwnerHeldPair] | None = None,
+) -> OwnerHeldPair | None:
+    """The owner-held pair this merge would join, judged at apply on current roots, so
+    a plan made before the hold was recorded is refused too."""
+    held = owner_held_pairs() if holds is None else list(holds)
+    if not held:
+        return None
+    teams = {survivor, absorbed} | {
+        team for pair in held for team in (pair.survivor, pair.absorbed)
+    }
+    root = _roots(connection, teams)
+    return _joins_quarantined({root[survivor], root[absorbed]}, held, root)
+
+
+def _hold_joining(
+    connection: Connection[Any],
+    evaluations: list[PairEvaluation],
+    blocked: Sequence[Any],
+    reason: Callable[[Any], str],
+) -> None:
+    """Hold each unit whose club, as the plan would merge it, joins a ``blocked`` pair."""
+    quarantine = blocked
     units = _units(evaluations)
     if not quarantine or not units:
-        return quarantine
+        return
     teams = {team for held in quarantine for team in (held.survivor, held.absorbed)}
     root = _roots(connection, teams | {team for unit in units for team in _unit_teams(unit)})
     parent: dict[UUID, UUID] = {}
@@ -2423,9 +2514,8 @@ def hold_quarantined(
         if held is None:
             continue
         for member in unit:
-            member.reasons.append(f"{QUARANTINE_HOLD}:{held.reversal}")
+            member.reasons.append(reason(held))
             member.status = "HELD"
-    return quarantine
 
 
 def _unit_quarantine(

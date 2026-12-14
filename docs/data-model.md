@@ -52,7 +52,7 @@ Consumers move onto the resolver in stages ([plan and status](#identity-consumer
 | 2 | Operational provider sync (`operational_identity`, `operational_support`, `soccerway_details`): provider team and competition bindings, candidate comparison, name matching and competition corroboration | On the resolver |
 | 3 | Duplicate detection (`fixture_duplicate_reports`, `fixture_matchday_duplicates`, `schedule_corroboration`, `competition_redirects`) and standings: one team-names rule, trusted provider teams after merges, derived standings per merged team, provider standings served as the merged team. `fixture_same_event` and result recovery already compare through the database identity functions | On the resolver |
 | 4 | External predictions and recovery (`external_prediction_association`, `external_match_recovery`): candidate and held-row names from `team_names`, provider teams and competitions from bindings, reviewed aliases across merge members (`canonical_alias_entries`). Name rules are imported from `identity.names` everywhere; the `product.domain` re-exports are gone. Unadmitted name-bound competition mappings are listed in the Resolution Center identity view as `UNRESOLVED` | On the resolver |
-| 5 | Reconciliation of existing records: read-only dry run first; no merge without an owner decision | Pending |
+| 5 | Reconciliation of existing records (R08 team identity reconciliation): read-only dry run of the planned merges, reviewed by the owner before R08 resumes; pairs the owner excludes are held (see below) | Dry run reviewed; R08 resumes with two pairs held |
 
 Team statistics follow one path through merges and their reversals. Recording a merge or a `REVERSED` decision re-records the eligible history of both teams (`record_product_team_merge_change`). The new append-only decisions name each side's team as it is then, and readers take each fixture's latest decision. That history feeds:
 
@@ -61,6 +61,10 @@ Team statistics follow one path through merges and their reversals. Recording a 
 - derived standings, which the re-recorded history queues for recalculation.
 
 So no total is split across a merged pair, none is counted twice, and a reversal returns each match to the team it was played under. Recent form (`product_official_team_results_at`) reads every member of a merged team directly. Fixture context lists each side's pending and next fixtures across its merge members too (`public_context_source_v2`, migration `20261214001000`); `public_context_source` is kept unchanged for earlier readers.
+
+### Owner-held team pairs
+
+`python/football/src/football/product/team_merge_holds.json` lists team pairs the owner has held. R08 treats each like a quarantined merge that never happened: every plan (`plan`, `targeted_plan`) holds a unit that would join the two teams into one club, directly or through other teams, with reason `OWNER_HELD_TEAM_PAIR`, and `apply` refuses such a merge on current roots (`REFUSED_OWNER_HOLD`), so a plan made before the hold is refused too. A malformed file stops planning instead of being ignored. Removing a pair from the file, in a reviewed change, lets the next plan judge it again under every gate.
 
 Every consumer imports name rules from `identity.names`. Searches that only propose candidates for review, such as the Resolution Center's mapping search (`resolution_identity`), keep their own queries: a match there never links.
 
