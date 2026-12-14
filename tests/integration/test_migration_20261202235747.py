@@ -22,6 +22,10 @@ VERSION = "20261202235747"
 # every season is its own root, which the current fixture-identity code reads.
 SEASON_ROOT = """CREATE FUNCTION football.product_season_root(season uuid)
 RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT season $$"""
+# It also predates provider_may_write_fixture (20261214054255), which the current writers
+# consult; every provider of this test may write.
+MAY_WRITE = """CREATE FUNCTION football.provider_may_write_fixture(p_code text, p_match uuid,
+    p_snapshot uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$"""
 
 
 def test_scoreless_final_observations_are_retained_without_displacing_a_score(
@@ -37,6 +41,7 @@ def test_scoreless_final_observations_are_retained_without_displacing_a_score(
     with isolated_database(PREVIOUS) as url:
         with psycopg.connect(url) as connection:
             connection.execute(SEASON_ROOT)
+            connection.execute(MAY_WRITE)
             _, fixture_id, snapshot_id, finished = _finished_with_history(connection, tmp_path)
             assert _quarantine_state(connection, fixture_id) == (False, True)
         _migrate(url, "up-to", VERSION)

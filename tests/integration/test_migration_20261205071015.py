@@ -345,9 +345,11 @@ def test_a_row_naming_another_registered_provider_is_checked_for_both(
 
 
 def _effects(c: Connection[Any], world: dict[str, UUID]) -> list[tuple[Any, ...]]:
+    """The changes made to the fixture after the test created it."""
     return c.execute(
         """SELECT source_provider, source_snapshot_id, attribution
-           FROM football.product_fixture_effects WHERE fixture_id=%s ORDER BY effect_id""",
+           FROM football.product_fixture_effects
+           WHERE fixture_id=%s AND old_status IS NOT NULL ORDER BY effect_id""",
         (world["match"],),
     ).fetchall()
 

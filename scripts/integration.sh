@@ -47,6 +47,8 @@ set +a
 goose -dir infrastructure/migrations postgres "$API_TEST_DATABASE_URL" up
 TEST_DATABASE_URL="$API_TEST_DATABASE_URL" DATABASE_URL="$API_TEST_DATABASE_URL" \
 	uv run python -m tests.integration.database_isolation verify
+# Go tests seed fixtures directly in this database (tests/integration/provider_control.py).
+uv run python -m tests.integration.provider_control "$API_TEST_DATABASE_URL"
 
 if [ "${1:-}" != serving ]; then
 	(

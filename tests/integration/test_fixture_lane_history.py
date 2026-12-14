@@ -16,6 +16,8 @@ import pytest
 from football.product.api_football import ApiResponse
 from football.product.sync import ProductSync
 
+from tests.integration.provider_control import fixture_attributions
+
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 
@@ -598,6 +600,7 @@ def test_reviewed_incident_kickoff_preserves_identity_and_rejects_stale_native_s
             "FROM football.product_fixtures WHERE fixture_id=%s",
             (fixture,),
         ).fetchone() == (corrected, "SCHEDULED", None, None)
+        assert fixture_attributions(connection, fixture)[-1] == "CORRECTION"
         assert connection.execute(
             "SELECT count(*) FROM football.product_fixtures WHERE competition_id=%s", (competition,)
         ).fetchone() == (1,)

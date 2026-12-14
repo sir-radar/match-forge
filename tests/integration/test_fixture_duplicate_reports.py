@@ -25,6 +25,7 @@ from football.product.resolution_center import execute
 from football.product.resolution_errors import ResolutionError
 from psycopg import Connection
 
+from tests.integration.provider_control import fixture_attributions
 from tests.integration.test_fixture_same_event import (
     BODO,
     IPSWICH_A,
@@ -698,6 +699,7 @@ def test_same_day_copies_consolidate_and_take_the_soccerway_kickoff(
     undone = _bridge(c, "duplicate_reverse", reversal, OWNER)
     assert undone["status"] == "REVERSED", undone
     assert undone["restored_kickoff"]["restored_kickoff_at"] == SATURDAY.isoformat()
+    assert fixture_attributions(c, final)[-1] == "CORRECTION"
     c.commit()
     assert _kickoff(c, final) == SATURDAY
     assert _served(c, final, copy) == {final, copy}
