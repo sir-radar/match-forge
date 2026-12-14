@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -311,23 +312,26 @@ def require_isolated_clone(name: str, operating_container: str) -> None:
 
 
 def verify_physical_copy(read_back: subprocess.Popen[bytes], digest: str) -> int:
-    """Hash a read-back archive and list it; returns the number of members."""
-    tar = subprocess.Popen(
-        ["tar", "-tf", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=False
-    )
-    assert read_back.stdout is not None and tar.stdin is not None
-    hasher = hashlib.sha256()
-    with contextlib.suppress(BrokenPipeError):
-        while chunk := read_back.stdout.read(1 << 20):
-            hasher.update(chunk)
-            tar.stdin.write(chunk)
-        tar.stdin.close()
-    members, _ = tar.communicate(timeout=600)
-    if read_back.wait(timeout=3600) != 0 or tar.returncode != 0:
-        raise ValueError("The physical archive could not be read back.")
+    """Hash a read-back archive and list it; returns the number of members.
+
+    tar's listing goes to a file, never an unread pipe: a cluster has thousands of
+    files, and a full pipe would stop tar reading the stream.
+    """
+    with tempfile.TemporaryFile() as listing:
+        tar = subprocess.Popen(["tar", "-tf", "-"], stdin=subprocess.PIPE, stdout=listing)
+        assert read_back.stdout is not None and tar.stdin is not None
+        hasher = hashlib.sha256()
+        with contextlib.suppress(BrokenPipeError):
+            while chunk := read_back.stdout.read(1 << 20):
+                hasher.update(chunk)
+                tar.stdin.write(chunk)
+            tar.stdin.close()
+        if read_back.wait(timeout=3600) != 0 or tar.wait(timeout=600) != 0:
+            raise ValueError("The physical archive could not be read back.")
+        listing.seek(0)
+        names = set(listing.read().decode(errors="replace").split())
     if hasher.hexdigest() != digest:
         raise ValueError("The physical archive read back differs from the one archived.")
-    names = set(members.decode(errors="replace").split())
     if missing := [m for m in REQUIRED_MEMBERS if m not in names]:
         raise ValueError(f"The physical archive lacks {missing[0]}.")
     return len(names)

@@ -175,3 +175,14 @@ def test_retention_keeps_the_newest_archives_and_every_referenced_point(
     monkeypatch.setattr(physical, "recovery_restic", restic)
     assert physical.forget_archives({"s1"}) == ["s0", "s2"]
     assert forgotten == ["s0", "s2"]
+
+
+def test_a_cluster_sized_listing_does_not_stall_the_read_back() -> None:
+    """Thousands of member names overflow a pipe nobody reads until the end."""
+    names = [
+        *rp.REQUIRED_MEMBERS,
+        *(f"./base/16384/{n}_long_relation_file_name" for n in range(6000)),
+    ]
+    data = archive(*names)
+    process = read_back(data)
+    assert rp.verify_physical_copy(process, hashlib.sha256(data).hexdigest()) == len(names)

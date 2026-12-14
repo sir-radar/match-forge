@@ -503,11 +503,15 @@ SELECT 'SPCMAP|' || length(:'spcmap');
     # 3. durable copy ----------------------------------------------------------------
 
     def archive(self, point: Point) -> None:
-        # Errors go to files, never unread pipes: a full pipe would stall the stream.
-        with stderr_file() as source_log, stderr_file() as backup_log:
-            self._archive(point, source_log, backup_log)
+        # Output goes to files, never unread pipes: restic --json prints a status line
+        # every second, and a full stdout pipe stops it reading the stream (it stalled
+        # after about 1.5 GB at full size).
+        with stderr_file() as source_log, stderr_file() as backup_log, stderr_file() as report:
+            self._archive(point, source_log, backup_log, report)
 
-    def _archive(self, point: Point, source_log: IO[bytes], backup_log: IO[bytes]) -> None:
+    def _archive(
+        self, point: Point, source_log: IO[bytes], backup_log: IO[bytes], report: IO[bytes]
+    ) -> None:
         source = subprocess.Popen(
             [
                 "docker",
@@ -548,7 +552,7 @@ SELECT 'SPCMAP|' || length(:'spcmap');
                 "auto",
             ),
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdout=report,
             stderr=backup_log,
         )
         assert source.stdout is not None and backup.stdin is not None
@@ -563,10 +567,12 @@ SELECT 'SPCMAP|' || length(:'spcmap');
             backup.stdin.close()
         except BrokenPipeError:
             digest, total = "", 0
-        report, _ = backup.communicate(timeout=7200)
+        backup.wait(timeout=7200)
         if source.wait(timeout=600) != 0 or backup.returncode != 0:
             raise ReplicaError("ARCHIVE_FAILED", tail(backup_log) or tail(source_log))
-        summary = [json.loads(line) for line in report.decode().splitlines() if '"summary"' in line]
+        report.seek(0)
+        lines = report.read().decode(errors="replace").splitlines()
+        summary = [json.loads(line) for line in lines if '"summary"' in line]
         point.snapshot_id = summary[-1]["snapshot_id"]
         point.archive_sha256, point.archive_bytes = digest, total
 
