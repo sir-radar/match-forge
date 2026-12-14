@@ -1332,7 +1332,7 @@ def test_dependencies_skip_unaffected_environments(tmp_path: Path) -> None:
 
     # Documentation-only: zero environment setup commands run.
     runner.dependencies(tmp_path, {"plan": []}, log)
-    assert ran == [] and runner.results[-1]["status"] == "not_run"
+    assert ran == [] and runner.results[-1]["status"] == "not_applicable"
 
     # Frontend-only, Go-only, Rust-only: none run uv sync --locked.
     for plan_jobs, expected_cmd in [

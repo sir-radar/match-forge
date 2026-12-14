@@ -118,9 +118,7 @@ def test_repair_skips_when_advisory_lock_held(monkeypatch: Any, tmp_path: Path) 
         provider_coverage_recovery, "require_provider_permission", lambda *_a, **_kw: None
     )
     conn = _FakeConnection([("pg_try_advisory_lock", [(False,)])])
-    res = repair_provider_coverage_gaps(
-        cast(Connection[Any], conn), tmp_path, provider="soccerway"
-    )
+    res = repair_provider_coverage_gaps(cast(Connection[Any], conn), tmp_path, provider="soccerway")
     assert res["status"] == "SKIPPED_CONCURRENT_CLAIM"
 
 
@@ -242,9 +240,7 @@ def test_repair_records_negative_finding_on_discovery_error(
         },
     )
     conn = _FakeConnection([("pg_try_advisory_lock", [(True,)])])
-    res = repair_provider_coverage_gaps(
-        cast(Connection[Any], conn), tmp_path, provider="soccerway"
-    )
+    res = repair_provider_coverage_gaps(cast(Connection[Any], conn), tmp_path, provider="soccerway")
     assert res["verified_recovered"] == 0
     assert any(
         "product_provider_discovery_knowledge" in sql and "NEGATIVE_FINDING" in str(params)
