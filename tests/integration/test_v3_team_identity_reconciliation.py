@@ -770,6 +770,12 @@ def test_the_owner_hold_file_is_valid_and_fails_closed(tmp_path: Any) -> None:
                 UUID("3db90750-7473-5fab-bb6b-6c1c06758676"),
             )
         ),
+        frozenset(
+            (
+                UUID("9376878c-c8b8-512f-9d8a-49f5df66f1c1"),
+                UUID("8f4ff490-9671-51ec-b77b-0af83223dcbe"),
+            )
+        ),
     }
     broken = tmp_path / "holds.json"
     broken.write_text(
