@@ -745,10 +745,12 @@ the point:
   against disk failure or loss of the Mac.
 - `ENROLLED_DRIVE` reuses the NTC drive enrollment. With `"copy": true` it is a
   secondary. Idle maintenance cycles copy every verified point missing from
-  the attached drive. Busy cycles copy only the newest pending point, at most
-  hourly, once the oldest has waited `copy_overdue_hours` (6). Without this,
+  the attached drive, newest first and one point at a time, so the latest state
+  is protected off the Mac before older points. Busy cycles copy only the newest
+  pending point, at most hourly, once the oldest has waited `copy_overdue_hours`
+  (6). The order is fixed when a batch starts; a running batch is not reordered. Without this,
   merges arriving faster than the agent became idle left eight points
-  (12–14 December 2026) on the internal SSD alone. The agent reads back each new copy from NTC,
+  (12–14 December 2026) on the internal SSD alone. A point counts as copied only after the agent reads back its new copy from NTC,
   checks its full SHA-256 against the primary record and lists the archive to
   confirm it contains the Goose ledger. Before copying it runs `restic unlock`,
   which removes only locks Restic judges stale (no refresh for 30 minutes, or a

@@ -2134,20 +2134,25 @@ class ResticBackups:
         idle: bool,
         now: datetime,
     ) -> list[dict[str, Any]]:
+        """Points to copy this cycle, newest first: the latest state gets off the Mac first.
+
+        The order is fixed when a batch starts; a running batch is never reordered.
+        """
         if not available:
             return []
         retry = record.get("next_attempt_at")
         if retry and parse_time(retry) > now:
             return []
+        newest_first = sorted(available, key=lambda p: parse_time(p["captured_at"]), reverse=True)
         if idle:
-            return available
-        oldest = parse_time(available[0]["captured_at"])
+            return newest_first
+        oldest = parse_time(newest_first[-1]["captured_at"])
         if now - oldest < timedelta(hours=self.config.copy_overdue_hours):
             return []
         busy = record.get("last_busy_attempt_at")
         if busy and now - parse_time(busy) < timedelta(minutes=COPY_OVERDUE_INTERVAL_MINUTES):
             return []
-        return available[-1:]
+        return newest_first[:1]
 
     @staticmethod
     def pending_copies(
@@ -2240,9 +2245,15 @@ class ResticBackups:
         sources: dict[str, ResticDestination],
         pending: list[dict[str, Any]],
     ) -> None:
-        for repository_id in dict.fromkeys(p["repository_id"] for p in pending):
-            source = sources[repository_id]
-            points = [p for p in pending if p["repository_id"] == repository_id]
+        """Copy and verify one point at a time, in the order given.
+
+        Each point is marked ``COPIED`` and saved only after its copy passes the
+        read-back SHA-256 and archive check, so an interruption or a failure keeps
+        every point already verified and the next batch carries on from there.
+        Restic skips data the destination already holds.
+        """
+        for point in pending:
+            source = sources[point["repository_id"]]
             self.run(
                 target,
                 "copy",
@@ -2250,24 +2261,22 @@ class ResticBackups:
                 source.repository,
                 "--from-password-file",
                 source.environment["RESTIC_PASSWORD_FILE"],
-                *(point["snapshot_id"] for point in points),
+                point["snapshot_id"],
                 timeout=7200,
             )
             snapshots = json.loads(self.run(target, "snapshots", "--json", "--tag", self.TAG))
             copied = {
                 snapshot.get("original") or snapshot["id"]: snapshot["id"] for snapshot in snapshots
             }
-            for point in points:
-                snapshot = copied[point["snapshot_id"]]
-                self.verify(
-                    target,
-                    snapshot,
-                    point["filename"],
-                    point["sha256"],
-                    point.get("target_tables") or (),
-                )
-                point.setdefault("copies", {})[target.name] = "COPIED"
-                self.save_catalog(catalog)
+            self.verify(
+                target,
+                copied[point["snapshot_id"]],
+                point["filename"],
+                point["sha256"],
+                point.get("target_tables") or (),
+            )
+            point.setdefault("copies", {})[target.name] = "COPIED"
+            self.save_catalog(catalog)
 
     def scheduled_point(self, now: datetime) -> None:
         points = [

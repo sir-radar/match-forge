@@ -304,7 +304,9 @@ def test_busy_cycles_copy_the_newest_point_once_the_oldest_is_overdue(tmp_path: 
     now = datetime(2026, 12, 14, 12, tzinfo=UTC)
     points = [{"snapshot_id": f"s{i}", "captured_at": f"2026-12-14T0{i}:00:00Z"} for i in range(3)]
     record: dict[str, Any] = {}
-    assert backups.copy_batch(points, record, idle=True, now=now) == points
+    # Idle cycles take every point, newest first, whatever order the catalogue holds.
+    assert backups.copy_batch(points, record, idle=True, now=now) == points[::-1]
+    assert backups.copy_batch(points[::-1], record, idle=True, now=now) == points[::-1]
     # Oldest is 12 h old: a busy cycle takes only the newest point.
     assert backups.copy_batch(points, record, idle=False, now=now) == points[-1:]
     # At most hourly on busy cycles.
@@ -356,3 +358,134 @@ def test_locations_name_the_volume_and_never_guess_for_an_unmounted_drive(
     )
     assert local["mounted"] is True and local["storage"] in {"INTERNAL", "EXTERNAL"}
     assert local["volume_uuid"] and local["free_bytes"] > 0
+
+
+@pytest.mark.skipif(not RESTIC.exists(), reason="pinned Restic is not installed")
+def test_copies_go_newest_first_and_only_verified_copies_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ordering, a verification failure, its backoff, an interrupted batch and resume."""
+    workspace = tmp_path / "workspace"
+    (workspace / ".tools/bin").mkdir(parents=True)
+    (workspace / ".tools/bin/restic").symlink_to(RESTIC)
+    primary, primary_password, primary_id = repository(tmp_path, "primary")
+    second, second_password, second_id = repository(tmp_path, "second")
+    local = {
+        "name": "internal-ssd",
+        "kind": "LOCAL_REPOSITORY",
+        "repository": str(primary),
+        "repository_id": primary_id,
+        "password_file": str(primary_password),
+        "max_repository_bytes": 4 * GIB,
+        "min_free_bytes": GIB,
+        "retention": {"keep_last": 9, "keep_daily": 9, "keep_weekly": 9},
+    }
+    copy = local | {
+        "name": "ntc",
+        "repository": str(second),
+        "repository_id": second_id,
+        "password_file": str(second_password),
+        "copy": True,
+    }
+
+    def agent() -> ResticBackups:
+        config = Config(
+            repository="o/r",
+            remote_url="unused",
+            workspace=workspace,
+            releases_root=tmp_path / "releases",
+            runtime_env=tmp_path / "runtime.env",
+            services={},
+            backup_destinations=(local, copy),
+        )
+        backups = ResticBackups(config, {}, NoDatabase())  # type: ignore[arg-type]
+        monkeypatch.setattr(
+            backups,
+            "compose",
+            lambda *_: ["sh", "-c", "printf '1; 0 0 TABLE DATA public goose_db_version\\n'"],
+        )
+        backups.clock = lambda: now[0]
+        return backups
+
+    now = [datetime(2026, 12, 14, 12, tzinfo=UTC)]
+    payloads, points = [], []
+    for index in range(3):
+        payload = secrets.token_bytes(4096)
+        report = restic(
+            primary, primary_password, "backup", "--json", "--stdin",
+            "--stdin-filename", f"p{index}.dump", "--tag", ResticBackups.TAG, stdin=payload,
+        )  # fmt: skip
+        sid = [json.loads(x) for x in report.splitlines() if '"summary"' in x][-1]["snapshot_id"]
+        payloads.append(payload)
+        points.append(
+            {
+                "snapshot_id": sid,
+                "repository_id": primary_id,
+                "captured_at": f"2026-12-14T0{index}:00:00Z",
+                "verified_at": f"2026-12-14T0{index}:30:00Z",
+                "kind": "RELEASE",
+                "filename": f"p{index}.dump",
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "copies": {},
+            }
+        )
+    # The middle point's recorded checksum is wrong: its copy can never verify.
+    points[1]["sha256"] = "0" * 64
+    backups = agent()
+    backups.save_catalog({"points": points, "checks": {}})
+    order: list[str] = []
+    original = backups.verify
+
+    def watched(target: Any, snapshot: str, filename: str, *rest: Any) -> int:
+        order.append(filename)
+        return original(target, snapshot, filename, *rest)
+
+    monkeypatch.setattr(backups, "verify", watched)
+
+    def copies() -> dict[str, str | None]:
+        return {
+            p["filename"]: (p.get("copies") or {}).get("ntc") for p in backups.catalog()["points"]
+        }
+
+    report = backups.maintain(True, lambda _: None)
+    # Newest first; the failure stops the batch; the newest stays protected.
+    assert order == ["p2.dump", "p1.dump"]
+    assert copies() == {"p0.dump": None, "p1.dump": None, "p2.dump": "COPIED"}
+    status = report["copy_status"]["ntc"]
+    assert status["state"] == "RETRY_SCHEDULED" and status["newest_point_copied"] is True
+    assert status["pending_points"] == 2 and "checksum" in status["error"]
+    # The unverified middle copy may exist in the repository but is never counted.
+    stored = json.loads(restic(second, second_password, "snapshots", "--json"))
+    assert any(s.get("original") == points[1]["snapshot_id"] for s in stored)
+
+    # Backoff: nothing is attempted before the retry time.
+    order.clear()
+    backups.maintain(True, lambda _: None)
+    assert order == []
+
+    # Interrupted batch: the process dies while verifying p0, after p1 verified.
+    catalog = backups.catalog()
+    catalog["points"][1]["sha256"] = hashlib.sha256(payloads[1]).hexdigest()
+    backups.save_catalog(catalog)
+    now[0] = datetime(2026, 12, 14, 12, 16, tzinfo=UTC)
+
+    def dies_on_p0(target: Any, snapshot: str, filename: str, *rest: Any) -> int:
+        order.append(filename)
+        if filename == "p0.dump":
+            raise KeyboardInterrupt
+        return original(target, snapshot, filename, *rest)
+
+    monkeypatch.setattr(backups, "verify", dies_on_p0)
+    with pytest.raises(KeyboardInterrupt):
+        backups.maintain(True, lambda _: None)
+    assert order == ["p1.dump", "p0.dump"]
+    # A fresh agent reads what was saved: p1 counted, p0 not, nothing deleted.
+    backups = agent()
+    assert copies() == {"p0.dump": None, "p1.dump": "COPIED", "p2.dump": "COPIED"}
+    report = backups.maintain(True, lambda _: None)
+    assert copies() == {"p0.dump": "COPIED", "p1.dump": "COPIED", "p2.dump": "COPIED"}
+    done = report["copy_status"]["ntc"]
+    assert done["state"] == "COMPLETED" and "error" not in done and "failures" not in done
+    # Every source point is still in the primary repository.
+    kept = {s["id"] for s in json.loads(restic(primary, primary_password, "snapshots", "--json"))}
+    assert {p["snapshot_id"] for p in points} <= kept
