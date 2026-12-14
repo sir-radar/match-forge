@@ -868,10 +868,10 @@ retention are unchanged.
 first like logical ones. A copy counts only after it is read back, its SHA-256
 matches and it lists `backup_label`, `global/pg_control` and the manifest.
 
-**Restore.** Restore the archive into an empty data directory, start it with
-`recovery_target_lsn` set to the manifest's stop LSN and
-`recovery_target_action=promote`; `python -m scripts.replica_recovery restore`
-does this into an isolated container.
+**Restore.** Restore the archive into an empty data directory and start it with
+`recovery_target = 'immediate'`, which stops where the copy becomes consistent
+(the manifest's stop LSN) without needing later WAL, then promote it;
+`python -m scripts.replica_recovery restore` does this into an isolated container.
 
 ## Physical backups and PITR
 

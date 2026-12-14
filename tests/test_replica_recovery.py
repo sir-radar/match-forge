@@ -269,9 +269,22 @@ def test_a_verifier_that_is_only_starting_up_keeps_waiting(
             raise ReplicaError("PSQL", "FATAL: the database system is starting up")
         return answer
 
+    segments = iter(f"postgres: startup recovering 000000{n:02X}" for n in range(100))
     monkeypatch.setattr(recovery, "ask", slow)
-    monkeypatch.setattr(rr, "startup_title", lambda _: "postgres: startup recovering 0000001E")
-    recovery.wait_for_pause(point, "v", 0.0)  # 100 s of start-up is not a stall
+    monkeypatch.setattr(rr, "startup_title", lambda _: next(segments))
+    recovery.wait_for_pause(point, "v", 0.0)  # 100 s of replay that progresses is no stall
+
+
+def test_recovery_that_stops_progressing_is_a_stall_whatever_its_title_says(
+    stalled: tuple[Recovery, Point], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL 18 shows "recovering <segment>" while it waits for WAL that never comes."""
+    recovery, point = stalled
+    monkeypatch.setattr(recovery, "ask", lambda *_, **__: "not paused")
+    monkeypatch.setattr(rr, "startup_title", lambda _: "postgres: startup recovering 00000018")
+    with pytest.raises(ReplicaError) as raised:
+        recovery.wait_for_pause(point, "v", 0.0)
+    assert raised.value.code == "RECOVERY_STALLED"
 
 
 def test_missing_bundled_wal_is_caught_before_booting(

@@ -659,9 +659,12 @@ SELECT 'SPCMAP|' || length(:'spcmap');
                 "-ec",
                 # Standby mode with no primary replays only the bundled WAL; targeted
                 # recovery under recovery.signal would demand a restore_command.
+                # "immediate" stops where the copy becomes consistent, at its stop LSN.
+                # A target LSN would wait for a record after it, which an idle
+                # cluster never writes and the bundle cannot hold.
                 f"touch {pgdata}/standby.signal && cat >> {pgdata}/postgresql.auto.conf <<'EOF'\n"
                 "primary_conninfo = ''\nprimary_slot_name = ''\nrestore_command = ''\n"
-                f"recovery_target_lsn = '{point.stop_lsn}'\nrecovery_target_action = 'pause'\n"
+                "recovery_target = 'immediate'\nrecovery_target_action = 'pause'\n"
                 "hot_standby = on\narchive_mode = off\nEOF",
             ]
         )
@@ -805,7 +808,7 @@ SELECT 'SPCMAP|' || length(:'spcmap');
     def wait_for_pause(self, point: Point, name: str, started: float) -> None:
         """Wait until the verifier pauses at the target; fail fast when it cannot."""
         deadline = started + self.config.verify_timeout_seconds
-        state, waiting_since = "", None
+        state, title, unchanged_since = "", "", time.monotonic()
         failing: tuple[str, float] | None = None
         while time.monotonic() < deadline:
             if not running(name):
@@ -827,16 +830,14 @@ SELECT 'SPCMAP|' || length(:'spcmap');
                         ) from error
             if state == "paused":
                 break
-            # With no primary and no archive, "waiting for <segment>" never ends.
-            title = startup_title(name)
-            if "waiting for" in title:
-                waiting_since = waiting_since or time.monotonic()
-                if time.monotonic() - waiting_since >= self.config.stall_seconds:
-                    raise ReplicaError(
-                        "RECOVERY_STALLED", f"Recovery is stuck: {title.strip()[:160]}"
-                    )
-            else:
-                waiting_since = None
+            # With no primary and no archive, missing WAL is never coming. The startup
+            # process names the segment it replays ("recovering <segment>", or
+            # "waiting for <segment>"); a name that stops changing means no progress.
+            current = startup_title(name)
+            if current != title:
+                title, unchanged_since = current, time.monotonic()
+            elif title and time.monotonic() - unchanged_since >= self.config.stall_seconds:
+                raise ReplicaError("RECOVERY_STALLED", f"Recovery is stuck: {title.strip()[:160]}")
             time.sleep(2)
         else:
             raise ReplicaError("RECOVERY_TIMEOUT", f"Recovery did not reach {point.stop_lsn}.")
