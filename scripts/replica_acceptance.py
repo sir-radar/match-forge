@@ -21,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -46,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESTIC = str(ROOT / ".tools/bin/restic")
 IMAGE = "postgres:18.6-bookworm"
 ALL = (
+    "logical_baseline",
     "normal",
     "standby_down",
     "lagging",
@@ -528,6 +530,150 @@ class Harness:
 
         setattr(recovery, stage, broken)
         return recovery.run_point()
+
+    def logical_baseline(self) -> None:
+        """Today's mechanism on the same cluster: dump, archive, restore rehearsal.
+
+        Mirrors the release agent: pg_dump --format=custom --compress=0 streamed into
+        Restic, then the archive restored with parallel pg_restore into a fresh,
+        network-less cluster, which must hold the same rows.
+        """
+        timings: dict[str, float] = {}
+        tag = f"logical-{secrets.token_hex(3)}"
+        started = time.monotonic()
+        with tempfile.TemporaryFile() as errors:
+            dump = subprocess.Popen(
+                [
+                    "docker",
+                    "exec",
+                    "-u",
+                    "postgres",
+                    self.primary,
+                    "pg_dump",
+                    "--dbname",
+                    "football",
+                    "--format=custom",
+                    "--compress=0",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=errors,
+            )
+            backup = subprocess.run(
+                [
+                    RESTIC,
+                    "--repo",
+                    str(self.repository),
+                    "--password-file",
+                    str(self.password),
+                    "backup",
+                    "--json",
+                    "--stdin",
+                    "--stdin-filename",
+                    "football.dump",
+                    "--tag",
+                    tag,
+                ],
+                stdin=dump.stdout,
+                capture_output=True,
+            )
+            if dump.wait() != 0 or backup.returncode != 0:
+                errors.seek(0)
+                raise RuntimeError(f"logical dump failed: {errors.read()[-300:]!r}")
+        timings["dump_and_archive_seconds"] = round(time.monotonic() - started, 1)
+        dump_file = self.work / "football.dump"
+        restored = f"{self.run_id}-logical"
+        try:
+            started = time.monotonic()
+            with dump_file.open("wb") as handle:
+                subprocess.run(
+                    [
+                        RESTIC,
+                        "--repo",
+                        str(self.repository),
+                        "--password-file",
+                        str(self.password),
+                        "dump",
+                        "latest",
+                        "/football.dump",
+                        "--tag",
+                        tag,
+                    ],
+                    stdout=handle,
+                    check=True,
+                )
+            timings["restic_dump_seconds"] = round(time.monotonic() - started, 1)
+            dump_bytes = dump_file.stat().st_size
+            dump_file.chmod(0o644)
+            run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    restored,
+                    "--network",
+                    "none",
+                    "--label",
+                    "matchforge.replica=accept",
+                    "-e",
+                    "POSTGRES_PASSWORD=unused",
+                    "-e",
+                    "POSTGRES_DB=football",
+                    "-v",
+                    f"{dump_file}:/backup/football.dump:ro",
+                    IMAGE,
+                    "postgres",
+                    "-c",
+                    "shared_buffers=128MB",
+                ],
+            )
+            for _ in range(120):
+                ready = subprocess.run(
+                    ["docker", "exec", "-u", "postgres", restored, "pg_isready", "-q"],
+                    capture_output=True,
+                )
+                if ready.returncode == 0 and self.sql(restored, "SELECT 1") == "1":
+                    break
+                time.sleep(1)
+            started = time.monotonic()
+            run(
+                [
+                    "docker",
+                    "exec",
+                    "-u",
+                    "postgres",
+                    restored,
+                    "pg_restore",
+                    "--dbname",
+                    "football",
+                    "--no-owner",
+                    "--no-acl",
+                    "--exit-on-error",
+                    "--jobs",
+                    "4",
+                    "/backup/football.dump",
+                ],
+                timeout=6 * 3600,
+            )
+            timings["pg_restore_seconds"] = round(time.monotonic() - started, 1)
+            count = "SELECT count(*) FROM pgbench_accounts"
+            source, copy = self.sql(self.primary, count), self.sql(restored, count)
+        finally:
+            subprocess.run(["docker", "rm", "-f", "-v", restored], capture_output=True)
+            dump_file.unlink(missing_ok=True)
+        timings["time_to_verified_point_seconds"] = round(
+            timings["dump_and_archive_seconds"]
+            + timings["restic_dump_seconds"]
+            + timings["pg_restore_seconds"],
+            1,
+        )
+        self.record(
+            "logical_baseline",
+            int(copy) >= int(source) > 0,
+            timings=timings,
+            dump_bytes=dump_bytes,
+            rows={"source_at_check": int(source), "restored": int(copy)},
+        )
 
     def corrupt_archive(self) -> None:
         before = self.baseline()
