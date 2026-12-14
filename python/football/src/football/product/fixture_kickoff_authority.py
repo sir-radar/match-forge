@@ -33,12 +33,14 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from psycopg import Connection
 from psycopg.rows import namedtuple_row
 from psycopg.types.json import Jsonb
+
+from football.product.fixture_attribution import correction_attribution
 
 PRIMARY_AUTHORITY = "soccerway"
 NOT_PLAYED = frozenset({"POSTPONED", "CANCELLED", "ABANDONED"})
@@ -155,7 +157,7 @@ def _supersede_schedules(found: Sequence[Vote]) -> list[Vote]:
 
 
 def _denied_canonical_providers(connection: Connection[Any], providers: Sequence[str]) -> set[str]:
-    """Providers explicitly denied CANONICAL writes by the provider control ledger."""
+    """Providers the provider control ledger holds below CANONICAL FULL."""
     unique = sorted(set(providers))
     if not unique:
         return set()
@@ -165,7 +167,7 @@ def _denied_canonical_providers(connection: Connection[Any], providers: Sequence
            WHERE d.provider_code = ANY(%s::text[])
              AND (SELECT p.level
                   FROM football.provider_permission(d.provider_code, 'CANONICAL', NULL, '{}') p)
-                 = 'NONE'""",
+                 <> 'FULL'""",
         (unique,),
     ).fetchall()
     return {str(row[0]) for row in rows}
@@ -370,6 +372,33 @@ def decide(connection: Connection[Any], members: Sequence[Any], survivor: Any) -
     return decide_batch(connection, [(members, survivor)])[0]
 
 
+def record_correction(
+    connection: Connection[Any],
+    decision: dict[str, Any],
+    fixture: UUID,
+    request_id: str,
+    version: str,
+    actor: str,
+    status: str,
+    prior: datetime,
+    kickoff: datetime | None,
+) -> UUID:
+    """Add one ledger row; a fixture write then names it as its attribution."""
+    row = connection.execute(
+        """INSERT INTO football.fixture_kickoff_corrections
+               (fixture_id,request_id,resolution_version,status,prior_kickoff_at,kickoff_at,
+                rejected_kickoffs,authority,evidence,actor)
+           VALUES (%s,%s,%s,%s,%s,%s,%s::timestamptz[],%s,%s,%s)
+           RETURNING correction_id""",
+        (
+            fixture, request_id, version, status, prior, kickoff,
+            decision["rejected_kickoffs"], decision["authority"], Jsonb(decision), actor,
+        ),
+    ).fetchone()  # fmt: skip
+    assert row is not None
+    return cast(UUID, row[0])
+
+
 def apply(
     connection: Connection[Any],
     decision: dict[str, Any],
@@ -377,11 +406,14 @@ def apply(
     request_id: str,
     version: str,
     actor: str,
+    *,
+    precision: str | None = None,
 ) -> dict[str, Any] | None:
     """Correct the survivor's kickoff, or record that it stays unresolved.
 
     Nothing is recorded when every copy already shows one kickoff and the evidence
-    agrees with it.
+    agrees with it. ``precision`` also sets the history row's kickoff precision, in the
+    same write, so one history decision carries both.
     """
     if not decision["differs"]:
         return None
@@ -392,29 +424,25 @@ def apply(
     else:
         kickoff = datetime.fromisoformat(decision["recommended_kickoff_at"])
         status = "APPLIED"
+    # Recorded first: the fixture write names this row.
+    correction = record_correction(
+        connection, decision, survivor, request_id, version, actor, status, prior, kickoff
+    )
     if kickoff is not None and kickoff != prior:
-        moved = connection.execute(
-            """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=clock_timestamp()
-               WHERE fixture_id=%s AND kickoff_at=%s""",
-            (kickoff, survivor, prior),
-        ).rowcount
+        with correction_attribution(connection, correction):
+            moved = connection.execute(
+                """UPDATE football.product_fixtures SET kickoff_at=%s,updated_at=clock_timestamp()
+                   WHERE fixture_id=%s AND kickoff_at=%s""",
+                (kickoff, survivor, prior),
+            ).rowcount
         if moved != 1:
             raise ValueError("the survivor's kickoff changed since the preview; preview again")
         connection.execute(
-            """UPDATE football.product_team_match_history SET kickoff_at=%s
+            """UPDATE football.product_team_match_history
+                  SET kickoff_at=%s,source_kickoff_precision=COALESCE(%s,source_kickoff_precision)
                WHERE fixture_id=%s AND kickoff_at IS DISTINCT FROM %s""",
-            (kickoff, survivor, kickoff),
+            (kickoff, precision, survivor, kickoff),
         )
-    connection.execute(
-        """INSERT INTO football.fixture_kickoff_corrections
-               (fixture_id,request_id,resolution_version,status,prior_kickoff_at,kickoff_at,
-                rejected_kickoffs,authority,evidence,actor)
-           VALUES (%s,%s,%s,%s,%s,%s,%s::timestamptz[],%s,%s,%s)""",
-        (
-            survivor, request_id, version, status, prior, kickoff,
-            decision["rejected_kickoffs"], decision["authority"], Jsonb(decision), actor,
-        ),
-    )  # fmt: skip
     return {
         "status": status,
         "prior_kickoff_at": prior.isoformat(),
@@ -429,22 +457,23 @@ def reverse(connection: Connection[Any], request_id: str, reversal: str) -> dict
         """UPDATE football.fixture_kickoff_corrections
               SET reversed_at=clock_timestamp(),reversal_request_id=%s
             WHERE request_id=%s AND reversed_at IS NULL
-        RETURNING fixture_id,status,prior_kickoff_at,kickoff_at""",
+        RETURNING fixture_id,status,prior_kickoff_at,kickoff_at,correction_id""",
         (reversal, request_id),
     ).fetchone()
     if row is None:
         return None
-    fixture, status, prior, kickoff = row
+    fixture, status, prior, kickoff, correction = row
     restored = False
     if status == "APPLIED" and kickoff != prior:
-        restored = bool(
-            connection.execute(
-                """UPDATE football.product_fixtures
-                      SET kickoff_at=%s,updated_at=clock_timestamp()
-                    WHERE fixture_id=%s AND kickoff_at=%s""",
-                (prior, fixture, kickoff),
-            ).rowcount
-        )
+        with correction_attribution(connection, correction):
+            restored = bool(
+                connection.execute(
+                    """UPDATE football.product_fixtures
+                          SET kickoff_at=%s,updated_at=clock_timestamp()
+                        WHERE fixture_id=%s AND kickoff_at=%s""",
+                    (prior, fixture, kickoff),
+                ).rowcount
+            )
         if restored:
             connection.execute(
                 """UPDATE football.product_team_match_history SET kickoff_at=%s
@@ -518,6 +547,28 @@ def record_unresolved(
         ),
     )
     return True
+
+
+def postpone_unresolved(connection: Connection[Any], fixture: UUID, kickoff: datetime) -> bool:
+    """Postpone a scheduled fixture whose kickoff an open unresolved case tracks."""
+    case = connection.execute(
+        """SELECT correction_id FROM football.fixture_kickoff_corrections
+           WHERE fixture_id=%s AND reversed_at IS NULL AND status='UNRESOLVED'
+             AND prior_kickoff_at=%s
+           ORDER BY created_at DESC,correction_id DESC LIMIT 1""",
+        (fixture, kickoff),
+    ).fetchone()
+    if case is None:
+        return False
+    with correction_attribution(connection, case[0]):
+        return bool(
+            connection.execute(
+                """UPDATE football.product_fixtures
+                      SET status='POSTPONED',updated_at=clock_timestamp()
+                    WHERE fixture_id=%s AND status='SCHEDULED' AND kickoff_at=%s""",
+                (fixture, kickoff),
+            ).rowcount
+        )
 
 
 _DESTINATION_TWINS = """

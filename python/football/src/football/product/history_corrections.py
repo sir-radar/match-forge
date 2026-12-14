@@ -9,8 +9,9 @@ keep the superseded score while the fixture shows the corrected one.
 
 The row is replaced only when the history provider's own latest final equals the
 canonical fixture's score, so provenance stays with that provider and its corrected
-snapshot. The history trigger appends a new decision, so cutoffs before the
-correction still see the earlier value.
+snapshot. A provider that may no longer write the fixture changes nothing. The history
+trigger appends a new decision, so cutoffs before the correction still see the earlier
+value.
 
 A fixture with an open result review case (``football.result_review``), or one
 approved for a different value than the served score, is skipped: its disputed
@@ -57,6 +58,8 @@ def correct_stale_history(connection: Connection[Any], fixture_id: UUID) -> int:
                        IS DISTINCT FROM (fixture.home_score, fixture.away_score)
                    AND (latest.home_score, latest.away_score)
                        = (fixture.home_score, fixture.away_score)
+                   AND football.provider_may_write_fixture(
+                       history.source_provider_code, history.fixture_id, latest.source_snapshot_id)
                    AND NOT EXISTS (
                        SELECT 1 FROM football.product_result_review_status review
                         WHERE review.fixture_id = history.fixture_id
@@ -81,7 +84,7 @@ def admit_survivor_history(
     The history guard admits one row per team and kickoff, so a copy stored first holds
     the survivor's back until a decision hides the copy; a finished match may never be
     observed again to retry it. The row comes from the survivor's own retained final,
-    as the sync would have written it.
+    as the sync would have written it, and only from a provider that may still write.
     """
     with connection.cursor() as cursor:
         cursor.execute(
@@ -102,6 +105,8 @@ def admit_survivor_history(
                       AND o.canonical_status = 'FINISHED'
                       AND o.result_score_basis = 'REGULATION_90'
                       AND (o.home_score, o.away_score) = (fixture.home_score, fixture.away_score)
+                      AND football.provider_may_write_fixture(
+                          o.provider_code, o.canonical_fixture_id, o.source_snapshot_id)
                     ORDER BY o.observed_at DESC, o.observation_id DESC LIMIT 1
              ) latest
              WHERE fixture.fixture_id = %(survivor)s

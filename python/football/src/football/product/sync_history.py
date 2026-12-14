@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 import psycopg
@@ -20,6 +20,7 @@ from football.product.api_football import (
 from football.product.domain import (
     MINIMUM_HISTORY_MATCHES,
 )
+from football.product.fixture_attribution import fixture_attribution
 from football.product.fixture_same_event import resolve_new_fixtures
 from football.product.fixture_schedule import record_fixture_mapping_decision
 from football.product.football_data_org import (
@@ -38,6 +39,110 @@ from football.product.sync_support import (
 )
 from football.storage.locks import IDENTITY_ADMISSION_LOCK, acquire_locks
 from football.work.storage import WorkLeaseLost
+
+# Fixtures without a published final that qualified history settles. The history row's own
+# provider supplies the score, so it must be permitted to write that fixture now, and
+# every permitted row must agree.
+_HISTORY_RESULTS = """
+WITH candidates AS MATERIALIZED (
+    SELECT fixture.fixture_id, history.home_goals, history.away_goals,
+           history.source_provider_code, history.source_snapshot_id,
+           history.fixture_id = fixture.fixture_id AS own
+    FROM football.product_fixtures fixture
+    JOIN football.product_eligible_match_history history
+      ON history.competition_id = fixture.competition_id
+     AND history.home_team_id = fixture.home_team_id
+     AND history.away_team_id = fixture.away_team_id
+     AND (history.kickoff_at AT TIME ZONE 'UTC')::date =
+         (fixture.kickoff_at AT TIME ZONE 'UTC')::date
+    WHERE (fixture.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
+      AND fixture.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
+      AND (fixture.status <> 'FINISHED' OR fixture.home_score IS NULL
+           OR fixture.away_score IS NULL)
+)
+SELECT (array_agg(source_snapshot_id ORDER BY own DESC, source_snapshot_id))[1],
+       fixture_id, min(home_goals), min(away_goals)
+FROM candidates
+WHERE football.provider_may_write_fixture(source_provider_code, fixture_id, source_snapshot_id)
+GROUP BY fixture_id
+HAVING count(DISTINCT (home_goals, away_goals)) = 1
+"""
+
+_PUBLISH_HISTORY_RESULTS = """
+UPDATE football.product_fixtures fixture
+SET status = 'FINISHED',
+    home_score = result.home_goals,
+    away_score = result.away_goals,
+    result_score_basis = COALESCE(NULLIF(fixture.result_score_basis, ''), 'UNKNOWN'),
+    updated_at = %s
+FROM unnest(%s::uuid[], %s::int[], %s::int[]) result(fixture_id, home_goals, away_goals)
+WHERE fixture.fixture_id = result.fixture_id
+  AND fixture.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
+  AND NOT EXISTS (SELECT 1 FROM football.official_result_in_force(fixture.fixture_id))
+  AND (fixture.status <> 'FINISHED' OR fixture.home_score IS NULL OR fixture.away_score IS NULL)
+"""
+
+# Qualified results no fixture of the pairing shows on that date.
+_HISTORY_FIXTURES = """
+WITH candidates AS MATERIALIZED (
+    SELECT history.*
+    FROM football.product_eligible_match_history history
+    WHERE (history.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
+      AND NOT EXISTS (
+          SELECT 1
+          FROM football.product_fixtures fixture
+          WHERE fixture.competition_id = history.competition_id
+            AND fixture.home_team_id = history.home_team_id
+            AND fixture.away_team_id = history.away_team_id
+            AND (fixture.kickoff_at AT TIME ZONE 'UTC')::date =
+                (history.kickoff_at AT TIME ZONE 'UTC')::date
+      )
+)
+SELECT source_snapshot_id, fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+       home_goals, away_goals
+FROM candidates
+WHERE football.provider_may_write_fixture(source_provider_code, fixture_id, source_snapshot_id)
+"""
+
+_PUBLISH_HISTORY_FIXTURES = """
+INSERT INTO football.product_fixtures (
+    updated_at, fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
+    status, home_score, away_score, forecast_availability
+)
+SELECT %s, history.fixture_id, history.competition_id, history.home_team_id,
+       history.away_team_id, history.kickoff_at, 'FINISHED', history.home_goals,
+       history.away_goals, 'NOT_ENOUGH_HISTORY'
+FROM unnest(%s::uuid[], %s::uuid[], %s::uuid[], %s::uuid[], %s::timestamptz[], %s::int[],
+            %s::int[])
+     history(fixture_id, competition_id, home_team_id, away_team_id, kickoff_at, home_goals,
+             away_goals)
+ON CONFLICT (fixture_id) DO UPDATE SET
+    status = 'FINISHED',
+    home_score = EXCLUDED.home_score,
+    away_score = EXCLUDED.away_score,
+    result_score_basis = COALESCE(
+        NULLIF(football.product_fixtures.result_score_basis, ''), 'UNKNOWN'
+    ),
+    updated_at = EXCLUDED.updated_at
+WHERE football.product_fixtures.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
+  AND NOT EXISTS (
+      SELECT 1 FROM football.official_result_in_force(football.product_fixtures.fixture_id)
+  )
+  AND (
+      football.product_fixtures.status <> 'FINISHED'
+      OR football.product_fixtures.home_score IS NULL
+      OR football.product_fixtures.away_score IS NULL
+  )
+RETURNING fixture_id
+"""
+
+
+def _by_snapshot(rows: Sequence[tuple[Any, ...]]) -> dict[UUID, list[tuple[Any, ...]]]:
+    """Group rows by their leading snapshot, so each group is one attributed write."""
+    groups: dict[UUID, list[tuple[Any, ...]]] = {}
+    for snapshot, *values in rows:
+        groups.setdefault(snapshot, []).append(tuple(values))
+    return groups
 
 
 class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
@@ -632,103 +737,27 @@ class ProductHistoryMixin(ProductStorageMixin, ProductResponseMixin):
     def backfill_fixtures_from_history(
         self, from_date: date, through_date: date, observed_at: datetime
     ) -> int:
+        """Publish qualified history results onto fixtures, each named by its own snapshot."""
         acquire_locks(self.connection, (IDENTITY_ADMISSION_LOCK,))
-        with self.connection.cursor() as cursor:
-            cursor.execute(
-                """
-                WITH matching_results AS (
-                    SELECT pf.fixture_id,
-                           MIN(history.home_goals) AS home_goals,
-                           MIN(history.away_goals) AS away_goals
-                    FROM football.product_fixtures pf
-                    JOIN football.product_eligible_match_history history
-                      ON history.competition_id = pf.competition_id
-                     AND history.home_team_id = pf.home_team_id
-                     AND history.away_team_id = pf.away_team_id
-                     AND (history.kickoff_at AT TIME ZONE 'UTC')::date =
-                         (pf.kickoff_at AT TIME ZONE 'UTC')::date
-                    WHERE (pf.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
-                      AND NOT EXISTS (
-                          SELECT 1 FROM football.provider_admission_current suspended
-                          WHERE suspended.provider_code = history.source_provider_code
-                            AND suspended.scope_kind = 'PROVIDER'
-                            AND suspended.state = 'SUSPENDED'
-                      )
-                    GROUP BY pf.fixture_id
-                    HAVING COUNT(DISTINCT (history.home_goals, history.away_goals)) = 1
-                )
-                UPDATE football.product_fixtures fixture
-                SET status = 'FINISHED',
-                    home_score = result.home_goals,
-                    away_score = result.away_goals,
-                    result_score_basis = COALESCE(
-                        NULLIF(fixture.result_score_basis, ''), 'UNKNOWN'
-                    ),
-                    updated_at = %s
-                FROM matching_results result
-                WHERE fixture.fixture_id = result.fixture_id
-                  AND fixture.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
-                  AND NOT EXISTS (
-                      SELECT 1 FROM football.official_result_in_force(fixture.fixture_id)
-                  )
-                  AND (
-                      fixture.status <> 'FINISHED'
-                      OR fixture.home_score IS NULL
-                      OR fixture.away_score IS NULL
-                  )
-                """,
-                (from_date, through_date, observed_at),
-            )
-            updated = cursor.rowcount
-            cursor.execute(
-                """
-                INSERT INTO football.product_fixtures (
-                    fixture_id, competition_id, home_team_id, away_team_id, kickoff_at,
-                    status, home_score, away_score, forecast_availability, updated_at
-                )
-                SELECT history.fixture_id, history.competition_id,
-                       history.home_team_id, history.away_team_id, history.kickoff_at,
-                       'FINISHED', history.home_goals, history.away_goals,
-                       'NOT_ENOUGH_HISTORY', %s
-                FROM football.product_eligible_match_history history
-                WHERE (history.kickoff_at AT TIME ZONE 'UTC')::date BETWEEN %s AND %s
-                  AND NOT EXISTS (
-                      SELECT 1 FROM football.provider_admission_current suspended
-                      WHERE suspended.provider_code = history.source_provider_code
-                        AND suspended.scope_kind = 'PROVIDER'
-                        AND suspended.state = 'SUSPENDED'
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM football.product_fixtures fixture
-                      WHERE fixture.competition_id = history.competition_id
-                        AND fixture.home_team_id = history.home_team_id
-                        AND fixture.away_team_id = history.away_team_id
-                        AND (fixture.kickoff_at AT TIME ZONE 'UTC')::date =
-                            (history.kickoff_at AT TIME ZONE 'UTC')::date
-                  )
-                ON CONFLICT (fixture_id) DO UPDATE SET
-                    status = 'FINISHED',
-                    home_score = EXCLUDED.home_score,
-                    away_score = EXCLUDED.away_score,
-                    result_score_basis = COALESCE(
-                        NULLIF(football.product_fixtures.result_score_basis, ''), 'UNKNOWN'
-                    ),
-                    updated_at = EXCLUDED.updated_at
-                WHERE football.product_fixtures.status NOT IN ('CANCELLED', 'ABANDONED', 'AWARDED')
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM football.official_result_in_force(football.product_fixtures.fixture_id)
-                  )
-                  AND (
-                      football.product_fixtures.status <> 'FINISHED'
-                      OR football.product_fixtures.home_score IS NULL
-                      OR football.product_fixtures.away_score IS NULL
-                  )
-                RETURNING fixture_id
-                """,
-                (observed_at, from_date, through_date),
-            )
-            stored = [row[0] for row in cursor.fetchall()]
+        updated = 0
+        for snapshot, rows in _by_snapshot(
+            self.connection.execute(_HISTORY_RESULTS, (from_date, through_date)).fetchall()
+        ).items():
+            with fixture_attribution(self.connection, snapshot):
+                updated += self.connection.execute(
+                    _PUBLISH_HISTORY_RESULTS, (observed_at, *map(list, zip(*rows, strict=True)))
+                ).rowcount
+        stored: list[UUID] = []
+        for snapshot, rows in _by_snapshot(
+            self.connection.execute(_HISTORY_FIXTURES, (from_date, through_date)).fetchall()
+        ).items():
+            with fixture_attribution(self.connection, snapshot):
+                stored += [
+                    row[0]
+                    for row in self.connection.execute(
+                        _PUBLISH_HISTORY_FIXTURES,
+                        (observed_at, *map(list, zip(*rows, strict=True))),
+                    ).fetchall()
+                ]
         resolve_new_fixtures(self.connection, stored)
         return updated + len(stored)

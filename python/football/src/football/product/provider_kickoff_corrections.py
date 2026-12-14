@@ -151,12 +151,6 @@ def _correct(
     wrong = row["wrong_kickoff_at"]
     confirmed = row["kickoff_at"] is not None
     kickoff = row["kickoff_at"] if confirmed else date_only_timestamp(wrong.astimezone(UTC))
-    # One history write, so one history decision, carries both the kickoff and its precision.
-    connection.execute(
-        """UPDATE football.product_team_match_history
-              SET kickoff_at=%s,source_kickoff_precision=%s WHERE fixture_id=%s""",
-        (kickoff, "EXACT" if confirmed else "DATE_ONLY", row["fixture_id"]),
-    )
     authority.apply(
         connection,
         {
@@ -175,4 +169,5 @@ def _correct(
         str(_request_id(manifest)),
         manifest["name"],
         actor,
+        precision="EXACT" if confirmed else "DATE_ONLY",
     )
