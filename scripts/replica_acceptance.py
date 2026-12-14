@@ -51,6 +51,7 @@ IMAGE = "postgres:18.6-bookworm"
 ALL = (
     "logical_baseline",
     "normal",
+    "repeat_point",
     "standby_down",
     "lagging",
     "drive",
@@ -333,6 +334,45 @@ class Harness:
             timings=result["timings"],
             verification=result["verification"],
             restore=restored,
+        )
+
+    def repeat_point(self) -> None:
+        """The operating case: the next point after a while of writes, into a repository
+        that already holds the previous one, so Restic stores only what changed."""
+        if self.baseline() is None:
+            first = Recovery(self.config).run_point()
+            if first["state"] != "VERIFIED":
+                self.record("repeat_point", False, reason=f"no first point: {first['reason']}")
+                return
+        load = self.write_load(3600, rate=400)
+        try:
+            time.sleep(300)  # five minutes of writes between the two points
+            before = repository_bytes(self.repository)
+            result = Recovery(self.config).run_point()
+        finally:
+            load.terminate()
+        self.record(
+            "repeat_point",
+            result["state"] == "VERIFIED",
+            result_state=result["state"],
+            reason=result.get("reason"),
+            timings=result["timings"],
+            archive_bytes=result.get("archive_bytes"),
+            repository_bytes_added=repository_bytes(self.repository) - before,
+            # verifying_seconds already contains restore, boot and amcheck.
+            time_to_verified_point_seconds=round(
+                sum(
+                    result["timings"].get(k, 0)
+                    for k in (
+                        "preflight_seconds",
+                        "waiting_for_replay_seconds",
+                        "snapshotting_seconds",
+                        "archiving_seconds",
+                        "verifying_seconds",
+                    )
+                ),
+                1,
+            ),
         )
 
     def standby_down(self) -> None:
@@ -1100,6 +1140,10 @@ def harness(args: argparse.Namespace) -> Iterator[Harness]:
     finally:
         signal.signal(signal.SIGTERM, previous)
         instance.down()
+
+
+def repository_bytes(path: Path) -> int:
+    return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
 
 
 def wait_for_production_backups(poll: float = 30) -> None:
