@@ -835,6 +835,9 @@ ceiling are in [Bounded archive](#bounded-archive-and-storage-guard-inactive).
 Neither keeping the archive in the same
 Docker VM nor depending on the disconnected monthly NTC drive meets the
 independent availability requirement.
+The [replica-backed recovery investigation](operations/replica-backed-recovery-investigation-2026-12-14.md)
+(14 December 2026, proposal) measures a physical standby, reflink snapshots and archiving
+from the standby as a faster pre-migration recovery point.
 
 | Method | Database recovery | MatchForge dependencies |
 | --- | --- | --- |
