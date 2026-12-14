@@ -54,7 +54,7 @@ from tests.integration.test_migration_20261205071015 import (
 )
 from tests.integration.test_team_identity_correction import isolated_database
 
-VERSION = "20261214054255"
+VERSION = "20261214082708"
 PREVIOUS = "20261214001000"
 LATER = NOW + timedelta(hours=1)
 

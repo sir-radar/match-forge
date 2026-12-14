@@ -405,7 +405,7 @@ attribution, a snapshot of another provider, and a provider below `CANONICAL`
 from the snapshot holds every changed value. It records `UNMATCHED` when such rows
 exist but none holds the values, and `SNAPSHOT` when the snapshot stored no such
 row: API-Football and football-data.org keep the value only in the raw resource.
-**Enforcement (PR 11, `20261214054255`).** The database refuses a creation or change
+**Enforcement (PR 11, `20261214082708`).** The database refuses a creation or change
 of a fixture's status, kickoff, scores or score basis unless it names exactly one
 source. The rule sits in table triggers, so it also binds direct SQL, routines,
 release operations and the superuser:

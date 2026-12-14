@@ -22,7 +22,7 @@ VERSION = "20261202235747"
 # every season is its own root, which the current fixture-identity code reads.
 SEASON_ROOT = """CREATE FUNCTION football.product_season_root(season uuid)
 RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT season $$"""
-# It also predates provider_may_write_fixture (20261214054255), which the current writers
+# It also predates provider_may_write_fixture (20261214082708), which the current writers
 # consult; every provider of this test may write.
 MAY_WRITE = """CREATE FUNCTION football.provider_may_write_fixture(p_code text, p_match uuid,
     p_snapshot uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$"""

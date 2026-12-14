@@ -14,7 +14,7 @@ test database has no providers at that point, so it recreates that state:
   version (migration tests) never gets it.
 * ``admit_provider`` registers one provider and gives it the baseline explicitly.
 * ``install_test_seeds`` lets test *files* seed product fixtures and observations directly.
-  From migration 20261214054255 the database refuses a fixture write that names no source.
+  From migration 20261214082708 the database refuses a fixture write that names no source.
   Application code stays refused in every integration test: ``mark_test_seeds`` marks only
   a statement whose immediate caller is a file under ``tests/``, and the replaced
   ``refuse_protected_write`` excuses only a marked statement. ``enforced()`` turns the
