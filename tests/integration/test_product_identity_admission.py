@@ -320,16 +320,18 @@ def test_manual_openfootball_review_verifies_source_country_namespace(
 
 
 @pytest.mark.parametrize(
-    ("native_id", "target_provider", "target_identifier", "country", "allowed"),
+    ("native_id", "target_provider", "target_identifier", "country", "allowed", "column"),
     [
-        ("37", "football_data_uk", "Huddersfield", "England", True),
-        ("1374", "openfootball", "Mansfield Town", "England", True),
-        ("37", "football_data_uk", "Huddersfield", "Scotland", False),
-        ("1880030888", "football_data_uk", "Huddersfield", "England", False),
+        ("37", "football_data_uk", "Huddersfield", "England", True, "origin_country"),
+        ("1374", "openfootball", "Mansfield Town", "England", True, "origin_country"),
+        ("37", "football_data_uk", "Huddersfield", "Scotland", False, "origin_country"),
+        ("1880030888", "football_data_uk", "Huddersfield", "England", False, "origin_country"),
+        # A corrected displayed country leaves the origin, and so the anchor, unchanged.
+        ("37", "football_data_uk", "Huddersfield", "Scotland", True, "country"),
     ],
 )
 def test_native_archive_crosswalk_preview_requires_origin_country_and_original_bytes(
-    tmp_path, native_id, target_provider, target_identifier, country, allowed
+    tmp_path, native_id, target_provider, target_identifier, country, allowed, column
 ):
     from football.product.resolution_actions import preview
 
@@ -419,7 +421,7 @@ def test_native_archive_crosswalk_preview_requires_origin_country_and_original_b
             (target, native_store._provider_id(), native_id, acquired, acquired, source),
         ).fetchone()[0]
         c.execute(
-            "UPDATE football.product_teams SET country=%s WHERE team_id=%s", (country, target)
+            f"UPDATE football.product_teams SET {column}=%s WHERE team_id=%s", (country, target)
         )
         request = {
             "case_key": f"team:{key}",
@@ -1586,3 +1588,24 @@ def test_serving_suppresses_only_current_proven_duplicate_members(
             "SELECT count(*) FROM football.product_identity_admissions "
             "WHERE provider_code='fotmob' AND disposition IN ('CROSSWALK','ORIGIN_ANCHOR')"
         ).fetchone() == (0,)
+
+
+def test_correcting_the_displayed_country_keeps_origin_anchors(tmp_path: Path) -> None:
+    """A team first filed under one country keeps its ID's origin when country is corrected."""
+    with psycopg.connect(DATABASE_URL) as connection, connection.transaction(force_rollback=True):
+        _history(connection, tmp_path)
+        first = admit_provider_mappings(connection, tmp_path, "football_data_uk")
+        anchors = {d["provider_id"]: d["disposition"] for d in first if d["entity_type"] == "team"}
+        assert anchors == {"Home": "ORIGIN_ANCHOR", "Away": "ORIGIN_ANCHOR"}
+        connection.execute(
+            "UPDATE football.product_teams SET country='Wales' "
+            "WHERE team_id IN (SELECT team_id FROM football.team_provider_mappings)"
+        )
+        assert connection.execute(
+            "SELECT DISTINCT country, origin_country FROM football.product_teams "
+            "WHERE team_id IN (SELECT team_id FROM football.team_provider_mappings)"
+        ).fetchall() == [("Wales", "England")]
+        again = admit_provider_mappings(connection, tmp_path, "football_data_uk")
+        assert {
+            d["provider_id"]: d["disposition"] for d in again if d["entity_type"] == "team"
+        } == anchors

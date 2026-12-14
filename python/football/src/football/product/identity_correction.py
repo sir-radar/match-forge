@@ -48,7 +48,7 @@ class TeamIdentityCorrection:
 def _mapping(connection: Connection[Any], key: UUID) -> dict[str, Any]:
     row = connection.execute(
         """SELECT to_jsonb(m) || jsonb_build_object(
-                  'provider',p.code,'country',t.country,'name',t.name)
+                  'provider',p.code,'country',coalesce(t.origin_country,t.country),'name',t.name)
            FROM football.team_provider_mappings m JOIN football.providers p ON p.id=m.provider_id
            JOIN football.product_teams t ON t.team_id=m.team_id WHERE m.id=%s""",
         (key,),
@@ -292,7 +292,7 @@ def _support_context(
         raise ValueError("supporting home/away provider ID conflicts with the target")
     mapping = connection.execute(
         """SELECT m.id,m.team_id,p.code,m.provider_team_id,m.mapping_method,
-                  m.mapping_confidence,t.country,m.source_snapshot_id,s.acquired_at
+                  m.mapping_confidence,coalesce(t.origin_country,t.country),m.source_snapshot_id,s.acquired_at
            FROM football.team_provider_mappings m
            JOIN football.providers p ON p.id=m.provider_id
            JOIN football.product_teams t ON t.team_id=m.team_id

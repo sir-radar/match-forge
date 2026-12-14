@@ -105,7 +105,12 @@ def test_natives_resolving_to_several_teams_are_held(database: str) -> None:
         assert _merged_into(c, EARLY) == EARLY
 
 
-def test_a_never_mapped_name_based_team_is_traced_to_its_native(database: str) -> None:
+# A displayed country corrected after creation (a club first filed under World) keeps the
+# origin country the deterministic ID was derived from.
+@pytest.mark.parametrize("displayed", [None, "Wales"])
+def test_a_never_mapped_name_based_team_is_traced_to_its_native(
+    database: str, displayed: str | None
+) -> None:
     with psycopg.connect(database) as c:
         _seed(c, late_name="Southampton")
         provider = c.execute(
@@ -119,6 +124,10 @@ def test_a_never_mapped_name_based_team_is_traced_to_its_native(database: str) -
         orphan = stable_id("team", "openfootball", "Southampton", "England")
         _team(c, orphan, "Southampton")
         c.execute("UPDATE football.product_teams SET country='England' WHERE team_id=%s", (orphan,))
+        if displayed is not None:
+            c.execute(
+                "UPDATE football.product_teams SET country=%s WHERE team_id=%s", (displayed, orphan)
+            )
         c.execute(
             "UPDATE football.product_fixtures SET home_team_id=%s WHERE home_team_id=%s",
             (orphan, EARLY),
