@@ -119,8 +119,10 @@ def _extract_soccerway_sides(
         seen_by_team[team_id].add(pid)
         slot_idx = _soccerway_slot_index(obs.get("source_record_key"), idx)
         role_raw = str(obs.get("role") or "").upper()
-        role = role_raw if role_raw in {"STARTER", "BENCH"} else (
-            "STARTER" if slot_idx < 11 else "BENCH"
+        role = (
+            role_raw
+            if role_raw in {"STARTER", "BENCH"}
+            else ("STARTER" if slot_idx < 11 else "BENCH")
         )
         pos, norm_pos = _normalize_position(obs.get("position"))
         by_team.setdefault(team_id, []).append(
