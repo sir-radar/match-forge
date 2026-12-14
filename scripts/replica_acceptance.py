@@ -35,10 +35,12 @@ from scripts.replica_recovery import (
     ReplicaConfig,
     ReplicaError,
     bootstrap_standby,
+    ensure_wal_limit,
     health,
     helper,
     iso,
     psql,
+    repair_standby,
     run,
     utcnow,
 )
@@ -60,6 +62,10 @@ ALL = (
     "concurrent",
     "logical_intact",
     "machine_loss",
+    "standby_restart",
+    "primary_restart",
+    "wal_limit",
+    "failover",
 )
 
 
@@ -138,19 +144,7 @@ class Harness:
                 "-v",
                 f"{self.primary}-data:/var/lib/postgresql",
                 IMAGE,
-                "postgres",
-                "-c",
-                "wal_level=replica",
-                "-c",
-                "max_wal_senders=10",
-                "-c",
-                "max_replication_slots=10",
-                "-c",
-                "max_slot_wal_keep_size=16GB",
-                "-c",
-                "shared_buffers=256MB",
-                "-c",
-                "max_wal_size=4GB",
+                # Production runs the stock image with PostgreSQL's defaults; so does this.
             ]
         )
         for _ in range(120):
@@ -158,30 +152,13 @@ class Harness:
                 if self.sql(self.primary, "SELECT 1", timeout=10) == "1":
                     break
             time.sleep(1)
-        replication = self.work / "replication.password"
-        replication.write_text(secrets.token_hex(16))
-        replication.chmod(0o600)
         self.sql(
             self.primary,
-            f"CREATE ROLE replicator REPLICATION LOGIN PASSWORD '{replication.read_text()}';"
             "CREATE TABLE goose_db_version (id serial PRIMARY KEY, version_id bigint NOT NULL,"
             " is_applied boolean NOT NULL, tstamp timestamp DEFAULT now());"
             "INSERT INTO goose_db_version (version_id, is_applied)"
             " VALUES (0, true), (20261214000000, true);",
         )
-        run(
-            [
-                "docker",
-                "exec",
-                "-u",
-                "postgres",
-                self.primary,
-                "sh",
-                "-ec",
-                'echo "host replication replicator all scram-sha-256" >> "$PGDATA/pg_hba.conf"',
-            ]
-        )
-        self.sql(self.primary, "SELECT pg_reload_conf()")
         load_started = time.monotonic()
         run(
             [
@@ -205,9 +182,8 @@ class Harness:
         self.evidence["database_bytes"] = int(
             self.sql(self.primary, "SELECT pg_database_size('football')")
         )
-        base = time.monotonic()
-        bootstrap_standby(self.config, self.network, self.primary, "replicator", replication)
-        self.evidence["basebackup_seconds"] = round(time.monotonic() - base, 1)
+        # The production topology: the standby shares the primary's network namespace.
+        self.evidence["bootstrap"] = bootstrap_standby(self.config)
         self.wait_healthy()
         run(
             [RESTIC, "--repo", str(self.repository), "--password-file", str(self.password), "init"],
@@ -942,6 +918,161 @@ class Harness:
             restic_check="no errors were found" in check,
             recover_seconds=round(time.monotonic() - started, 1),
             verification=target.verification,
+        )
+
+    # -- production standby lifecycle ---------------------------------------------
+
+    def writes_ok(self) -> bool:
+        """The primary accepts and commits a write within ten seconds."""
+        try:
+            self.sql(
+                self.primary,
+                "CREATE TABLE IF NOT EXISTS mf_probe (at timestamptz);"
+                "INSERT INTO mf_probe VALUES (now());",
+                timeout=10,
+            )
+        except (ReplicaError, subprocess.TimeoutExpired):
+            return False
+        return True
+
+    def standby_restart(self) -> None:
+        """A killed standby never blocks the primary; repair restarts it on its volume."""
+        run(["docker", "kill", self.standby])
+        down = health(self.config)["state"]
+        writes = self.writes_ok()
+        repair = repair_standby(self.config)
+        self.wait_healthy()
+        self.record(
+            "standby_restart",
+            down == "STANDBY_DOWN" and writes and repair["action"] == "RESTARTED",
+            observed=down,
+            primary_writes_while_down=writes,
+            repair=repair,
+        )
+
+    def primary_restart(self) -> None:
+        """Restarting the primary replaces the shared namespace; repair reattaches."""
+        before = int(self.sql(self.primary, "SELECT count(*) FROM pgbench_accounts"))
+        run(["docker", "restart", self.primary], timeout=300)
+        for _ in range(120):
+            if self.writes_ok():
+                break
+            time.sleep(1)
+        observed = health(self.config)["state"]
+        repair = repair_standby(self.config)
+        self.wait_healthy()
+        after = int(self.sql(self.standby, "SELECT count(*) FROM pgbench_accounts"))
+        self.record(
+            "primary_restart",
+            repair["action"] in {"RESTARTED", "NONE"} and after == before,
+            observed=observed,
+            repair=repair,
+            standby_rows=after,
+        )
+
+    def wal_limit(self) -> None:
+        """A dead standby cannot fill the primary's disk: the slot is dropped, then rebuilt.
+
+        The limit is lowered to 64 MB for this scenario; the configured limit is
+        restored afterwards.
+        """
+        small = replace(self.config, max_slot_wal_keep="64MB")
+        ensure_wal_limit(small)
+        run(["docker", "stop", self.standby])
+        load = self.write_load(90, rate=2000)
+        retained: list[int] = []
+        try:
+            for _ in range(45):
+                retained.append(
+                    int(
+                        self.sql(
+                            self.primary,
+                            "SELECT coalesce(pg_current_wal_lsn() - restart_lsn, 0)::bigint"
+                            f" FROM pg_replication_slots WHERE slot_name = '{self.config.slot}'",
+                        )
+                        or 0
+                    )
+                )
+                time.sleep(2)
+        finally:
+            load.wait()
+        self.sql(self.primary, "CHECKPOINT")
+        status = self.sql(
+            self.primary,
+            f"SELECT wal_status FROM pg_replication_slots WHERE slot_name = '{self.config.slot}'",
+        )
+        writes = self.writes_ok()
+        ensure_wal_limit(self.config)
+        repair = repair_standby(self.config)
+        self.wait_healthy(900)
+        self.record(
+            "wal_limit",
+            status in {"lost", "unreserved"} and writes and repair["action"] == "REBUILT",
+            slot_status_after_limit=status,
+            max_retained_bytes=max(retained or [0]),
+            primary_writes=writes,
+            repair={k: v for k, v in repair.items() if k != "wal_limit"},
+        )
+
+    def failover(self) -> None:
+        """Disaster rehearsal: fence the primary, promote the standby, then return.
+
+        Fencing stops the primary before promotion so two writable copies never
+        exist. Return to primary: the fenced primary restarts unchanged, the
+        promoted copy is discarded and the standby is rebuilt from the primary.
+        """
+        self.sql(
+            self.primary,
+            "CREATE TABLE IF NOT EXISTS mf_marker (n int); INSERT INTO mf_marker VALUES (1)",
+        )
+        self.wait_healthy()
+        marker_lsn = self.sql(self.primary, "SELECT pg_current_wal_lsn()")
+        for _ in range(60):
+            replay = self.sql(self.standby, "SELECT pg_last_wal_replay_lsn()")
+            if (
+                self.sql(self.standby, f"SELECT '{replay}'::pg_lsn >= '{marker_lsn}'::pg_lsn")
+                == "t"
+            ):
+                break
+            time.sleep(1)
+        rows = self.sql(self.primary, "SELECT count(*) FROM pgbench_accounts")
+        # 1. Fence: the primary stops accepting anything before the standby is promoted.
+        run(["docker", "stop", self.primary], timeout=120)
+        fenced = not self.writes_ok()
+        # 2. Promote the standby (socket-only, in the primary's old namespace).
+        started = time.monotonic()
+        promoted = self.sql(self.standby, "SELECT pg_promote(true, 120)", timeout=150) == "t"
+        promote_seconds = round(time.monotonic() - started, 1)
+        writable = self.sql(self.standby, "SELECT NOT pg_is_in_recovery()") == "t"
+        marker = self.sql(self.standby, "SELECT count(*) FROM mf_marker")
+        promoted_rows = self.sql(self.standby, "SELECT count(*) FROM pgbench_accounts")
+        self.sql(self.standby, "INSERT INTO mf_marker VALUES (2)")
+        # 3. Return to primary: discard the promoted copy, restart the primary, rebuild.
+        run(["docker", "rm", "-f", self.standby])
+        run(["docker", "volume", "rm", "-f", self.config.standby_volume])
+        run(["docker", "start", self.primary], timeout=120)
+        for _ in range(120):
+            if self.writes_ok():
+                break
+            time.sleep(1)
+        primary_marker = self.sql(self.primary, "SELECT count(*) FROM mf_marker")
+        repair = repair_standby(self.config)
+        self.wait_healthy(900)
+        self.record(
+            "failover",
+            fenced
+            and promoted
+            and writable
+            and marker == "1"
+            and promoted_rows == rows
+            and primary_marker == "1"
+            and repair["action"] == "REBUILT",
+            fenced=fenced,
+            promote_seconds=promote_seconds,
+            promoted_rows=int(promoted_rows),
+            primary_rows=int(rows),
+            primary_unchanged_after_return=primary_marker == "1",
+            repair={k: v for k, v in repair.items() if k != "wal_limit"},
         )
 
     def wait_healthy(self, seconds: int = 300) -> None:

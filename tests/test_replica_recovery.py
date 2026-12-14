@@ -282,3 +282,63 @@ def test_missing_bundled_wal_is_caught_before_booting(
     with pytest.raises(ReplicaError) as raised:
         Recovery(config(tmp_path)).require_bundled_wal("vol")
     assert raised.value.code == "WAL_MISSING" and "0000001E" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("16GB", 16 * 1024**3), ("16384MB", 16 * 1024**3), ("-1", -1), ("64MB", 64 * 1024**2)],
+)
+def test_slot_limits_compare_by_size(value: str, expected: int) -> None:
+    assert rr.normalise_size(value) == expected
+
+
+def repair_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, states: list[str], volume: bool
+) -> tuple[dict[str, Any], list[str]]:
+    calls: list[str] = []
+    sequence = iter(states)
+    monkeypatch.setattr(rr, "health", lambda _: {"state": next(sequence)})
+    monkeypatch.setattr(rr, "start_standby", lambda _: calls.append("start"))
+    monkeypatch.setattr(rr, "drop_slot", lambda _: calls.append("drop_slot"))
+    monkeypatch.setattr(rr, "bootstrap_standby", lambda _: calls.append("bootstrap") or {})
+    monkeypatch.setattr(rr.time, "sleep", lambda _: None)
+
+    class Done:
+        def __init__(self, code: int) -> None:
+            self.returncode = code
+
+    def fake_run(argv: list[str], **_: Any) -> Done:
+        if argv[:3] == ["docker", "volume", "inspect"]:
+            return Done(0 if volume else 1)
+        calls.append(" ".join(argv[:3]))
+        return Done(0)
+
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    return rr.repair_standby(config(tmp_path)), calls
+
+
+def test_a_stopped_standby_is_restarted_on_its_volume(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    result, calls = repair_with(monkeypatch, tmp_path, ["STANDBY_DOWN", "HEALTHY"], volume=True)
+    assert result["action"] == "RESTARTED" and calls == ["start"]
+
+
+def test_a_lost_slot_is_rebuilt_and_the_old_slot_dropped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    result, calls = repair_with(monkeypatch, tmp_path, ["SLOT_LOST"], volume=True)
+    assert result["action"] == "REBUILT"
+    assert calls == ["docker rm -f", "docker volume rm", "drop_slot", "bootstrap"]
+
+
+def test_a_missing_volume_is_rebuilt_without_starting_an_empty_cluster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    result, calls = repair_with(monkeypatch, tmp_path, ["STANDBY_DOWN"], volume=False)
+    assert result["action"] == "REBUILT" and "start" not in calls
+
+
+def test_a_healthy_standby_is_left_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    result, calls = repair_with(monkeypatch, tmp_path, ["HEALTHY"], volume=True)
+    assert result["action"] == "NONE" and calls == []

@@ -137,6 +137,9 @@ class ReplicaConfig:
     verify_timeout_seconds: int = 3600
     # A verifier whose startup process waits this long for WAL it can never get fails.
     stall_seconds: int = 120
+    # WAL the primary may hold for a dead or slow standby before it drops the slot.
+    # Bounded so a stopped standby can never fill the primary's disk.
+    max_slot_wal_keep: str = "16GB"
 
     @classmethod
     def from_mapping(cls, value: dict[str, Any]) -> ReplicaConfig:
@@ -1042,46 +1045,49 @@ def tee_digest(source: IO[bytes], sink: IO[bytes]) -> tuple[str, int]:
 
 # A hot standby and a verifier recovering WAL must keep max_connections (and the other
 # primary-checked limits) at least as high as the primary, so they inherit postgresql.conf.
-def bootstrap_standby(
-    config: ReplicaConfig,
-    network: str,
-    primary_host: str,
-    replication_user: str,
-    password_file: Path,
-) -> None:
-    """Create the standby with pg_basebackup into a new volume; refuse an existing one."""
-    if (
-        subprocess.run(
-            ["docker", "volume", "inspect", config.standby_volume], capture_output=True
-        ).returncode
-        == 0
-    ):
-        raise ReplicaError(
-            "TARGET_EXISTS", f"Volume {config.standby_volume} exists; remove it to rebuild."
-        )
-    password = password_file.read_text().strip()
-    run(["docker", "volume", "create", "--label", f"{LABEL}=standby", config.standby_volume])
-    run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            network,
-            "--user",
-            "postgres",
-            "-e",
-            f"PGPASSWORD={password}",
-            "-v",
-            f"{config.standby_volume}:{VOLUME_ROOT}",
-            config.image,
-            "sh",
-            "-ec",
-            f"pg_basebackup -h {primary_host} -U {replication_user} -D {config.pgdata}"
-            f" -X stream -R -C -S {config.slot} --checkpoint=fast",
-        ],
-        timeout=7200,
+def standby_network(config: ReplicaConfig) -> str:
+    """The standby shares the primary's network namespace and replicates over localhost.
+
+    The stock image trusts replication from 127.0.0.1, so no role, password,
+    pg_hba.conf or compose change is needed, and the primary is never restarted.
+    """
+    return f"container:{config.primary_container}"
+
+
+def ensure_wal_limit(config: ReplicaConfig) -> dict[str, str]:
+    """Cap the WAL the primary keeps for the slot; applied with a reload, not a restart."""
+    current = psql(
+        config.primary_container,
+        "SELECT setting || coalesce(unit, '') FROM pg_settings"
+        " WHERE name = 'max_slot_wal_keep_size'",
+        user=config.user,
+        database=config.database,
     )
+    wanted = config.max_slot_wal_keep
+    if normalise_size(current) != normalise_size(wanted):
+        psql(
+            config.primary_container,
+            f"ALTER SYSTEM SET max_slot_wal_keep_size = '{wanted}';\nSELECT pg_reload_conf();",
+            user=config.user,
+            database=config.database,
+        )
+    return {"before": current, "after": wanted}
+
+
+def normalise_size(value: str) -> int:
+    """Bytes for a PostgreSQL size such as 16GB, 16384MB or -1 (unlimited)."""
+    match = re.fullmatch(r"(-?\d+)\s*([kKMGT]?B)?", value.strip())
+    if not match:
+        raise ValueError(f"Unrecognised size {value!r}")
+    number, unit = int(match.group(1)), (match.group(2) or "MB").upper()
+    if number < 0:
+        return -1
+    return number * {"KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4, "B": 1}[unit]
+
+
+def start_standby(config: ReplicaConfig) -> None:
+    """(Re)start the standby container on its existing volume."""
+    subprocess.run(["docker", "rm", "-f", config.standby_container], capture_output=True)
     run(
         [
             "docker",
@@ -1090,11 +1096,9 @@ def bootstrap_standby(
             "--name",
             config.standby_container,
             "--network",
-            network,
+            standby_network(config),
             "--label",
             f"{LABEL}=standby",
-            "--restart",
-            "unless-stopped",
             "-v",
             f"{config.standby_volume}:{VOLUME_ROOT}",
             config.image,
@@ -1107,14 +1111,111 @@ def bootstrap_standby(
             "hot_standby_feedback=off",
             "-c",
             "max_standby_streaming_delay=-1",
+            # The primary owns TCP 5432 in the shared namespace; the standby is socket-only.
+            "-c",
+            "listen_addresses=",
         ]
     )
+
+
+def bootstrap_standby(config: ReplicaConfig) -> dict[str, Any]:
+    """Create the standby with pg_basebackup into a new volume; refuse an existing one."""
+    if (
+        subprocess.run(
+            ["docker", "volume", "inspect", config.standby_volume], capture_output=True
+        ).returncode
+        == 0
+    ):
+        raise ReplicaError(
+            "TARGET_EXISTS", f"Volume {config.standby_volume} exists; remove it to rebuild."
+        )
+    limit = ensure_wal_limit(config)
+    started = time.monotonic()
+    run(["docker", "volume", "create", "--label", f"{LABEL}=standby", config.standby_volume])
+    try:
+        run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                standby_network(config),
+                "--user",
+                "postgres",
+                "-v",
+                f"{config.standby_volume}:{VOLUME_ROOT}",
+                config.image,
+                "sh",
+                "-ec",
+                f"pg_basebackup -h 127.0.0.1 -U {config.user} -D {config.pgdata}"
+                f" -X stream -R -C -S {config.slot} --checkpoint=fast",
+            ],
+            timeout=4 * 3600,
+        )
+    except ReplicaError:
+        # Leave nothing half-built: no volume, and no slot holding WAL for nobody.
+        subprocess.run(["docker", "volume", "rm", "-f", config.standby_volume])
+        drop_slot(config)
+        raise
+    start_standby(config)
+    return {"wal_limit": limit, "basebackup_seconds": round(time.monotonic() - started, 1)}
+
+
+def drop_slot(config: ReplicaConfig) -> None:
+    with contextlib.suppress(ReplicaError):
+        psql(
+            config.primary_container,
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
+            f" WHERE slot_name = '{config.slot}' AND NOT active",
+            user=config.user,
+            database=config.database,
+        )
+
+
+def repair_standby(config: ReplicaConfig) -> dict[str, Any]:
+    """Bring the standby back without touching the primary's data.
+
+    A stopped container (for example after the primary restarted, which replaces
+    the shared network namespace) is restarted on its volume. A standby whose slot
+    was invalidated by the WAL limit, or that is not a standby of this primary, is
+    rebuilt from a fresh base backup.
+    """
+    before = health(config)
+    state = before["state"]
+    if state == "HEALTHY":
+        return {"action": "NONE", "before": state}
+    volume = (
+        subprocess.run(
+            ["docker", "volume", "inspect", config.standby_volume], capture_output=True
+        ).returncode
+        == 0
+    )
+    restartable = {"STANDBY_DOWN", "DISCONNECTED", "UNREACHABLE", "LAGGING"}
+    if volume and state in restartable:
+        start_standby(config)
+        for _ in range(60):
+            state = health(config)["state"]
+            if state in {"HEALTHY", "LAGGING"}:
+                return {"action": "RESTARTED", "before": before["state"], "after": state}
+            if state not in restartable:
+                break
+            time.sleep(5)
+    if state not in {"HEALTHY", "LAGGING", "PRIMARY_UNAVAILABLE"}:
+        subprocess.run(["docker", "rm", "-f", config.standby_container], capture_output=True)
+        subprocess.run(["docker", "volume", "rm", "-f", config.standby_volume])
+        drop_slot(config)
+        built = bootstrap_standby(config)
+        return {"action": "REBUILT", "before": before["state"], **built}
+    return {"action": "NONE", "before": state}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--config", type=Path, required=True, help="JSON ReplicaConfig")
-    parser.add_argument("command", choices=("health", "point", "cleanup", "restore", "catalog"))
+    parser.add_argument(
+        "command",
+        choices=("health", "point", "cleanup", "restore", "catalog", "bootstrap", "repair"),
+    )
     parser.add_argument("--point", help="point_id to restore")
     parser.add_argument("--volume", help="new volume to restore into")
     parser.add_argument("--release-lock-dir", type=Path, help="also hold release-backups.lock here")
@@ -1129,6 +1230,10 @@ def main() -> None:
                 recovery.run_point(lambda s: print(s, flush=True), args.release_lock_dir), indent=1
             )
         )
+    elif args.command == "bootstrap":
+        print(json.dumps(bootstrap_standby(config), indent=1))
+    elif args.command == "repair":
+        print(json.dumps(repair_standby(config), indent=1))
     elif args.command == "cleanup":
         print(json.dumps(recovery.clean_up(), indent=1))
     elif args.command == "catalog":
