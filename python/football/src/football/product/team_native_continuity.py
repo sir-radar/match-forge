@@ -46,7 +46,7 @@ live AS (
             UNION SELECT effective_team_id FROM football.product_effective_team_mappings
              WHERE valid_to IS NULL
             UNION SELECT team_id FROM football.product_team_aliases) mapped)
-SELECT r.team, t.name, t.country
+SELECT r.team, t.name, coalesce(t.origin_country, t.country)
   FROM referenced r
   LEFT JOIN football.product_teams t ON t.team_id = r.team
  WHERE football.product_team_merge_at(r.team, statement_timestamp()) = r.team
@@ -56,7 +56,7 @@ SELECT r.team, t.name, t.country
 
 # The same test for one team, rechecked at apply under the identity fence.
 _STILL_ORPHANED = """
-SELECT t.name, t.country FROM football.product_teams t
+SELECT t.name, coalesce(t.origin_country, t.country) FROM football.product_teams t
  WHERE t.team_id = %(team)s
    AND football.product_team_merge_at(%(team)s, statement_timestamp()) = %(team)s
    AND NOT EXISTS (SELECT 1 FROM football.team_provider_mappings
