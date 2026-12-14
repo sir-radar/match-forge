@@ -1,0 +1,1147 @@
+"""Physical recovery points from a streaming standby (shadow mode, inactive by default).
+
+A same-host PostgreSQL standby replays the primary's WAL. A recovery point is an
+online backup-API copy of the standby taken with ``cp --reflink`` (seconds on
+btrfs), streamed into an encrypted Restic repository, restored from Restic into a
+fresh volume and booted with no network until replay reaches the point's stop
+LSN. Only then is the point ``VERIFIED``.
+
+Nothing here replaces the logical release point. In shadow mode the release
+agent's gate is unchanged; a failure at any step records why and leaves every
+existing backup, and the previous verified physical point, untouched.
+
+Layout inside the standby's volume (mounted at ``/var/lib/postgresql``)::
+
+    18/docker/                    the standby's PGDATA
+    mf-snapshots/<id>.partial/    a copy in progress (removed on the next run)
+    mf-snapshots/<id>/            a complete snapshot with backup_label and WAL
+
+Keeping snapshots in the standby's own volume lets one psql session run
+``pg_backup_start``, the copy and ``pg_backup_stop``; the session ending aborts
+the backup, so an interrupted copy can never leave the standby in backup mode.
+The local snapshot shares the VM disk; the Restic copy is the durable point.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import IO, Any
+
+TAG = "matchforge-physical-point"
+VOLUME_ROOT = "/var/lib/postgresql"
+SNAPSHOTS = f"{VOLUME_ROOT}/mf-snapshots"
+LABEL = "matchforge.replica"
+# Every session and shell the controller opens in a container carries this name, so a
+# controller that dies mid-snapshot can be found and ended by the next attempt.
+APP_NAME = "matchforge-replica-point"
+# Files the PostgreSQL docs allow omitting from a base backup; pg_wal is refilled
+# after pg_backup_stop with exactly the segments the backup needs and later ones.
+OMIT = (
+    "postmaster.pid",
+    "postmaster.opts",
+    "standby.signal",
+    "recovery.signal",
+    "pg_wal/*",
+    "pg_replslot/*",
+    "pg_dynshmem/*",
+    "pg_notify/*",
+    "pg_serial/*",
+    "pg_snapshots/*",
+    "pg_stat_tmp/*",
+    "pg_subtrans/*",
+)
+_LSN = re.compile(r"^[0-9A-F]+/[0-9A-F]+$", re.I)
+
+
+class ReplicaError(Exception):
+    """A step failed; ``code`` names the state recorded for the attempt."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def lsn_int(value: str) -> int:
+    if not _LSN.match(value.strip()):
+        raise ReplicaError("BAD_LSN", f"Not an LSN: {value!r}")
+    high, low = value.strip().split("/")
+    return (int(high, 16) << 32) | int(low, 16)
+
+
+def segment_name(timeline: int, lsn: int, segment_bytes: int) -> str:
+    per_id = 0x100000000 // segment_bytes
+    number = lsn // segment_bytes
+    return f"{timeline:08X}{number // per_id:08X}{number % per_id:08X}"
+
+
+def required_segments(label: str, stop_lsn: str, segment_bytes: int) -> list[str]:
+    """Every WAL segment from the backup's start to its stop LSN, inclusive."""
+    start = re.search(r"START WAL LOCATION: (\S+) \(file ([0-9A-F]{24})\)", label)
+    timeline = re.search(r"START TIMELINE: (\d+)", label)
+    if not start or not timeline:
+        raise ReplicaError("BAD_LABEL", "backup_label has no start location or timeline.")
+    tli = int(timeline.group(1))
+    first, last = lsn_int(start.group(1)) // segment_bytes, lsn_int(stop_lsn) // segment_bytes
+    return [segment_name(tli, n * segment_bytes, segment_bytes) for n in range(first, last + 1)]
+
+
+@dataclass(frozen=True)
+class ReplicaConfig:
+    """Where the primary, standby and destination are; defaults are inert."""
+
+    primary_container: str
+    standby_container: str
+    standby_volume: str
+    state_dir: Path
+    restic_repository: str
+    restic_password_file: Path
+    restic_binary: str = "restic"
+    image: str = "postgres:18.6-bookworm"
+    database: str = "football"
+    user: str = "postgres"
+    pgdata: str = f"{VOLUME_ROOT}/18/docker"
+    slot: str = "matchforge_standby"
+    max_lag_bytes: int = 256 * 1024**2
+    replay_wait_seconds: int = 600
+    checkpoint_primary: bool = True
+    # Free space the VM filesystem must keep after a snapshot may diverge by this
+    # fraction of the database; the host must hold a compressed copy above its floor.
+    divergence_fraction: float = 0.5
+    min_vm_free_bytes: int = 20 * 1024**3
+    min_host_free_bytes: int = 40 * 1024**3
+    keep_local: int = 2
+    verify_tables: tuple[str, ...] = ()
+    verify_timeout_seconds: int = 3600
+    # A verifier whose startup process waits this long for WAL it can never get fails.
+    stall_seconds: int = 120
+
+    @classmethod
+    def from_mapping(cls, value: dict[str, Any]) -> ReplicaConfig:
+        data = dict(value)
+        data["state_dir"] = Path(data["state_dir"])
+        data["restic_password_file"] = Path(data["restic_password_file"])
+        data["verify_tables"] = tuple(data.get("verify_tables", ()))
+        allowed = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in data.items() if k in allowed})
+
+
+@dataclass
+class Point:
+    point_id: str
+    state: str = "STARTED"
+    started_at: str = field(default_factory=lambda: iso(utcnow()))
+    target_lsn: str | None = None
+    start_lsn: str | None = None
+    stop_lsn: str | None = None
+    timeline: int | None = None
+    system_identifier: str | None = None
+    migration_version: int | None = None
+    database_bytes: int | None = None
+    snapshot_id: str | None = None
+    archive_sha256: str | None = None
+    archive_bytes: int | None = None
+    verification: dict[str, Any] = field(default_factory=dict)
+    timings: dict[str, float] = field(default_factory=dict)
+    reason: str | None = None
+    finished_at: str | None = None
+
+
+# -- process helpers ---------------------------------------------------------
+
+
+def run(arguments: list[str], *, stdin: bytes | None = None, timeout: float = 600) -> str:
+    result = subprocess.run(arguments, input=stdin, capture_output=True, timeout=timeout)
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip().splitlines()
+        raise ReplicaError(
+            "COMMAND_FAILED",
+            f"{' '.join(arguments[:3])} … exited {result.returncode}: "
+            + (detail[-1] if detail else "no output"),
+        )
+    return result.stdout.decode(errors="replace")
+
+
+def psql(container: str, sql: str, *, user: str, database: str, timeout: float = 120) -> str:
+    return run(
+        [
+            "docker",
+            "exec",
+            "-u",
+            "postgres",
+            "-e",
+            f"PGAPPNAME={APP_NAME}",
+            "-i",
+            container,
+            "psql",
+            "-XAtq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            user,
+            "-d",
+            database,
+            "-f",
+            "-",
+        ],
+        stdin=sql.encode(),
+        timeout=timeout,
+    ).strip()
+
+
+def helper(
+    config: ReplicaConfig, script: str, *, timeout: float = 600, writable: bool = False
+) -> str:
+    """Run a shell script in a throwaway, network-less container on the standby volume."""
+    mount = f"{config.standby_volume}:{VOLUME_ROOT}" + ("" if writable else ":ro")
+    return run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--user",
+            "postgres",
+            "--label",
+            f"{LABEL}=helper",
+            "-v",
+            mount,
+            config.image,
+            "sh",
+            "-ec",
+            script,
+        ],
+        timeout=timeout,
+    )
+
+
+def running(container: str) -> bool:
+    try:
+        return run(["docker", "inspect", "-f", "{{.State.Running}}", container]).strip() == "true"
+    except ReplicaError:
+        return False
+
+
+@contextlib.contextmanager
+def exclusive(directory: Path, name: str) -> Iterator[bool]:
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / f"{name}.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+# -- catalogue -----------------------------------------------------------------
+
+
+class Catalog:
+    """``physical-catalog.json``: every attempt, newest last; never the release catalogue."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "physical-catalog.json"
+
+    def load(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {"points": []}
+        return json.loads(self.path.read_text())  # type: ignore[no-any-return]
+
+    def save(self, point: Point) -> None:
+        catalog = self.load()
+        entries = [p for p in catalog["points"] if p["point_id"] != point.point_id]
+        catalog["points"] = [*entries, asdict(point)][-200:]
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(catalog, indent=1, sort_keys=True))
+        temporary.chmod(0o600)
+        temporary.replace(self.path)
+
+    def newest_verified(self) -> dict[str, Any] | None:
+        verified = [p for p in self.load()["points"] if p["state"] == "VERIFIED"]
+        return verified[-1] if verified else None
+
+
+# -- standby health ----------------------------------------------------------
+
+
+def health(config: ReplicaConfig) -> dict[str, Any]:
+    """The standby's state, as both servers report it; never raises."""
+    status: dict[str, Any] = {"observed_at": iso(utcnow()), "standby": config.standby_container}
+    if not running(config.primary_container):
+        return status | {"state": "PRIMARY_UNAVAILABLE"}
+    if not running(config.standby_container):
+        return status | {"state": "STANDBY_DOWN"}
+
+    def ask(container: str, sql: str) -> str:
+        return psql(container, sql, user=config.user, database=config.database, timeout=30)
+
+    try:
+        primary = ask(
+            config.primary_container,
+            "SELECT system_identifier, pg_current_wal_lsn() FROM pg_control_system()",
+        ).split("|")
+        standby = ask(
+            config.standby_container,
+            "SELECT system_identifier, pg_is_in_recovery(), pg_last_wal_replay_lsn(),"
+            " coalesce(extract(epoch FROM now() - pg_last_xact_replay_timestamp()), -1)"
+            " FROM pg_control_system()",
+        ).split("|")
+        slot = ask(
+            config.primary_container,
+            "SELECT active, wal_status, coalesce(safe_wal_size, -1) FROM pg_replication_slots"
+            f" WHERE slot_name = '{config.slot}'",
+        )
+    except ReplicaError as error:
+        return status | {"state": "UNREACHABLE", "reason": str(error)}
+    status |= {
+        "primary_system_identifier": primary[0],
+        "standby_system_identifier": standby[0],
+        "in_recovery": standby[1] == "t",
+        "primary_lsn": primary[1],
+        "replay_lsn": standby[2] or None,
+        "replay_age_seconds": float(standby[3]),
+    }
+    if slot:
+        active, wal_status, safe = slot.split("|")
+        status["slot"] = {
+            "active": active == "t",
+            "wal_status": wal_status,
+            "safe_wal_size": int(safe),
+        }
+    return status | {"state": classify(status, bool(slot), config.max_lag_bytes)}
+
+
+def classify(status: dict[str, Any], has_slot: bool, max_lag_bytes: int) -> str:
+    """Name the standby's state from what both servers reported."""
+    if status["primary_system_identifier"] != status["standby_system_identifier"]:
+        return "IDENTITY_MISMATCH"
+    if not status["in_recovery"]:
+        return "NOT_A_STANDBY"
+    if not has_slot or status["slot"]["wal_status"] == "lost":
+        return "SLOT_LOST"
+    if not status["replay_lsn"]:
+        return "NOT_REPLAYING"
+    lag = lsn_int(status["primary_lsn"]) - lsn_int(status["replay_lsn"])
+    status["lag_bytes"] = max(lag, 0)
+    if not status["slot"]["active"]:
+        return "DISCONNECTED"
+    return "LAGGING" if lag > max_lag_bytes else "HEALTHY"
+
+
+# -- the recovery point --------------------------------------------------------
+
+
+class Recovery:
+    def __init__(self, config: ReplicaConfig, clock: Callable[[], datetime] = utcnow) -> None:
+        self.config, self.clock = config, clock
+        self.catalog = Catalog(config.state_dir)
+
+    def ask(self, container: str, sql: str, timeout: float = 120) -> str:
+        return psql(
+            container, sql, user=self.config.user, database=self.config.database, timeout=timeout
+        )
+
+    def restic(self, *arguments: str) -> list[str]:
+        return [
+            self.config.restic_binary,
+            "--repo",
+            self.config.restic_repository,
+            "--password-file",
+            str(self.config.restic_password_file),
+            *arguments,
+        ]
+
+    # 1. preconditions -----------------------------------------------------------
+
+    def require_ready(self, point: Point) -> None:
+        status = health(self.config)
+        if status["state"] not in {"HEALTHY", "LAGGING"}:
+            raise ReplicaError(f"STANDBY_{status['state']}", f"Standby is {status['state']}.")
+        point.system_identifier = status["primary_system_identifier"]
+        point.database_bytes = int(
+            self.ask(
+                self.config.standby_container, "SELECT sum(pg_database_size(oid)) FROM pg_database"
+            )
+        )
+        free_vm = int(helper(self.config, f"df -Pk {VOLUME_ROOT} | awk 'NR==2{{print $4}}'")) * 1024
+        need_vm = (
+            int(point.database_bytes * self.config.divergence_fraction)
+            + self.config.min_vm_free_bytes
+        )
+        if free_vm < need_vm:
+            raise ReplicaError(
+                "INSUFFICIENT_SPACE", f"VM filesystem has {free_vm} bytes free; needs {need_vm}."
+            )
+        repository = Path(self.config.restic_repository)
+        if repository.is_absolute():
+            free_host = os.statvfs(repository).f_bavail * os.statvfs(repository).f_frsize
+            need_host = point.database_bytes // 2 + self.config.min_host_free_bytes
+            if free_host < need_host:
+                raise ReplicaError(
+                    "INSUFFICIENT_SPACE", f"Host has {free_host} bytes free; needs {need_host}."
+                )
+
+    def wait_for_replay(self, point: Point) -> None:
+        if self.config.checkpoint_primary:
+            # A restartpoint on the standby needs a checkpoint record from the primary.
+            self.ask(self.config.primary_container, "CHECKPOINT", timeout=900)
+        point.target_lsn = self.ask(self.config.primary_container, "SELECT pg_current_wal_lsn()")
+        deadline = time.monotonic() + self.config.replay_wait_seconds
+        while True:
+            replay = self.ask(self.config.standby_container, "SELECT pg_last_wal_replay_lsn()")
+            if replay and lsn_int(replay) >= lsn_int(point.target_lsn):
+                return
+            if time.monotonic() > deadline:
+                raise ReplicaError(
+                    "REPLICATION_LAG",
+                    f"Standby replayed {replay} but not {point.target_lsn} within"
+                    f" {self.config.replay_wait_seconds}s.",
+                )
+            time.sleep(1)
+
+    # 2. snapshot ------------------------------------------------------------------
+
+    def snapshot(self, point: Point) -> None:
+        pid, partial = point.point_id, f"{SNAPSHOTS}/{point.point_id}.partial"
+        omit = " ".join(f"{partial}/{item}" for item in OMIT)
+        pgdata, wal = self.config.pgdata, f"{self.config.pgdata}/pg_wal"
+        copy = (
+            f"mkdir -p {SNAPSHOTS} && rm -rf {partial}"
+            f" && cp -a --reflink=always {pgdata} {partial}"
+            f" && rm -rf {omit} && touch {partial}/.copied"
+        )
+        copy_wal = (
+            f"cp --reflink=always {wal}/[0-9A-F]* {partial}/pg_wal/ 2>/dev/null || true;"
+            f' for f in {wal}/*.history; do [ -e "$f" ] && cp "$f" {partial}/pg_wal/; done; true'
+        )
+        stop = (
+            "SELECT lsn AS stop_lsn, labelfile, coalesce(spcmapfile, '') AS spcmap"
+            " FROM pg_backup_stop(false)"
+        )
+        # pg_backup_stop can be called once; capture all three columns in one query.
+        script = f"""
+SELECT 'START|' || pg_backup_start('{pid}', true);
+\\! sh -ec '{copy}'
+{stop} \\gset
+\\o {partial}/backup_label
+SELECT :'labelfile';
+\\o
+SELECT 'STOP|' || :'stop_lsn';
+SELECT 'SPCMAP|' || length(:'spcmap');
+\\! sh -ec '{copy_wal}'
+"""
+        output = self.ask(self.config.standby_container, script, timeout=1800)
+        fields = dict(line.split("|", 1) for line in output.splitlines() if "|" in line)
+        if "STOP" not in fields:
+            raise ReplicaError("SNAPSHOT_FAILED", "pg_backup_stop did not return a stop LSN.")
+        if int(fields.get("SPCMAP", "0")) > 0:
+            raise ReplicaError("SNAPSHOT_FAILED", "Tablespaces are not supported by this snapshot.")
+        point.start_lsn, point.stop_lsn = fields["START"], fields["STOP"]
+        label = helper(self.config, f"test -f {partial}/.copied && cat {partial}/backup_label")
+        point.timeline = int(re.search(r"START TIMELINE: (\d+)", label).group(1))  # type: ignore[union-attr]
+        segment = int(
+            self.ask(
+                self.config.standby_container,
+                "SELECT setting FROM pg_settings WHERE name = 'wal_segment_size'",
+            )
+        )
+        needed = required_segments(label, point.stop_lsn, segment)
+        present = set(helper(self.config, f"ls {partial}/pg_wal").split())
+        if missing := [name for name in needed if name not in present]:
+            raise ReplicaError(
+                "WAL_MISSING", f"Snapshot lacks WAL {missing[0]} (of {len(needed)} needed)."
+            )
+        manifest = base64.b64encode(json.dumps(asdict(point) | {"required_wal": needed}).encode())
+        helper(
+            self.config,
+            f"rm -f {partial}/.copied"
+            f" && echo {manifest.decode()} | base64 -d > {partial}/matchforge-snapshot.json"
+            f" && mv {partial} {SNAPSHOTS}/{pid}",
+            writable=True,
+        )
+        point.migration_version = self.migration_version(self.config.standby_container)
+
+    def migration_version(self, container: str) -> int | None:
+        value = self.ask(container, "SELECT max(version_id) FROM goose_db_version WHERE is_applied")
+        return int(value) if value else None
+
+    # 3. durable copy ----------------------------------------------------------------
+
+    def archive(self, point: Point) -> None:
+        # Errors go to files, never unread pipes: a full pipe would stall the stream.
+        with stderr_file() as source_log, stderr_file() as backup_log:
+            self._archive(point, source_log, backup_log)
+
+    def _archive(self, point: Point, source_log: IO[bytes], backup_log: IO[bytes]) -> None:
+        source = subprocess.Popen(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-i",
+                "--network",
+                "none",
+                "--user",
+                "postgres",
+                "--label",
+                f"{LABEL}=archive",
+                "-v",
+                f"{self.config.standby_volume}:{VOLUME_ROOT}:ro",
+                self.config.image,
+                "tar",
+                "-C",
+                f"{SNAPSHOTS}/{point.point_id}",
+                "-cf",
+                "-",
+                ".",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=source_log,
+        )
+        backup = subprocess.Popen(
+            self.restic(
+                "backup",
+                "--json",
+                "--stdin",
+                "--stdin-filename",
+                f"{point.point_id}.tar",
+                "--tag",
+                TAG,
+                "--tag",
+                point.point_id,
+                "--compression",
+                "auto",
+            ),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=backup_log,
+        )
+        assert source.stdout is not None and backup.stdin is not None
+        try:
+            digest, total = tee_digest(source.stdout, backup.stdin)
+            backup.stdin.close()
+        except BrokenPipeError:
+            digest, total = "", 0
+        report, _ = backup.communicate(timeout=7200)
+        if source.wait(timeout=600) != 0 or backup.returncode != 0:
+            raise ReplicaError("ARCHIVE_FAILED", tail(backup_log) or tail(source_log))
+        summary = [json.loads(line) for line in report.decode().splitlines() if '"summary"' in line]
+        point.snapshot_id = summary[-1]["snapshot_id"]
+        point.archive_sha256, point.archive_bytes = digest, total
+
+    # 4. isolated restore from Restic ---------------------------------------------
+
+    def verify(self, point: Point) -> None:
+        name = f"mfreplica-verify-{point.point_id}"
+        volume = name
+        try:
+            self.restore(point, volume)
+            self.boot(point, name, volume)
+        finally:
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+            subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+
+    def restore(self, point: Point | dict[str, Any], volume: str) -> None:
+        """Restore a point from Restic into a new volume; never over an existing one."""
+        record = point if isinstance(point, dict) else asdict(point)
+        exists = subprocess.run(["docker", "volume", "inspect", volume], capture_output=True)
+        if exists.returncode == 0:
+            raise ReplicaError("TARGET_EXISTS", f"Volume {volume} exists; restore into a new one.")
+        run(["docker", "volume", "create", "--label", f"{LABEL}=verify", volume])
+        started = time.monotonic()
+        with stderr_file() as dump_log, stderr_file() as untar_log:
+            digest = self._stream_restore(record, volume, dump_log, untar_log)
+        if digest != record["archive_sha256"]:
+            raise ReplicaError(
+                "CHECKSUM_MISMATCH", "Restored archive differs from the archived one."
+            )
+        if isinstance(point, Point):
+            point.timings["restore_seconds"] = round(time.monotonic() - started, 1)
+
+    def _stream_restore(
+        self, record: dict[str, Any], volume: str, dump_log: IO[bytes], untar_log: IO[bytes]
+    ) -> str:
+        dump = subprocess.Popen(
+            self.restic("dump", record["snapshot_id"], f"/{record['point_id']}.tar"),
+            stdout=subprocess.PIPE,
+            stderr=dump_log,
+        )
+        pgdata = self.config.pgdata
+        untar = subprocess.Popen(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "-i",
+                "--network",
+                "none",
+                "--user",
+                "root",
+                "--label",
+                f"{LABEL}=restore",
+                "-v",
+                f"{volume}:{VOLUME_ROOT}",
+                self.config.image,
+                "sh",
+                "-ec",
+                f"mkdir -p {pgdata} && tar -C {pgdata} -xf -"
+                f" && chown -R postgres:postgres {VOLUME_ROOT} && chmod 700 {pgdata}",
+            ],
+            stdin=subprocess.PIPE,
+            stderr=untar_log,
+        )
+        assert dump.stdout is not None and untar.stdin is not None
+        try:
+            digest, _ = tee_digest(dump.stdout, untar.stdin)
+            untar.stdin.close()
+        except BrokenPipeError:
+            digest = ""
+            dump.kill()
+        if dump.wait(timeout=7200) != 0 or untar.wait(timeout=600) != 0:
+            raise ReplicaError(
+                "RESTORE_FAILED",
+                f"Restic dump or extraction failed: {tail(dump_log) or tail(untar_log)}",
+            )
+        return digest
+
+    def boot(self, point: Point, name: str, volume: str) -> None:
+        assert point.stop_lsn and point.target_lsn
+        pgdata = self.config.pgdata
+        self.require_bundled_wal(volume)
+        # Recover to exactly the backup's stop LSN from the bundled WAL, then pause.
+        run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                "postgres",
+                "-v",
+                f"{volume}:{VOLUME_ROOT}",
+                self.config.image,
+                "sh",
+                "-ec",
+                # Standby mode with no primary replays only the bundled WAL; targeted
+                # recovery under recovery.signal would demand a restore_command.
+                f"touch {pgdata}/standby.signal && cat >> {pgdata}/postgresql.auto.conf <<'EOF'\n"
+                "primary_conninfo = ''\nprimary_slot_name = ''\nrestore_command = ''\n"
+                f"recovery_target_lsn = '{point.stop_lsn}'\nrecovery_target_action = 'pause'\n"
+                "hot_standby = on\narchive_mode = off\nEOF",
+            ]
+        )
+        run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--name",
+                name,
+                "--network",
+                "none",
+                "--label",
+                f"{LABEL}=verifier",
+                "-v",
+                f"{volume}:{VOLUME_ROOT}",
+                self.config.image,
+                "postgres",
+                "-c",
+                "shared_buffers=128MB",
+                "-c",
+                "listen_addresses=",
+            ]
+        )
+        inspected = json.loads(run(["docker", "inspect", name]))[0]
+        if (
+            inspected["HostConfig"]["NetworkMode"] != "none"
+            or inspected["NetworkSettings"]["Ports"]
+        ):
+            raise ReplicaError("NOT_ISOLATED", "Verifier is not network-isolated.")
+        started = time.monotonic()
+        self.wait_for_pause(point, name, started)
+        point.timings["boot_seconds"] = round(time.monotonic() - started, 1)
+        checks: dict[str, Any] = {}
+        replay = self.ask(name, "SELECT pg_last_wal_replay_lsn()")
+        checks["replay_lsn"] = replay
+        checks["reached_target"] = lsn_int(replay) >= lsn_int(point.target_lsn)
+        checks["system_identifier"] = self.ask(
+            name, "SELECT system_identifier FROM pg_control_system()"
+        )
+        checks["migration_version"] = self.migration_version(name)
+        checks["tables"] = int(
+            self.ask(
+                name,
+                "SELECT count(*) FROM pg_class WHERE relkind IN ('r','p')"
+                " AND relnamespace::regnamespace::text NOT IN ('pg_catalog','information_schema')",
+            )
+        )
+        # The clone is disposable and has no network: promote it so amcheck can run
+        # without recovery conflicts. The real standby is never promoted by tooling.
+        self.ask(name, "SELECT pg_promote(true, 300)", timeout=330)
+        amcheck_started = time.monotonic()
+        tables = " ".join(f"--table={table}" for table in self.config.verify_tables)
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-u",
+                "postgres",
+                name,
+                "sh",
+                "-c",
+                f"pg_amcheck -U {self.config.user} --install-missing --schema=pg_catalog"
+                f" --heapallindexed {self.config.database}"
+                + (
+                    f" && pg_amcheck -U {self.config.user} --heapallindexed {tables}"
+                    f" {self.config.database}"
+                    if tables
+                    else ""
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=self.config.verify_timeout_seconds,
+        )
+        point.timings["amcheck_seconds"] = round(time.monotonic() - amcheck_started, 1)
+        checks["amcheck"] = "PASS" if result.returncode == 0 else "FAIL"
+        point.verification = checks
+        problems = [
+            message
+            for ok, message in (
+                (checks["reached_target"], f"replay {replay} is before target {point.target_lsn}"),
+                (
+                    checks["system_identifier"] == point.system_identifier,
+                    "system identifier differs",
+                ),
+                (
+                    checks["migration_version"] == point.migration_version,
+                    "migration ledger differs",
+                ),
+                (checks["tables"] > 0, "no user tables"),
+                (
+                    checks["amcheck"] == "PASS",
+                    f"pg_amcheck failed: {(result.stdout + result.stderr).strip()[-200:]}",
+                ),
+            )
+            if not ok
+        ]
+        if problems:
+            raise ReplicaError("VERIFICATION_FAILED", "; ".join(problems))
+
+    # 5. cleanup and retention ------------------------------------------------------
+
+    def clean_up(self) -> list[str]:
+        """Remove partial snapshots, leftover verifiers and mark abandoned attempts."""
+        removed = self.end_orphans()
+        for kind in ("verifier", "restore", "archive", "helper"):
+            ids = run(["docker", "ps", "-aq", "--filter", f"label={LABEL}={kind}"]).split()
+            if ids:
+                run(["docker", "rm", "-f", "-v", *ids])
+                removed += [f"container:{i}" for i in ids]
+        for volume in run(
+            ["docker", "volume", "ls", "-q", "--filter", f"label={LABEL}=verify"]
+        ).split():
+            subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+            removed.append(f"volume:{volume}")
+        with contextlib.suppress(ReplicaError):
+            partial = helper(
+                self.config,
+                f"mkdir -p {SNAPSHOTS}; for d in {SNAPSHOTS}/*.partial;"
+                ' do [ -e "$d" ] && rm -rf "$d" && echo "$d"; done; true',
+                writable=True,
+            ).split()
+            removed += [f"snapshot:{p}" for p in partial]
+        for entry in self.catalog.load()["points"]:
+            if entry["state"] not in {"VERIFIED", "FAILED", "SKIPPED", "INTERRUPTED", "EXPIRED"}:
+                self.catalog.save(
+                    replace(
+                        Point(**entry),
+                        state="INTERRUPTED",
+                        reason=f"Abandoned in {entry['state']}.",
+                        finished_at=iso(self.clock()),
+                    )
+                )
+        return removed
+
+    def wait_for_pause(self, point: Point, name: str, started: float) -> None:
+        """Wait until the verifier pauses at the target; fail fast when it cannot."""
+        deadline = started + self.config.verify_timeout_seconds
+        state, waiting_since = "", None
+        failing: tuple[str, float] | None = None
+        while time.monotonic() < deadline:
+            if not running(name):
+                logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
+                raise ReplicaError("RECOVERY_FAILED", postgres_failure(logs.stdout + logs.stderr))
+            try:
+                state = self.ask(name, "SELECT pg_get_wal_replay_pause_state()", timeout=30)
+                failing = None
+            except ReplicaError as error:
+                # "Starting up" is expected; any other error that persists means the
+                # recovered cluster cannot answer queries, such as a corrupt catalog.
+                message = str(error)
+                if not re.search(r"starting up|not yet accepting|no such file", message):
+                    if failing is None or failing[0] != message:
+                        failing = (message, time.monotonic())
+                    elif time.monotonic() - failing[1] >= self.config.stall_seconds:
+                        raise ReplicaError(
+                            "VERIFICATION_FAILED", f"Recovered cluster fails queries: {message}"
+                        ) from error
+            if state == "paused":
+                break
+            # With no primary and no archive, "waiting for <segment>" never ends.
+            title = startup_title(name)
+            if "waiting for" in title:
+                waiting_since = waiting_since or time.monotonic()
+                if time.monotonic() - waiting_since >= self.config.stall_seconds:
+                    raise ReplicaError(
+                        "RECOVERY_STALLED", f"Recovery is stuck: {title.strip()[:160]}"
+                    )
+            else:
+                waiting_since = None
+            time.sleep(2)
+        else:
+            raise ReplicaError("RECOVERY_TIMEOUT", f"Recovery did not reach {point.stop_lsn}.")
+
+    def require_bundled_wal(self, volume: str) -> None:
+        """Fail before booting when the restored snapshot lacks WAL its manifest lists."""
+        pgdata = self.config.pgdata
+        listing = run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                "postgres",
+                "-v",
+                f"{volume}:{VOLUME_ROOT}:ro",
+                self.config.image,
+                "sh",
+                "-ec",
+                f"cat {pgdata}/matchforge-snapshot.json; echo; echo '--'; ls {pgdata}/pg_wal",
+            ]
+        )
+        manifest, _, files = listing.partition("\n--\n")
+        try:
+            needed = json.loads(manifest)["required_wal"]
+        except (ValueError, KeyError) as error:
+            raise ReplicaError(
+                "MANIFEST_INVALID", f"Snapshot manifest unreadable: {error}"
+            ) from error
+        present = set(files.split())
+        if missing := [segment for segment in needed if segment not in present]:
+            raise ReplicaError(
+                "WAL_MISSING",
+                f"Restored snapshot lacks WAL {missing[0]} ({len(missing)} of {len(needed)}).",
+            )
+
+    def end_orphans(self) -> list[str]:
+        """End what a killed controller left in the standby: its shells, copies and backup.
+
+        Only processes started with ``PGAPPNAME`` = APP_NAME are touched; ending the
+        session aborts its non-exclusive backup, and the next attempt starts afresh.
+        """
+        if not running(self.config.standby_container):
+            return []
+        killed = run(
+            [
+                "docker",
+                "exec",
+                "-u",
+                "postgres",
+                self.config.standby_container,
+                "sh",
+                "-c",
+                f'for d in /proc/[0-9]*; do [ "${{d#/proc/}}" = $$ ] && continue; '
+                f"tr '\\0' '\\n' < $d/environ 2>/dev/null | grep -qx 'PGAPPNAME={APP_NAME}' "
+                f"&& kill -9 ${{d#/proc/}} 2>/dev/null && echo ${{d#/proc/}}; done; true",
+            ]
+        ).split()
+        ended = self.ask(
+            self.config.standby_container,
+            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity "
+            f"WHERE application_name = '{APP_NAME}' AND pid <> pg_backend_pid()",
+        )
+        return [f"process:{pid}" for pid in killed] + [
+            f"session:{i}" for i in range(int(ended or 0))
+        ]
+
+    def retain(self) -> list[str]:
+        """Keep the newest verified local snapshot and the newest others up to keep_local."""
+        points = self.catalog.load()["points"]
+        verified = [p["point_id"] for p in points if p["state"] == "VERIFIED"]
+        keep = set(verified[-1:]) | {p["point_id"] for p in points[-self.config.keep_local :]}
+        local = helper(self.config, f"mkdir -p {SNAPSHOTS}; ls {SNAPSHOTS}", writable=True).split()
+        drop = [name for name in local if not name.endswith(".partial") and name not in keep]
+        if drop:
+            helper(
+                self.config, "rm -rf " + " ".join(f"{SNAPSHOTS}/{d}" for d in drop), writable=True
+            )
+        return drop
+
+    # orchestration ------------------------------------------------------------------
+
+    def run_point(
+        self,
+        progress: Callable[[str], None] = lambda _: None,
+        release_lock_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Take, archive and verify one point. Never raises; the result says what happened.
+
+        With ``release_lock_dir`` the run also holds the release agent's
+        ``release-backups`` lock, so it never overlaps a release or operation backup
+        and releases see who holds it.
+        """
+        with contextlib.ExitStack() as stack:
+            if not stack.enter_context(exclusive(self.config.state_dir, "replica-point")):
+                return {"state": "BUSY", "reason": "Another physical recovery point is running."}
+            if release_lock_dir is not None:
+                if not stack.enter_context(exclusive(release_lock_dir, "release-backups")):
+                    return {
+                        "state": "BUSY",
+                        "reason": "A release or operation backup holds the lock.",
+                    }
+                owner = release_lock_dir / "release-backups.lock.owner.json"
+                owner.write_text(
+                    json.dumps(
+                        {
+                            "pid": os.getpid(),
+                            "acquired_at": iso(utcnow()),
+                            "resource": "release-backups",
+                        }
+                    )
+                )
+                stack.callback(owner.unlink, missing_ok=True)
+            return self.attempt(progress)
+
+    def attempt(self, progress: Callable[[str], None]) -> dict[str, Any]:
+        point = Point(point_id=f"p{self.clock():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}")
+        point.timings["cleanup_items"] = float(len(self.clean_up()))
+        self.catalog.save(point)
+        steps: list[tuple[str, Callable[[Point], None]]] = [
+            ("PREFLIGHT", self.require_ready),
+            ("WAITING_FOR_REPLAY", self.wait_for_replay),
+            ("SNAPSHOTTING", self.snapshot),
+            ("ARCHIVING", self.archive),
+            ("VERIFYING", self.verify),
+        ]
+        try:
+            for state, step in steps:
+                point.state = state
+                self.catalog.save(point)
+                progress(state)
+                started = time.monotonic()
+                step(point)
+                point.timings[f"{state.lower()}_seconds"] = round(time.monotonic() - started, 1)
+        except ReplicaError as error:
+            skipped = error.code in {
+                "REPLICATION_LAG",
+                "INSUFFICIENT_SPACE",
+            } or error.code.startswith("STANDBY_")
+            point.state, point.reason = (
+                ("SKIPPED" if skipped else "FAILED"),
+                f"{error.code}: {error}",
+            )
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+            point.state, point.reason = "FAILED", f"{type(error).__name__}: {error}"
+        else:
+            point.state = "VERIFIED"
+        point.finished_at = iso(self.clock())
+        self.catalog.save(point)
+        with contextlib.suppress(ReplicaError):
+            self.retain()
+        return asdict(point)
+
+
+def postgres_failure(log: str) -> str:
+    """The FATAL or PANIC lines and their DETAIL, not the shutdown messages after them."""
+    lines = log.splitlines()
+    keep = [
+        line.split("] ", 1)[-1]
+        for index, line in enumerate(lines)
+        if any(level in line for level in ("FATAL:", "PANIC:"))
+        and "the database system is starting up" not in line
+        or (("DETAIL:" in line or "HINT:" in line) and index and "FATAL:" in lines[index - 1])
+    ]
+    return " | ".join(keep)[-600:] or log.strip()[-300:]
+
+
+def startup_title(container: str) -> str:
+    """The recovering server's startup process title, such as "startup waiting for X"."""
+    with contextlib.suppress(ReplicaError):
+        return run(
+            [
+                "docker",
+                "exec",
+                container,
+                "sh",
+                "-c",
+                "for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f 2>/dev/null; echo; done"
+                " | grep 'postgres: startup' || true",
+            ],
+            timeout=30,
+        )
+    return ""
+
+
+@contextlib.contextmanager
+def stderr_file() -> Iterator[IO[bytes]]:
+    with tempfile.TemporaryFile() as handle:
+        yield handle
+
+
+def tail(handle: IO[bytes], size: int = 300) -> str:
+    handle.flush()
+    handle.seek(0)
+    lines = handle.read().decode(errors="replace").strip().splitlines()
+    errors = [line for line in lines if re.match(r"(?i)(fatal|error|tar:)", line)]
+    return " ".join(errors or lines[-2:])[-size:]
+
+
+def tee_digest(source: IO[bytes], sink: IO[bytes]) -> tuple[str, int]:
+    digest, total = hashlib.sha256(), 0
+    while chunk := source.read(1 << 20):
+        digest.update(chunk)
+        sink.write(chunk)
+        total += len(chunk)
+    return digest.hexdigest(), total
+
+
+# -- standby lifecycle (disposable clusters and, after owner approval, operating) --
+
+
+# A hot standby and a verifier recovering WAL must keep max_connections (and the other
+# primary-checked limits) at least as high as the primary, so they inherit postgresql.conf.
+def bootstrap_standby(
+    config: ReplicaConfig,
+    network: str,
+    primary_host: str,
+    replication_user: str,
+    password_file: Path,
+) -> None:
+    """Create the standby with pg_basebackup into a new volume; refuse an existing one."""
+    if (
+        subprocess.run(
+            ["docker", "volume", "inspect", config.standby_volume], capture_output=True
+        ).returncode
+        == 0
+    ):
+        raise ReplicaError(
+            "TARGET_EXISTS", f"Volume {config.standby_volume} exists; remove it to rebuild."
+        )
+    password = password_file.read_text().strip()
+    run(["docker", "volume", "create", "--label", f"{LABEL}=standby", config.standby_volume])
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            network,
+            "--user",
+            "postgres",
+            "-e",
+            f"PGPASSWORD={password}",
+            "-v",
+            f"{config.standby_volume}:{VOLUME_ROOT}",
+            config.image,
+            "sh",
+            "-ec",
+            f"pg_basebackup -h {primary_host} -U {replication_user} -D {config.pgdata}"
+            f" -X stream -R -C -S {config.slot} --checkpoint=fast",
+        ],
+        timeout=7200,
+    )
+    run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            config.standby_container,
+            "--network",
+            network,
+            "--label",
+            f"{LABEL}=standby",
+            "--restart",
+            "unless-stopped",
+            "-v",
+            f"{config.standby_volume}:{VOLUME_ROOT}",
+            config.image,
+            "postgres",
+            "-c",
+            "hot_standby=on",
+            "-c",
+            "shared_buffers=128MB",
+            "-c",
+            "hot_standby_feedback=off",
+            "-c",
+            "max_standby_streaming_delay=-1",
+        ]
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True, help="JSON ReplicaConfig")
+    parser.add_argument("command", choices=("health", "point", "cleanup", "restore", "catalog"))
+    parser.add_argument("--point", help="point_id to restore")
+    parser.add_argument("--volume", help="new volume to restore into")
+    parser.add_argument("--release-lock-dir", type=Path, help="also hold release-backups.lock here")
+    args = parser.parse_args()
+    config = ReplicaConfig.from_mapping(json.loads(args.config.read_text()))
+    recovery = Recovery(config)
+    if args.command == "health":
+        print(json.dumps(health(config), indent=1))
+    elif args.command == "point":
+        print(
+            json.dumps(
+                recovery.run_point(lambda s: print(s, flush=True), args.release_lock_dir), indent=1
+            )
+        )
+    elif args.command == "cleanup":
+        print(json.dumps(recovery.clean_up(), indent=1))
+    elif args.command == "catalog":
+        print(json.dumps(recovery.catalog.load(), indent=1))
+    else:
+        if not args.point or not args.volume:
+            parser.error("restore needs --point and --volume")
+        entry = next(p for p in recovery.catalog.load()["points"] if p["point_id"] == args.point)
+        if entry["state"] != "VERIFIED":
+            parser.error(f"{args.point} is {entry['state']}, not VERIFIED")
+        recovery.restore(entry, args.volume)
+        print(json.dumps({"restored": args.point, "volume": args.volume}))
+
+
+if __name__ == "__main__":
+    main()
