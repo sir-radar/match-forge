@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from football.forecasting.canonical_market_catalogue import (
+    SUPPORTED_TOTAL_GOAL_LINES,
     canonical_market_catalogue,
     catalogue_as_dicts,
 )
@@ -29,10 +30,12 @@ def test_canonical_catalogue_covers_all_registries_without_duplicates() -> None:
 
 def test_prediction_enabled_matches_only_verified_score_markets() -> None:
     entries = {entry.market_id: entry for entry in canonical_market_catalogue()}
-    projected_ids = {market.market_id for market in score_markets()}
+    projected_ids = {market.market_id for market in score_markets()} - {"TOTAL_GOALS"}
+    per_line_goal_ids = {f"TOTAL_GOALS_{line.replace('.', '_')}" for line in SUPPORTED_TOTAL_GOAL_LINES}
+    expected_enabled_ids = projected_ids | per_line_goal_ids
 
     for market_id, entry in entries.items():
-        if market_id in projected_ids:
+        if market_id in expected_enabled_ids:
             assert entry.prediction_enabled is True
             assert entry.support_status == "PREDICTION_ENABLED"
             assert entry.producing_models == ("transferable-rolling-goals-poisson-v1",)
@@ -40,6 +43,29 @@ def test_prediction_enabled_matches_only_verified_score_markets() -> None:
             assert entry.prediction_enabled is False
             assert entry.support_status != "PREDICTION_ENABLED"
             assert entry.producing_models == ()
+
+
+def test_total_goals_lines_are_distinct_and_0_5_is_excluded() -> None:
+    entries = {entry.market_id: entry for entry in canonical_market_catalogue()}
+    for line in ("1.5", "2.5", "3.5", "4.5", "5.5"):
+        market_id = f"TOTAL_GOALS_{line.replace('.', '_')}"
+        assert market_id in entries
+        entry = entries[market_id]
+        assert entry.display_name == f"Over/Under {line} Goals"
+        assert entry.prediction_enabled is True
+        assert entry.support_status == "PREDICTION_ENABLED"
+        assert entry.deprecated is False
+        assert f"over {line}" in entry.aliases
+        assert f"under {line}" in entry.aliases
+
+    assert entries["TOTAL_GOALS"].deprecated is True
+    assert entries["TOTAL_GOALS"].prediction_enabled is False
+    assert entries["TOTAL_GOALS"].support_status == "DEPRECATED"
+    assert "TOTAL_GOALS_0_5" not in entries
+    assert not any(
+        entry.prediction_enabled and ("0.5" in entry.market_id or "0_5" in entry.market_id)
+        for entry in entries.values()
+    )
 
 
 def test_recognized_non_production_markets_are_present() -> None:

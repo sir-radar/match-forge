@@ -68,11 +68,11 @@ const highProbPayload = {
   evaluated_at: "2026-12-15T10:00:00Z",
   markets: [
     {
-      market_id: "TOTAL_GOALS",
-      market_name: "Total goals over/under 1.5",
+      market_id: "TOTAL_GOALS_1_5",
+      market_name: "Over/Under 1.5 Goals",
       category: "GOALS",
-      selection_key: "OVER_1_5",
-      selection_label: "Over 1.5 Goals",
+      selection_key: "OVER",
+      selection_label: "Over 1.5",
       probability: 0.87,
       probability_pct: 87.0,
       threshold_pct: 80.0,
@@ -161,7 +161,7 @@ describe("High-Probability Markets Discovery UI", () => {
 
       await act(async () => { render(<FixtureExplorer initialDate="2026-12-15" />); });
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-      expect(screen.getByText("High-Probability Markets · 1")).toBeTruthy();
+      expect(screen.getByLabelText("High-Probability Markets: 1")).toBeTruthy();
       expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(1);
 
       act(() => {
@@ -176,18 +176,41 @@ describe("High-Probability Markets Discovery UI", () => {
         }));
       });
       await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-      expect(screen.getByText("High-Probability Markets · 2")).toBeTruthy();
+      expect(screen.getByLabelText("High-Probability Markets: 2")).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("renders fixture marker only when qualifying markets exist without revealing market details", async () => {
+  it("renders compact inline indicator inside .xg without altering .teams layout or revealing market details", async () => {
+    const longTeamsFixture = {
+      ...qualifyingFixtureRaw,
+      home: { id: "home-long", name: "Asociación Deportiva Tarma Metropolitana", crest_url: null },
+      away: { id: "away-long", name: "Club Atlético Independiente de Avellaneda", crest_url: null },
+    };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v1/competitions")) return okJson([]);
+      if (url.includes("/v1/fixtures?")) {
+        return okJson({ groups: [{ competition, fixtures: [longTeamsFixture, plainFixtureRaw] }], checkpoint: "v1;fixtures:2026-12-15=1" });
+      }
+      return okJson({});
+    }));
+
     render(<FixtureExplorer initialDate="2026-12-15" />);
-    await screen.findByText("High-Probability Markets · 2");
-    expect(screen.getAllByText(/High-Probability Markets ·/)).toHaveLength(1);
+    const indicator = await screen.findByLabelText("High-Probability Markets: 2");
+    expect(screen.getAllByTestId("high-probability-indicator")).toHaveLength(1);
+    expect(indicator.textContent).toBe("2");
+    expect(indicator.className).not.toContain("col-span-full");
+    expect(indicator.closest(".xg")).not.toBeNull();
+    expect(indicator.closest(".teams")).toBeNull();
+
+    const qualRow = indicator.closest("article.fixture")!;
+    const teamsEl = qualRow.querySelector(".teams")!;
+    expect(teamsEl.textContent).toContain("Asociación Deportiva Tarma Metropolitana");
+    expect(teamsEl.textContent).toContain("Club Atlético Independiente de Avellaneda");
     expect(screen.getByText("Derby")).toBeTruthy();
-    expect(screen.queryByText("Over 1.5 Goals")).toBeNull();
+    expect(screen.queryByText("Over/Under 1.5 Goals")).toBeNull();
     expect(screen.queryByText("87.00%")).toBeNull();
   });
 
@@ -201,7 +224,8 @@ describe("High-Probability Markets Discovery UI", () => {
     expect(screen.getByRole("tab", { name: "Overview" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Markets" })).toBeTruthy();
 
-    await screen.findByText("Over 1.5 Goals");
+    await screen.findByText("Over/Under 1.5 Goals");
+    expect(screen.getByText("Over 1.5")).toBeTruthy();
     expect(screen.getByText("87.00%")).toBeTruthy();
     expect(screen.getByText("82.50%")).toBeTruthy();
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
