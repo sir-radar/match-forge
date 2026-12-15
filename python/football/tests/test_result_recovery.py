@@ -605,5 +605,15 @@ def test_operational_sync_score_only_skips_mapping_insert_for_feed_origin(
         source_updated_at=NOW,
         observed_at=NOW,
     )
+    conn.execute.return_value.fetchone.return_value = None
     assert sync._resolve_republished_fixture(row, snapshot_id) == fixture_id
-    conn.execute.assert_not_called()
+    assert conn.execute.call_count == 1
+    assert "SELECT 1 FROM football.match_provider_mappings" in conn.execute.call_args.args[0]
+    assert sync.missing_mappings_detected == [
+        {
+            "provider": "soccervital",
+            "provider_match_id": "1552257",
+            "fixture_id": str(fixture_id),
+            "reason": "feed_origin_missing_mapping",
+        }
+    ]

@@ -1037,6 +1037,16 @@ class OperationalIdentityMixin(OperationalSeasonMixin):
                 evidence,
             )
             return None
+        if self.score_only and direct is None:
+            self.missing_mappings_detected.append(
+                {
+                    "provider": self.provider_code,
+                    "provider_match_id": row.provider_match_id,
+                    "fixture_id": str(parent),
+                    "reason": "trusted_entities_unique_kickoff",
+                }
+            )
+            return parent
         self._persist_deterministic_mapping(
             row, snapshot_id, candidate, mapping_method="explicit_crosswalk"
         )

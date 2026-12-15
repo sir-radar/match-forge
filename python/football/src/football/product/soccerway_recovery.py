@@ -299,6 +299,8 @@ def recover_soccerway_results(
     )
     if run.rejected:
         run.counts.failure_reasons["SOCCERWAY_MATCH_REJECTED"] = len(run.rejected)
+    if getattr(sync, "missing_mappings_detected", None):
+        recovery["missing_mappings_detected"] = list(sync.missing_mappings_detected)
     return {
         **recovery,
         "acquisition": run.counts.to_dict(),

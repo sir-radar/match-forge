@@ -1146,12 +1146,84 @@ def _ingest_for_recovery(
         )
 
 
+def trusted_cross_provider_targets(
+    connection: Connection[Any], provider: str, request: RecoveryRequest
+) -> dict[date, set[tuple[str, str, str]]]:
+    """Return UTC-date-grouped (comp_id, home_id, away_id) for unmapped VERIFIED candidates.
+
+    Only fixtures with already-trusted competition, home-team, and away-team mappings
+    for ``provider`` are returned; never matches by name similarity.
+    """
+    if request.window is None or provider in FEED_ORIGIN:
+        return {}
+    rows = connection.execute(
+        """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date AS utc_day,
+                   cm.provider_competition_id,
+                   hm.provider_team_id,
+                   am.provider_team_id
+              FROM football.product_result_recovery_candidates c
+              JOIN football.product_fixtures f ON f.fixture_id = c.fixture_id
+              JOIN football.providers p ON p.code = %(provider)s
+              JOIN football.competition_provider_mappings cm
+                ON cm.competition_id = f.competition_id
+               AND cm.provider_id = p.id
+               AND cm.valid_to IS NULL
+               AND cm.mapping_confidence = 1
+               AND cm.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
+               AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
+              JOIN LATERAL (
+                  SELECT m.provider_team_id
+                    FROM football.product_effective_team_mappings m
+                   WHERE m.provider_id = p.id
+                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                         = football.product_team_merge_at(f.home_team_id, statement_timestamp())
+                   ORDER BY m.effective_team_id = f.home_team_id DESC LIMIT 1
+              ) hm ON true
+              JOIN LATERAL (
+                  SELECT m.provider_team_id
+                    FROM football.product_effective_team_mappings m
+                   WHERE m.provider_id = p.id
+                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                         = football.product_team_merge_at(f.away_team_id, statement_timestamp())
+                   ORDER BY m.effective_team_id = f.away_team_id DESC LIMIT 1
+              ) am ON true
+             WHERE f.identity_status = 'VERIFIED'
+               AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
+               AND c.kickoff_at >= %(window_start)s
+               AND c.kickoff_at < %(window_end)s
+               AND c.kickoff_at <= statement_timestamp()
+               AND (%(competition_root)s::uuid IS NULL
+                    OR football.product_competition_root(f.competition_id) = %(competition_root)s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM football.match_provider_mappings existing
+                    WHERE existing.match_id = f.fixture_id
+                      AND existing.provider_id = p.id
+                      AND existing.valid_to IS NULL
+                      AND existing.mapping_confidence = 1
+                      AND existing.mapping_method IN (
+                          'deterministic', 'explicit_crosswalk', 'manual'
+                      )
+               )""",
+        {
+            "provider": provider,
+            "competition_root": request.competition_root,
+            **request.window_params,
+        },
+    ).fetchall()
+    connection.commit()
+    targets: dict[date, set[tuple[str, str, str]]] = {}
+    for utc_day, comp_id, home_id, away_id in rows:
+        targets.setdefault(utc_day, set()).add((str(comp_id), str(home_id), str(away_id)))
+    return targets
+
+
 def operational_route(
     sync: OperationalProviderSync,
     fetch: Callable[[date], Calendar],
     normalize: Callable[[Any], Sequence[FixtureObservation]],
     *,
     requestable: Callable[[date], bool] | None = None,
+    cross_targets: Mapping[date, set[tuple[str, str, str]]] | None = None,
 ) -> RecoveryRoute:
     """FotMob, PitchAPI or Soccerway through the operational observation owner."""
 
@@ -1168,8 +1240,19 @@ def operational_route(
         counts.successful_requests += 1
         snapshot = sync._record_response(f"fixtures-{day.isoformat()}", response)
         sync.connection.commit()
+        day_targets = cross_targets.get(day, ()) if cross_targets else ()
         rows = sync._calendar_rows(
-            tuple(row for row in normalize(response) if row.provider_match_id in requested),
+            tuple(
+                row
+                for row in normalize(response)
+                if row.provider_match_id in requested
+                or (
+                    row.provider_competition_id,
+                    row.provider_home_team_id,
+                    row.provider_away_team_id,
+                )
+                in day_targets
+            ),
             snapshot,
             day,
             counts,
@@ -1211,10 +1294,19 @@ def recover_provider_results(
     requestable: Callable[[date], bool] | None = None,
 ) -> dict[str, object]:
     """Recover FotMob, PitchAPI or SoccerVital results for due exact mappings."""
-    return run_recovery(
-        operational_route(sync, fetch, normalize, requestable=requestable),
-        RecoveryRequest(limit, day, fixture_id, window, competition_root),
+    request = RecoveryRequest(limit, day, fixture_id, window, competition_root)
+    cross_targets = (
+        trusted_cross_provider_targets(sync.connection, sync.provider_code, request)
+        if getattr(sync, "score_only", False)
+        else {}
     )
+    route = operational_route(
+        sync, fetch, normalize, requestable=requestable, cross_targets=cross_targets
+    )
+    summary = run_recovery(route, request)
+    if getattr(sync, "missing_mappings_detected", None):
+        summary["missing_mappings_detected"] = list(sync.missing_mappings_detected)
+    return summary
 
 
 def _api_football_terminal_rows(

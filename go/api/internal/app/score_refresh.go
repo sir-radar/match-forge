@@ -107,19 +107,20 @@ func (application *App) resolveIntegrityCompetition(ctx context.Context, competi
 }
 
 type scoreRefreshStatus struct {
-	RunID         string            `json:"run_id"`
-	Status        string            `json:"status"`
-	Date          string            `json:"date"`
-	Timezone      string            `json:"timezone"`
-	CompetitionID string            `json:"competition_id,omitempty"`
-	Reused        bool              `json:"reused"`
-	RequestedAt   time.Time         `json:"requested_at"`
-	FinishedAt    *time.Time        `json:"finished_at"`
-	Recovered     *int              `json:"recovered,omitempty"`
-	States        map[string]int    `json:"states,omitempty"`
-	FixtureStates map[string]string `json:"fixture_states,omitempty"`
-	Progress      map[string]any    `json:"progress,omitempty"`
-	Result        map[string]any    `json:"result,omitempty"`
+	RunID         string                   `json:"run_id"`
+	Status        string                   `json:"status"`
+	Date          string                   `json:"date"`
+	Timezone      string                   `json:"timezone"`
+	CompetitionID string                   `json:"competition_id,omitempty"`
+	Reused        bool                     `json:"reused"`
+	RequestedAt   time.Time                `json:"requested_at"`
+	FinishedAt    *time.Time               `json:"finished_at"`
+	Recovered     *int                     `json:"recovered,omitempty"`
+	States        map[string]int           `json:"states,omitempty"`
+	FixtureStates map[string]string        `json:"fixture_states,omitempty"`
+	Progress      map[string]any           `json:"progress,omitempty"`
+	Result        map[string]any           `json:"result,omitempty"`
+	Repairs       []scoreRefreshRepairView `json:"repairs,omitempty"`
 }
 
 // Only these summary fields reach a reader; provider diagnostics never do.
@@ -460,6 +461,29 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 			if text, ok := state.(string); ok {
 				view.FixtureStates[fixture] = text
 			}
+		}
+	}
+	if repairs, ok := run.Summary["repair_dispatches"].([]interface{}); ok {
+		for _, raw := range repairs {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			worker, _ := item["worker"].(string)
+			status, _ := item["status"].(string)
+			if worker == "" || status == "" {
+				continue
+			}
+			rv := scoreRefreshRepairView{
+				Worker:       worker,
+				Status:       status,
+				IssueTypes:   stringSlice(item["issue_types"]),
+				FixtureCount: intValue(item["fixture_count"]),
+			}
+			if runID, ok := item["run_id"].(string); ok && runID != "" {
+				rv.RunID = runID
+			}
+			view.Repairs = append(view.Repairs, rv)
 		}
 	}
 	return view
