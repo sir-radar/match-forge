@@ -1565,6 +1565,7 @@ def _recovery_steps(
                 minimum_interval_seconds=float(
                     os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
                 ),
+                score_only=score_only,
             )
             fetch_fn = (
                 _pitchapi_fetch_fn(connection, cast(PitchApiClient, client), competition_root)
@@ -1586,7 +1587,7 @@ def _recovery_steps(
     if _soccerway_enabled():
 
         def run_soccerway(connection: psycopg.Connection[Any]) -> dict[str, object]:
-            sync, client = _soccerway_sync(connection, args.data_root)
+            sync, client = _soccerway_sync(connection, args.data_root, score_only=score_only)
             return recover_soccerway_results(
                 sync,
                 client,
@@ -1645,6 +1646,28 @@ def _recovery_steps(
 
         steps.append(("api_football", run_api_football))
     return steps
+
+
+def _classify_score_refresh_repairs(
+    connection: psycopg.Connection[Any],
+    window: tuple[datetime, datetime],
+    results: dict[str, object],
+    args: argparse.Namespace,
+    competition_root: UUID | None,
+) -> dict[str, object]:
+    try:
+        from football.product.score_refresh_repairs import build_repair_plan
+
+        return build_repair_plan(
+            connection,
+            window,
+            results,
+            matchday=args.matchday,
+            timezone=args.timezone,
+            competition_root=competition_root,
+        )
+    except Exception as error:  # noqa: BLE001 - repair classification must never lose scores
+        return {"actions": [], "manual_review": [], "classification_error": str(error)[:200]}
 
 
 def _refresh_scores(
@@ -1732,10 +1755,16 @@ def _refresh_scores(
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in scheduled if s[0] == "api_football"]))
     mark = timed("providers", mark)
+    repair_plan = _classify_score_refresh_repairs(
+        connection, window, results, args, competition_root
+    )
+    mark = timed("repair_classification", mark)
     report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
         connection, window, results, errors, prepass=prepass, competition_root=competition_root
     )
+    if repair_plan:
+        summary["repair_plan"] = repair_plan
     timed("summary", mark)
     timings["total"] = round(time.monotonic() - started, 3)
     summary["fixtures_in_scope"] = len(fixtures)
@@ -2158,7 +2187,11 @@ MAX_BACKFILL_REQUESTS_PER_HOUR = int(3600 / SOCCERWAY_MIN_INTERVAL_SECONDS)
 
 
 def _soccerway_sync(
-    connection: psycopg.Connection[Any], data_root: Path, *, historical: bool = False
+    connection: psycopg.Connection[Any],
+    data_root: Path,
+    *,
+    historical: bool = False,
+    score_only: bool = False,
 ) -> tuple[OperationalProviderSync, SoccerwayClient]:
     if not _soccerway_enabled():
         raise ValueError("Soccerway is disabled (MATCHFORGE_SOCCERWAY_ENABLED=false)")
@@ -2169,6 +2202,7 @@ def _soccerway_sync(
         data_root,
         provider_code="soccerway",
         minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
+        score_only=score_only,
     )
     # The live and backfill workers have separate lanes and share the provider's cooldown.
     budget = HistoryRequestBudget(
