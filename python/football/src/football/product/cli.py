@@ -1806,7 +1806,14 @@ def _refresh_scores(
     mark = timed("repair_classification", mark)
     report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
-        connection, window, results, errors, prepass=prepass, competition_root=competition_root
+        connection,
+        window,
+        results,
+        errors,
+        prepass=prepass,
+        competition_root=competition_root,
+        consensus=consensus,
+        repair_plan=repair_plan,
     )
     _apply_consensus_to_summary(summary, consensus)
     if repair_plan:

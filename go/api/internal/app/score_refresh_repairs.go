@@ -70,7 +70,11 @@ func dispatchScoreRefreshPlan(
 				continue
 			}
 			seenWorkers[dedupKey] = true
-			dispatches = append(dispatches, dispatchOneRepair(dispatchCtx, starter, recentSucceeded, request, action))
+			entry := dispatchOneRepair(dispatchCtx, starter, recentSucceeded, request, action)
+			if fids := stringSlice(action["fixture_ids"]); len(fids) > 0 {
+				entry["fixture_ids"] = fids
+			}
+			dispatches = append(dispatches, entry)
 		}
 	}
 	if manual, ok := plan["manual_review"].([]interface{}); ok {
