@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 
-from football.product.domain import map_external_market
+from football.markets.interpreter import interpret_market
 from football.product.external_predictions import (
     ImportedPrediction,
     provider_fixture_reference,
@@ -217,15 +217,21 @@ def _mapped_prediction(
     raw_selection: str,
     unmapped_market: str = "UNMAPPED",
     original_selection: str | None = None,
+    provider_code: str | None = None,
+    market_hint: str | None = None,
 ) -> ImportedPrediction | None:
     selection_text = raw_selection.strip()
     if not selection_text:
         return None
-    mapped = map_external_market(raw_selection)
-    if mapped is None:
+    interpreted = interpret_market(
+        raw_selection,
+        provider_code=provider_code,
+        market_hint=market_hint,
+    )
+    if not interpreted.recognized:
         market, selection = unmapped_market, selection_text
     else:
-        market, selection = mapped
+        market, selection = interpreted.market_id, interpreted.selection
     return ImportedPrediction(
         source_page=source_page,
         prediction_date=prediction_date,
@@ -473,21 +479,15 @@ def _slybet_rows(
                 competition=competition,
                 home_team=_text(home),
                 away_team=_text(away),
-                raw_selection=_slybet_selection(unmapped_market, raw_selection),
+                raw_selection=raw_selection,
                 unmapped_market=unmapped_market,
                 original_selection=raw_selection,
+                provider_code="slybet",
+                market_hint=unmapped_market,
             )
             if row is not None:
                 rows.append(_fixture_metadata(row, item))
     return rows
-
-
-def _slybet_selection(market: str, value: str) -> str:
-    if market == "TOTAL_GOALS":
-        return {"+2.5": "Over 2.5", "-2.5": "Under 2.5"}.get(value, value)
-    if market == "BTTS" and value.casefold() in {"yes", "gg", "btts"}:
-        return "BTTS"
-    return value
 
 
 def parse_matchoutlook(
@@ -561,19 +561,6 @@ def _pick_table_date(cells: list[str], *, supertips: bool) -> str | None:
     return None
 
 
-_PICK_ALIASES = {
-    "home win or draw": "1X",
-    "away win or draw": "X2",
-    "over 2.5 goals": "Over 2.5",
-    "+2.5": "Over 2.5",
-    "o2.5": "Over 2.5",
-    "-2.5": "Under 2.5",
-    "u2.5": "Under 2.5",
-    "both teams to score yes": "BTTS",
-    "btts yes": "BTTS",
-}
-
-
 def _dated_pick(
     cells: list[str], day: date, label: str, page: str, rejected: Counter[str]
 ) -> ImportedPrediction | None:
@@ -594,7 +581,7 @@ def _dated_pick(
         competition="",
         home_team=fixture[0],
         away_team=fixture[1],
-        raw_selection=_PICK_ALIASES.get(selection.casefold(), selection),
+        raw_selection=selection,
         original_selection=original,
     )
 
