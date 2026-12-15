@@ -442,6 +442,9 @@ class Worker:
             self.stop_job(job)
         if alive and job is not None and "stopped_job_id" not in progress:
             progress["stopped_job_id"] = job["job_id"]
+        backup_alive, backup_unchecked = self.stop_backup_for_pause(key, progress)
+        unchecked = unchecked or backup_unchecked
+        alive = alive or backup_alive
         if alive and job is not None and progress.get("job"):
             # The stopped job is no longer the operation's current job.
             progress["last_job"] = progress.pop("job") | {"stopped_for_pause": True}
@@ -464,6 +467,24 @@ class Worker:
         progress.update(paused, status=operations.PAUSED, reason=reason, job_stopping=alive)
         progress.pop("resumed_at", None)
         self.save(key, progress)
+
+    def stop_backup_for_pause(self, key: str, progress: dict[str, Any]) -> tuple[bool, bool]:
+        """Stop the operation's backup job; return whether it is alive and whether unchecked.
+
+        The job holds the backup repository and loads the host for an hour, so a pause
+        that left it running kept other work waiting until it was killed by hand
+        (multilingual-competition-identity, 14 December 2026), and its end then counted
+        as a failed attempt. ``adopt_backup`` relaunches a job stopped this way.
+        """
+        try:
+            backup = self.current_job(f"{key}.backup")
+            alive = backup is not None and self.job_alive(backup)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return True, True
+        if alive and backup is not None:
+            self.stop_job(backup)
+            progress.setdefault("stopped_backup_job_id", backup["job_id"])
+        return alive, False
 
     def resume(self, key: str, progress: dict[str, Any]) -> None:
         """Restore the paused status exactly; a due retry or batch runs at once."""
@@ -3628,6 +3649,13 @@ class Worker:
         if ended["exit_code"] == BACKUP_LOCK_BUSY:
             self.save(key, progress)
             raise Prerequisite("Waiting for the release backup repository.")
+        if progress.pop("stopped_backup_job_id", None) == job["job_id"] and ended["exit_code"] != 0:
+            # The owner's pause stopped it: take a new point, without spending an attempt.
+            self.save(key, progress)
+            raise Prerequisite(
+                f"Operation backup job {job['job_id']} was stopped by a pause; "
+                "taking a new verified point."
+            )
         if job["database"] != identity:
             self.save(key, progress)
             raise Block("The protected database changed while the operation backup ran.")
