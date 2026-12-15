@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+import statistics
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -222,6 +224,133 @@ def _window(
         _accumulate_outcome(values, records[index], baselines[index])
         _accumulate_scores(values, records[index])
     return {key: value / (len(records) - start) for key, value in values.items()}
+
+
+def _season_label(kickoff: datetime) -> str:
+    utc_dt = kickoff.astimezone(UTC)
+    year = utc_dt.year if utc_dt.month >= 7 else utc_dt.year - 1
+    return f"{year}/{str(year + 1)[-2:]}"
+
+
+def _brier_skill(brier: float, baseline_brier: float) -> float | None:
+    if baseline_brier <= 0:
+        return None
+    return 1.0 - (brier / baseline_brier)
+
+
+def performance_intelligence_breakdown(
+    records: tuple[PerformanceObservation, ...],
+) -> dict[str, Any]:
+    """Compute additive monthly series, consistency distribution, season splits, and trend."""
+    if not records:
+        return {
+            "monthly_series": [],
+            "distribution": None,
+            "season_breakdown": [],
+            "trend": {
+                "direction": "INSUFFICIENT_DATA",
+                "brier_delta": None,
+                "recent_forecasts": 0,
+            },
+        }
+    baselines = performance_baselines(records)
+    by_month: dict[str, list[tuple[PerformanceObservation, dict[str, float]]]] = defaultdict(list)
+    by_season: dict[str, list[tuple[PerformanceObservation, dict[str, float]]]] = defaultdict(list)
+    for row, base in zip(records, baselines, strict=True):
+        by_month[row.kickoff_at.astimezone(UTC).strftime("%Y-%m")].append((row, base))
+        by_season[_season_label(row.kickoff_at)].append((row, base))
+
+    monthly_series: list[dict[str, Any]] = []
+    for period in sorted(by_month):
+        bucket = by_month[period]
+        recs = tuple(item[0] for item in bucket)
+        bases = tuple(item[1] for item in bucket)
+        metrics = _window(recs, bases, 0)
+        monthly_series.append(
+            {
+                "period": period,
+                "forecasts": len(recs),
+                "outcome_hit_rate": metrics["outcome_hit_rate"],
+                "brier": metrics["brier"],
+                "baseline_brier": metrics["baseline_brier"],
+                "brier_skill": _brier_skill(metrics["brier"], metrics["baseline_brier"]),
+                "log_loss": metrics["log_loss"],
+                "total_goals_hit_rate": metrics["total_goals_hit_rate"],
+                "btts_hit_rate": metrics["btts_hit_rate"],
+            }
+        )
+
+    qualifying = [item for item in monthly_series if item["forecasts"] >= 5]
+    distribution: dict[str, Any] | None = None
+    if len(qualifying) >= 2:
+        hit_rates = [item["outcome_hit_rate"] for item in qualifying]
+        briers = [item["brier"] for item in qualifying]
+        skills = [item["brier_skill"] for item in qualifying if item["brier_skill"] is not None]
+        distribution = {
+            "periods": len(qualifying),
+            "min_hit_rate": min(hit_rates),
+            "median_hit_rate": statistics.median(hit_rates),
+            "max_hit_rate": max(hit_rates),
+            "min_brier": min(briers),
+            "median_brier": statistics.median(briers),
+            "max_brier": max(briers),
+            "std_brier": statistics.pstdev(briers),
+            "min_brier_skill": min(skills) if skills else None,
+            "median_brier_skill": statistics.median(skills) if skills else None,
+            "max_brier_skill": max(skills) if skills else None,
+        }
+
+    season_breakdown: list[dict[str, Any]] = []
+    for season in sorted(by_season):
+        bucket = by_season[season]
+        recs = tuple(item[0] for item in bucket)
+        bases = tuple(item[1] for item in bucket)
+        metrics = _window(recs, bases, 0)
+        count = len(recs)
+        total_goals = sum(r.home_goals + r.away_goals for r in recs)
+        over_2_5 = sum(1 for r in recs if r.home_goals + r.away_goals > 2)
+        btts = sum(1 for r in recs if r.home_goals > 0 and r.away_goals > 0)
+        season_breakdown.append(
+            {
+                "season": season,
+                "forecasts": count,
+                "outcome_hit_rate": metrics["outcome_hit_rate"],
+                "brier": metrics["brier"],
+                "baseline_brier": metrics["baseline_brier"],
+                "brier_skill": _brier_skill(metrics["brier"], metrics["baseline_brier"]),
+                "log_loss": metrics["log_loss"],
+                "total_goals_hit_rate": metrics["total_goals_hit_rate"],
+                "btts_hit_rate": metrics["btts_hit_rate"],
+                "avg_goals": total_goals / count,
+                "over_2_5_rate": over_2_5 / count,
+                "btts_rate": btts / count,
+            }
+        )
+
+    all_metrics = _window(records, baselines, 0)
+    latest_metrics = _window(records, baselines, max(0, len(records) - 50))
+    if len(records) < 50:
+        direction = "INSUFFICIENT_DATA"
+        brier_delta: float | None = None
+    else:
+        brier_delta = latest_metrics["brier"] - all_metrics["brier"]
+        if brier_delta <= -0.01:
+            direction = "IMPROVING"
+        elif brier_delta >= 0.01:
+            direction = "DECLINING"
+        else:
+            direction = "STABLE"
+
+    return {
+        "monthly_series": monthly_series,
+        "distribution": distribution,
+        "season_breakdown": season_breakdown,
+        "trend": {
+            "direction": direction,
+            "brier_delta": brier_delta,
+            "recent_forecasts": min(50, len(records)),
+        },
+    }
 
 
 def performance_report(

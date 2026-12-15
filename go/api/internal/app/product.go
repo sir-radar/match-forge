@@ -149,6 +149,8 @@ type ProductStore interface {
 	Standings(context.Context, string) ([]StandingRow, error)
 	Performance(context.Context, string, string) (Performance, error)
 	Performances(context.Context, PerformanceFilters) (PerformancePage, error)
+	LeagueIntelligence(context.Context, string) (LeagueIntelligenceResponse, error)
+	CompetitionIntelligence(context.Context, string, string) (CompetitionIntelligenceResponse, error)
 	ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error)
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
 	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
@@ -197,6 +199,12 @@ func (unavailableProductStore) Performance(context.Context, string, string) (Per
 }
 func (unavailableProductStore) Performances(context.Context, PerformanceFilters) (PerformancePage, error) {
 	return PerformancePage{}, errProductUnavailable
+}
+func (unavailableProductStore) LeagueIntelligence(context.Context, string) (LeagueIntelligenceResponse, error) {
+	return LeagueIntelligenceResponse{}, errProductUnavailable
+}
+func (unavailableProductStore) CompetitionIntelligence(context.Context, string, string) (CompetitionIntelligenceResponse, error) {
+	return CompetitionIntelligenceResponse{}, errProductUnavailable
 }
 func (unavailableProductStore) ExternalPredictions(context.Context, ExternalPredictionFilters) (ExternalPredictionPage, error) {
 	return ExternalPredictionPage{}, errProductUnavailable
@@ -782,9 +790,13 @@ type Performance struct {
 	TotalsHitRate          *float64 `json:"total_goals_hit_rate"`
 	BTTSHitRate            *float64 `json:"btts_hit_rate"`
 	LatestFiftyBrier       *float64 `json:"latest_fifty_brier"`
-	LatestFiftyLog         *float64 `json:"latest_fifty_log_loss"`
-	LatestBaseBrier        *float64 `json:"latest_fifty_baseline_brier"`
-	LatestBaseLog          *float64 `json:"latest_fifty_baseline_log_loss"`
+	LatestFiftyLog         *float64                 `json:"latest_fifty_log_loss"`
+	LatestBaseBrier        *float64                 `json:"latest_fifty_baseline_brier"`
+	LatestBaseLog          *float64                 `json:"latest_fifty_baseline_log_loss"`
+	MonthlySeries          []PerformancePeriod      `json:"monthly_series,omitempty"`
+	Distribution           *PerformanceDistribution `json:"distribution,omitempty"`
+	SeasonBreakdown        []PerformanceSeason      `json:"season_breakdown,omitempty"`
+	Trend                  *PerformanceTrend        `json:"trend,omitempty"`
 }
 
 type Pagination struct {
