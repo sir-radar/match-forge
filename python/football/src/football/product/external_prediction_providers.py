@@ -52,7 +52,6 @@ _MONTHS = {
     "december": 12,
 }
 _ODDS_RE = re.compile(r"^\d+\.\d+$")
-_SCORE_RE = re.compile(r"^(\d+)\s*[:-]\s*(\d+)$")
 _TIME_RE = re.compile(r"^(?:[01]?\d|2[0-3]):[0-5]\d$")
 _PREDICTZ_TIP_RE = re.compile(r"^(Home|Away|Draw)\s+(\d+)-(\d+)$", re.IGNORECASE)
 _SOCCERVITAL_DATEPICKER_RE = re.compile(
@@ -323,28 +322,6 @@ def _soccervital_tip_to_prediction(
     ref_url: str | None,
 ) -> ImportedPrediction | None:
     cleaned = raw_tip.strip()
-    upper = cleaned.upper()
-    if upper == "O":
-        normalized = "over 2.5"
-    elif upper == "U":
-        normalized = "under 2.5"
-    elif score_match := _SCORE_RE.fullmatch(cleaned):
-        return ImportedPrediction(
-            source_page=source_page,
-            prediction_date=prediction_date,
-            original_date_text=original_date_text,
-            competition=competition,
-            home_team=home_team,
-            away_team=away_team,
-            market="CORRECT_SCORE",
-            selection=f"SCORE_{int(score_match[1])}_{int(score_match[2])}",
-            fixture_reference_url=ref_url,
-            source_kickoff_text=kickoff_text,
-            original_selection=cleaned,
-        )
-    else:
-        normalized = cleaned
-
     pred = _mapped_prediction(
         source_page=source_page,
         prediction_date=prediction_date,
@@ -352,10 +329,11 @@ def _soccervital_tip_to_prediction(
         competition=competition,
         home_team=home_team,
         away_team=away_team,
-        raw_selection=normalized,
+        raw_selection=cleaned,
         original_selection=cleaned,
+        provider_code="soccervital",
     )
-    if pred is None or pred.market == "UNMAPPED":
+    if pred is None:
         return None
     return ImportedPrediction(
         source_page=pred.source_page,
@@ -424,8 +402,9 @@ def _predictz_row_predictions(
         away_team=away_team,
         raw_selection=outcome_label,
         original_selection=tip_text,
+        provider_code="predictz",
     )
-    if one_x_two is None or one_x_two.market == "UNMAPPED":
+    if one_x_two is None:
         _rejected_row(rejected, "unmapped 1x2 outcome")
         return []
 
