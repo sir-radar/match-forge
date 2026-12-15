@@ -153,6 +153,14 @@ type ProductStore interface {
 	ExternalPredictionSources(context.Context, ExternalPredictionFilters) ([]ExternalPredictionSource, error)
 	ExternalSourceRegistry(context.Context, string, ExternalPredictionFilters) (ExternalSourceRegistry, error)
 	ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error)
+	FixtureHighProbabilityMarkets(context.Context, string) (FixtureHighProbabilityMarkets, error)
+	MarketThresholds(context.Context) (MarketThresholdsView, error)
+	MarketThresholdHistory(context.Context, string, int) ([]MarketThresholdAuditEvent, error)
+	UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error)
+	SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error)
+	ResetMarketThresholdOverride(context.Context, string, ResetMarketThresholdRequest, string) (MarketThresholdsView, error)
+	BulkResetMarketThresholdOverrides(context.Context, BulkResetThresholdsRequest, string) (MarketThresholdsView, error)
+	RestoreMarketThreshold(context.Context, RestoreThresholdRequest, string) (MarketThresholdsView, error)
 }
 
 type unavailableProductStore struct{}
@@ -203,6 +211,38 @@ func (unavailableProductStore) ExternalSourceRegistry(context.Context, string, E
 
 func (unavailableProductStore) ExternalCollectionActivity(context.Context, string, int, int, time.Time) (ExternalCollectionActivity, error) {
 	return ExternalCollectionActivity{}, errProductUnavailable
+}
+
+func (unavailableProductStore) FixtureHighProbabilityMarkets(context.Context, string) (FixtureHighProbabilityMarkets, error) {
+	return FixtureHighProbabilityMarkets{}, errProductUnavailable
+}
+
+func (unavailableProductStore) MarketThresholds(context.Context) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) MarketThresholdHistory(context.Context, string, int) ([]MarketThresholdAuditEvent, error) {
+	return nil, errProductUnavailable
+}
+
+func (unavailableProductStore) UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) ResetMarketThresholdOverride(context.Context, string, ResetMarketThresholdRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) BulkResetMarketThresholdOverrides(context.Context, BulkResetThresholdsRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
+}
+
+func (unavailableProductStore) RestoreMarketThreshold(context.Context, RestoreThresholdRequest, string) (MarketThresholdsView, error) {
+	return MarketThresholdsView{}, errProductUnavailable
 }
 
 type Competition struct {
@@ -259,7 +299,8 @@ type Fixture struct {
 	// ScoreAvailability says why an in-play fixture has, or lacks, a score.
 	ScoreAvailability string          `json:"score_availability,omitempty"`
 	GoalScorers       []LiveEvent     `json:"goal_scorers"`
-	Rivalry           *FixtureRivalry `json:"rivalry"`
+	Rivalry           *FixtureRivalry                `json:"rivalry"`
+	HighProbabilityMarkets *FixtureHighProbabilitySummary `json:"high_probability_markets,omitempty"`
 	// Version is the committed event version of this fixture; 0 before any event.
 	Version int64 `json:"version"`
 	// StaleAfter is the served observation's freshness deadline, when known.

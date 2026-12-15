@@ -1,0 +1,230 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestThresholdPolicyResolutionAndValidation(t *testing.T) {
+	policy := ThresholdPolicy{
+		GlobalDefaultPct: 80.0,
+		PolicyVersion:    3,
+		Overrides: map[string]float64{
+			"BTTS":           70.0,
+			"TOTAL_GOALS":    85.0,
+			"CORNERS_TOTAL":  75.5,
+		},
+	}
+
+	if pct, src := policy.Resolve("BTTS", "model-a"); pct != 70.0 || src != "MARKET_OVERRIDE" {
+		t.Fatalf("BTTS resolved to (%v, %q), want (70.0, MARKET_OVERRIDE)", pct, src)
+	}
+	if pct, src := policy.Resolve("DOUBLE_CHANCE", "model-a"); pct != 80.0 || src != "GLOBAL_DEFAULT" {
+		t.Fatalf("DOUBLE_CHANCE resolved to (%v, %q), want (80.0, GLOBAL_DEFAULT)", pct, src)
+	}
+	if pct, src := policy.Resolve("NEW_UNKNOWN_MARKET", "model-b"); pct != 80.0 || src != "GLOBAL_DEFAULT" {
+		t.Fatalf("NEW_UNKNOWN_MARKET resolved to (%v, %q), want (80.0, GLOBAL_DEFAULT)", pct, src)
+	}
+	fallbackPolicy := ThresholdPolicy{}
+	if pct, src := fallbackPolicy.Resolve("ANY", "model-a"); pct != 80.0 || src != "FALLBACK_DEFAULT" {
+		t.Fatalf("empty policy resolved to (%v, %q), want (80.0, FALLBACK_DEFAULT)", pct, src)
+	}
+
+	valid := []float64{0, 65, 79.95, 80, 100}
+	for _, v := range valid {
+		val := v
+		got, err := validateThresholdPct(&val)
+		if err != nil {
+			t.Fatalf("validateThresholdPct(%v) unexpected error: %v", v, err)
+		}
+		if math.Abs(got-v) > 1e-9 {
+			t.Fatalf("validateThresholdPct(%v) = %v, want %v", v, got, v)
+		}
+	}
+
+	invalid := []float64{-0.01, 100.01, 79.999, math.NaN(), math.Inf(1)}
+	for _, v := range invalid {
+		val := v
+		if _, err := validateThresholdPct(&val); err == nil {
+			t.Fatalf("validateThresholdPct(%v) expected error, got nil", v)
+		}
+	}
+	if _, err := validateThresholdPct(nil); err == nil {
+		t.Fatal("validateThresholdPct(nil) expected error, got nil")
+	}
+}
+
+func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	catalogue := map[string]MarketCatalogueEntry{
+		"BTTS": {
+			MarketID: "BTTS", DisplayName: "Both Teams to Score (BTTS)", Category: "GOALS", PredictionEnabled: true,
+		},
+		"TOTAL_GOALS": {
+			MarketID: "TOTAL_GOALS", DisplayName: "Total Goals", Category: "GOALS", PredictionEnabled: true,
+		},
+		"DOUBLE_CHANCE": {
+			MarketID: "DOUBLE_CHANCE", DisplayName: "Double Chance", Category: "MATCH_RESULT", PredictionEnabled: true,
+		},
+	}
+	policy := ThresholdPolicy{
+		GlobalDefaultPct: 80.0,
+		PolicyVersion:    1,
+		Overrides:        map[string]float64{},
+	}
+
+	// Model A has BTTS YES = 0.8000 (exact 80% boundary -> qualifies),
+	// TOTAL_GOALS OVER_1_5 = 0.7999 (79.99% -> excluded),
+	// DOUBLE_CHANCE 1X = 0.87 (87% -> qualifies).
+	interpA, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{
+				"market_id": "BTTS", "group": "GOALS", "label": "BTTS",
+				"selections": []map[string]any{
+					{"key": "YES", "label": "Yes", "probability": 0.80, "exact": true},
+					{"key": "NO", "label": "No", "probability": 0.20, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total Goals",
+				"selections": []map[string]any{
+					{"key": "OVER_1_5", "label": "Over 1.5", "probability": 0.7999, "exact": true},
+				},
+			},
+			{
+				"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance",
+				"selections": []map[string]any{
+					{"key": "HOME_OR_DRAW", "label": "1X", "probability": 0.87, "exact": true},
+				},
+			},
+		},
+	})
+	// Model B has BTTS YES = 0.84 (qualifies independently; distinct market count for BTTS/YES stays 1)
+	// and DOUBLE_CHANCE HOME_OR_DRAW = 0.72 (does NOT qualify, not averaged with Model A).
+	interpB, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{
+				"market_id": "BTTS", "group": "GOALS", "label": "BTTS",
+				"selections": []map[string]any{
+					{"key": "YES", "label": "Yes", "probability": 0.84, "exact": true},
+				},
+			},
+			{
+				"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance",
+				"selections": []map[string]any{
+					{"key": "HOME_OR_DRAW", "label": "1X", "probability": 0.72, "exact": true},
+				},
+			},
+		},
+	})
+
+	forecasts := []eligibleForecastRecord{
+		{
+			FixtureID: "f1", ForecastID: "fc-a", ModelID: "model-a", ModelVersion: "v1",
+			CreatedAt: now, ForecastHorizon: "24H", Interpretation: interpA,
+		},
+		// Duplicate record for same (model-a, v1) should be deduplicated.
+		{
+			FixtureID: "f1", ForecastID: "fc-a-dup", ModelID: "model-a", ModelVersion: "v1",
+			CreatedAt: now, ForecastHorizon: "24H", Interpretation: interpA,
+		},
+		{
+			FixtureID: "f1", ForecastID: "fc-b", ModelID: "model-b", ModelVersion: "v2",
+			CreatedAt: now, ForecastHorizon: "6H", Interpretation: interpB,
+		},
+	}
+
+	entries, distinctCount := EvaluateHighProbabilityMarkets(forecasts, policy, catalogue)
+	if distinctCount != 2 {
+		t.Fatalf("distinctCount = %d, want 2 (BTTS/YES and DOUBLE_CHANCE/HOME_OR_DRAW)", distinctCount)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3 (sorted highest->lowest without averaging)", len(entries))
+	}
+	if entries[0].MarketID != "DOUBLE_CHANCE" || entries[0].ModelID != "model-a" || entries[0].Probability != 0.87 {
+		t.Fatalf("unexpected first entry: %+v", entries[0])
+	}
+	if entries[1].MarketID != "BTTS" || entries[1].ModelID != "model-b" || entries[1].Probability != 0.84 {
+		t.Fatalf("unexpected second entry: %+v", entries[1])
+	}
+	if entries[2].MarketID != "BTTS" || entries[2].ModelID != "model-a" || entries[2].Probability != 0.80 {
+		t.Fatalf("unexpected third entry: %+v", entries[2])
+	}
+}
+
+type thresholdStoreStub struct {
+	unavailableProductStore
+	view MarketThresholdsView
+	err  error
+}
+
+func (s *thresholdStoreStub) MarketThresholds(context.Context) (MarketThresholdsView, error) {
+	return s.view, s.err
+}
+func (s *thresholdStoreStub) UpdateGlobalMarketThreshold(context.Context, UpdateGlobalThresholdRequest, string) (MarketThresholdsView, error) {
+	return s.view, s.err
+}
+func (s *thresholdStoreStub) SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error) {
+	return s.view, s.err
+}
+
+func TestMarketThresholdAdminAuthAndValidation(t *testing.T) {
+	stub := &thresholdStoreStub{
+		view: MarketThresholdsView{
+			Global: GlobalThresholdSetting{DefaultThresholdPct: 80, Version: 1, UpdatedBy: "system"},
+		},
+	}
+	application := New(
+		Config{Address: "127.0.0.1:8080", AllowedOrigin: "http://127.0.0.1:3000", AdminCLIToken: "secret-owner-token"},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		readinessStub{},
+		stub,
+	)
+
+	// Unauthorized POST without owner credential -> 403
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/global", bytes.NewBufferString(`{"threshold_pct":75,"expected_version":1}`))
+	req.Host = "127.0.0.1:8080"
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Origin", "http://127.0.0.1:3000")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized POST status = %d, want 403", rec.Code)
+	}
+
+	// Authorized POST with owner credential -> 200
+	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/global", bytes.NewBufferString(`{"threshold_pct":75,"expected_version":1}`))
+	reqAuth.Host = "127.0.0.1:8080"
+	reqAuth.RemoteAddr = "127.0.0.1:54321"
+	reqAuth.Header.Set("Origin", "http://127.0.0.1:3000")
+	reqAuth.Header.Set("Content-Type", "application/json")
+	reqAuth.Header.Set("Authorization", "Bearer secret-owner-token")
+	recAuth := httptest.NewRecorder()
+	application.Handler().ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK {
+		t.Fatalf("authorized POST status = %d, want 200: %s", recAuth.Code, recAuth.Body.String())
+	}
+
+	// Stale version conflict -> 409
+	stub.err = errConflict
+	reqConflict := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/markets/BTTS", bytes.NewBufferString(`{"threshold_pct":70,"expected_version":1}`))
+	reqConflict.Host = "127.0.0.1:8080"
+	reqConflict.RemoteAddr = "127.0.0.1:54321"
+	reqConflict.Header.Set("Origin", "http://127.0.0.1:3000")
+	reqConflict.Header.Set("Content-Type", "application/json")
+	reqConflict.Header.Set("Authorization", "Bearer secret-owner-token")
+	recConflict := httptest.NewRecorder()
+	application.Handler().ServeHTTP(recConflict, reqConflict)
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("conflict POST status = %d, want 409", recConflict.Code)
+	}
+}

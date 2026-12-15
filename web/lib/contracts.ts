@@ -62,6 +62,7 @@ export type Fixture = {
   score_availability?: ScoreAvailability;
   goal_scorers: LiveEvent[];
   rivalry: FixtureRivalry | null;
+  high_probability_markets?: FixtureHighProbabilitySummary | null;
   /** Committed event version; 0 from builds or fixtures without one. */
   version: number;
   /** Freshness deadline of the served live observation; null is unknown. */
@@ -72,6 +73,95 @@ export type Fixture = {
 
 const rivalryKinds = ["DERBY", "RIVALRY"] as const;
 const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICAL", "INSTITUTIONAL"] as const;
+
+export type FixtureHighProbabilitySummary = {
+  qualifying_count: number;
+  policy_version: number;
+};
+
+export type BookmakerOddsInfo = {
+  bookmaker: string;
+  decimal_odds: number;
+};
+
+export type QualifyingMarketEntry = {
+  market_id: string;
+  market_name: string;
+  category: string;
+  selection_key: string;
+  selection_label: string;
+  probability: number;
+  probability_pct: number;
+  threshold_pct: number;
+  threshold_source: string;
+  model_id: string;
+  model_version: string;
+  forecast_id: string;
+  predicted_at: string;
+  freshness: string;
+  bookmaker_odds: BookmakerOddsInfo | null;
+};
+
+export type FixtureHighProbabilityMarkets = {
+  fixture_id: string;
+  qualifying_count: number;
+  global_default_threshold_pct: number;
+  policy_version: number;
+  evaluated_at: string;
+  markets: QualifyingMarketEntry[];
+};
+
+export type GlobalThresholdSetting = {
+  default_threshold_pct: number;
+  version: number;
+  updated_at: string;
+  updated_by: string;
+  change_reason?: string | null;
+};
+
+export type MarketThresholdItem = {
+  market_id: string;
+  display_name: string;
+  category: string;
+  aliases: string[];
+  prediction_enabled: boolean;
+  support_status: string;
+  external_normalization_supported: boolean;
+  settlement_supported: boolean;
+  producing_models: string[];
+  deprecated: boolean;
+  inconsistencies: string[];
+  effective_threshold_pct: number;
+  override_threshold_pct: number | null;
+  is_overridden: boolean;
+  override_version: number;
+  threshold_updated_at: string | null;
+  threshold_updated_by: string | null;
+  change_reason?: string | null;
+};
+
+export type MarketThresholdAuditEvent = {
+  event_id: string;
+  scope: string;
+  market_id?: string | null;
+  market_name?: string | null;
+  action: string;
+  previous_threshold_pct: number | null;
+  new_threshold_pct: number | null;
+  previous_effective_pct: number;
+  new_effective_pct: number;
+  actor_id: string;
+  change_reason?: string | null;
+  restored_from_event_id?: string | null;
+  affected_markets_count: number;
+  created_at: string;
+};
+
+export type MarketThresholdsView = {
+  global: GlobalThresholdSetting;
+  markets: MarketThresholdItem[];
+  history: MarketThresholdAuditEvent[];
+};
 
 /** Display-only registry membership. Never a forecast input or an unpredictability claim. */
 export type FixtureRivalry = {
@@ -1935,6 +2025,7 @@ function parseFixture(value: unknown): Fixture {
     ...(isScoreAvailability(item.score_availability) ? { score_availability: item.score_availability } : {}),
     goal_scorers: item.goal_scorers === undefined ? [] : array(item.goal_scorers, "goal_scorers").map(parseLiveEvent),
     rivalry: parseFixtureRivalry(item.rivalry),
+    ...(item.high_probability_markets === undefined ? {} : { high_probability_markets: parseHighProbabilitySummary(item.high_probability_markets) }),
     version: item.version === undefined ? 0 : integer(item.version, "version", 0),
     stale_after: item.stale_after === undefined ? null : nullableTimestamp(item.stale_after, "stale_after"),
     ...(isFixtureVisibility(item.visibility) ? { visibility: item.visibility } : {}),
@@ -2414,7 +2505,7 @@ function isScoreAvailability(value: unknown): value is ScoreAvailability {
   return typeof value === "string" && (SCORE_AVAILABILITY as readonly string[]).includes(value);
 }
 
-const productEventInvalidations = ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run"] as const;
+const productEventInvalidations = ["fixture", "live", "context", "forecasts", "interpretation", "high_probability_markets", "performance", "market_reliability", "predictions", "sync_run"] as const;
 export type ProductEventInvalidation = (typeof productEventInvalidations)[number];
 
 /** One committed change (schemas/contracts/product-event-v1.schema.json). */
@@ -2448,5 +2539,119 @@ export function parseProductEvent(value: unknown): ProductEvent {
     invalidates: invalidates.filter((name): name is ProductEventInvalidation => (productEventInvalidations as readonly string[]).includes(name)),
     payload: object(item.payload, "payload"),
     published_at: timestamp(item.published_at, "published_at"),
+  };
+}
+
+export function parseHighProbabilitySummary(value: unknown): FixtureHighProbabilitySummary | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, "high_probability_markets");
+  return {
+    qualifying_count: integer(item.qualifying_count, "high_probability_markets.qualifying_count", 0),
+    policy_version: integer(item.policy_version, "high_probability_markets.policy_version", 1),
+  };
+}
+
+function percentage(value: unknown, field: string): number {
+  const num = numeric(value, field);
+  if (num < 0 || num > 100) throw new Error(`${field} must be between 0 and 100`);
+  return num;
+}
+
+export function parseFixtureHighProbabilityMarkets(value: unknown): FixtureHighProbabilityMarkets {
+  const item = object(value, "fixture high-probability markets");
+  return {
+    fixture_id: text(item.fixture_id, "fixture_id"),
+    qualifying_count: integer(item.qualifying_count, "qualifying_count", 0),
+    global_default_threshold_pct: percentage(item.global_default_threshold_pct, "global_default_threshold_pct"),
+    policy_version: integer(item.policy_version, "policy_version", 1),
+    evaluated_at: timestamp(item.evaluated_at, "evaluated_at"),
+    markets: array(item.markets, "markets").map((raw) => {
+      const m = object(raw, "qualifying market");
+      let bookmaker_odds: BookmakerOddsInfo | null = null;
+      if (m.bookmaker_odds !== undefined && m.bookmaker_odds !== null) {
+        const odds = object(m.bookmaker_odds, "bookmaker_odds");
+        const decimal = numeric(odds.decimal_odds, "decimal_odds");
+        if (decimal < 1.0) throw new Error("decimal_odds must be >= 1.0");
+        bookmaker_odds = {
+          bookmaker: text(odds.bookmaker, "bookmaker"),
+          decimal_odds: decimal,
+        };
+      }
+      return {
+        market_id: text(m.market_id, "market_id"),
+        market_name: text(m.market_name, "market_name"),
+        category: text(m.category, "category"),
+        selection_key: text(m.selection_key, "selection_key"),
+        selection_label: text(m.selection_label, "selection_label"),
+        probability: probability(m.probability, "probability"),
+        probability_pct: percentage(m.probability_pct, "probability_pct"),
+        threshold_pct: percentage(m.threshold_pct, "threshold_pct"),
+        threshold_source: text(m.threshold_source, "threshold_source"),
+        model_id: text(m.model_id, "model_id"),
+        model_version: text(m.model_version, "model_version"),
+        forecast_id: text(m.forecast_id, "forecast_id"),
+        predicted_at: timestamp(m.predicted_at, "predicted_at"),
+        freshness: text(m.freshness, "freshness"),
+        bookmaker_odds,
+      };
+    }),
+  };
+}
+
+function parseMarketThresholdAuditEvent(raw: unknown): MarketThresholdAuditEvent {
+  const item = object(raw, "threshold audit event");
+  return {
+    event_id: text(item.event_id, "event_id"),
+    scope: text(item.scope, "scope"),
+    market_id: nullableText(item.market_id ?? null, "market_id"),
+    market_name: nullableText(item.market_name ?? null, "market_name"),
+    action: text(item.action, "action"),
+    previous_threshold_pct: item.previous_threshold_pct === null || item.previous_threshold_pct === undefined ? null : percentage(item.previous_threshold_pct, "previous_threshold_pct"),
+    new_threshold_pct: item.new_threshold_pct === null || item.new_threshold_pct === undefined ? null : percentage(item.new_threshold_pct, "new_threshold_pct"),
+    previous_effective_pct: percentage(item.previous_effective_pct, "previous_effective_pct"),
+    new_effective_pct: percentage(item.new_effective_pct, "new_effective_pct"),
+    actor_id: text(item.actor_id, "actor_id"),
+    change_reason: nullableText(item.change_reason ?? null, "change_reason"),
+    restored_from_event_id: nullableText(item.restored_from_event_id ?? null, "restored_from_event_id"),
+    affected_markets_count: integer(item.affected_markets_count, "affected_markets_count", 0),
+    created_at: timestamp(item.created_at, "created_at"),
+  };
+}
+
+export function parseMarketThresholdsView(value: unknown): MarketThresholdsView {
+  const item = object(value, "market thresholds view");
+  const g = object(item.global, "global");
+  return {
+    global: {
+      default_threshold_pct: percentage(g.default_threshold_pct, "default_threshold_pct"),
+      version: integer(g.version, "version", 1),
+      updated_at: timestamp(g.updated_at, "updated_at"),
+      updated_by: text(g.updated_by, "updated_by"),
+      change_reason: nullableText(g.change_reason ?? null, "change_reason"),
+    },
+    markets: array(item.markets, "markets").map((raw) => {
+      const m = object(raw, "market threshold");
+      return {
+        market_id: text(m.market_id, "market_id"),
+        display_name: text(m.display_name, "display_name"),
+        category: text(m.category, "category"),
+        aliases: array(m.aliases, "aliases").map((a) => text(a, "alias")),
+        prediction_enabled: boolean(m.prediction_enabled, "prediction_enabled"),
+        support_status: text(m.support_status, "support_status"),
+        external_normalization_supported: boolean(m.external_normalization_supported, "external_normalization_supported"),
+        settlement_supported: boolean(m.settlement_supported, "settlement_supported"),
+        producing_models: array(m.producing_models, "producing_models").map((p) => text(p, "producing_model")),
+        deprecated: boolean(m.deprecated, "deprecated"),
+        inconsistencies: array(m.inconsistencies, "inconsistencies").map((i) => text(i, "inconsistency")),
+        effective_threshold_pct: percentage(m.effective_threshold_pct, "effective_threshold_pct"),
+        override_threshold_pct: m.override_threshold_pct === null || m.override_threshold_pct === undefined ? null : percentage(m.override_threshold_pct, "override_threshold_pct"),
+        is_overridden: boolean(m.is_overridden, "is_overridden"),
+        override_version: integer(m.override_version, "override_version", 0),
+        threshold_updated_at: m.threshold_updated_at === null || m.threshold_updated_at === undefined ? null : nullableTimestamp(m.threshold_updated_at, "threshold_updated_at"),
+        threshold_updated_by: m.threshold_updated_by === null || m.threshold_updated_by === undefined ? null : nullableText(m.threshold_updated_by, "threshold_updated_by"),
+        change_reason: nullableText(m.change_reason ?? null, "change_reason"),
+      };
+    }),
+    history: array(item.history, "history").map(parseMarketThresholdAuditEvent),
   };
 }
