@@ -244,11 +244,6 @@ type Coverage struct {
 	APIQuotaRequestsUsed    int                        `json:"api_football_requests_used"`
 	APIQuotaRemaining       int                        `json:"api_football_remaining"`
 	APIQuotaExhausted       bool                       `json:"api_football_exhausted"`
-	APIQuotaDailyLimit      int                        `json:"api_football_daily_limit"`
-	APIQuotaDailyReserve    int                        `json:"api_football_daily_reserve"`
-	APIQuotaMinuteRemaining *int                       `json:"api_football_minute_remaining,omitempty"`
-	APIQuotaDeferredUntil   *time.Time                 `json:"api_football_deferred_until,omitempty"`
-	APIFootballTelemetry    json.RawMessage            `json:"api_football_telemetry,omitempty"`
 	ProviderMatchdays       []ProviderMatchdayCoverage `json:"provider_matchdays,omitempty"`
 	SoccerwayIntegrity      *SoccerwayIntegritySummary `json:"soccerway_integrity,omitempty"`
 }
@@ -1513,18 +1508,6 @@ func newUUID() (string, error) {
 	), nil
 }
 
-func envIntOrDefault(name string, fallback int, minimum int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(raw)
-	if err != nil || parsed < minimum {
-		return fallback
-	}
-	return parsed
-}
-
 func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error) {
 	var coverage Coverage
 	err := runner.pool.QueryRow(ctx, `
@@ -1606,31 +1589,11 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 			history_counts.fotmob_history,
 			history_counts.pitchapi_history,
 			COALESCE((SELECT requests_used FROM football.provider_request_budgets
-			 WHERE provider_code = 'api_football' AND window_date = (clock_timestamp() AT TIME ZONE 'UTC')::date), 0),
+			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), 0),
 			COALESCE((SELECT remaining_requests FROM football.provider_request_budgets
-			 WHERE provider_code = 'api_football' AND window_date = (clock_timestamp() AT TIME ZONE 'UTC')::date), -1),
+			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), -1),
 			COALESCE((SELECT exhausted FROM football.provider_request_budgets
-			 WHERE provider_code = 'api_football' AND window_date = (clock_timestamp() AT TIME ZONE 'UTC')::date), false),
-			(SELECT CASE
-			     WHEN minute_window IS NOT NULL AND minute_window > clock_timestamp() - interval '1 minute'
-			     THEN minute_remaining
-			     ELSE NULL
-			 END
-			 FROM football.provider_request_budgets
-			 WHERE provider_code = 'api_football' AND window_date = (clock_timestamp() AT TIME ZONE 'UTC')::date),
-			(SELECT max(deferred_until)
-			 FROM football.provider_request_budgets
-			 WHERE provider_code = 'api_football' AND deferred_until > clock_timestamp()),
-			(SELECT jsonb_build_object(
-			     'finished_at', finished_at,
-			     'duration_sec', round(extract(epoch FROM (finished_at - started_at))::numeric, 2),
-			     'timings_ms', summary->'timings_ms',
-			     'telemetry', summary->'telemetry',
-			     'budget', summary->'budget'
-			 )
-			 FROM football.product_sync_runs
-			 WHERE sync_type = 'MVP_SYNC' AND status = 'SUCCEEDED'
-			 ORDER BY finished_at DESC LIMIT 1)
+			 WHERE provider_code = 'api_football' AND window_date = CURRENT_DATE), false)
 		FROM history_counts CROSS JOIN fixture_counts CROSS JOIN observation_counts CROSS JOIN verified_matches
 	`).Scan(
 		&coverage.EligibleHistory,
@@ -1659,15 +1622,10 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 		&coverage.APIQuotaRequestsUsed,
 		&coverage.APIQuotaRemaining,
 		&coverage.APIQuotaExhausted,
-		&coverage.APIQuotaMinuteRemaining,
-		&coverage.APIQuotaDeferredUntil,
-		&coverage.APIFootballTelemetry,
 	)
 	if err != nil {
 		return coverage, err
 	}
-	coverage.APIQuotaDailyLimit = envIntOrDefault("MATCHFORGE_API_FOOTBALL_DAILY_LIMIT", 100, 1)
-	coverage.APIQuotaDailyReserve = envIntOrDefault("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", 20, 0)
 	coverage.ProviderHistory, err = runner.historyProgress(ctx)
 	if err != nil {
 		return coverage, err
@@ -1959,7 +1917,7 @@ func (runner *CommandSyncRunner) providerMatchdayCoverage(ctx context.Context) (
 			       COALESCE(summary->'fixture_acquisition'->'days', summary->'days') AS day_summaries
 			FROM football.product_sync_runs
 			WHERE status = 'SUCCEEDED'
-			  AND sync_type IN ('MVP_SYNC', 'SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC', 'SOCCERVITAL_SYNC')
+			  AND sync_type IN ('SOCCERWAY_FIXTURES', 'FOTMOB_SYNC', 'PITCHAPI_SYNC', 'SOCCERVITAL_SYNC')
 			ORDER BY sync_type, finished_at DESC
 		),
 		enrichment_agg AS (
