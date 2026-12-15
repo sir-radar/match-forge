@@ -9,11 +9,17 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from html.parser import HTMLParser
+from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 from football.providers.base import ProviderFetchError
+
+
+class _RequestBudgetProtocol(Protocol):
+    def before_request(self) -> None: ...
+    def record_http_error(self, error: HTTPError) -> None: ...
 
 SOCCERVITAL_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "SUPPORTED": (
@@ -123,9 +129,16 @@ def _default_http_fetch(
 class SoccervitalClient:
     """Bounded HTTP client for verified SoccerVital football data endpoints."""
 
-    def __init__(self, fetcher: HttpFetch | None = None, base_url: str = _BASE_URL) -> None:
+    def __init__(
+        self,
+        fetcher: HttpFetch | None = None,
+        base_url: str = _BASE_URL,
+        *,
+        request_budget: _RequestBudgetProtocol | None = None,
+    ) -> None:
         self._fetch = fetcher or _default_http_fetch
         self._base_url = base_url.rstrip("/")
+        self._request_budget = request_budget
 
     def fetch_livescores(self, *, live_only: bool = False) -> SoccervitalResponse:
         path = "/livescores/live" if live_only else "/livescores/"
@@ -158,7 +171,7 @@ class SoccervitalClient:
 
     def fetch_live_scores_delta(self) -> tuple[dict[str, str], ...]:
         url = f"{self._base_url}/scoresgo"
-        raw, _ = self._fetch(url, b"")
+        raw, _ = self._perform_fetch(url, b"")
         return parse_scoresgo_json(raw.decode("utf-8", errors="replace"))
 
     def fetch_match_result(
@@ -189,11 +202,27 @@ class SoccervitalClient:
             },
         )
 
+    def _perform_fetch(
+        self, url: str, body: bytes | None = None, extra_headers: dict[str, str] | None = None
+    ) -> tuple[bytes, str]:
+        if self._request_budget is not None:
+            self._request_budget.before_request()
+        try:
+            if self._fetch is _default_http_fetch and extra_headers:
+                return _default_http_fetch(url, body, extra_headers=extra_headers)
+            return self._fetch(url, body)
+        except SoccervitalRefusedError as exc:
+            cause = exc.__cause__
+            if (
+                self._request_budget is not None
+                and isinstance(cause, HTTPError)
+                and cause.code == 429
+            ):
+                self._request_budget.record_http_error(cause)
+            raise
+
     def _get(self, url: str, *, extra_headers: dict[str, str] | None = None) -> SoccervitalResponse:
-        if self._fetch is _default_http_fetch and extra_headers:
-            raw, content_type = _default_http_fetch(url, None, extra_headers=extra_headers)
-        else:
-            raw, content_type = self._fetch(url, None)
+        raw, content_type = self._perform_fetch(url, None, extra_headers=extra_headers)
         return SoccervitalResponse(
             resource_url=url,
             fetched_at=datetime.now(UTC),

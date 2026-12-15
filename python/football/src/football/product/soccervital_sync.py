@@ -561,6 +561,7 @@ def recover_soccervital_results(
         fixture_id=fixture_id,
         window=window,
         competition_root=competition_root,
+        requestable=lambda target: _in_window(target, today),
     )
 
 

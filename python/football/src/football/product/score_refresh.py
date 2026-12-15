@@ -74,7 +74,8 @@ def matchday_summary(
         """WITH served AS (
             SELECT f.fixture_id,f.status,f.kickoff_at,
                    EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
-                           WHERE c.fixture_id=f.fixture_id) AS incomplete
+                           WHERE c.fixture_id=f.fixture_id
+                             AND c.recovery_reason <> 'HISTORY_UNQUALIFIED') AS incomplete
             FROM football.product_fixtures f
             WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
               AND (%(competition_root)s::uuid IS NULL
@@ -168,10 +169,25 @@ def recover_from_retained_evidence(
     Resolve Duplicates and Correct Fixture Dates (and admin reconciliation).
     """
     moment = now or datetime.now(UTC)
+    finished_ids = [fid for fid, _, status in fixtures if status in {"FINISHED", "AWARDED"}]
+    missing_score_ids: set[UUID] = set()
+    if finished_ids:
+        missing_score_ids = {
+            row[0]
+            for row in connection.execute(
+                """SELECT fixture_id FROM football.product_fixtures
+                    WHERE fixture_id = ANY(%s::uuid[])
+                      AND (home_score IS NULL OR away_score IS NULL)""",
+                (finished_ids,),
+            ).fetchall()
+        }
+        _idle(connection)
     awaiting = [
         fid
         for fid, kickoff, status in fixtures
-        if matchday_integrity.is_awaiting_result(status, kickoff, moment)
+        if matchday_integrity.is_awaiting_result(
+            status, kickoff, moment, score_missing=(fid in missing_score_ids)
+        )
     ]
     retained = matchday_integrity.recover_retained_observations(
         connection, awaiting, now=moment, apply=True

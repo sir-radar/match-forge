@@ -1411,6 +1411,41 @@ def _pitchapi_live_settings() -> dict[str, Any]:
     }
 
 
+def _pitchapi_scoped_league_id(
+    connection: psycopg.Connection[Any], competition_root: UUID
+) -> str | None:
+    """Return the single trusted PitchAPI league ID for ``competition_root``, if unique."""
+    rows = connection.execute(
+        """SELECT DISTINCT m.provider_competition_id
+             FROM football.competition_provider_mappings m
+             JOIN football.providers p ON p.id = m.provider_id AND p.code = 'pitchapi'
+            WHERE football.product_competition_root(m.competition_id) = %s
+              AND m.valid_to IS NULL
+              AND m.mapping_confidence = 1
+              AND m.mapping_method IN ('deterministic', 'explicit_crosswalk', 'manual')
+              AND football.product_mapping_trusted('competition', m.id, m.competition_id)
+              AND m.provider_competition_id ~ '^l_[A-Za-z0-9]+$'""",
+        (competition_root,),
+    ).fetchall()
+    connection.commit()
+    return str(rows[0][0]) if len(rows) == 1 else None
+
+
+def _pitchapi_fetch_fn(
+    connection: psycopg.Connection[Any],
+    client: PitchApiClient,
+    competition_root: UUID | None,
+) -> Callable[[date], Any]:
+    if competition_root is not None:
+        league_id = _pitchapi_scoped_league_id(connection, competition_root)
+        if league_id is not None:
+            def fetch_league(_day: date) -> Any:
+                return client.league_matches(league_id, status="all")
+
+            return fetch_league
+    return client.matches_by_date
+
+
 def _live_pitchapi_client(
     connection: psycopg.Connection[Any], *, yield_to_live: bool = False, max_attempts: int = 4
 ) -> PitchApiClient:
@@ -1448,8 +1483,8 @@ def _api_football_recovery_window() -> int | None:
 
 
 def _api_football_recovery_reserve() -> int:
-    """Remaining daily API-Football requests that recovery leaves for live sync."""
-    reserve = int(os.environ.get("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", "50"))
+    """Remaining daily API-Football requests that recovery leaves for live sync (90/10 policy)."""
+    reserve = int(os.environ.get("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", "10"))
     if reserve < 0:
         raise ValueError("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE must be >= 0")
     return reserve
@@ -1492,10 +1527,22 @@ def _recovery_steps(
     no entity it does not already map.
     """
     steps: list[tuple[str, RecoveryStep]] = []
-    for provider, make_client, normalize in (
-        ("fotmob", _live_fotmob_client, normalize_daily_matches),
-        ("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),
-    ):
+    providers: tuple[
+        tuple[
+            str,
+            Callable[[psycopg.Connection[Any]], FotmobClient | PitchApiClient],
+            Callable[[Any], Any],
+        ],
+        ...,
+    ] = (
+        (("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),)
+        if score_only
+        else (
+            ("fotmob", _live_fotmob_client, normalize_daily_matches),
+            ("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),
+        )
+    )
+    for provider, make_client, normalize in providers:
         if os.environ.get(f"MATCHFORGE_{provider.upper()}_ENABLED") != "true":
             continue
 
@@ -1519,9 +1566,14 @@ def _recovery_steps(
                     os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
                 ),
             )
+            fetch_fn = (
+                _pitchapi_fetch_fn(connection, cast(PitchApiClient, client), competition_root)
+                if provider == "pitchapi"
+                else client.matches_by_date
+            )
             return recover_provider_results(
                 sync,
-                client.matches_by_date,
+                fetch_fn,
                 normalize,
                 limit=args.limit,
                 day=args.date,
@@ -1551,7 +1603,7 @@ def _recovery_steps(
     if _soccervital_enabled():
 
         def run_soccervital(connection: psycopg.Connection[Any]) -> dict[str, object]:
-            sync, client = _soccervital_sync(connection, args.data_root)
+            sync, client = _soccervital_sync(connection, args.data_root, score_only=score_only)
             return recover_soccervital_results(
                 sync,
                 client,
@@ -1603,9 +1655,9 @@ def _refresh_scores(
     Scores only: every session runs under the ``score_only`` write scope, and no
     identity reconciliation, duplicate consolidation, kickoff relocation, fixture
     discovery or competition alignment runs. Retained provider evidence is applied
-    first; FotMob, PitchAPI, Soccerway and SoccerVital then run at once, each on its
-    own connection, and API-Football runs last so its daily quota is spent only on
-    fixtures the others left unresolved.
+    first; PitchAPI, Soccerway and SoccerVital then run at once (FotMob is excluded
+    from Score Refresh), each on its own connection, and API-Football runs last so
+    its daily quota is spent only on fixtures the others left unresolved.
     """
     if args.date is not None or args.fixture_id is not None:
         raise ValueError("--matchday cannot be combined with --date or --fixture-id")
@@ -2051,19 +2103,21 @@ def _soccervital_enabled() -> bool:
 
 
 def _soccervital_sync(
-    connection: psycopg.Connection[Any], data_root: Path
+    connection: psycopg.Connection[Any], data_root: Path, *, score_only: bool = False
 ) -> tuple[OperationalProviderSync, SoccervitalClient]:
     if not _soccervital_enabled():
         raise ValueError("SoccerVital is disabled (MATCHFORGE_SOCCERVITAL_ENABLED=false)")
     require_provider_permission(connection, "soccervital")
     connection.commit()
+    budget = HistoryRequestBudget(connection, "soccervital", historical=False, yield_to_live=False)
     sync = OperationalProviderSync(
         connection,
         data_root,
         provider_code="soccervital",
         minimum_interval_seconds=1.0,
+        score_only=score_only,
     )
-    return sync, SoccervitalClient()
+    return sync, SoccervitalClient(request_budget=budget)
 
 
 def _soccervital_sync_cmd(

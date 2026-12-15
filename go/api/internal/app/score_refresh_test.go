@@ -272,3 +272,9 @@ func TestScoreRefreshLookupRejoinsTheRunningRefreshOfItsScope(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverySignalSQLIncludesSoccerVital(t *testing.T) {
+	if !strings.Contains(recoverySignalSQL, "'soccervital'") {
+		t.Fatalf("recoverySignalSQL must include soccervital as a routed recovery provider")
+	}
+}
