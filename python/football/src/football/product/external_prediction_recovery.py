@@ -16,11 +16,8 @@ from psycopg import Connection, Cursor, Error
 from psycopg.errors import LockNotAvailable, ObjectNotInPrerequisiteState
 from psycopg.rows import dict_row
 
-from football.product.domain import (
-    external_selection_correct,
-    external_settlement_state,
-    sha256_json,
-)
+from football.markets.settlement import MatchSettlementData, SettlementOutcome, settle_market
+from football.product.domain import sha256_json
 from football.product.external_prediction_association import (
     ContextualCatalogueCache,
     refresh_contextual_association,
@@ -783,6 +780,14 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
             history.source_provider_code AS history_provider,
             coalesce(recovery.source_snapshot_id,history.source_snapshot_id)::text
                 AS recovery_snapshot_id,
+            ht_obs.ht_home_score,
+            ht_obs.ht_away_score,
+            stat_corners.home_value AS home_corners,
+            stat_corners.away_value AS away_corners,
+            stat_yellow.home_value AS home_yellow_cards,
+            stat_yellow.away_value AS away_yellow_cards,
+            stat_red.home_value AS home_red_cards,
+            stat_red.away_value AS away_red_cards,
             (official.source_snapshot_id IS NULL AND (EXISTS (
                 SELECT 1 FROM football.product_source_result_conflicts conflict
                 WHERE conflict.canonical_match_id=fixture.fixture_id
@@ -897,6 +902,49 @@ def _settlement_input(cursor: Cursor[dict[str, Any]], prediction_id: UUID) -> di
                 AND (home_team_id,away_team_id,kickoff_at)
                     =(fixture.home_team_id,fixture.away_team_id,fixture.kickoff_at)
         ) history ON fixture.status='FINISHED' AND fixture.result_score_basis='UNKNOWN'
+        LEFT JOIN LATERAL (
+            SELECT o.home_score AS ht_home_score,o.away_score AS ht_away_score
+            FROM football.product_provider_fixture_observations o
+            JOIN football.source_snapshots snap ON snap.id=o.source_snapshot_id
+            WHERE o.canonical_fixture_id=fixture.fixture_id AND o.period='HT'
+                AND o.home_score IS NOT NULL AND o.away_score IS NOT NULL
+                AND snap.status='validated'
+                AND NOT EXISTS (
+                    SELECT 1 FROM football.product_provider_fixture_observations other
+                    JOIN football.source_snapshots osnap ON osnap.id=other.source_snapshot_id
+                    WHERE other.canonical_fixture_id=fixture.fixture_id AND other.period='HT'
+                        AND other.home_score IS NOT NULL AND other.away_score IS NOT NULL
+                        AND osnap.status='validated'
+                        AND (other.home_score,other.away_score)
+                            IS DISTINCT FROM (o.home_score,o.away_score)
+                )
+            ORDER BY coalesce(o.source_updated_at,o.observed_at) DESC,
+                o.observed_at DESC,o.observation_id DESC LIMIT 1
+        ) ht_obs ON fixture.fixture_id IS NOT NULL
+        LEFT JOIN LATERAL (
+            SELECT d.home_value::int,d.away_value::int
+            FROM football.fixture_statistic_decisions d
+            WHERE d.fixture_id=fixture.fixture_id AND d.metric='corners'
+                AND d.period='FULL_MATCH' AND d.disposition IN ('ACCEPTED','SINGLE_SOURCE')
+                AND d.home_value IS NOT NULL AND d.away_value IS NOT NULL
+            ORDER BY d.decided_at DESC,d.decision_id DESC LIMIT 1
+        ) stat_corners ON fixture.fixture_id IS NOT NULL
+        LEFT JOIN LATERAL (
+            SELECT d.home_value::int,d.away_value::int
+            FROM football.fixture_statistic_decisions d
+            WHERE d.fixture_id=fixture.fixture_id AND d.metric='yellow_cards'
+                AND d.period='FULL_MATCH' AND d.disposition IN ('ACCEPTED','SINGLE_SOURCE')
+                AND d.home_value IS NOT NULL AND d.away_value IS NOT NULL
+            ORDER BY d.decided_at DESC,d.decision_id DESC LIMIT 1
+        ) stat_yellow ON fixture.fixture_id IS NOT NULL
+        LEFT JOIN LATERAL (
+            SELECT d.home_value::int,d.away_value::int
+            FROM football.fixture_statistic_decisions d
+            WHERE d.fixture_id=fixture.fixture_id AND d.metric='red_cards'
+                AND d.period='FULL_MATCH' AND d.disposition IN ('ACCEPTED','SINGLE_SOURCE')
+                AND d.home_value IS NOT NULL AND d.away_value IS NOT NULL
+            ORDER BY d.decided_at DESC,d.decision_id DESC LIMIT 1
+        ) stat_red ON fixture.fixture_id IS NOT NULL
         WHERE ep.prediction_id=%s""",
         (prediction_id,),
     ).fetchone()
@@ -934,29 +982,34 @@ def _association(row: dict[str, Any]) -> str:
     return "PROVIDER_FIXTURE_UNVERIFIED" if row["native_provider"] else "FIXTURE_IDENTITY"
 
 
-def _evaluate(row: dict[str, Any]) -> tuple[str, str | None]:
+def _evaluate_outcome(row: dict[str, Any]) -> SettlementOutcome:
     association = _association(row)
     if association not in SETTLEABLE_ASSOCIATIONS:
-        return "PENDING", association
+        return SettlementOutcome("PENDING", "PENDING_RESULT", association)
     if row["date_status"] not in ("VERIFIED", "NOT_APPLICABLE"):
-        return "PENDING", "SOURCE_DATE"
+        return SettlementOutcome("PENDING", "PENDING_RESULT", "SOURCE_DATE")
     if row["result_conflict"] and row["fixture_status"] == "FINISHED":
-        return "PENDING", "RESULT_CONFLICT"
-    state = external_settlement_state(
-        row["market"],
-        row["selection"],
-        row["fixture_status"],
-        row["home_score"],
-        row["away_score"],
-        row["score_basis"],
+        return SettlementOutcome("PENDING", "PENDING_RESULT", "RESULT_CONFLICT")
+    data = MatchSettlementData(
+        fixture_status=row["fixture_status"],
+        score_basis=row["score_basis"],
+        home_goals=row["home_score"],
+        away_goals=row["away_score"],
+        ht_home_goals=row.get("ht_home_score"),
+        ht_away_goals=row.get("ht_away_score"),
+        home_corners=row.get("home_corners"),
+        away_corners=row.get("away_corners"),
+        home_yellow_cards=row.get("home_yellow_cards"),
+        away_yellow_cards=row.get("away_yellow_cards"),
+        home_red_cards=row.get("home_red_cards"),
+        away_red_cards=row.get("away_red_cards"),
     )
-    if state != "PENDING":
-        return state, None
-    if external_selection_correct(row["market"], row["selection"], 0, 0) is None:
-        return state, "UNSUPPORTED_MARKET"
-    if row["fixture_status"] != "FINISHED":
-        return state, "MATCH_NOT_FINISHED"
-    return state, "QUALIFIED_SCORE_UNAVAILABLE"
+    return settle_market(row["market"], row["selection"], data)
+
+
+def _evaluate(row: dict[str, Any]) -> tuple[str, str | None]:
+    outcome = _evaluate_outcome(row)
+    return outcome.state, outcome.blocker
 
 
 def _association_evidence(row: dict[str, Any]) -> dict[str, Any]:
@@ -1073,6 +1126,7 @@ def _append_settlement(
     previous: dict[str, Any] | None,
     correction: dict[str, Any] | None,
 ) -> int:
+    outcome = _evaluate_outcome(row)
     fingerprint = sha256_json(
         {
             **{
@@ -1090,6 +1144,7 @@ def _append_settlement(
             },
             "binding_id": str(row["binding_id"]) if row["binding_id"] else None,
             "settlement_state": state,
+            "settlement_detail": outcome.detail,
         }
         | ({"blocker": reason} if reason else {})
         | (
@@ -1143,6 +1198,13 @@ def _append_settlement(
                     if row["result_fixture_id"]
                     else None,
                     "fixture_association": _association(row),
+                    "settlement_detail": outcome.detail,
+                    "settlement_period": outcome.period,
+                    **(
+                        {"stake_return_factor": outcome.stake_return_factor}
+                        if outcome.stake_return_factor is not None
+                        else {}
+                    ),
                     **({"correction": correction} if correction else {}),
                     **_association_evidence(row),
                 },

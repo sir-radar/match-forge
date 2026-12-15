@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -240,34 +239,9 @@ def forecast_input_sha(
 
 
 def map_external_market(value: str) -> tuple[str, str] | None:
-    key = re.sub(r"\s+", " ", value.strip().casefold())
-    aliases = {
-        "1": ("RESULT_1X2", "HOME_WIN"),
-        "home": ("RESULT_1X2", "HOME_WIN"),
-        "home win": ("RESULT_1X2", "HOME_WIN"),
-        "home(1)": ("RESULT_1X2", "HOME_WIN"),
-        "x": ("RESULT_1X2", "DRAW"),
-        "draw": ("RESULT_1X2", "DRAW"),
-        "draw(x)": ("RESULT_1X2", "DRAW"),
-        "2": ("RESULT_1X2", "AWAY_WIN"),
-        "away": ("RESULT_1X2", "AWAY_WIN"),
-        "away win": ("RESULT_1X2", "AWAY_WIN"),
-        "away(2)": ("RESULT_1X2", "AWAY_WIN"),
-        "1x": ("DOUBLE_CHANCE", "HOME_OR_DRAW"),
-        "home win or draw(1x)": ("DOUBLE_CHANCE", "HOME_OR_DRAW"),
-        "x2": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
-        "away win or draw(x2)": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
-        "12": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
-        "home or away(12)": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
-        "gg": ("BTTS", "BTTS_YES"),
-        "btts": ("BTTS", "BTTS_YES"),
-        "over 1.5": ("TOTAL_GOALS", "TOTAL_OVER_1_5"),
-        "over 2.5": ("TOTAL_GOALS", "TOTAL_OVER_2_5"),
-        "ov2.5": ("TOTAL_GOALS", "TOTAL_OVER_2_5"),
-        "under 2.5": ("TOTAL_GOALS", "TOTAL_UNDER_2_5"),
-        "under 3.5": ("TOTAL_GOALS", "TOTAL_UNDER_3_5"),
-    }
-    return aliases.get(key)
+    from football.markets.interpreter import map_external_market as _interpret_pair
+
+    return _interpret_pair(value)
 
 
 def agreement_for_selection(
@@ -292,25 +266,23 @@ def external_selection_correct(
     home_goals: int,
     away_goals: int,
 ) -> bool | None:
-    if market == "CORRECT_SCORE":
-        match = re.fullmatch(r"SCORE_(\d+)_(\d+)", selection.strip().upper())
-        if match is None:
-            return None
-        return home_goals == int(match[1]) and away_goals == int(match[2])
-    outcomes = {
-        ("RESULT_1X2", "HOME_WIN"): home_goals > away_goals,
-        ("RESULT_1X2", "DRAW"): home_goals == away_goals,
-        ("RESULT_1X2", "AWAY_WIN"): away_goals > home_goals,
-        ("DOUBLE_CHANCE", "HOME_OR_DRAW"): home_goals >= away_goals,
-        ("DOUBLE_CHANCE", "DRAW_OR_AWAY"): away_goals >= home_goals,
-        ("DOUBLE_CHANCE", "HOME_OR_AWAY"): home_goals != away_goals,
-        ("BTTS", "BTTS_YES"): home_goals > 0 and away_goals > 0,
-        ("TOTAL_GOALS", "TOTAL_OVER_1_5"): home_goals + away_goals > 1,
-        ("TOTAL_GOALS", "TOTAL_OVER_2_5"): home_goals + away_goals > 2,
-        ("TOTAL_GOALS", "TOTAL_UNDER_2_5"): home_goals + away_goals <= 2,
-        ("TOTAL_GOALS", "TOTAL_UNDER_3_5"): home_goals + away_goals <= 3,
-    }
-    return outcomes.get((market, selection))
+    from football.markets.settlement import MatchSettlementData, settle_market
+
+    outcome = settle_market(
+        market,
+        selection,
+        MatchSettlementData(
+            fixture_status="FINISHED",
+            score_basis="REGULATION_90",
+            home_goals=home_goals,
+            away_goals=away_goals,
+        ),
+    )
+    if outcome.state == "WON":
+        return True
+    if outcome.state == "LOST":
+        return False
+    return None
 
 
 def external_settlement_state(
@@ -321,19 +293,18 @@ def external_settlement_state(
     away_goals: int | None,
     score_basis: str,
 ) -> str:
-    if fixture_status in {"CANCELLED", "ABANDONED", "AWARDED"}:
-        return "VOID"
-    if (
-        fixture_status != "FINISHED"
-        or home_goals is None
-        or away_goals is None
-        or score_basis != "REGULATION_90"
-    ):
-        return "PENDING"
-    correct = external_selection_correct(market, selection, home_goals, away_goals)
-    if correct is None:
-        return "PENDING"
-    return "WON" if correct else "LOST"
+    from football.markets.settlement import MatchSettlementData, settle_market
+
+    return settle_market(
+        market,
+        selection,
+        MatchSettlementData(
+            fixture_status=fixture_status,
+            score_basis=score_basis,
+            home_goals=home_goals,
+            away_goals=away_goals,
+        ),
+    ).state
 
 
 def league_rating(
@@ -412,7 +383,17 @@ def _selection_probability(
         ("TOTAL_GOALS", "TOTAL_OVER_2_5"): "total_over_2_5",
         ("TOTAL_GOALS", "TOTAL_UNDER_2_5"): "total_under_2_5",
         ("TOTAL_GOALS", "TOTAL_UNDER_3_5"): "total_under_3_5",
+        ("TOTAL_GOALS", "TOTAL_OVER_3_5"): "total_over_3_5",
+        ("TOTAL_GOALS", "TOTAL_UNDER_1_5"): "total_under_1_5",
     }
+    if (market, selection) == ("BTTS", "BTTS_NO"):
+        btts_yes = values.get("btts_yes")
+        return None if btts_yes is None else 1.0 - btts_yes
+    if market == "DRAW_NO_BET" and selection in {"HOME", "AWAY"}:
+        home_p, away_p = values.get("home"), values.get("away")
+        if home_p is None or away_p is None or (home_p + away_p) <= 0:
+            return None
+        return (home_p if selection == "HOME" else away_p) / (home_p + away_p)
     # Double chance is the union of two disjoint results; a missing result
     # probability makes it unknown, never zero.
     unions = {
