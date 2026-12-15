@@ -60,8 +60,17 @@ def parse_availability(rows: Sequence[Mapping[str, Any]]) -> tuple[ProviderAvail
     for row in rows:
         team = _mapping(row, "team")
         player = _mapping(row, "player")
-        raw_type = str(row.get("type") or "").casefold()
-        reason = str(row.get("reason") or row.get("type") or "") or None
+        raw_type = str(player.get("type") or row.get("type") or "").casefold()
+        reason = (
+            str(
+                player.get("reason")
+                or row.get("reason")
+                or player.get("type")
+                or row.get("type")
+                or ""
+            )
+            or None
+        )
         if "susp" in raw_type or (reason and "susp" in reason.casefold()):
             kind = AvailabilityType.SUSPENSION
             state = AvailabilityState.UNAVAILABLE_SUSPENSION
@@ -130,8 +139,9 @@ class ContextObservationStore:
         source_snapshot_id: UUID,
     ) -> int:
         checksum = hashlib.sha256(response.raw).hexdigest()
+        parsed = parse_availability(response.rows)
         count = 0
-        for item in parse_availability(response.rows):
+        for item in parsed:
             team_id = self._team_id(item.provider_team_id)
             if team_id is None:
                 continue
@@ -175,7 +185,9 @@ class ContextObservationStore:
                     ),
                 )
                 count += cursor.rowcount
-        count += self._persist_no_reported_issue(fixture_id, response, source_snapshot_id, checksum)
+        count += self._persist_no_reported_issue(
+            fixture_id, response, source_snapshot_id, checksum, parsed=parsed
+        )
         return count
 
     def persist_lineups(
@@ -670,30 +682,35 @@ class ContextObservationStore:
                 (team_id, kickoff_at, knowledge_cutoff),
             )
             rows = cursor.fetchall()
+        if not rows:
+            return ()
+        obs_ids = [row[0] for row in rows]
+        players_by_obs: dict[UUID, list[LineupPlayer]] = {obs_id: [] for obs_id in obs_ids}
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT lineup_observation_id, canonical_player_id, provider_player_id,
+                       role, position, normalized_position, grid_position
+                FROM football.product_lineup_players
+                WHERE lineup_observation_id = ANY(%s) AND canonical_player_id IS NOT NULL
+                ORDER BY lineup_observation_id, slot_order
+                """,
+                (obs_ids,),
+            )
+            for player in cursor.fetchall():
+                players_by_obs[player[0]].append(
+                    LineupPlayer(
+                        canonical_player_id=player[1],
+                        provider_player_id=player[2],
+                        role=LineupRole(player[3]),
+                        position=player[4],
+                        normalized_position=player[5],
+                        grid_position=player[6],
+                    )
+                )
         items: list[LineupObservation] = []
         for row in rows:
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT canonical_player_id, provider_player_id, role, position,
-                           normalized_position, grid_position
-                    FROM football.product_lineup_players
-                    WHERE lineup_observation_id = %s AND canonical_player_id IS NOT NULL
-                    ORDER BY slot_order
-                    """,
-                    (row[0],),
-                )
-                players = tuple(
-                    LineupPlayer(
-                        canonical_player_id=player[0],
-                        provider_player_id=player[1],
-                        role=LineupRole(player[2]),
-                        position=player[3],
-                        normalized_position=player[4],
-                        grid_position=player[5],
-                    )
-                    for player in cursor.fetchall()
-                )
+            players = tuple(players_by_obs.get(row[0], ()))
             items.append(
                 LineupObservation(
                     lineup_observation_id=row[0],
@@ -801,8 +818,11 @@ class ContextObservationStore:
         response: ApiResponse,
         source_snapshot_id: UUID,
         checksum: str,
+        *,
+        parsed: Sequence[ProviderAvailability] | None = None,
     ) -> int:
-        reported = {item.provider_player_id for item in parse_availability(response.rows)}
+        items = parsed if parsed is not None else parse_availability(response.rows)
+        reported = {item.provider_player_id for item in items}
         with self.connection.cursor() as cursor:
             cursor.execute(
                 """

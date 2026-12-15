@@ -45,6 +45,7 @@ from football.product.sync_support import (
     _history_sync_candidates,
     _league_seasons,
 )
+from football.storage.locks import lock_wait_stats
 
 __all__ = [
     "FALLBACK_PROVIDER_CODE",
@@ -84,6 +85,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         if history_concurrency <= 0:
             raise ValueError("history_concurrency must be positive")
         run_started = time.perf_counter()
+        locks_before = lock_wait_stats()
         timings_ms: dict[str, float] = {}
         require_provider_permission(self.connection, PROVIDER_CODE)
         self.connection.commit()
@@ -140,8 +142,15 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         timings_ms["backfill_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         self.progress("Settling external predictions")
         stage_t0 = time.perf_counter()
-        settled_count = self._settle_external_predictions(completed_at)
-        self.connection.commit()
+        try:
+            settled_count = self._settle_external_predictions(completed_at)
+            self.connection.commit()
+        except PsycopgError as error:
+            if error.sqlstate != "42501":
+                raise
+            logger.warning("Skipping automatic external prediction settlement (42501): %s", error)
+            self.connection.rollback()
+            settled_count = 0
         timings_ms["settlement_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         if refresh:
             self.progress("Refreshing forecasts")
@@ -154,6 +163,13 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         self.connection.commit()
         timings_ms["forecasts_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         timings_ms["total_ms"] = round((time.perf_counter() - run_started) * 1000.0, 2)
+        locks_after = lock_wait_stats()
+        timings_ms["lock_wait_ms"] = round(
+            float(locks_after["lock_wait_ms"]) - float(locks_before["lock_wait_ms"]), 2
+        )
+        timings_ms["lock_acquisitions"] = int(locks_after["lock_acquisitions"]) - int(
+            locks_before["lock_acquisitions"]
+        )
         budget_after = self._read_budget_state(daily_reserve=resolved_reserve)
         telemetry_snapshot = (
             self.client.telemetry_snapshot() if hasattr(self.client, "telemetry_snapshot") else {}
@@ -584,6 +600,16 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             rows = retained_fixture_rows(self.data_root, path, sha256)
         except (OSError, ValueError):
             return 0, []
+        already_applied = (
+            self.connection.execute(
+                """SELECT 1 FROM football.product_provider_fixture_observations
+                   WHERE source_snapshot_id = %s LIMIT 1""",
+                (snapshot_id,),
+            ).fetchone()
+            is not None
+        )
+        if already_applied:
+            return len(rows), _league_seasons(rows)
         fixtures: list[Mapping[str, Any]] = []
         for start in range(0, len(rows), FIXTURE_COMMIT_CHUNK):
             chunk = rows[start : start + FIXTURE_COMMIT_CHUNK]
@@ -608,7 +634,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         mapping_stats: MappingStats | None = None,
     ) -> tuple[int, list[tuple[int, int]]]:
         try:
-            response = self.client.fixtures_for_date(requested_date)
+            response = self.client.fixtures_for_date(requested_date, paginate=True)
         except ApiFootballError as error:
             if (
                 error.capability_status is CapabilityStatus.PLAN_RESTRICTION

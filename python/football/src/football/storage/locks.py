@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -24,6 +25,18 @@ LOCK_WAIT_WARN_MS = 1_000
 LOCK_HOLD_WARN_MS = 2_000
 
 _logger = logging.getLogger(__name__)
+_STATS_LOCK = threading.Lock()
+_LOCK_WAIT_MS = 0.0
+_LOCK_ACQUISITIONS = 0
+
+
+def lock_wait_stats() -> dict[str, float | int]:
+    """Return accumulated transaction lock wait telemetry."""
+    with _STATS_LOCK:
+        return {
+            "lock_acquisitions": _LOCK_ACQUISITIONS,
+            "lock_wait_ms": round(_LOCK_WAIT_MS, 2),
+        }
 
 
 class LockOrderError(RuntimeError):
@@ -82,8 +95,10 @@ def ordered_locks(requests: Iterable[LockRequest]) -> tuple[LockRequest, ...]:
 
 
 def acquire_locks(executor: Connection[Any] | Cursor[Any], requests: Iterable[LockRequest]) -> None:
+    global _LOCK_WAIT_MS, _LOCK_ACQUISITIONS
     _require_transaction(executor)
     for item in ordered_locks(requests):
+        started = time.perf_counter()
         try:
             executor.execute(
                 "SELECT football.acquire_transaction_lock(%s,%s,%s)",
@@ -95,6 +110,17 @@ def acquire_locks(executor: Connection[Any] | Cursor[Any], requests: Iterable[Lo
             if error.sqlstate == LOCK_ORDER_SQLSTATE:
                 raise LockOrderError(str(error)) from error
             raise
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        with _STATS_LOCK:
+            _LOCK_ACQUISITIONS += 1
+            _LOCK_WAIT_MS += elapsed_ms
+        if elapsed_ms >= LOCK_WAIT_WARN_MS:
+            _logger.warning(
+                "Slow transaction lock acquisition: class=%s key=%s wait_ms=%.1f",
+                item.lock_class.name,
+                item.key,
+                elapsed_ms,
+            )
 
 
 def lock_fixtures(

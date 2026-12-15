@@ -2,37 +2,54 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from http.client import HTTPMessage
 from typing import Any, Protocol, cast
 
+import urllib3
 from psycopg import Connection, connect
 from psycopg import Error as PsycopgError
 
 from football.product.history_requests import retry_after_time
 from football.product.kickoff_time import valid_timezone
-from football.providers.base import HttpResponseV1, ProviderFetchError, open_bounded, read_bounded
+from football.providers.base import HttpResponseV1, ProviderFetchError
 
 API_BASE_URL = "https://v3.football.api-sports.io"
 DEFAULT_DAILY_LIMIT = 100
 DEFAULT_MINUTE_LIMIT = 10
 DEFAULT_DAILY_RESERVE = 20
+DEFAULT_VPN_CHECK_TTL_SECONDS = 30.0
+MAX_VPN_CHECK_TTL_SECONDS = 120.0
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 # Cloudflare reports here whether this host's traffic leaves through WARP. It is never
 # the provider's own host, so the check itself cannot reach API-Football over the VPN.
 VPN_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 VPN_RETRY_DELAY = timedelta(minutes=5)
 Transport = Callable[[str, Mapping[str, str]], bytes | HttpResponseV1]
+
+
+def _vpn_check_ttl_seconds() -> float:
+    raw = os.environ.get("MATCHFORGE_API_FOOTBALL_VPN_CHECK_TTL_SECONDS")
+    if raw is None or not raw.strip():
+        return DEFAULT_VPN_CHECK_TTL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_VPN_CHECK_TTL_SECONDS
+    if value <= 0.0:
+        return 0.0
+    return min(value, MAX_VPN_CHECK_TTL_SECONDS)
 
 
 def _int_env(name: str, default: int, *, minimum: int) -> int:
@@ -471,8 +488,13 @@ class ApiFootballTelemetry:
     http_requests: int = 0
     http_ms: float = 0.0
     parse_ms: float = 0.0
+    dedup_hits: int = 0
     last_remaining_day: int | None = None
     last_remaining_minute: int | None = None
+
+    def record_dedup_hit(self) -> None:
+        with self._lock:
+            self.dedup_hits += 1
 
     def record_vpn(self, elapsed_ms: float, *, blocked: bool) -> None:
         with self._lock:
@@ -516,6 +538,7 @@ class ApiFootballTelemetry:
                 "http_requests": self.http_requests,
                 "http_ms": round(self.http_ms, 2),
                 "parse_ms": round(self.parse_ms, 2),
+                "dedup_hits": self.dedup_hits,
                 "last_remaining_day": self.last_remaining_day,
                 "last_remaining_minute": self.last_remaining_minute,
             }
@@ -537,6 +560,12 @@ class ApiFootballClient:
         self._guarded = transport is None
         self._request_budget = request_budget
         self.telemetry = ApiFootballTelemetry()
+        self._cache_lock = threading.Lock()
+        self._response_cache: dict[tuple[str, tuple[tuple[str, str], ...]], ApiResponse] = {}
+
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._response_cache.clear()
 
     def telemetry_snapshot(self) -> dict[str, Any]:
         return self.telemetry.snapshot()
@@ -640,8 +669,49 @@ class ApiFootballClient:
         consume_quota: bool = True,
         expect_object: bool = False,
     ) -> ApiResponse:
+        cacheable = consume_quota and not expect_object and query.get("live") != "all"
+        cache_key = (path, tuple(sorted(query.items())))
+        if cacheable:
+            with self._cache_lock:
+                cached = self._response_cache.get(cache_key)
+            if cached is not None:
+                if self._guarded:
+                    require_vpn_off()
+                self.telemetry.record_dedup_hit()
+                return cached
         reservation = self._admit_request(consume_quota=consume_quota)
         self.telemetry.record_request(path)
+        raw, headers = self._execute_transport(path, query, reservation)
+        fetched_at = datetime.now(UTC)
+        remaining, minute_remaining = self._record_quota(reservation, headers)
+        self.telemetry.record_quota(remaining, minute_remaining)
+        payload = self._decode_json_payload(path, raw)
+        self._raise_for_provider_errors(path, payload, reservation)
+        rows = self._extract_rows(path, payload, expect_object=expect_object)
+        paging_current, paging_total, results_count = self._extract_paging(payload)
+        api_response = ApiResponse(
+            path,
+            fetched_at,
+            raw,
+            rows,
+            remaining,
+            minute_remaining,
+            paging_current=paging_current,
+            paging_total=paging_total,
+            results_count=results_count,
+            partial=paging_current < paging_total,
+        )
+        if cacheable and not api_response.partial:
+            with self._cache_lock:
+                self._response_cache[cache_key] = api_response
+        return api_response
+
+    def _execute_transport(
+        self,
+        path: str,
+        query: Mapping[str, str],
+        reservation: RequestReservation | None,
+    ) -> tuple[bytes, Mapping[str, str]]:
         encoded = urllib.parse.urlencode(sorted(query.items()))
         url = f"{API_BASE_URL}{path}?{encoded}" if encoded else f"{API_BASE_URL}{path}"
         http_start = time.perf_counter()
@@ -661,13 +731,15 @@ class ApiFootballClient:
         except (OSError, urllib.error.URLError, ProviderFetchError) as error:
             self.telemetry.record_http((time.perf_counter() - http_start) * 1000.0)
             self.telemetry.record_error(path)
+            if self._guarded:
+                invalidate_vpn_guard()
             raise ApiFootballError(f"API-Football request failed for {path}") from error
         self.telemetry.record_http((time.perf_counter() - http_start) * 1000.0)
-        fetched_at = datetime.now(UTC)
         raw = result.payload if isinstance(result, HttpResponseV1) else result
         headers = result.headers if isinstance(result, HttpResponseV1) else {}
-        remaining, minute_remaining = self._record_quota(reservation, headers)
-        self.telemetry.record_quota(remaining, minute_remaining)
+        return raw, headers
+
+    def _decode_json_payload(self, path: str, raw: bytes) -> dict[str, Any]:
         parse_start = time.perf_counter()
         try:
             payload = cast(dict[str, Any], json.loads(raw))
@@ -676,24 +748,35 @@ class ApiFootballClient:
             self.telemetry.record_error(path)
             raise ApiFootballError("API-Football returned invalid JSON") from error
         self.telemetry.record_parse((time.perf_counter() - parse_start) * 1000.0)
+        return payload
+
+    def _raise_for_provider_errors(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        reservation: RequestReservation | None,
+    ) -> None:
         provider_errors = payload.get("errors")
-        if provider_errors not in ({}, []):
-            self.telemetry.record_error(path)
-            detail = str(provider_errors)
-            if self._request_budget is not None and reservation is not None:
-                self._request_budget.record_rejection(reservation, detail)
-            lowered = detail.casefold()
-            capability_status = (
-                CapabilityStatus.PLAN_RESTRICTION
-                if any(marker in lowered for marker in ("plan", "subscription", "access"))
-                else None
-            )
-            raise ApiFootballError(
-                f"API-Football rejected {path}: {provider_errors}",
-                capability_status=capability_status,
-                retry_after=_quota_retry_after(detail, datetime.now(UTC)),
-            )
-        rows = self._extract_rows(path, payload, expect_object=expect_object)
+        if provider_errors in ({}, []):
+            return
+        self.telemetry.record_error(path)
+        detail = str(provider_errors)
+        if self._request_budget is not None and reservation is not None:
+            self._request_budget.record_rejection(reservation, detail)
+        lowered = detail.casefold()
+        capability_status = (
+            CapabilityStatus.PLAN_RESTRICTION
+            if any(marker in lowered for marker in ("plan", "subscription", "access"))
+            else None
+        )
+        raise ApiFootballError(
+            f"API-Football rejected {path}: {provider_errors}",
+            capability_status=capability_status,
+            retry_after=_quota_retry_after(detail, datetime.now(UTC)),
+        )
+
+    @staticmethod
+    def _extract_paging(payload: Mapping[str, Any]) -> tuple[int, int, int | None]:
         paging = payload.get("paging")
         paging_current = 1
         paging_total = 1
@@ -714,18 +797,7 @@ class ApiFootballClient:
             if isinstance(raw_results, int) and not isinstance(raw_results, bool)
             else None
         )
-        return ApiResponse(
-            path,
-            fetched_at,
-            raw,
-            rows,
-            remaining,
-            minute_remaining,
-            paging_current=paging_current,
-            paging_total=paging_total,
-            results_count=results_count,
-            partial=paging_current < paging_total,
-        )
+        return paging_current, paging_total, results_count
 
     def _extract_rows(
         self, path: str, payload: Mapping[str, Any], *, expect_object: bool
@@ -883,50 +955,229 @@ def context_capability(competition: Mapping[str, Any], resource: str) -> Capabil
     return CapabilityStatus.UNKNOWN
 
 
-def require_vpn_off() -> None:
-    """Refuse to continue unless Cloudflare confirms that WARP is off.
+class VpnOffGuard:
+    """Thread-safe, bounded-TTL Cloudflare WARP-off guard with fail-closed invalidation."""
 
-    API-Football suspends accounts that call it through a VPN, so an unreachable or
-    unrecognized answer blocks too. The result is never cached: WARP can be switched
-    on between two requests.
-    """
-    request = urllib.request.Request(VPN_TRACE_URL, headers={"Cache-Control": "no-cache"})
+    def __init__(
+        self,
+        *,
+        ttl_provider: Callable[[], float] = _vpn_check_ttl_seconds,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_provider = ttl_provider
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._pool: urllib3.PoolManager | None = None
+        self._verified_at: float | None = None
+        self._verified_ip: str | None = None
+        self._checks = 0
+        self._cache_hits = 0
+        self._blocked = 0
+        self._invalidations = 0
+
+    def _get_pool(self) -> urllib3.PoolManager:
+        if self._pool is None:
+            self._pool = urllib3.PoolManager(num_pools=2, maxsize=4, retries=False)
+        return self._pool
+
+    def _clear_pool_locked(self) -> None:
+        if self._pool is not None:
+            with suppress(Exception):
+                self._pool.clear()
+            self._pool = None
+
+    def _invalidate_locked(self, *, clear_api_pool: bool) -> None:
+        self._verified_at = None
+        self._verified_ip = None
+        self._invalidations += 1
+        self._clear_pool_locked()
+        if clear_api_pool:
+            _api_transport.clear()
+
+    def invalidate(self, *, clear_api_pool: bool = True) -> None:
+        with self._lock:
+            self._invalidate_locked(clear_api_pool=clear_api_pool)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "checks": self._checks,
+                "cache_hits": self._cache_hits,
+                "blocked": self._blocked,
+                "invalidations": self._invalidations,
+            }
+
+    def _fetch_trace(self) -> bytes:
+        pool = self._get_pool()
+        response = pool.request(
+            "GET",
+            VPN_TRACE_URL,
+            headers={"Cache-Control": "no-cache"},
+            timeout=5.0,
+            preload_content=False,
+        )
+        try:
+            if response.status >= 400:
+                raise ProviderFetchError(f"VPN trace returned HTTP {response.status}")
+            return _read_urllib3_bounded(response, max_bytes=4096)
+        finally:
+            with suppress(Exception):
+                response.release_conn()
+
+    def verify(self) -> None:
+        with self._lock:
+            ttl = self._ttl_provider()
+            now = self._clock()
+            if ttl > 0.0 and self._verified_at is not None and (now - self._verified_at) < ttl:
+                self._cache_hits += 1
+                return
+            self._checks += 1
+            try:
+                body = self._fetch_trace()
+            except (OSError, urllib3.exceptions.HTTPError, ProviderFetchError) as error:
+                self._blocked += 1
+                self._invalidate_locked(clear_api_pool=True)
+                raise ApiFootballVpnBlocked("Cloudflare WARP state could not be checked") from error
+            fields = dict(
+                line.split("=", 1)
+                for line in body.decode("utf-8", "replace").splitlines()
+                if "=" in line
+            )
+            warp, gateway, ip = fields.get("warp"), fields.get("gateway"), fields.get("ip")
+            if warp in {"on", "plus"} or gateway == "on":
+                self._blocked += 1
+                self._invalidate_locked(clear_api_pool=True)
+                raise ApiFootballVpnBlocked("Cloudflare WARP is on")
+            if warp != "off" or gateway != "off":
+                self._blocked += 1
+                self._invalidate_locked(clear_api_pool=True)
+                raise ApiFootballVpnBlocked("Cloudflare WARP state is unknown")
+            if self._verified_ip is not None and ip != self._verified_ip:
+                _api_transport.clear()
+            self._verified_at = self._clock()
+            self._verified_ip = ip
+
+
+class _ApiFootballHttpTransport:
+    """Thread-safe pooled keep-alive + gzip HTTP transport for API-Football."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool: urllib3.PoolManager | None = None
+
+    def _get_pool(self) -> urllib3.PoolManager:
+        with self._lock:
+            if self._pool is None:
+                self._pool = urllib3.PoolManager(num_pools=4, maxsize=8, retries=False)
+            return self._pool
+
+    def clear(self) -> None:
+        with self._lock:
+            if self._pool is not None:
+                with suppress(Exception):
+                    self._pool.clear()
+                self._pool = None
+
+    def get(self, url: str, headers: Mapping[str, str]) -> HttpResponseV1:
+        pool = self._get_pool()
+        request_headers = {**headers, "Accept-Encoding": "gzip"}
+        try:
+            response = pool.request(
+                "GET",
+                url,
+                headers=request_headers,
+                timeout=30.0,
+                preload_content=False,
+            )
+        except (OSError, urllib3.exceptions.HTTPError) as error:
+            self.clear()
+            raise ProviderFetchError(f"API-Football transport failed: {error}") from error
+        try:
+            raw_headers = dict(response.headers.items())
+            if response.status >= 400:
+                msg = HTTPMessage()
+                for key, value in raw_headers.items():
+                    msg[key] = value
+                raise urllib.error.HTTPError(url, response.status, "", msg, None)
+            payload = _read_urllib3_bounded(response, max_bytes=_MAX_RESPONSE_BYTES)
+            if response.headers.get("Content-Encoding", "").casefold() == "gzip":
+                payload = _gunzip_bounded(payload, max_bytes=_MAX_RESPONSE_BYTES)
+            content_type = (
+                response.headers.get("Content-Type", "application/json").split(";", 1)[0].strip()
+                or "application/json"
+            )
+            return HttpResponseV1(
+                payload=payload,
+                status=response.status,
+                content_type=content_type,
+                etag=response.headers.get("ETag"),
+                last_modified=response.headers.get("Last-Modified"),
+                headers={
+                    key.casefold(): value
+                    for key, value in raw_headers.items()
+                    if key.casefold()
+                    in {
+                        "x-ratelimit-requests-remaining",
+                        "x-ratelimit-remaining",
+                        "retry-after",
+                        "date",
+                    }
+                },
+            )
+        except (OSError, urllib3.exceptions.HTTPError) as error:
+            self.clear()
+            raise ProviderFetchError(f"API-Football read failed: {error}") from error
+        finally:
+            with suppress(Exception):
+                response.release_conn()
+
+
+def _read_urllib3_bounded(response: Any, *, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.stream(65536, decode_content=False):
+        total += len(chunk)
+        if total > max_bytes:
+            raise ProviderFetchError("HTTP response exceeded maximum size")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _gunzip_bounded(payload: bytes, *, max_bytes: int) -> bytes:
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     try:
-        with open_bounded(request, timeout=5) as response:
-            body = read_bounded(response, max_bytes=4096, timeout_seconds=5)
-    except (OSError, http.client.HTTPException, ProviderFetchError) as error:
-        raise ApiFootballVpnBlocked("Cloudflare WARP state could not be checked") from error
-    fields = dict(
-        line.split("=", 1) for line in body.decode("utf-8", "replace").splitlines() if "=" in line
-    )
-    warp, gateway = fields.get("warp"), fields.get("gateway")
-    if warp in {"on", "plus"} or gateway == "on":
-        raise ApiFootballVpnBlocked("Cloudflare WARP is on")
-    if warp != "off" or gateway != "off":
-        raise ApiFootballVpnBlocked("Cloudflare WARP state is unknown")
+        out = decompressor.decompress(payload, max_bytes + 1)
+        if len(out) > max_bytes or decompressor.unconsumed_tail:
+            raise ProviderFetchError("gzipped HTTP response exceeded maximum size")
+        tail = decompressor.flush()
+        if len(out) + len(tail) > max_bytes:
+            raise ProviderFetchError("gzipped HTTP response exceeded maximum size")
+        return out + tail
+    except zlib.error as error:
+        raise ProviderFetchError("invalid gzip response from API-Football") from error
+
+
+_api_transport = _ApiFootballHttpTransport()
+_vpn_guard = VpnOffGuard()
+
+
+def require_vpn_off() -> None:
+    """Refuse to continue unless Cloudflare confirms that WARP is off."""
+    _vpn_guard.verify()
+
+
+def invalidate_vpn_guard() -> None:
+    """Invalidate cached WARP-off state and clear pooled API-Football connections."""
+    _vpn_guard.invalidate(clear_api_pool=True)
+
+
+def vpn_guard_stats() -> dict[str, int]:
+    """Return in-process WARP-off guard check, cache hit, block, and invalidation counts."""
+    return _vpn_guard.stats()
 
 
 def _http_get(url: str, headers: Mapping[str, str]) -> HttpResponseV1:
-    request = urllib.request.Request(url, headers=dict(headers))
-    with open_bounded(request, timeout=30) as response:  # noqa: S310
-        return HttpResponseV1(
-            payload=read_bounded(response, max_bytes=8 * 1024 * 1024, timeout_seconds=30),
-            status=response.status,
-            content_type=response.headers.get_content_type(),
-            etag=response.headers.get("ETag"),
-            last_modified=response.headers.get("Last-Modified"),
-            headers={
-                key.casefold(): value
-                for key, value in response.headers.items()
-                if key.casefold()
-                in {
-                    "x-ratelimit-requests-remaining",
-                    "x-ratelimit-remaining",
-                    "retry-after",
-                    "date",
-                }
-            },
-        )
+    return _api_transport.get(url, headers)
 
 
 def _quota_header(value: str | None) -> int | None:

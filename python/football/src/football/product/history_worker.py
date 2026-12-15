@@ -223,9 +223,11 @@ class HistorySyncWorker(ProductSync):
         self, rows: Sequence[Mapping[str, Any]], snapshot_id: UUID, observed_at: datetime
     ) -> int:
         count = 0
-        for row in rows:
+        chunk_size = 50
+        for start in range(0, len(rows), chunk_size):
+            chunk = rows[start : start + chunk_size]
             with self._database_step():
-                count += super()._store_history([row], snapshot_id, observed_at)
+                count += super()._store_history(chunk, snapshot_id, observed_at)
         return count
 
     def _store_fallback_history(

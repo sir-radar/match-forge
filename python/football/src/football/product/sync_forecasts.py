@@ -58,9 +58,12 @@ class ProductForecastMixin(ProductSyncBase):
             )
         self.connection.commit()
         count = 0
-        for item in prepared:
+        chunk_size = 25
+        for start in range(0, len(prepared), chunk_size):
+            chunk = prepared[start : start + chunk_size]
             with self.connection.transaction():
-                count += self._publish_prepared_forecast(item, now, artifact_sha)
+                for item in chunk:
+                    count += self._publish_prepared_forecast(item, now, artifact_sha)
         return count
 
     def _prepare_forecasts(
