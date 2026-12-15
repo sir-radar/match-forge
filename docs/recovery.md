@@ -854,6 +854,13 @@ binds every file's content. It is then restored into a network-less
 container, recovered to the stop LSN, promoted and checked with `pg_amcheck`, its
 system identifier and migration ledger compared. Only then is it recorded.
 
+**Acceptance.** On a 31 GB test cluster a point reached a verified state in 373 s
+(first), 518 s (after writes across every file) and 610 s (after production's
+measured write pattern), against the 35-minute production logical median; restore
+took 68 to 84 s against 704 s for `pg_restore`. All 18 scenarios passed, including
+machine loss from the drive copy
+([evidence](evidence/replica-standby-acceptance-2026-12-15.json)).
+
 **Gate.** `mode` is `OFF`, `STANDBY` (keep the standby and take scheduled points,
 never use them for a release) or `GATE`. In `GATE` a release that needs a
 verified restore uses a physical point only when the standby is `HEALTHY` and a
