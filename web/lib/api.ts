@@ -154,6 +154,7 @@ export const api = {
   syncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}`, parseSyncRun, { signal }),
   stopSyncRun: (id: string, signal?: AbortSignal) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/stop`, parseSyncRun, { method: "POST", signal }),
   retrySyncRun: (id: string) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/retry`, parseSyncRun, { method: "POST" }),
+  retryFullSyncStep: (id: string, step: string) => request(`/v1/admin/sync-runs/${encodeURIComponent(id)}/steps/${encodeURIComponent(step)}/retry`, parseSyncRun, { method: "POST" }),
 };
 
 function scopeFields(scope: SettlementScope): Record<string, string> {

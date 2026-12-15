@@ -266,6 +266,16 @@ Data Sync and Live Sync read these Admin endpoints (fields in
   stays `SUCCEEDED` for completed extraction warnings and `FAILED` when any
   source/date has an operational failure. `ALL_DATA` nests collection under
   `summary.external_predictions`.
+- `GET /v1/admin/sync-runs` includes `full_sync_schedule`: `enabled`, `timezone`
+  (`Africa/Lagos`) and `next_run_at`, which is null when the schedule is off. An
+  `ALL_DATA` run started by it has `parameters.initiator` `FULL_SYNC_SCHEDULE`.
+  Each step in `summary.pipeline` has its status, times, attempts, detail,
+  `records` (`acquired` and `processed`, null when the provider reports none),
+  `reason` (`DISABLED`, `SUSPENDED`, `UNAVAILABLE` or null) and the `sync_type`
+  that can run it alone.
+- `POST /v1/admin/sync-runs/{run_id}/steps/{step}/retry` starts one unsuccessful
+  Full Sync step as that provider's own manual sync for the same dates and returns
+  the new run. A step that succeeded, was skipped or is still under way is `409`.
 - `GET /v1/admin/external-settlement/preview` and
   `POST /v1/admin/sync/settle-external-predictions` take the same optional
   `from_date`, `date` and `source` scope. Manual and automatic settlement share

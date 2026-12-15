@@ -450,7 +450,15 @@ export type FullSyncStep = {
   attempts: number;
   next_retry_at: string | null;
   last_succeeded_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  records: { acquired: number | null; processed: number | null } | null;
+  /** DISABLED, SUSPENDED or UNAVAILABLE when the step did not run for that reason. */
+  reason: string | null;
+  /** The provider's own sync; a step without one cannot be retried alone. */
+  sync_type: string | null;
 };
+export type FullSyncSchedule = { enabled: boolean; timezone: string; next_run_at: string | null };
 export type FullSyncPipeline = {
   outcome: string;
   stages: { name: string; label: string; status: string; started_at: string | null; finished_at: string | null; steps: FullSyncStep[] }[];
@@ -592,6 +600,7 @@ export type SyncRunsResponse = {
   eligibility?: SyncEligibility;
   runs: SyncRun[]; coverage: HistoricalCoverage | null; coverage_status?: CoverageStatus; coverage_computed_at?: string | null;
   operations_24h?: SyncOperationCounts; provider_configuration: ProviderConfiguration; checkpoint?: string;
+  full_sync_schedule?: FullSyncSchedule;
 };
 export type FixtureDay = { groups: FixtureGroup[]; checkpoint: string | null };
 
@@ -1106,6 +1115,20 @@ function parseSoccerwayRichDetails(value: unknown): SoccerwayRichDetails | undef
   }
 }
 
+function parseStepRecords(value: unknown): FullSyncStep["records"] {
+  const records = object(value, "step.records");
+  const count = (key: string) => records[key] == null ? null : numeric(records[key], `step.records.${key}`);
+  return { acquired: count("acquired"), processed: count("processed") };
+}
+
+function parseFullSyncSchedule(value: unknown): FullSyncSchedule {
+  const schedule = object(value, "full_sync_schedule");
+  return {
+    enabled: boolean(schedule.enabled, "full_sync_schedule.enabled"), timezone: text(schedule.timezone, "full_sync_schedule.timezone"),
+    next_run_at: nullableText(schedule.next_run_at, "full_sync_schedule.next_run_at"),
+  };
+}
+
 function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
   if (value === undefined) return undefined;
   try {
@@ -1127,6 +1150,11 @@ function parseFullSyncPipeline(value: unknown): FullSyncPipeline | undefined {
               attempts: step.attempts == null ? 0 : numeric(step.attempts, "step.attempts"),
               next_retry_at: step.next_retry_at == null ? null : text(step.next_retry_at, "step.next_retry_at"),
               last_succeeded_at: step.last_succeeded_at == null ? null : text(step.last_succeeded_at, "step.last_succeeded_at"),
+              started_at: step.started_at == null ? null : text(step.started_at, "step.started_at"),
+              finished_at: step.finished_at == null ? null : text(step.finished_at, "step.finished_at"),
+              records: step.records == null ? null : parseStepRecords(step.records),
+              reason: step.reason == null ? null : text(step.reason, "step.reason"),
+              sync_type: step.sync_type == null ? null : text(step.sync_type, "step.sync_type"),
             };
           }),
         };
@@ -1210,6 +1238,7 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
     ...(envelope.coverage_computed_at === undefined ? {} : { coverage_computed_at: nullableText(envelope.coverage_computed_at, "coverage_computed_at") }),
     ...(envelope.eligibility === undefined ? {} : { eligibility: parseSyncEligibility(envelope.eligibility) }),
     ...(envelope.operations_24h === undefined ? {} : { operations_24h: parseOperationCounts(envelope.operations_24h) }),
+    ...(envelope.full_sync_schedule === undefined ? {} : { full_sync_schedule: parseFullSyncSchedule(envelope.full_sync_schedule) }),
     runs: array(envelope.runs, "runs").map(parseSyncRun),
     provider_configuration: providerConfiguration ? {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),

@@ -174,17 +174,22 @@ _WORKER_SOURCE_CONTRACTS = {
         "application.syncRunner.Start(ctx, scheduledOperationalSyncRequest(",
         "application.syncRunner.Start(ctx, SyncRequest{Type: SyncResultRecovery})",
     ),
-    # The daily duplicate sweep and the Soccerway fixture schedule submit only
-    # through the sync runner, so each run opens its work item like any other start.
+    # The daily duplicate sweep, the Soccerway fixture schedule and the daily Full Sync
+    # submit only through the sync runner, so each run opens its work item like any other.
     "go/api/internal/app/duplicate_resolution.go": (
         "application.syncRunner.(*CommandSyncRunner)",
         "application.syncRunner.Start(ctx, SyncRequest{",
     ),
-    # The watcher wakes existing schedules. Only those schedules submit work.
     "go/api/internal/app/soccerway_fixtures.go": (
         "application.syncRunner.(*CommandSyncRunner)",
         "application.syncRunner.Start(ctx, SyncRequest{Type: SyncSoccerwayFixtures",
     ),
+    "go/api/internal/app/full_sync_schedule.go": (
+        "application.syncRunner.Start(ctx, SyncRequest{Type: SyncAllData",
+        "application.syncRunner.Start(request.Context(), retry)",
+        "storageScheduleID(SyncAllData, day)",
+    ),
+    # The watcher wakes existing schedules. Only those schedules submit work.
     "go/api/internal/app/live_recovery_schedule.go": (
         "application.syncRunner.(*CommandSyncRunner)",
         "signalLiveRecovery(liveWake)",

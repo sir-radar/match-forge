@@ -517,6 +517,19 @@
         "workers"
       ]
     },
+    "MATCHFORGE_FULL_SYNC_SCHEDULE": {
+      "scope": "runtime",
+      "requirement": "optional",
+      "services": [
+        "api"
+      ],
+      "format": "enum",
+      "values": [
+        "daily",
+        "off"
+      ],
+      "description": "The daily Full Sync at 01:00 Africa/Lagos, API-Football first (default daily). A start missed while the API was down is made up until 06:00 Lagos. It is also off while MATCHFORGE_OPERATIONAL_SYNC_INTERVAL is 0."
+    },
     "MATCHFORGE_OPERATIONAL_SYNC_INTERVAL": {
       "scope": "runtime",
       "requirement": "optional",

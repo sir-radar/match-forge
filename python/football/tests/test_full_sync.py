@@ -608,3 +608,61 @@ def test_steps_may_only_need_earlier_steps() -> None:
         full_sync.FullSyncPipeline(
             [("S", "Stage")], [step], window=(FROM, TO), publish=lambda _record: None
         )
+
+
+def test_steps_say_why_they_did_not_run_and_what_they_read(
+    sync: FullSync, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", "false")
+    until = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    monkeypatch.setenv("MATCHFORGE_PROVIDER_HOLDS", json.dumps({"soccervital": until}))
+    sync.behaviour["openfootball"] = fail(
+        ProviderSuspendedError("openfootball", "suspended (INTEGRITY)")
+    )
+    sync.behaviour["fotmob"] = lambda: {"fetched": 9, "matched": 7}
+
+    found = steps(sync.run())
+
+    reasons = {name: (step["status"], step["reason"]) for name, step in found.items()}
+    assert reasons["pitchapi"] == ("SKIPPED", "DISABLED")
+    assert reasons["openfootball"] == ("SKIPPED", "SUSPENDED")
+    assert reasons["soccervital"] == ("DEFERRED", "UNAVAILABLE")
+    assert reasons["soccerway"] == ("SUCCEEDED", None)
+    assert found["fotmob"]["records"] == {"acquired": 9, "processed": 7}
+    assert found["fotmob"]["sync_type"] == "FOTMOB_SYNC"
+    assert found["fixture_history"]["sync_type"] is None
+
+
+def test_api_football_runs_first_and_both_its_steps_can_be_retried(sync: FullSync) -> None:
+    result = sync.run()
+
+    first = result["pipeline"]["stages"][0]
+    assert first["name"] == "API_FOOTBALL"
+    assert [step["name"] for step in first["steps"]] == ["mvp", "api_football_history"]
+    # No other provider starts before API-Football's fixtures have ended.
+    others = [name for name in sync.started() if name not in {"mvp", "api_football_history"}]
+    assert all(sync.position("end", "mvp") < sync.position("start", name) for name in others)
+    # A manual MVP_SYNC reads the fixtures and works through the history queue.
+    found = steps(result)
+    assert found["mvp"]["sync_type"] == found["api_football_history"]["sync_type"] == "MVP_SYNC"
+
+
+@pytest.mark.parametrize(
+    ("value", "records"),
+    [
+        (3, (None, 3)),
+        ({"summary": {"fetched": 5, "mapped": 4}, "status": "COMPLETED"}, (5, 4)),
+        ({"matches_parsed": 8, "matches_inserted": 2, "matches_existing": 6}, (8, 8)),
+        ({"sources": [{"detected": 4, "parsed": 3}, {"detected": 1, "parsed": 1}]}, (5, 4)),
+        ({"fixtures": 12}, (12, 12)),
+    ],
+)
+def test_record_counts_are_read_from_each_kind_of_result(
+    value: object, records: tuple[int | None, int]
+) -> None:
+    assert full_sync.step_records(value) == {"acquired": records[0], "processed": records[1]}
+
+
+def test_a_result_without_counts_claims_none() -> None:
+    assert full_sync.step_records({"status": "COMPLETED"}) is None
+    assert full_sync.step_records(None) is None

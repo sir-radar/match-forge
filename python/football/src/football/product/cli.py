@@ -2734,7 +2734,7 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
         "errors": pipeline.errors,
         "pipeline": pipeline.record(),
         "mvp": mvp,
-        "history": {name: results[name] for name in ("openfootball", "football_data_uk")},
+        "history": {name: results[name] for name in _ARCHIVES},
         "fixtures_from_history": from_history,
         "forecasts_created": sum(count for count in created if isinstance(count, int)),
         # Absent when a retry kept the earlier collection.
@@ -2744,9 +2744,9 @@ def _sync_all(connection: psycopg.Connection[Any], args: argparse.Namespace) -> 
             else {}
         ),
         "operational_providers": {
-            name: results[name]
-            for name in ("soccerway", "pitchapi", "soccervital", "fotmob")
-            if results[name] is not None
+            provider.code: results[provider.code]
+            for provider in full_sync_providers()
+            if provider.code not in _ARCHIVES and results[provider.code] is not None
         },
     }
 
@@ -2780,7 +2780,13 @@ def _full_sync_steps(
 
         known = [succeeded[key] for key in (name, sync_type) if key in succeeded]
         return FullSyncStep(
-            name, label, stage, run, last_succeeded_at=max(known, default=None), **needs
+            name,
+            label,
+            stage,
+            run,
+            last_succeeded_at=max(known, default=None),
+            sync_type=sync_type,
+            **needs,
         )
 
     def provider_step(provider: FullSyncProvider, stage: str, after: tuple[str, ...]) -> None:
@@ -2805,7 +2811,6 @@ def _full_sync_steps(
         )
 
     *fast, last = full_sync_providers()
-    archives = ("openfootball", "football_data_uk")
     canonical = tuple(p.code for p in fast if _feeds_forecasts(connection, p.code))
     steps = [
         step(
@@ -2821,6 +2826,9 @@ def _full_sync_steps(
             "API-Football history queue",
             "API_FOOTBALL",
             partial(_full_sync_api_football_history, args),
+            # A manual API-Football sync also works through the history queue, so it
+            # is this step's retry too.
+            "MVP_SYNC",
             provider="api_football",
             after=("mvp",),
         ),
@@ -2833,7 +2841,7 @@ def _full_sync_steps(
             "Fixtures from history",
             "FAST_PROVIDERS",
             partial(_full_sync_fixture_history, args, start),
-            after=("api_football_history", *archives),
+            after=("api_football_history", *_ARCHIVES),
             derived=True,
         )
     )
@@ -2852,6 +2860,7 @@ def _full_sync_steps(
             last_succeeded_at=max(
                 (succeeded[k] for k in _EXTERNAL_SUCCESS_KEYS if k in succeeded), default=None
             ),
+            sync_type="EXTERNAL_PREDICTIONS",
         )
     )
     inputs = (*canonical, "api_football_history", "fixture_history")
@@ -2866,7 +2875,7 @@ def _full_sync_steps(
             inputs=inputs,
             input_wait=_FULL_SYNC_INPUT_WAIT,
             # The archives answer from their cache, so they say nothing about today.
-            any_of=("mvp", *(code for code in canonical if code not in archives)),
+            any_of=("mvp", *(code for code in canonical if code not in _ARCHIVES)),
             derived=True,
         )
     )
@@ -2885,6 +2894,8 @@ def _full_sync_steps(
     return steps
 
 
+# Historical files on one shared lane; every other provider reports current fixtures.
+_ARCHIVES = ("openfootball", "football_data_uk")
 _EXTERNAL_SUCCESS_KEYS = ("external_predictions", "EXTERNAL_PREDICTIONS")
 
 

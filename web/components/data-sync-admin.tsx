@@ -6,6 +6,8 @@ import { api } from "@/lib/api";
 import type { HistoricalCoverage, ProviderConfiguration, SyncOperationCounts, SyncRun, SyncRunHistory, SyncRunsResponse, SyncType } from "@/lib/contracts";
 import { SoccerwaySyncOperation } from "@/components/soccerway-sync-operation";
 import { SoccerVitalSyncOperation } from "@/components/soccervital-sync-operation";
+import { FullSyncPanel } from "@/components/full-sync-panel";
+import { Metric } from "@/components/sync-metric";
 import { LiveUpdateStatus } from "@/components/live-update-status";
 import { ResultRecoveryPanel } from "@/components/result-recovery-panel";
 import { SyncAuditLog, type AuditFilters } from "@/components/sync-audit-log";
@@ -23,7 +25,6 @@ type Action = {
 
 // Bulk and maintenance operations stay available but collapsed.
 const ADVANCED_ACTIONS: Action[] = [
-  { type: "ALL_DATA", title: "Full data sync", description: "API-Football fixtures first, then the other providers at once, predictions as soon as their inputs are in, and finally FotMob. Refresh predictions again afterwards to use fixtures only FotMob had.", button: "Run full sync", start: api.startAllDataSync },
   { type: "MVP_SYNC", title: "API-Football fixtures", description: "Backfill the selected fixture range, update scores, then refresh history and standings.", button: "Sync API-Football", start: api.startMvpSync },
   { type: "FORECAST_REFRESH", title: "Forecast refresh", description: "Generate missing forecasts from stored history.", button: "Refresh forecasts", start: api.startForecastRefresh },
   { type: "EXTERNAL_PREDICTIONS", title: "External prediction collection", description: "Collect predictions from enabled public sources.", button: "Collect predictions", start: api.startExternalPredictionsSync },
@@ -45,6 +46,7 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
   const now = useMinuteClock(clock);
   const recovery = runs.find((run) => run.sync_type === "RESULT_RECOVERY" && !["QUEUED", "RUNNING"].includes(run.status));
   const revision = runs.filter((run) => run.status === "QUEUED" || run.status === "RUNNING").length + runs.length;
+  const fullSync = runs.find((run) => run.sync_type === "ALL_DATA");
   const failures = Object.entries(actionErrors).filter(([, message]) => message);
   const runFailures = failures.flatMap(([key, message]) => runs.filter((run) => run.run_id === key).map((run) => ({ run, message })));
 
@@ -55,8 +57,15 @@ export function DataSyncAdmin({ initialDate, initial, initialHistory, initialAud
       {!loading && <LiveUpdateStatus available={state.checkpoint !== null} onRefresh={() => void reload()} />}
     </div></header>
     {error && <div className="sync-error" role="alert"><strong>Sync status unavailable</strong><span>{error}</span><button type="button" onClick={() => void reload()}>Retry status</button></div>}
-    {failures.filter(([key]) => key !== "SOCCERWAY_BACKFILL" && !runs.some((run) => run.run_id === key)).map(([key, message]) => <div key={key} className="sync-error" role="alert">
+    {failures.filter(([key]) => key !== "SOCCERWAY_BACKFILL" && key !== "ALL_DATA" && !key.includes("/") && !runs.some((run) => run.run_id === key)).map(([key, message]) => <div key={key} className="sync-error" role="alert">
       <strong>{syncTypeLabel(key as SyncType) ?? "Sync"} request failed</strong><span>{message}</span></div>)}
+    <FullSyncPanel latest={fullSync} schedule={state.fullSyncSchedule} now={now} loading={loading} blockedReason={blockedReason("ALL_DATA")} busy={submitting.ALL_DATA !== undefined}
+      error={actionErrors.ALL_DATA} stopping={fullSync !== undefined && submitting[fullSync.run_id] === "STOP"} retryBlocked={fullSync !== undefined && state.retryBlocked(fullSync)}
+      stepState={(step) => {
+        const key = fullSync ? state.stepKey(fullSync, step) : "";
+        return { busy: submitting[key] !== undefined, blocked: loading || laneBusy(step.sync_type as SyncType), error: actionErrors[key] };
+      }}
+      onStart={() => void start("ALL_DATA", api.startAllDataSync)} onStop={(run) => void stop(run)} onRetry={(run) => void retry(run)} onRetryStep={(run, step) => void state.retryStep(run, step)} />
     <Overview runs={runs} coverage={coverage} operations={operations} configuration={providerConfiguration} recovery={recovery} />
     <Attention runs={runs} coverage={coverage} operations={operations} recovery={recovery} now={now} />
     <ResultRecoveryPanel date={filters.date} latest={recovery} disabled={loading || laneBusy("RESULT_RECOVERY")} onStart={(selection) => void recover(selection)} />
@@ -199,8 +208,4 @@ function TechnicalCoverage({ coverage, state, configuration, loading }: Coverage
       {state.computedAt && ` Calculated ${formatTime(state.computedAt)}${state.status === "REFRESHING" ? "; a newer calculation is running" : ""}.`}</p>
     <dl>{metrics.filter(([, value]) => value !== undefined).map(([term, value]) => <Metric key={term} term={term} value={typeof value === "number" ? countLabel(value) : String(value)} />)}</dl>
   </details>;
-}
-
-function Metric({ term, value, detail }: { term: string; value: string; detail?: string }) {
-  return <div><dt>{term}</dt><dd>{value}</dd>{detail && <dd className="text-xs text-mf-muted">{detail}</dd>}</div>;
 }

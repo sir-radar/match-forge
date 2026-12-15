@@ -42,7 +42,8 @@ test.beforeEach(async ({ page }) => {
     }
     if (url.includes("/sync-runs/new-run")) { await route.fulfill({ json: run("new-run", "ALL_DATA", "RUNNING", recent) }); return; }
     if (url.includes("/external-settlement/preview")) { await route.fulfill({ json: preview }); return; }
-    await route.fulfill({ json: { runs: history, coverage, provider_configuration: { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" } } });
+    await route.fulfill({ json: { runs: history, coverage, provider_configuration: { fotmob_enabled: true, pitchapi_enabled: true, operational_sync_interval: "1m0s" },
+      full_sync_schedule: { enabled: true, timezone: "Africa/Lagos", next_run_at: "2026-11-21T00:00:00Z" } } });
   });
   await page.route("http://127.0.0.1:8080/v1/fixtures?**", (route) => route.fulfill({ json: { groups: [] } }));
 });
@@ -51,6 +52,7 @@ test("data sync is concise, accessible and free of routine provider fetch contro
   await page.goto("/admin/data-sync");
   await expect(page.getByRole("heading", { name: "Data Sync", exact: true })).toBeVisible();
   await expect(page.getByText(/Automatic updates are running/)).toBeVisible();
+  await expect(page.getByText("Next scheduled run: 21 Nov, 01:00 Lagos time")).toBeVisible();
   await expect(page.getByText("Check results for 687 overdue fixtures.")).toBeVisible();
   await expect(page.getByRole("link", { name: "View Live Sync" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Sync FotMob|Sync PitchAPI/ })).toHaveCount(0);
@@ -126,8 +128,8 @@ test("the audit log pages through the backend and advanced operations stay colla
   await expect(log.getByRole("button", { name: /^Retry PitchAPI fixtures and scores/ })).toBeEnabled();
   const advanced = page.locator("summary").filter({ hasText: /^Advanced operations$/ });
   const disclosure = page.locator("details").filter({ has: advanced });
-  const submit = page.getByRole("button", { name: "Run full sync", exact: true });
-  await expect(submit).toBeHidden();
+  const submit = page.getByRole("region", { name: "Full Sync" }).getByRole("button", { name: "Run Full Sync" });
+  await expect(page.getByRole("button", { name: "Refresh forecasts" })).toBeHidden();
   await advanced.press("Enter");
   await expect(disclosure).toHaveAttribute("open", "");
   await expect(submit).toBeEnabled();
@@ -139,7 +141,7 @@ test("the audit log pages through the backend and advanced operations stay colla
   // Running operations are controlled on the newest page of the log.
   await log.getByRole("button", { name: "Newer" }).click();
   const fullSync = log.getByRole("row").filter({ has: page.getByRole("button", { name: /^Stop Full data sync/ }) });
-  await expect(page.getByRole("button", { name: /^Stop / })).toHaveCount(1);
+  await expect(log.getByRole("button", { name: /^Stop / })).toHaveCount(1);
   await expect(fullSync.getByText("Running", { exact: true })).toBeVisible();
 });
 

@@ -96,6 +96,8 @@ class FullSyncStep:
     patience: timedelta = timedelta(minutes=20)
     disabled: str | None = None
     last_succeeded_at: str | None = None
+    # What runs this step on its own, so an Admin can retry it alone.
+    sync_type: str | None = None
 
 
 @dataclass(slots=True)
@@ -252,12 +254,18 @@ class FullSyncPipeline:
         if state.record["attempts"]:
             return False
         if step.disabled is not None:
-            return self._end(state, "SKIPPED", step.disabled)
+            return self._end(state, "SKIPPED", step.disabled, "DISABLED")
         earlier = self._finished_before.get(step.name)
         needs = [self._states[name] for name in (*step.after, *step.inputs)]
         if earlier is not None and not (step.derived and any(n.brought_data for n in needs)):
             label, last = state.record["label"], state.record["last_succeeded_at"]
-            state.record.update(earlier, label=label, last_succeeded_at=last, reused=True)
+            state.record.update(
+                earlier,
+                label=label,
+                last_succeeded_at=last,
+                sync_type=step.sync_type,
+                reused=True,
+            )
             return True
         if step.follows is not None:
             missing = self._states[step.follows].record.get("missing_inputs", ())
@@ -294,7 +302,7 @@ class FullSyncPipeline:
         if until is not None:
             seconds = max(0.0, (until - datetime.now(UTC)).total_seconds())
         if until is not None and time.monotonic() + seconds > state.deadline:
-            self._end(state, "DEFERRED", hold.reason)
+            self._end(state, "DEFERRED", hold.reason, "UNAVAILABLE")
             state.record["next_retry_at"] = until.isoformat()
             return
         if time.monotonic() >= state.deadline:
@@ -328,9 +336,11 @@ class FullSyncPipeline:
             self._failed(state, error)
             return
         state.result = result.value
+        state.record["records"] = step_records(result.value)
         status = result.value.get("status") if isinstance(result.value, dict) else None
         if status == PROVIDER_NOT_PERMITTED:
-            self._end(state, "SKIPPED", str(cast(dict[str, object], result.value).get("reason")))
+            reason = str(cast(dict[str, object], result.value).get("reason"))
+            self._end(state, "SKIPPED", reason, "SUSPENDED")
         elif result.problems:
             detail = "; ".join(result.problems)
             self.errors[name] = detail
@@ -362,9 +372,10 @@ class FullSyncPipeline:
         return f"started without: {', '.join(labels)}" if labels else None
 
     @staticmethod
-    def _end(state: _State, status: str, detail: str | None) -> bool:
+    def _end(state: _State, status: str, detail: str | None, reason: str | None = None) -> bool:
         state.record.update(
             status=status,
+            reason=reason,
             detail=detail[:500] if detail else None,
             finished_at=_now(),
             next_retry_at=None,
@@ -547,7 +558,46 @@ def _new_record(step: FullSyncStep) -> dict[str, Any]:
         "detail": None,
         "next_retry_at": None,
         "last_succeeded_at": step.last_succeeded_at,
+        "sync_type": step.sync_type,
+        # Why it did not run, when that is a setting or the provider rather than a fault:
+        # DISABLED, SUSPENDED or UNAVAILABLE.
+        "reason": None,
+        "records": None,
     }
+
+
+# What each kind of sync calls the records it read and the ones it could use.
+_RECORD_COUNTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("fetched", ("mapped", "matched")),
+    ("matches_parsed", ("matches_inserted", "matches_existing")),
+    ("records", ("records",)),
+    ("fixtures", ("fixtures",)),
+)
+
+
+def step_records(value: object) -> dict[str, int | None] | None:
+    """How many records a step acquired and processed, where its result says so."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return {"acquired": None, "processed": value}
+    if not isinstance(value, dict):
+        return None
+    sources = value.get("sources")
+    if isinstance(sources, list):
+        return {"acquired": _total(sources, "detected"), "processed": _total(sources, "parsed")}
+    summary = value.get("summary")
+    counts = summary if isinstance(summary, dict) else value
+    for acquired, processed in _RECORD_COUNTS:
+        if isinstance(counts.get(acquired), int):
+            return {
+                "acquired": counts[acquired],
+                "processed": sum(_total([counts], key) for key in processed),
+            }
+    return None
+
+
+def _total(rows: Sequence[object], key: str) -> int:
+    values = (row.get(key) for row in rows if isinstance(row, dict))
+    return sum(value for value in values if isinstance(value, int))
 
 
 def _stage_summary(steps: Sequence[dict[str, Any]]) -> dict[str, Any]:

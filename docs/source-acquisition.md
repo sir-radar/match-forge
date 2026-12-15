@@ -1342,6 +1342,21 @@ provider that had one (Soccerway 382 of 382, PitchAPI 35 of 35, FotMob 19 of 19)
 
 ### Full Sync order
 
+**Daily run.** The API starts one Full Sync at 01:00 `Africa/Lagos`, whatever the host's
+timezone, as the same `ALL_DATA` run **Run Full Sync** starts on Admin Data Sync; the run
+records `FULL_SYNC_SCHEDULE` or the Admin as its `initiator`. A Lagos day has one scheduled
+run, whose identity is derived from the date, so a restart or a second API process cannot
+start it twice. A start missed while the API or the host was down is made up until 06:00
+Lagos; a deployment or restart after that starts no bulk run that day, while an interrupted
+run is still resumed. A start refused because another bulk run holds its lanes is tried
+again every minute. `MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns the daily run off.
+
+The daily run adds no schedule and removes none. The Soccerway fixture lane, external
+prediction collection, scheduled history, live scores, result recovery (including
+SoccerVital's 03:30 post-match retrieval) and every provider's manual sync keep their own
+cadence; the lane gates below keep Full Sync and a provider's own run from reading the
+same listings at once.
+
 Full Sync (`ALL_DATA`, `sync-all`) schedules steps by what each one needs
 (`football.product.full_sync`). A step starts once its needs have ended, whatever their
 outcome:
@@ -1357,6 +1372,10 @@ outcome:
 5. **FotMob**, after everything else: retained mapping repair, acquisition, then mapping
    convergence.
 
+Official sources are not a Full Sync step: they keep their own
+[daily reconciliation cycle](#daily-official-reconciliation) from 07:00 `Africa/Lagos`, after
+the night's matches in the Americas have ended.
+
 Predictions wait at most 20 minutes for their inputs after step 1. They then start, record
 which inputs were missing, and run once more if one arrives before FotMob. When every
 provider they read from failed, they are deferred instead. Full Sync refreshes no
@@ -1364,10 +1383,13 @@ predictions after FotMob; the scheduled pending-forecast refresh is separate and
 picks up changed fixtures once Full Sync releases the `FORECASTS` lane.
 
 **Eligibility.** `full_sync_providers()` lists the adapters; a new provider needs an entry
-there. The installation setting and the provider control ledger decide whether one runs. A
-disabled or suspended provider is `SKIPPED` with its reason, and Full Sync never changes
+there and joins the daily run, the dashboard and step retries; a test fails while a provider
+the API can sync has none. API-Football is not in that list: its two steps (fixtures, then
+the history queue) always run first, and every other step waits for its fixtures. The installation setting and the provider control ledger decide whether one runs. A
+disabled or suspended provider is `SKIPPED` (`reason` `DISABLED` or `SUSPENDED`), and Full Sync never changes
 its controls. Access cooldowns, retry-after times and exhausted budgets defer the step
-and record when it may run again. External sources come from their own registry.
+and record when it may run again (`reason` `UNAVAILABLE` while a provider keeps refusing
+access). External sources come from their own registry.
 
 **Busy providers.** A provider whose own lane is running is not read twice: its step waits
 in the queue, without using a slot, for up to 20 minutes (FotMob 60) and uses that run's
@@ -1380,7 +1402,11 @@ three times, with exponential backoff and jitter. Refusals (401, 403, 429) and d
 not. At most four steps run at once, or two while at least six database sessions wait for
 locks, 75% of connections are used or the host load reaches four per CPU.
 
-`summary.pipeline` records every step's status, times, attempts, reason and next retry, and
+One failed step is also retried alone, as its provider's own manual sync for the same
+dates, from the step on Admin Data Sync.
+
+`summary.pipeline` records every step's status, times, attempts, records acquired and
+processed, reason and next retry, and
 the overall outcome (`SUCCEEDED`, `PARTIAL` or `FAILED`), and is updated while the run is
 active. The run itself is `FAILED` whenever a step failed or timed out. A retry, or the
 automatic resume after an API restart or a lost worker, keeps the steps that succeeded for

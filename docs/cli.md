@@ -174,6 +174,10 @@ heartbeating; at startup and every minute the API records it as FAILED "worker
 lease expired; safe to retry" once its heartbeat is two minutes old, which frees
 its lanes. Missed schedule ticks, for example across machine sleep, start one
 run, not one per tick.
+The API also starts one Full Sync a day at 01:00 Africa/Lagos, API-Football first
+([Full Sync order](source-acquisition.md#full-sync-order)); a start missed while the API
+was down is made up until 06:00 Lagos, and `MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns it
+off. The provider schedules below keep their own cadence beside it.
 Scheduled history is separately opt-in via `MATCHFORGE_HISTORY_SYNC_ENABLED`
 and uses the positive `MATCHFORGE_HISTORY_SYNC_INTERVAL`. History defers to
 live work and respects provider quotas and the configured per-run budgets.

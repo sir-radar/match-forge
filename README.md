@@ -152,8 +152,7 @@ Versions are pinned in `.python-version`, `rust-toolchain.toml`, `go/api/go.mod`
 ├── go/api/                   HTTP API (cmd/api entrypoint, internal/app handlers and stores)
 ├── web/                      Next.js app (app/, components/, lib/, e2e/, ui-designs/)
 ├── infrastructure/
-│   ├── migrations/           goose SQL migrations (schema authority)
-│   └── systemd/              Scheduled refresh timer and service units
+│   └── migrations/           goose SQL migrations (schema authority)
 ├── schemas/                  JSON Schema contracts, Arrow schemas, quality policies
 ├── config/models/            Registered model configuration (current champion)
 ├── docs/                     Architecture, contracts, governance, evidence, reports (start at docs/README.md)
@@ -378,7 +377,7 @@ Admin Data Sync can recheck mapped results and refresh completed history
 scopes. The independent result recovery schedule and UTC selectors are
 documented in the [operator CLI guide](docs/cli.md#operational-sync).
 
-Scheduled refresh runs through `infrastructure/systemd/matchforge-mvp-refresh.timer` (06:00 `Africa/Lagos`) and `scripts/mvp-refresh.sh`. Adjust the user and `/opt/matchforge` path when installing.
+The API starts one Full Sync at 01:00 `Africa/Lagos` each day, API-Football first ([Full Sync order](docs/source-acquisition.md#full-sync-order)). It replaces the former 06:00 `matchforge-mvp-refresh` systemd timer (API-Football sync and external predictions), whose units were removed; disable an installed copy. Provider fixture, prediction, official-source, live and recovery schedules are unchanged.
 
 ## Documentation
 

@@ -414,7 +414,6 @@ PR_338 = ("scripts/release_agent.py", "tests/test_release_agent.py")
                 "scripts/start_release.sh",
                 "scripts/release_service.sh",
                 "scripts/run_release_agent.sh",
-                "scripts/mvp-refresh.sh",
                 "scripts/integration.sh",
                 "scripts/storage-integration.sh",
                 "scripts/storage-integration-tests.txt",

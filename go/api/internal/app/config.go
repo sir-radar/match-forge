@@ -48,6 +48,8 @@ type Config struct {
 	IdleTimeout             time.Duration
 	ShutdownTimeout         time.Duration
 	OperationalSyncInterval time.Duration
+	// FullSyncScheduleEnabled starts the daily Full Sync at 01:00 Africa/Lagos.
+	FullSyncScheduleEnabled bool
 	HistorySyncEnabled      bool
 	HistorySyncInterval     time.Duration
 	ResultRecoveryInterval  time.Duration
@@ -165,6 +167,7 @@ func ConfigFromEnv(version string) (Config, error) {
 		ReadHeaderTimeout:          readHeaderTimeout,
 		ShutdownTimeout:            shutdownTimeout,
 		OperationalSyncInterval:    operationalSyncInterval,
+		FullSyncScheduleEnabled:    operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
 		HistorySyncEnabled:         os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
 		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,

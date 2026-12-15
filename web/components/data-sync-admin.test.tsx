@@ -138,7 +138,8 @@ describe("DataSyncAdmin", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Stop / })).not.toBeInTheDocument());
     const advanced = screen.getByText("Advanced operations").closest("details")!;
     expect(advanced).not.toHaveAttribute("open");
-    for (const name of ["Run full sync", "Sync API-Football", "Refresh forecasts", "Collect predictions", "Sync OpenFootball", "Sync Football-Data.co.uk", "Run historical backfill", "Acquire FotMob history", "Acquire PitchAPI history"]) {
+    expect(within(advanced).queryByRole("button", { name: /full sync/i, hidden: true })).toBeNull();
+    for (const name of ["Sync API-Football", "Refresh forecasts", "Collect predictions", "Sync OpenFootball", "Sync Football-Data.co.uk", "Run historical backfill", "Acquire FotMob history", "Acquire PitchAPI history"]) {
       expect(within(advanced).getByRole("button", { name, hidden: true })).toBeInTheDocument();
     }
   });
@@ -203,6 +204,47 @@ describe("DataSyncAdmin", () => {
     expect(active).toHaveTextContent("SoccerVital · Completed · 90s");
     expect(finished).toHaveTextContent("PitchAPI · Failed · 90s · PitchAPI 503");
     expect(screen.getByText("Partially completed", { selector: "summary" })).toBeInTheDocument();
+  });
+
+  it("shows the daily Full Sync, why each provider did not run, and retries one provider", async () => {
+    const step = (name: string, status: string, extra: object = {}) => ({ name, label: name, status, duration_seconds: 60, attempts: 1, ...extra });
+    const latest = run("full", "ALL_DATA", "FAILED", {
+      parameters: { initiator: "FULL_SYNC_SCHEDULE" }, error_message: "one or more operations failed",
+      summary: { pipeline: { outcome: "PARTIAL", stages: [{ name: "P", label: "Other providers", status: "PARTIAL", started_at: null, finished_at: null, steps: [
+        step("FotMob", "SUCCEEDED", { sync_type: "FOTMOB_SYNC", records: { acquired: 1200, processed: 1100 }, started_at: "2026-09-30T00:00:00Z", finished_at: "2026-09-30T00:01:00Z" }),
+        step("PitchAPI", "FAILED", { sync_type: "PITCHAPI_SYNC", detail: "PitchAPI 503" }),
+        step("Soccerway", "FAILED", { sync_type: "SOCCERWAY_FIXTURES" }),
+        step("OpenFootball", "SKIPPED", { sync_type: "OPENFOOTBALL", reason: "SUSPENDED" }),
+        step("SoccerVital", "SKIPPED", { sync_type: "SOCCERVITAL_SYNC", reason: "DISABLED" }),
+        step("Archive", "DEFERRED", { reason: "UNAVAILABLE" }),
+      ] }] } },
+    });
+    const { calls } = serve({
+      status: json({ runs: [run("live", "FOTMOB_SYNC", "RUNNING"), latest], coverage, provider_configuration: config,
+        // 01:00 in Lagos is midnight UTC.
+        full_sync_schedule: { enabled: true, timezone: "Africa/Lagos", next_run_at: "2026-10-01T00:00:00Z" },
+        eligibility: { claims: [], operations: { SOCCERWAY_FIXTURES: { lanes: [], conflicts: [], eligible: false, queues: false, reason: "Soccerway is being read" } } } }),
+      post: (url) => url.endsWith("/v1/admin/sync/all") ? json({ error: "another sync holds the lane" }, 409) : json(run("retry", "PITCHAPI_SYNC", "QUEUED"), 202),
+    });
+    render(<DataSyncAdmin initialDate="2026-09-30" />);
+    const panel = within(await screen.findByRole("region", { name: "Full Sync" }));
+    expect(await panel.findByText("Next scheduled run: 1 Oct, 01:00 Lagos time")).toBeInTheDocument();
+    expect(panel.getByText("Latest run").nextElementSibling).toHaveTextContent("Partially completed");
+    expect(panel.getByText("Started by").nextElementSibling).toHaveTextContent("Daily schedule");
+    const stages = panel.getByRole("list", { name: "Full sync stages" });
+    expect(stages).toHaveTextContent(/FotMob · Completed · 30 Sept? 2026, 01:00 to 30 Sept? 2026, 01:01 · 60s · 1,200 acquired, 1,100 processed/);
+    expect(stages).toHaveTextContent("OpenFootball · Suspended");
+    expect(stages).toHaveTextContent("SoccerVital · Disabled");
+    expect(stages).toHaveTextContent("Archive · Provider unavailable");
+    expect(within(stages).getAllByRole("button").map((item) => item.getAttribute("aria-label"))).toEqual(["Retry PitchAPI", "Retry Soccerway"]);
+    expect(within(stages).getByRole("button", { name: "Retry Soccerway" })).toBeDisabled();
+    fireEvent.click(within(stages).getByRole("button", { name: "Retry PitchAPI" }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/v1/admin/sync-runs/full/steps/PitchAPI/retry"))).toBe(true));
+    const start = panel.getByRole("button", { name: "Run Full Sync" });
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(await panel.findByRole("alert")).toHaveTextContent("another sync holds the lane");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
   it("shows the latest scheduled Soccerway enrichment alongside a manual run", async () => {
