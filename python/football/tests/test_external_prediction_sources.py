@@ -112,8 +112,8 @@ def test_slybet_parser_emits_each_supported_market() -> None:
         ("TOTAL_GOALS", "TOTAL_OVER_2_5"),
         ("BTTS", "BTTS_YES"),
         ("RESULT_1X2", "Draw No Bet"),
-        ("TOTAL_GOALS", "TOTAL_OVER_3_5"),
-        ("BTTS", "BTTS_NO"),
+        ("TOTAL_GOALS", "Over 3.5"),
+        ("BTTS", "No"),
     }
     assert {row.competition for row in rows} == {"England", "Spain"}
 

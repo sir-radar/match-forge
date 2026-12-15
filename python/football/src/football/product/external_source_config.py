@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from jsonschema import Draft202012Validator
 
-from football.markets.interpreter import map_external_market
+from football.product.domain import map_external_market
 from football.product.external_prediction_sources import (
     Element,
     PredictionGroups,
@@ -360,6 +360,11 @@ def _prediction(
     if not home or not away or len(home) > 140 or len(away) > 140:
         raise ValueError("invalid fixture teams")
     source_selection = config["aliases"].get(selection, selection)
+    # Deployed score-suffix mappings predate these explicit market labels.
+    if config["selection_format"] == "score_suffix":
+        source_selection = {"btts yes": "BTTS", "x2 dc": "X2"}.get(
+            source_selection.casefold(), source_selection
+        )
     mapped = map_external_market(source_selection)
     if mapped is None:
         raise ValueError("unsupported market or selection")

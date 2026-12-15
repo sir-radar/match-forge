@@ -240,9 +240,34 @@ def forecast_input_sha(
 
 
 def map_external_market(value: str) -> tuple[str, str] | None:
-    from football.markets.interpreter import map_external_market as _interpret_pair
-
-    return _interpret_pair(value)
+    key = re.sub(r"\s+", " ", value.strip().casefold())
+    aliases = {
+        "1": ("RESULT_1X2", "HOME_WIN"),
+        "home": ("RESULT_1X2", "HOME_WIN"),
+        "home win": ("RESULT_1X2", "HOME_WIN"),
+        "home(1)": ("RESULT_1X2", "HOME_WIN"),
+        "x": ("RESULT_1X2", "DRAW"),
+        "draw": ("RESULT_1X2", "DRAW"),
+        "draw(x)": ("RESULT_1X2", "DRAW"),
+        "2": ("RESULT_1X2", "AWAY_WIN"),
+        "away": ("RESULT_1X2", "AWAY_WIN"),
+        "away win": ("RESULT_1X2", "AWAY_WIN"),
+        "away(2)": ("RESULT_1X2", "AWAY_WIN"),
+        "1x": ("DOUBLE_CHANCE", "HOME_OR_DRAW"),
+        "home win or draw(1x)": ("DOUBLE_CHANCE", "HOME_OR_DRAW"),
+        "x2": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
+        "away win or draw(x2)": ("DOUBLE_CHANCE", "DRAW_OR_AWAY"),
+        "12": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
+        "home or away(12)": ("DOUBLE_CHANCE", "HOME_OR_AWAY"),
+        "gg": ("BTTS", "BTTS_YES"),
+        "btts": ("BTTS", "BTTS_YES"),
+        "over 1.5": ("TOTAL_GOALS", "TOTAL_OVER_1_5"),
+        "over 2.5": ("TOTAL_GOALS", "TOTAL_OVER_2_5"),
+        "ov2.5": ("TOTAL_GOALS", "TOTAL_OVER_2_5"),
+        "under 2.5": ("TOTAL_GOALS", "TOTAL_UNDER_2_5"),
+        "under 3.5": ("TOTAL_GOALS", "TOTAL_UNDER_3_5"),
+    }
+    return aliases.get(key)
 
 
 def agreement_for_selection(

@@ -205,7 +205,7 @@ def test_freesoccertips_incident_labels_keep_original_source_text() -> None:
         <span class="fst-team2">1. FC Magdeburg</span></a></td>
         <td class="fst-col-prediction">BTTS Yes (2:1)</td><td class="fst-col-odds">1.53</td></tr>
       <tr><td><span class="fst-team1">Other FC</span> – <span class="fst-team2">Rivals</span></td>
-        <td class="fst-col-prediction">Mystery Special (1:0)</td></tr>
+        <td class="fst-col-prediction">BTTS No (1:0)</td></tr>
     </table>
     """
     config, _ = inspect(html, "text/html", "Africa/Lagos")
