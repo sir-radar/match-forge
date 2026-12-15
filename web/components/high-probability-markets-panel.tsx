@@ -1,10 +1,11 @@
 "use client";
 
-import type { FixtureHighProbabilityMarkets } from "@/lib/contracts";
+import type { Fixture, FixtureHighProbabilityMarkets, HighProbabilityMarketOutcome } from "@/lib/contracts";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 
 type Props = {
   data: FixtureHighProbabilityMarkets | null;
+  fixtureStatus?: Fixture["status"];
   loading: boolean;
   error: string | null;
   retry: () => void;
@@ -26,7 +27,22 @@ function thresholdSourceLabel(source: string) {
   return "Fallback default";
 }
 
-export function HighProbabilityMarketsPanel({ data, loading, error, retry }: Props) {
+function marketDisplayName(marketID: string, marketName: string) {
+  if (marketID === "BTTS") return "Both Teams to Score (BTTS)";
+  return marketName;
+}
+
+function optionOutcomeClasses(outcome: HighProbabilityMarketOutcome | null | undefined, isFinallySettled: boolean): string {
+  if (!isFinallySettled || !outcome || outcome === "VOID") {
+    return "border-mf-high bg-mf-container";
+  }
+  if (outcome === "WON") {
+    return "border-mf-primary/40 bg-emerald-950/35";
+  }
+  return "border-mf-error/40 bg-rose-950/35";
+}
+
+export function HighProbabilityMarketsPanel({ data, fixtureStatus, loading, error, retry }: Props) {
   if (loading && !data) return <ResourceLoading label="Loading qualifying markets" />;
   if (error && !data) return <ResourceError message={error} retry={retry} />;
   if (!data || data.markets.length === 0) {
@@ -38,6 +54,13 @@ export function HighProbabilityMarketsPanel({ data, loading, error, retry }: Pro
     );
   }
 
+  const isFinallySettled =
+    fixtureStatus === "FINISHED" &&
+    data.markets.length > 0 &&
+    data.markets.every((m) => m.outcome === "WON" || m.outcome === "LOST" || m.outcome === "VOID");
+  const showOutcomeSummary =
+    isFinallySettled && data.outcome?.status === "SETTLED" && data.outcome.eligible_count > 0;
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-mf-low px-3 py-2 text-xs text-mf-muted">
@@ -46,26 +69,40 @@ export function HighProbabilityMarketsPanel({ data, loading, error, retry }: Pro
           distinct qualifying {data.qualifying_count === 1 ? "market" : "markets"} ·{" "}
           {data.markets.length} model {data.markets.length === 1 ? "prediction" : "predictions"} ·{" "}
           Global default {data.global_default_threshold_pct.toFixed(2)}%
+          {showOutcomeSummary ? (
+            <>
+              {" · "}
+              <strong className="font-mono text-mf-ink">
+                {data.outcome!.won_count}/{data.outcome!.eligible_count}
+              </strong>{" "}
+              succeeded
+            </>
+          ) : null}
         </span>
         <span className="font-mono">Policy v{data.policy_version}</span>
       </div>
 
       <div className="space-y-2">
-        {data.markets.map((entry) => (
-          <article
-            key={`${entry.model_id}-${entry.model_version}-${entry.market_id}-${entry.selection_key}`}
-            className="rounded border border-mf-high bg-mf-container p-3"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-mf-ink">{entry.market_name}</span>
-                  <span className="rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-muted">
-                    {entry.category}
-                  </span>
+        {data.markets.map((entry) => {
+          const settledOutcome = isFinallySettled ? entry.outcome ?? undefined : undefined;
+          return (
+            <article
+              key={`${entry.model_id}-${entry.model_version}-${entry.market_id}-${entry.selection_key}`}
+              data-market-outcome={settledOutcome}
+              className={`rounded border p-3 ${optionOutcomeClasses(entry.outcome, isFinallySettled)}`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-mf-ink">
+                      {marketDisplayName(entry.market_id, entry.market_name)}
+                    </span>
+                    <span className="rounded bg-mf-high px-1.5 py-0.5 font-mono text-[11px] text-mf-muted">
+                      {entry.category}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-sm text-mf-secondary">{entry.selection_label}</p>
                 </div>
-                <p className="mt-0.5 text-sm text-mf-secondary">{entry.selection_label}</p>
-              </div>
               <div className="text-right font-mono">
                 <div className="text-lg font-semibold text-mf-primary">
                   {entry.probability_pct.toFixed(2)}%
@@ -101,7 +138,8 @@ export function HighProbabilityMarketsPanel({ data, loading, error, retry }: Pro
               </div>
             </dl>
           </article>
-        ))}
+          );
+        })}
       </div>
 
       <p className="text-xs text-mf-muted">

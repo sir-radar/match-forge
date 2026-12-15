@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FixtureGroup, FixtureVisibility, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureGroup, FixtureHighProbabilitySummary, FixtureVisibility, ProductEvent, ProductEventInvalidation } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { ProbabilityBar } from "@/components/probability-bar";
@@ -220,7 +220,7 @@ function FixtureRow({ fixture, competition, possibleDuplicates, expanded, toggle
   return <article data-fixture-id={fixture.id} className={`fixture ${expanded ? "expanded" : ""}`}>
     <button className="fixture-summary" aria-expanded={expanded} aria-controls={panelId} onClick={toggle}>
       <FixtureKickoffStatus fixture={fixture} now={now} />
-      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><span className="away-team"><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.high_probability_markets && fixture.high_probability_markets.qualifying_count > 0 && <HighProbabilityMarker count={fixture.high_probability_markets.qualifying_count} />}</span>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
+      <span className={`teams${fixture.rivalry ? " has-rivalry" : ""}`}><strong>{fixture.home.name}<Scorers fixture={fixture} side="HOME" /></strong><i>vs</i><span className="away-team"><strong>{fixture.away.name}<Scorers fixture={fixture} side="AWAY" /></strong>{fixture.high_probability_markets && fixture.high_probability_markets.qualifying_count > 0 && <HighProbabilityMarker summary={fixture.high_probability_markets} fixtureStatus={fixture.status} />}</span>{fixture.rivalry && <RivalryBadge rivalry={fixture.rivalry} />}{possibleDuplicates && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning">Possible duplicate</span>}{fixture.visibility && <span className="col-span-full justify-self-start rounded bg-mf-high px-1.5 py-0.5 text-xs text-mf-warning" title={VISIBILITY_DETAIL[fixture.visibility]}>{VISIBILITY_LABEL[fixture.visibility]}</span>}</span>
       <span className="score">{fixtureScore(fixture)}</span>
       <span className="forecast-cell">{forecast ? <ProbabilityBar values={forecast.probabilities} /> : <span className="availability">{availabilityLabel(fixture.forecast_availability)}</span>}</span>
       <span className="xg">{forecast ? `λ ${forecast.expected_home_goals.toFixed(2)} · ${forecast.expected_away_goals.toFixed(2)}` : "—"}</span>
@@ -312,17 +312,21 @@ function timeLabel(value: string) { if (isDateOnlyKickoff(value)) return "TBC"; 
 function availabilityLabel(value: string) { return value === "NOT_ENOUGH_HISTORY" ? "Not enough history" : value === "SOURCE_DATA_INCOMPLETE" ? "Source incomplete" : value === "TEMPORARILY_UNAVAILABLE" ? "Temporarily unavailable" : "Forecast unavailable"; }
 function fixtureCount(groups: FixtureGroup[] | null) { return groups?.reduce((total, group) => total + group.fixtures.length, 0) ?? "—"; }
 
-function HighProbabilityMarker({ count }: { count: number }) {
-  const label = `${count} high-probability ${count === 1 ? "market" : "markets"}`;
+function HighProbabilityMarker({ summary, fixtureStatus }: { summary: FixtureHighProbabilitySummary; fixtureStatus: Fixture["status"] }) {
+  const settled = fixtureStatus === "FINISHED" && summary.outcome?.status === "SETTLED" && summary.outcome.eligible_count > 0;
+  const display = settled ? `${summary.outcome!.won_count}/${summary.outcome!.eligible_count}` : String(summary.qualifying_count);
+  const label = settled
+    ? `${summary.outcome!.won_count} of ${summary.outcome!.eligible_count} high-probability markets succeeded`
+    : `${summary.qualifying_count} high-probability ${summary.qualifying_count === 1 ? "market" : "markets"}`;
   return (
     <span
       className="hp-indicator"
       data-testid="high-probability-indicator"
       title={label}
-      aria-label={`High-Probability Markets: ${count}`}
+      aria-label={`High-Probability Markets: ${display}`}
     >
       <span className="hp-dot" aria-hidden="true" />
-      {count}
+      {display}
     </span>
   );
 }
