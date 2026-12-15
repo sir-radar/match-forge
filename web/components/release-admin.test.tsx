@@ -116,7 +116,7 @@ describe("release Admin", () => {
     expect(screen.getByText(/159 documented exclusions/)).toBeVisible();
     expect(screen.getByText("3.79 GB per day")).toBeVisible();
     expect(screen.getByRole("link", { name: "PR #301" })).toHaveAttribute("href", blocked.pull_request.url);
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|Pause|Resume|Exempt/ })).toBeNull();
     expect(screen.queryByRole("navigation", { name: "Release history pages" })).toBeNull();
   });
 
@@ -343,7 +343,7 @@ describe("release Admin", () => {
     expect(screen.getByText(/no rows change while migrating/)).toBeVisible();
     expect(screen.getByText(/Backup policy: verified checksum ·/)).toBeVisible();
     expect(screen.getByText("Build: 5 min 12 s")).toBeVisible();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|Pause|Resume|Exempt/ })).toBeNull();
   });
 
   it("tells targeted points from complete ones and shows what each rehearsal proved", () => {
@@ -708,4 +708,95 @@ it("displays applied owner operation-declaration exemptions in release details",
   render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: succeeded, releases: [succeeded] })} createSource={() => fakeSource().source} />);
   expect(screen.getByText("Owner operation-declaration exemptions applied (1)")).toBeVisible();
   expect(screen.getByText(/Frontend-only cleanup; no operation required\./)).toBeVisible();
+});
+
+describe("Running version unblock icon button", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is disabled when no unblock action is available and resumes deployments when paused", async () => {
+    const succeeded = { ...blocked, state: "SUCCEEDED", step: "VERIFY", blocked_reason: null };
+    const cleanView = parseReleaseView({
+      ...view(),
+      latest_merged: succeeded,
+      releases: [succeeded],
+      deployment_pause: { paused: false },
+    });
+    const { unmount } = render(<ReleaseAdmin initial={cleanView} createSource={() => fakeSource().source} />);
+    const runningBox = screen.getByRole("region", { name: "Running version" });
+    const disabledBtn = within(runningBox).getByRole("button", { name: "No blocked release agent actions" });
+    expect(disabledBtn).toBeDisabled();
+    unmount();
+
+    const pausedView: ReleaseView = { ...cleanView, deployment_pause: { paused: true, paused_at: "2026-11-17T10:10:00Z" } };
+    const request = vi.fn(async () => Response.json({ paused: false }));
+    vi.stubGlobal("fetch", request);
+    render(<ReleaseAdmin initial={pausedView} createSource={() => fakeSource().source} />);
+    const pausedRunningBox = screen.getByRole("region", { name: "Running version" });
+
+    const resumeBtn = within(pausedRunningBox).getByRole("button", { name: "Unblock release agent: resume deployments" });
+    expect(resumeBtn).toBeEnabled();
+    fireEvent.click(resumeBtn);
+    await waitFor(() => expect(request).toHaveBeenCalledWith(
+      "/admin/api/releases/deployment-pause",
+      expect.objectContaining({ method: "POST", body: '{"paused":false}' }),
+    ));
+    expect(await within(pausedRunningBox).findByText("Deployments resumed.")).toBeVisible();
+  });
+
+  it("queues a release retry when a retry token is available", async () => {
+    const token = "d".repeat(32);
+    const failed = { ...blocked, state: "FAILED", step: "PREPARE", blocked_reason: null, outcome: "Timed out.", retry_action: { token } };
+    const retryView = parseReleaseView({ ...view(), latest_merged: failed, releases: [failed] });
+    const request = vi.fn(async () => new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+
+    render(<ReleaseAdmin initial={retryView} createSource={() => fakeSource().source} />);
+    const runningBox = screen.getByRole("region", { name: "Running version" });
+    const retryBtn = within(runningBox).getByRole("button", { name: /Unblock release agent: retry release/ });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => expect(request).toHaveBeenCalledWith(
+      "/admin/api/releases/retry",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ release_id: failed.release_id, sha: failed.sha, request_id: token }),
+      }),
+    ));
+    expect(await within(runningBox).findByText(/Retry queued for/)).toBeVisible();
+  });
+
+  it("resumes paused operations when no deployment pause or release retry is active", async () => {
+    const succeeded = { ...blocked, state: "SUCCEEDED", step: "VERIFY", blocked_reason: null };
+    const opView = parseReleaseView({
+      ...view(),
+      latest_merged: succeeded,
+      releases: [succeeded],
+      active_operations: [{
+        id: "op-1",
+        handler: "verify-migration-ledger@1",
+        classification: "MANUAL",
+        purpose: "Op 1",
+        environment: "operating",
+        database: "football",
+        source_pr: 395,
+        merge_sha: next,
+        depends_on: [],
+        status: "PAUSED",
+        pause_action: "RESUME",
+      }],
+    });
+    const request = vi.fn(async () => Response.json({ operation_id: "op-1", paused: false, status: "PAUSED" }));
+    vi.stubGlobal("fetch", request);
+
+    render(<ReleaseAdmin initial={opView} createSource={() => fakeSource().source} />);
+    const runningBox = screen.getByRole("region", { name: "Running version" });
+    const opBtn = within(runningBox).getByRole("button", { name: "Unblock release agent: resume or retry operations" });
+    fireEvent.click(opBtn);
+
+    await waitFor(() => expect(request).toHaveBeenCalledWith(
+      "/admin/api/releases/operations/pause",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ operation_id: "op-1", paused: false }) }),
+    ));
+    expect(await within(runningBox).findByText("Requested operation resume and retry.")).toBeVisible();
+  });
 });
