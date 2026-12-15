@@ -37,7 +37,9 @@ FROM football.product_sync_runs r
 WHERE r.finished_at > now() - $2::interval
   AND (
       (r.status = 'CANCELLED' AND r.error_message = $1
-       AND ((r.sync_type = ANY($3) AND NOT r.parameters ? 'scheduled_history')
+       AND ((r.sync_type = ANY($3) AND NOT r.parameters ? 'scheduled_history'
+             AND (coalesce(r.parameters->>'initiator', '') NOT LIKE '%SCHEDULE%'
+                  OR r.parameters->>'initiator' = 'FULL_SYNC_SCHEDULE'))
             OR r.parameters->>'soccerway_manual' = 'true'))
       OR (r.status = 'FAILED'
           AND (r.parameters->>'soccerway_manual' = 'true' OR r.sync_type = 'ALL_DATA')

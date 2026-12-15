@@ -820,14 +820,14 @@ is bounded:
 | Results | The ordinary path: a missing final is applied, an `UNKNOWN`-basis final with the same score gains its basis, and a different final for a settled fixture is a `product_source_result_conflicts` row, not a change. Official results keep precedence. Settlement, history, form and standings follow the existing triggers. |
 | Recovery | The shared recovery pass replays retained evidence and requests listings only inside their window; per-fixture outcomes are in `product_result_recovery_state`. Checkpoints are `product_provider_refresh_state` rows: an interrupted run resumes at the reads still due, failures back off from 30 minutes to 6 hours, and a competition that does not align is read again after three days. |
 
-Soccerway does three jobs, each with its own run type, lane and Admin
+Soccerway does three jobs, each with its own run type, lane, schedule and Admin
 metrics, so a failure in one never stops the others:
 
 | Job | Run type and lane | Schedule | What it does |
 | --- | --- | --- | --- |
 | Recurring result recovery | `RESULT_RECOVERY` (`RESULT_RECOVERY`) | `MATCHFORGE_RESULT_RECOVERY_INTERVAL` | The table above. Soccerway runs whatever FotMob's and PitchAPI's health, not only when they fail. |
-| Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | [Full Sync](#full-sync-order) daily, or manual | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
-| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | Manual-only (automatic scheduling permanently disabled; `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` cannot reactivate it) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only when selected dates intersect the daily listing window (or for a full history). |
+| Fixture sync | `SOCCERWAY_FIXTURES` (`SOCCERWAY_FIXTURES`), `soccerway-fixtures` | `MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL` (default `15m`; a scheduled start skips a claimed lane) | [Independent fixture acquisition](#soccerway-independent-fixture-acquisition) only. |
+| Historical backfill and mapping repair | `SOCCERWAY_BACKFILL` (`SOCCERWAY_BACKFILL`), `soccerway-backfill` | Manual-only (automatic scheduling permanently disabled; `MATCHFORGE_SOCCERWAY_BACKFILL_INTERVAL` cannot reactivate it) | [Soccerway historical backfill](#soccerway-historical-backfill); fixture acquisition runs here only when selected dates intersect the daily listing window (or full history without the fixture lane). |
 | Primary live scores | `SOCCERWAY_LIVE` (`LIVE_SOCCERWAY`), `soccerway-live` | `MATCHFORGE_OPERATIONAL_SYNC_INTERVAL` starts a session when none runs; off with `MATCHFORGE_SOCCERWAY_LIVE_ENABLED=false` | See below. |
 
 #### Soccerway independent fixture acquisition
@@ -844,11 +844,13 @@ what was already acquired. A failed, empty or partial listing removes nothing.
 Identity conflicts are held with their reason. Each run reports per day and in
 total: fetched, admitted, updated, mapped, held, failed, skipped and requests.
 
-[Full Sync](#full-sync-order) reads the whole served window every day. A manual sync
-uses the `SOCCERWAY_FIXTURES` lane: the selected UTC days, up to seven days ahead, read
-even when fresh.
+It runs on its own `SOCCERWAY_FIXTURES` lane (scheduled: the rolling window;
+manual: the selected UTC days, up to seven days ahead, read even when fresh).
 The general history backfill dispatches Soccerway history to `SOCCERWAY_BACKFILL`,
-so it neither duplicates a lane's work nor waits on it.
+so it neither duplicates a lane's work nor waits on it. [Full Sync](#full-sync-order)
+reads yesterday through tomorrow and leaves later days to this lane. With
+`MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL=0` the fixture lane is off,
+`SOCCERWAY_BACKFILL` acquires fixtures inline and Full Sync reads the whole window.
 
 #### Soccerway post-match details
 
@@ -1340,18 +1342,20 @@ provider that had one (Soccerway 382 of 382, PitchAPI 35 of 35, FotMob 19 of 19)
 
 ### Full Sync order
 
-**Daily run.** Full Sync is the only scheduled bulk acquisition. Live scores, result
-recovery (including SoccerVital's daily post-match retrieval) and the daily official-source
-cycle keep their own schedules. The API starts it at 01:00 `Africa/Lagos`, whatever the host's timezone,
-as the same `ALL_DATA` run **Run Full Sync** starts on Admin Data Sync; the run records
-`FULL_SYNC_SCHEDULE` or the Admin as its `initiator`. A Lagos day has one scheduled run,
-whose identity is derived from the date, so a restart or a second API process cannot start
-it twice. A start missed while the API or the host was down is made up later the same
-day, and one refused because another bulk run holds its lanes is tried again every
-minute. `MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns the daily run off.
+**Daily run.** The API starts one Full Sync at 01:00 `Africa/Lagos`, whatever the host's
+timezone, as the same `ALL_DATA` run **Run Full Sync** starts on Admin Data Sync; the run
+records `FULL_SYNC_SCHEDULE` or the Admin as its `initiator`. A Lagos day has one scheduled
+run, whose identity is derived from the date, so a restart or a second API process cannot
+start it twice. A start missed while the API or the host was down is made up until 06:00
+Lagos; a deployment or restart after that starts no bulk run that day, while an interrupted
+run is still resumed. A start refused because another bulk run holds its lanes is tried
+again every minute. `MATCHFORGE_FULL_SYNC_SCHEDULE=off` turns the daily run off.
 
-Every provider also keeps its own manual sync, which runs only that provider and has no
-schedule.
+The daily run adds no schedule and removes none. The Soccerway fixture lane, external
+prediction collection, scheduled history, live scores, result recovery (including
+SoccerVital's 03:30 post-match retrieval) and every provider's manual sync keep their own
+cadence; the lane gates below keep Full Sync and a provider's own run from reading the
+same listings at once.
 
 Full Sync (`ALL_DATA`, `sync-all`) schedules steps by what each one needs
 (`football.product.full_sync`). A step starts once its needs have ended, whatever their
@@ -1380,7 +1384,8 @@ picks up changed fixtures once Full Sync releases the `FORECASTS` lane.
 
 **Eligibility.** `full_sync_providers()` lists the adapters; a new provider needs an entry
 there and joins the daily run, the dashboard and step retries; a test fails while a provider
-the API can sync has none. The installation setting and the provider control ledger decide whether one runs. A
+the API can sync has none. API-Football is not in that list: its two steps (fixtures, then
+the history queue) always run first, and every other step waits for its fixtures. The installation setting and the provider control ledger decide whether one runs. A
 disabled or suspended provider is `SKIPPED` (`reason` `DISABLED` or `SUSPENDED`), and Full Sync never changes
 its controls. Access cooldowns, retry-after times and exhausted budgets defer the step
 and record when it may run again (`reason` `UNAVAILABLE` while a provider keeps refusing
@@ -1389,8 +1394,8 @@ access). External sources come from their own registry.
 **Busy providers.** A provider whose own lane is running is not read twice: its step waits
 in the queue, without using a slot, for up to 20 minutes (FotMob 60) and uses that run's
 result when it succeeded and covered the same days. FotMob and PitchAPI yield again to a
-scheduled run that starts meanwhile. A Soccerway or SoccerVital fixture sync cannot start
-while Full Sync reads that provider.
+scheduled run that starts meanwhile. The Soccerway and SoccerVital fixture schedules wait
+while Full Sync reads them.
 
 **Retries.** Lock and statement timeouts, lost connections and server errors are tried up to
 three times, with exponential backoff and jitter. Refusals (401, 403, 429) and defects are

@@ -377,7 +377,7 @@ Admin Data Sync can recheck mapped results and refresh completed history
 scopes. The independent result recovery schedule and UTC selectors are
 documented in the [operator CLI guide](docs/cli.md#operational-sync).
 
-The API reads every enabled provider in one Full Sync at 01:00 `Africa/Lagos` each day ([Full Sync order](docs/source-acquisition.md#full-sync-order)). No other timer is needed; disable an installed `matchforge-mvp-refresh.timer`.
+The API starts one Full Sync at 01:00 `Africa/Lagos` each day, API-Football first ([Full Sync order](docs/source-acquisition.md#full-sync-order)). It replaces the former 06:00 `matchforge-mvp-refresh` systemd timer (API-Football sync and external predictions), whose units were removed; disable an installed copy. Provider fixture, prediction, official-source, live and recovery schedules are unchanged.
 
 ## Documentation
 

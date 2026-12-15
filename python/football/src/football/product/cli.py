@@ -2201,9 +2201,9 @@ def _soccerway_backfill(
     _with_progress(sync, args.database_url)
     acquisition: dict[str, object] | None = None
     in_listing_window = dates is not None and bool(acquisition_days(today, dates))
-    if in_listing_window or dates is None:
-        # Daily listings are read only when the requested range intersects Soccerway's
-        # daily listing window; a full history reads them all.
+    if in_listing_window or (dates is None and not _soccerway_fixture_lane()):
+        # Only read daily listings when the requested range intersects Soccerway's
+        # daily listing window (or when full history runs without a fixture lane).
         sync.progress("Acquiring Soccerway daily fixtures")
         acquisition = acquire_soccerway_fixtures(
             sync, client, dates=dates, forced=dates is not None
@@ -2265,6 +2265,15 @@ def _soccerway_fixtures(
         incremental=bool(getattr(args, "incremental", False)),
     )
     return {"mode": "FIXTURE_ACQUISITION", "ended": "COMPLETED", "fixture_acquisition": acquisition}
+
+
+def _soccerway_fixture_lane() -> bool:
+    """Whether SOCCERWAY_FIXTURES runs on its own schedule (the API's
+    MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL, default fifteen minutes). The
+    backfills then leave current and upcoming fixtures to it, and Full Sync leaves it the
+    days after tomorrow."""
+    interval = os.environ.get("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", "15m").strip()
+    return _soccerway_enabled() and interval not in {"0", "0s", "0m", "0h"}
 
 
 def _soccerway_backfill_spacing(connection: psycopg.Connection[Any]) -> float:
@@ -2817,6 +2826,9 @@ def _full_sync_steps(
             "API-Football history queue",
             "API_FOOTBALL",
             partial(_full_sync_api_football_history, args),
+            # A manual API-Football sync also works through the history queue, so it
+            # is this step's retry too.
+            "MVP_SYNC",
             provider="api_football",
             after=("mvp",),
         ),
@@ -2994,8 +3006,9 @@ def _full_sync_soccerway(
 ) -> dict[str, object]:
     sync, client = _soccerway_sync(connection, args.data_root)
     sync.progress = report
-    # Nothing else reads Soccerway's listings on a schedule, so take the whole lookahead.
-    return acquire_soccerway_fixtures(sync, client)
+    # The fixture lane reads the full lookahead on its own schedule; without it Full Sync
+    # is the only reader and takes the whole window.
+    return acquire_soccerway_fixtures(sync, client, incremental=_soccerway_fixture_lane())
 
 
 def _full_sync_pitchapi(

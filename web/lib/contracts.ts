@@ -565,6 +565,8 @@ export type ProviderMatchdayCoverage = {
   stats_coverage_pct?: number | null;
 };
 export type ProviderConfiguration = {
+  history_sync_enabled?: boolean;
+  history_sync_interval?: string;
   fotmob_enabled: boolean;
   pitchapi_enabled: boolean;
   operational_sync_interval: string;
@@ -572,8 +574,10 @@ export type ProviderConfiguration = {
   soccerway_live_enabled?: boolean;
   soccerway_automatic_backfill_enabled?: boolean;
   soccerway_manual_backfill_enabled?: boolean;
+  soccerway_fixtures_enabled?: boolean;
   soccervital_enabled?: boolean;
   soccervital_live_enabled?: boolean;
+  soccervital_sync_interval_seconds?: number;
 };
 export type ProviderHistoryProgress = {
   provider: "fotmob" | "pitchapi";
@@ -1240,12 +1244,16 @@ export function parseSyncRuns(value: unknown): SyncRunsResponse {
       fotmob_enabled: boolean(providerConfiguration.fotmob_enabled, "fotmob_enabled"),
       pitchapi_enabled: boolean(providerConfiguration.pitchapi_enabled, "pitchapi_enabled"),
       operational_sync_interval: text(providerConfiguration.operational_sync_interval, "operational_sync_interval"),
+      history_sync_enabled: providerConfiguration.history_sync_enabled === undefined ? undefined : boolean(providerConfiguration.history_sync_enabled, "history_sync_enabled"),
+      history_sync_interval: providerConfiguration.history_sync_interval === undefined ? undefined : text(providerConfiguration.history_sync_interval, "history_sync_interval"),
       ...(providerConfiguration.soccerway_enabled === undefined ? {} : { soccerway_enabled: boolean(providerConfiguration.soccerway_enabled, "soccerway_enabled") }),
       ...(providerConfiguration.soccerway_live_enabled === undefined ? {} : { soccerway_live_enabled: boolean(providerConfiguration.soccerway_live_enabled, "soccerway_live_enabled") }),
       ...(providerConfiguration.soccerway_automatic_backfill_enabled === undefined ? {} : { soccerway_automatic_backfill_enabled: boolean(providerConfiguration.soccerway_automatic_backfill_enabled, "soccerway_automatic_backfill_enabled") }),
       ...(providerConfiguration.soccerway_manual_backfill_enabled === undefined ? {} : { soccerway_manual_backfill_enabled: boolean(providerConfiguration.soccerway_manual_backfill_enabled, "soccerway_manual_backfill_enabled") }),
+      ...(providerConfiguration.soccerway_fixtures_enabled === undefined ? {} : { soccerway_fixtures_enabled: boolean(providerConfiguration.soccerway_fixtures_enabled, "soccerway_fixtures_enabled") }),
       ...(providerConfiguration.soccervital_enabled === undefined ? {} : { soccervital_enabled: boolean(providerConfiguration.soccervital_enabled, "soccervital_enabled") }),
       ...(providerConfiguration.soccervital_live_enabled === undefined ? {} : { soccervital_live_enabled: boolean(providerConfiguration.soccervital_live_enabled, "soccervital_live_enabled") }),
+      ...(providerConfiguration.soccervital_sync_interval_seconds === undefined ? {} : { soccervital_sync_interval_seconds: integer(providerConfiguration.soccervital_sync_interval_seconds, "soccervital_sync_interval_seconds", 0) }),
     } : { fotmob_enabled: false, pitchapi_enabled: false, operational_sync_interval: "0s" },
     coverage: envelope.coverage === null ? null : parseHistoricalCoverage(envelope.coverage),
   };
@@ -1652,7 +1660,7 @@ export type LiveEventDelivery = {
   p50_seconds: number | null; p95_seconds: number | null; max_seconds: number | null;
   pending: number; oldest_pending_seconds: number | null;
 };
-export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; delivery: LiveEventDelivery | null; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; soccerway_automatic_backfill_enabled?: boolean; soccerway_manual_backfill_enabled?: boolean; soccervital_enabled?: boolean; soccervital_live_enabled?: boolean; operational_sync_interval: string }; providers: LiveProvider[] };
+export type LiveSyncProviders = { window: string; observed_at: string; checkpoint?: string; delivery: LiveEventDelivery | null; configuration: { fotmob_enabled: boolean; pitchapi_enabled: boolean; pitchapi_live_enabled: boolean; soccerway_live_enabled: boolean; soccerway_automatic_backfill_enabled?: boolean; soccerway_manual_backfill_enabled?: boolean; soccerway_fixtures_enabled?: boolean; soccervital_enabled?: boolean; soccervital_live_enabled?: boolean; soccervital_sync_interval_seconds?: number; operational_sync_interval: string }; providers: LiveProvider[] };
 
 function countRecord(value: unknown, field: string): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value, field)).map(([key, entry]) => [key, integer(entry, `${field}.${key}`, 0)]));
@@ -1767,8 +1775,10 @@ export function parseLiveSyncProviders(value: unknown): LiveSyncProviders {
       soccerway_live_enabled: configuration.soccerway_live_enabled === undefined ? false : boolean(configuration.soccerway_live_enabled, "soccerway_live_enabled"),
       ...(configuration.soccerway_automatic_backfill_enabled === undefined ? {} : { soccerway_automatic_backfill_enabled: boolean(configuration.soccerway_automatic_backfill_enabled, "soccerway_automatic_backfill_enabled") }),
       ...(configuration.soccerway_manual_backfill_enabled === undefined ? {} : { soccerway_manual_backfill_enabled: boolean(configuration.soccerway_manual_backfill_enabled, "soccerway_manual_backfill_enabled") }),
+      ...(configuration.soccerway_fixtures_enabled === undefined ? {} : { soccerway_fixtures_enabled: boolean(configuration.soccerway_fixtures_enabled, "soccerway_fixtures_enabled") }),
       ...(configuration.soccervital_enabled === undefined ? {} : { soccervital_enabled: boolean(configuration.soccervital_enabled, "soccervital_enabled") }),
       ...(configuration.soccervital_live_enabled === undefined ? {} : { soccervital_live_enabled: boolean(configuration.soccervital_live_enabled, "soccervital_live_enabled") }),
+      ...(configuration.soccervital_sync_interval_seconds === undefined ? {} : { soccervital_sync_interval_seconds: integer(configuration.soccervital_sync_interval_seconds, "soccervital_sync_interval_seconds", 0) }),
       operational_sync_interval: text(configuration.operational_sync_interval, "operational_sync_interval"),
     },
     providers: array(envelope.providers, "providers").map(parseLiveProvider),

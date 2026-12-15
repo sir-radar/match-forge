@@ -68,6 +68,7 @@ class FullSync:
         for name in ("FOTMOB", "PITCHAPI", "SOCCERWAY", "SOCCERVITAL"):
             monkeypatch.setenv(f"MATCHFORGE_{name}_ENABLED", "true")
         monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
+        monkeypatch.delenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", raising=False)
         monkeypatch.delenv("MATCHFORGE_SYNC_RUN_ID", raising=False)
         monkeypatch.delenv("MATCHFORGE_PROVIDER_HOLDS", raising=False)
         monkeypatch.setattr("psycopg.connect", lambda *_a, **_k: Connection())
@@ -240,8 +241,8 @@ def test_independent_providers_run_at_once_and_fotmob_runs_last(sync: FullSync) 
         "soccervital": (FROM, TO),
         "fotmob": (FROM, TO),
     }
-    # Nothing else reads Soccerway on a schedule, so the whole lookahead is read here.
-    assert sync.soccerway_options == {}
+    # The Soccerway lane keeps the far lookahead while it runs on its own schedule.
+    assert sync.soccerway_options == {"incremental": True}
 
 
 def test_every_provider_the_api_can_sync_has_a_full_sync_step() -> None:
@@ -630,6 +631,20 @@ def test_steps_say_why_they_did_not_run_and_what_they_read(
     assert found["fotmob"]["records"] == {"acquired": 9, "processed": 7}
     assert found["fotmob"]["sync_type"] == "FOTMOB_SYNC"
     assert found["fixture_history"]["sync_type"] is None
+
+
+def test_api_football_runs_first_and_both_its_steps_can_be_retried(sync: FullSync) -> None:
+    result = sync.run()
+
+    first = result["pipeline"]["stages"][0]
+    assert first["name"] == "API_FOOTBALL"
+    assert [step["name"] for step in first["steps"]] == ["mvp", "api_football_history"]
+    # No other provider starts before API-Football's fixtures have ended.
+    others = [name for name in sync.started() if name not in {"mvp", "api_football_history"}]
+    assert all(sync.position("end", "mvp") < sync.position("start", name) for name in others)
+    # A manual MVP_SYNC reads the fixtures and works through the history queue.
+    found = steps(result)
+    assert found["mvp"]["sync_type"] == found["api_football_history"]["sync_type"] == "MVP_SYNC"
 
 
 @pytest.mark.parametrize(
