@@ -371,6 +371,231 @@ export type PerformancePage = {
   checkpoint?: string;
 };
 
+export type PerformancePeriod = {
+  period: string;
+  forecasts: number;
+  outcome_hit_rate: number;
+  brier: number;
+  baseline_brier: number;
+  brier_skill: number | null;
+  log_loss: number;
+  total_goals_hit_rate: number;
+  btts_hit_rate: number;
+};
+
+export type PerformanceDistribution = {
+  periods: number;
+  min_hit_rate: number;
+  median_hit_rate: number;
+  max_hit_rate: number;
+  min_brier: number;
+  median_brier: number;
+  max_brier: number;
+  std_brier: number;
+  min_brier_skill: number | null;
+  median_brier_skill: number | null;
+  max_brier_skill: number | null;
+};
+
+export type PerformanceSeason = {
+  season: string;
+  forecasts: number;
+  outcome_hit_rate: number;
+  brier: number;
+  baseline_brier: number;
+  brier_skill: number | null;
+  log_loss: number;
+  total_goals_hit_rate: number;
+  btts_hit_rate: number;
+  avg_goals: number;
+  over_2_5_rate: number;
+  btts_rate: number;
+};
+
+export type PerformanceTrend = {
+  direction: "IMPROVING" | "DECLINING" | "STABLE" | "INSUFFICIENT_DATA";
+  brier_delta: number | null;
+  recent_forecasts: number;
+};
+
+export type EntertainmentProfile = {
+  verified_matches: number;
+  avg_goals: number | null;
+  over_1_5_rate: number | null;
+  over_2_5_rate: number | null;
+  over_3_5_rate: number | null;
+  btts_rate: number | null;
+  draw_rate: number | null;
+  home_win_rate: number | null;
+  away_win_rate: number | null;
+  high_scoring_rate: number | null;
+  goalless_rate: number | null;
+};
+
+export type CoverageProfile = {
+  total_fixtures: number;
+  finished_verified: number;
+  scheduled_fixtures: number;
+  postponed_fixtures: number;
+  cancelled_fixtures: number;
+  abandoned_fixtures: number;
+  unresolved_fixtures: number;
+  settled_forecast_coverage: number | null;
+  capability_score: number;
+  coverage_score: number;
+  availability_status: string;
+  forecast_available: boolean;
+  results_available: boolean;
+  fixtures_available: boolean;
+  standings_available: boolean;
+  h2h_available: boolean;
+  xg_available: boolean;
+  team_stats_available: boolean;
+  updated_at: string;
+  latest_kickoff_at: string | null;
+  freshness_days: number | null;
+  is_stale: boolean;
+};
+
+export type LeagueIntelligenceRow = {
+  competition_id: string;
+  league: string;
+  country: string;
+  continent: string;
+  division: number | null;
+  competition_type: string;
+  season_label: string;
+  report_status: string;
+  rating: "UNRATED" | "WATCH" | "GOOD" | "STRONG";
+  sample_confidence: "HIGH" | "MODERATE" | "LIMITED" | "INSUFFICIENT";
+  forecasts: number;
+  outcome_hit_rate: number | null;
+  brier: number | null;
+  log_loss: number | null;
+  baseline_brier: number | null;
+  baseline_log_loss: number | null;
+  brier_skill: number | null;
+  log_loss_skill: number | null;
+  exact_score_rate: number | null;
+  top_three_score_rate: number | null;
+  top_five_score_rate: number | null;
+  total_goals_hit_rate: number | null;
+  btts_hit_rate: number | null;
+  latest_fifty_brier: number | null;
+  latest_fifty_log_loss: number | null;
+  trend: PerformanceTrend;
+  entertainment: EntertainmentProfile;
+  coverage: CoverageProfile;
+  prediction_rank: number | null;
+  entertainment_rank: number | null;
+  coverage_rank: number | null;
+};
+
+export type RankingEntry = {
+  rank: number;
+  competition_id: string;
+  ranking_reason: string;
+  league: LeagueIntelligenceRow;
+};
+
+export type ExecutiveSummary = {
+  total_leagues: number;
+  rated_leagues: number;
+  unrated_leagues: number;
+  total_settled_predictions: number;
+  overall_hit_rate: number | null;
+  overall_brier: number | null;
+  overall_baseline_brier: number | null;
+  overall_brier_skill: number | null;
+  overall_total_goals_rate: number | null;
+  overall_btts_rate: number | null;
+  best_performing_league: {
+    competition_id: string;
+    league: string;
+    country: string;
+    metric_label: string;
+    metric_value: number | null;
+    sample_size: number;
+  } | null;
+  strongest_market: {
+    market_key: string;
+    label: string;
+    hit_rate: number | null;
+    sample_size: number;
+  } | null;
+  improving_leagues: number;
+  declining_leagues: number;
+  attention_leagues: number;
+  stale_leagues: number;
+};
+
+export type MarketSummaryRow = {
+  market_key: string;
+  label: string;
+  category: string;
+  hit_rate: number | null;
+  mean_probability: number | null;
+  brier: number | null;
+  sample_size: number;
+  leagues_covered: number;
+};
+
+export type GroundedInsight = {
+  id: string;
+  severity: "positive" | "warning" | "neutral" | "info";
+  category: string;
+  title: string;
+  detail: string;
+  metric_explanation: string;
+  competition_id?: string;
+};
+
+export type UnavailableMetric = {
+  key: string;
+  label: string;
+  reason: string;
+};
+
+export type LeagueIntelligence = {
+  analytics_policy_version: string;
+  analytics_horizon: string;
+  checkpoint?: string;
+  summary: ExecutiveSummary;
+  rankings: {
+    prediction_performance: RankingEntry[];
+    entertainment: RankingEntry[];
+    data_coverage: RankingEntry[];
+  };
+  methodology: {
+    prediction_min_sample: number;
+    entertainment_min_sample: number;
+    coverage_min_fixtures: number;
+    note: string;
+  };
+  market_summary: MarketSummaryRow[];
+  insights: GroundedInsight[];
+  leagues: LeagueIntelligenceRow[];
+  unavailable_metrics: UnavailableMetric[];
+};
+
+export type CompetitionIntelligence = {
+  analytics_policy_version: string;
+  analytics_horizon: string;
+  league: LeagueIntelligenceRow;
+  matchforge_average: ExecutiveSummary;
+  market_summary: MarketSummaryRow[];
+  market_reliability: {
+    competition_id: string;
+    status: string;
+    reliability: unknown;
+  } | null;
+  monthly_series: PerformancePeriod[];
+  distribution: PerformanceDistribution | null;
+  season_breakdown: PerformanceSeason[];
+  insights: GroundedInsight[];
+  unavailable_metrics: UnavailableMetric[];
+};
+
 export type ExternalPrediction = {
   source_code?: string;
   fixture_identity_status?: string | null;
@@ -885,6 +1110,51 @@ export function parsePerformanceList(value: unknown): PerformancePage {
   const envelope = object(value, "performance response");
   const checkpoint = parseCheckpoint(envelope.checkpoint);
   return { performance: array(envelope.performance, "performance").map(parsePerformance), pagination: parsePagination(envelope.pagination), ...(checkpoint ? { checkpoint } : {}) };
+}
+
+export function parseLeagueIntelligence(value: unknown): LeagueIntelligence {
+  const root = object(value, "league intelligence");
+  const rankingsObj = object(root.rankings, "rankings");
+  const methodologyObj = object(root.methodology, "methodology");
+  const checkpoint = parseCheckpoint(root.checkpoint);
+  return {
+    analytics_policy_version: text(root.analytics_policy_version, "analytics_policy_version"),
+    analytics_horizon: text(root.analytics_horizon, "analytics_horizon"),
+    ...(checkpoint ? { checkpoint } : {}),
+    summary: root.summary as ExecutiveSummary,
+    rankings: {
+      prediction_performance: array(rankingsObj.prediction_performance ?? [], "prediction_performance") as RankingEntry[],
+      entertainment: array(rankingsObj.entertainment ?? [], "entertainment") as RankingEntry[],
+      data_coverage: array(rankingsObj.data_coverage ?? [], "data_coverage") as RankingEntry[],
+    },
+    methodology: {
+      prediction_min_sample: integer(methodologyObj.prediction_min_sample, "prediction_min_sample", 0),
+      entertainment_min_sample: integer(methodologyObj.entertainment_min_sample, "entertainment_min_sample", 0),
+      coverage_min_fixtures: integer(methodologyObj.coverage_min_fixtures, "coverage_min_fixtures", 0),
+      note: text(methodologyObj.note, "methodology.note"),
+    },
+    market_summary: array(root.market_summary ?? [], "market_summary") as MarketSummaryRow[],
+    insights: array(root.insights ?? [], "insights") as GroundedInsight[],
+    leagues: array(root.leagues ?? [], "leagues") as LeagueIntelligenceRow[],
+    unavailable_metrics: array(root.unavailable_metrics ?? [], "unavailable_metrics") as UnavailableMetric[],
+  };
+}
+
+export function parseCompetitionIntelligence(value: unknown): CompetitionIntelligence {
+  const root = object(value, "competition intelligence");
+  return {
+    analytics_policy_version: text(root.analytics_policy_version, "analytics_policy_version"),
+    analytics_horizon: text(root.analytics_horizon, "analytics_horizon"),
+    league: object(root.league, "league") as unknown as LeagueIntelligenceRow,
+    matchforge_average: object(root.matchforge_average, "matchforge_average") as unknown as ExecutiveSummary,
+    market_summary: array(root.market_summary ?? [], "market_summary") as MarketSummaryRow[],
+    market_reliability: root.market_reliability === null || root.market_reliability === undefined ? null : (root.market_reliability as CompetitionIntelligence["market_reliability"]),
+    monthly_series: array(root.monthly_series ?? [], "monthly_series") as PerformancePeriod[],
+    distribution: root.distribution === null || root.distribution === undefined ? null : (root.distribution as PerformanceDistribution),
+    season_breakdown: array(root.season_breakdown ?? [], "season_breakdown") as PerformanceSeason[],
+    insights: array(root.insights ?? [], "insights") as GroundedInsight[],
+    unavailable_metrics: array(root.unavailable_metrics ?? [], "unavailable_metrics") as UnavailableMetric[],
+  };
 }
 
 function parseH2HSummary(value: unknown): MatchContext["h2h_summary"] {

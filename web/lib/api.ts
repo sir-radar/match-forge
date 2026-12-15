@@ -9,6 +9,8 @@ import {
   parseForecastHistory,
   parsePerformance,
   parsePerformanceList,
+  parseLeagueIntelligence,
+  parseCompetitionIntelligence,
   parsePredictionChunk,
   parsePredictionPage,
   parseSources,
@@ -117,6 +119,8 @@ export const api = {
     return performance;
   }, { signal }),
   performanceList: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/performance?${query}`, parsePerformanceList, { signal }),
+  leagueIntelligence: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/performance/intelligence?${query}`, parseLeagueIntelligence, { signal }),
+  competitionIntelligence: (competitionId: string, query: URLSearchParams, signal?: AbortSignal) => request(`/v1/competitions/${encodeURIComponent(competitionId)}/intelligence?${query}`, parseCompetitionIntelligence, { signal }),
   predictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions?${query}`, parsePredictionPage, { signal }),
   predictionChunk: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/archive?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
   overviewPredictions: (query: URLSearchParams, signal?: AbortSignal) => request(`/v1/external-predictions/overview?${query}`, parsePredictionChunk, { signal, timeoutMs: 15_000 }),
