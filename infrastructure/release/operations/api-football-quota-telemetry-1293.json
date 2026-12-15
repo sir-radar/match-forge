@@ -1,5 +1,17 @@
 {
   "version": 1,
-  "classification": "NONE",
-  "operations": []
+  "classification": "REQUIRED",
+  "operations": [
+    {
+      "id": "api-football-post-deploy-verify-1298",
+      "handler": "verify-api-football-deployment@1",
+      "classification": "AUTOMATIC",
+      "purpose": "Verify post-deployment MVP_SYNC execution, 100/90/10 quota enforcement, per-minute limit, VPN telemetry, stage/lock timings, and baseline duration comparison for PR #1298.",
+      "environment": "operating",
+      "database": "football",
+      "migrations": [],
+      "depends_on": [],
+      "issues": [1293]
+    }
+  ]
 }
