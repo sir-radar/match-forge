@@ -436,3 +436,26 @@ def test_a_full_read_is_forced_once_per_window(tmp_path: Path) -> None:
     assert not recovery.full_read_due()
     later = Recovery(config(tmp_path, full_read_hours=6), clock=lambda: now)
     assert later.full_read_due()
+
+
+@pytest.mark.parametrize(
+    ("command", "running"),
+    [
+        ("/Users/x/.tools/bin/restic --repo /Users/x/release-backups/restic backup --stdin", True),
+        ("/usr/local/bin/docker compose exec postgres pg_dump --format=custom", True),
+        ("/bin/zsh -c while pgrep -f 'pg_dump|release-backups/restic.* backup'; do", False),
+        ("/bin/sh /tmp/queue.sh pg_dump", False),
+        ("/Users/x/.tools/bin/restic --repo /Volumes/NTC/MatchForgeBackup copy", False),
+    ],
+)
+def test_only_real_backup_processes_pause_the_acceptance_run(
+    monkeypatch: pytest.MonkeyPatch, command: str, running: bool
+) -> None:
+    from scripts import replica_acceptance as ra
+
+    monkeypatch.setattr(
+        ra.subprocess,
+        "run",
+        lambda *_, **__: subprocess.CompletedProcess([], 0, f"{command}\n", ""),
+    )
+    assert ra.production_backup_running() is running

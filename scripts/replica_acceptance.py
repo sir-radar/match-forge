@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -54,6 +55,7 @@ ALL = (
     "logical_baseline",
     "normal",
     "repeat_point",
+    "repeat_production_writes",
     "standby_down",
     "lagging",
     "drive",
@@ -368,20 +370,118 @@ class Harness:
             archive_bytes=result.get("archive_bytes"),
             archive=result.get("archive"),
             repository_bytes_added=repository_bytes(self.repository) - before,
-            # verifying_seconds already contains restore, boot and amcheck.
-            time_to_verified_point_seconds=round(
-                sum(
-                    result["timings"].get(k, 0)
-                    for k in (
-                        "preflight_seconds",
-                        "waiting_for_replay_seconds",
-                        "snapshotting_seconds",
-                        "archiving_seconds",
-                        "verifying_seconds",
-                    )
-                ),
-                1,
-            ),
+            time_to_verified_point_seconds=point_seconds(result),
+        )
+
+    def repeat_production_writes(self) -> None:
+        """The next point after six hours of production's measured writes, scaled.
+
+        Production, sampled over 30.7 minutes on 15 December 2026 (pg_stat_user_tables,
+        26 GB of tables): 7,121 inserts, 99,032 updates and 4,637 deletes, with the
+        updates in tables holding about 13% of the data. Six hours is the scheduled
+        point interval: about 1.16 million updates and 83,000 inserts. Here they hit a
+        hot 13% of pgbench_accounts and append to pgbench_history; production's own
+        rate (55 writes a second) keeps running while the point is taken.
+        """
+        if self.baseline() is None:
+            first = Recovery(self.config).run_point()
+            if first["state"] != "VERIFIED":
+                self.record(
+                    "repeat_production_writes", False, reason=f"no first point: {first['reason']}"
+                )
+                return
+        rows = self.scale * 100_000
+        hot = max(1, rows * 13 // 100)
+        updates = max(1000, 1_160_000 * self.scale // 2000)
+        inserts = max(100, 83_000 * self.scale // 2000)
+        script = (
+            f"\\set aid random(1, {hot})\n"
+            "UPDATE pgbench_accounts SET abalance = abalance + 1 WHERE aid = :aid;\n"
+        )
+        append = (
+            f"\\set aid random(1, {rows})\n"
+            "INSERT INTO pgbench_history (tid, bid, aid, delta, mtime)"
+            " VALUES (1, 1, :aid, 1, now());\n"
+        )
+        for name, body in (("hot.sql", script), ("append.sql", append)):
+            run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    "-u",
+                    "postgres",
+                    self.primary,
+                    "sh",
+                    "-c",
+                    f"cat > /tmp/{name}",
+                ],
+                stdin=body.encode(),
+            )
+        started = time.monotonic()
+        for name, count in (("hot.sql", updates), ("append.sql", inserts)):
+            run(
+                [
+                    "docker",
+                    "exec",
+                    "-u",
+                    "postgres",
+                    self.primary,
+                    "pgbench",
+                    "-n",
+                    "-c",
+                    "4",
+                    "-j",
+                    "4",
+                    "-t",
+                    str(max(1, count // 4)),
+                    "-f",
+                    f"/tmp/{name}",
+                    "football",
+                ],
+                timeout=7200,
+            )
+        writes_seconds = round(time.monotonic() - started, 1)
+        trickle = subprocess.Popen(
+            [
+                "docker",
+                "exec",
+                "-u",
+                "postgres",
+                self.primary,
+                "pgbench",
+                "-n",
+                "-c",
+                "1",
+                "-T",
+                "3600",
+                "-R",
+                "55",
+                "-f",
+                "/tmp/hot.sql",
+                "football",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            before = repository_bytes(self.repository)
+            result = Recovery(self.config).run_point()
+        finally:
+            trickle.terminate()
+        self.record(
+            "repeat_production_writes",
+            result["state"] == "VERIFIED",
+            result_state=result["state"],
+            reason=result.get("reason"),
+            updates=updates,
+            inserts=inserts,
+            hot_rows=hot,
+            writes_seconds=writes_seconds,
+            timings=result["timings"],
+            archive=result.get("archive"),
+            repository_bytes_added=repository_bytes(self.repository) - before,
+            time_to_verified_point_seconds=point_seconds(result),
         )
 
     def standby_down(self) -> None:
@@ -1151,8 +1251,36 @@ def harness(args: argparse.Namespace) -> Iterator[Harness]:
         instance.down()
 
 
+def point_seconds(result: dict[str, Any]) -> float:
+    """Time to a verified point; verifying_seconds already holds restore, boot and amcheck."""
+    stages = (
+        "preflight_seconds",
+        "waiting_for_replay_seconds",
+        "snapshotting_seconds",
+        "archiving_seconds",
+        "verifying_seconds",
+    )
+    return float(round(sum(result["timings"].get(k, 0) for k in stages), 1))
+
+
 def repository_bytes(path: Path) -> int:
     return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
+
+
+def production_backup_running() -> bool:
+    """A release-agent backup is running: restic backing up the release repository, or
+    docker running pg_dump or pg_restore. Only those executables count, so a shell or a
+    script whose text merely mentions them is never taken for a backup."""
+    listing = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True)
+    for line in listing.stdout.splitlines():
+        program = Path(line.split(" ", 1)[0]).name
+        if program == "restic" and "release-backups/restic" in line and " backup" in line:
+            return True
+        if program in {"docker", "docker-compose", "com.docker.cli"} and re.search(
+            r"\bpg_(dump|restore)\b", line
+        ):
+            return True
+    return False
 
 
 def wait_for_production_backups(poll: float = 30) -> None:
@@ -1160,11 +1288,7 @@ def wait_for_production_backups(poll: float = 30) -> None:
 
     Keeps test load out of production backup timings and resource measurements.
     """
-    patterns = ("release-backups/restic.* backup", "pg_dump", "pg_restore")
-    while any(
-        subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
-        for pattern in patterns
-    ):
+    while production_backup_running():
         print("waiting: a production backup is running", flush=True)
         time.sleep(poll)
 
