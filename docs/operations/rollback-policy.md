@@ -1484,6 +1484,36 @@ Each release compares the deployed commit against the candidate commit (`scripts
 - **Risk-based backup classification (`scripts/release_agent.py`):**
   - **NONE (no migrations):** no deployment backup required.
   - **LOW (`ADDITIVE_MIGRATION` / compatible `BEHAVIOR_CHANGE` without immediate data mutation):** reuses a verified routine recovery point captured within `backup_schedule_hours` (24h); automatically escalates to a full checksum-verified backup if stale.
-  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have rules all count as unaccounted. Existing triggers are followed instead of escalating (`scripts/trigger_closure.py`): the backup adds every table that a trigger function, a function called by a column default or CHECK constraint, or any project function they call writes, then follows those tables' foreign key actions and triggers until no table is added (at most 20 rounds). Dynamic SQL (`EXECUTE`), a language other than SQL or PL/pgSQL, a write whose table depends on the caller's `search_path`, and a write whose table cannot be read still fall back to a full backup. A targeted point is recorded only after the stored archive, read back from Restic, lists the rows of every expected table.
+  - **MODERATE (`DATA_MUTATION` or incompatible `BEHAVIOR_CHANGE`):** reuses a verified point captured within `moderate_backup_reuse_minutes` (60m) for the same applied migrations, or captures a targeted table backup (`TARGETED_TABLES`, including `public.goose_db_version` and FK-related tables) when 1–10 concrete tables are affected and every write is accounted for; otherwise runs a full verified backup. Function calls, `DO` blocks, unqualified names, a new trigger beside a data change, and targets that are missing, partitioned, inherited or have rules all count as unaccounted. Existing triggers are followed instead of escalating (`scripts/trigger_closure.py`): the backup adds every table that a trigger function, a function called by a column default or CHECK constraint, or any project function they call writes, then follows those tables' foreign key actions and triggers until no table is added (at most 20 rounds). Dynamic SQL (`EXECUTE`), a language other than SQL or PL/pgSQL, a write whose table depends on the caller's `search_path`, and a write whose table cannot be read still fall back to a full backup. A targeted point is recorded only after its [restore rehearsal](#restoring-a-targeted-point) passes; if the rehearsal fails, the archive is forgotten and a full backup is taken instead, and if that fails too the backup gate blocks the release.
   - **HIGH (`DESTRUCTIVE` or `irreversible`):** requires `VERIFIED_RESTORE` (reusing an identical `VERIFIED_RESTORE` point within `high_risk_backup_reuse_minutes` if available).
 - **Background retention and priority:** Restic retention (`forget` / `prune` / `check`) runs in `maintain(idle=True)` between releases, and background operation backups yield the `release-backups` lock when a release is active.
+
+### Restoring a targeted point
+
+A targeted point (`TARGETED_TABLES`) holds the rows of the tables a migration writes, the tables their triggers and foreign key actions reach, and `public.goose_db_version`. It does not hold the schema, other tables, roles or extensions, so it can only put those rows back into an existing database whose schema is the pre-migration one. To recover the whole database, use a complete point (`DATABASE_ONLY` or `CLUSTER`); scheduled complete points and NTC copies continue alongside targeted ones.
+
+**How the agent proves it restores.** The agent:
+
+1. Starts a disposable rehearsal server first: the operating image, `--network none`, a random password and the agent's rehearsal label. The cluster-identity guard refuses to check a server that is the operating cluster.
+2. Opens a read-only `REPEATABLE READ` transaction on the operating database and exports its snapshot. In that snapshot it counts every targeted table's rows and lists the sequences the tables own (serial and identity).
+3. Dumps the targeted tables with `pg_dump --snapshot` into Restic. It also streams a schema-only dump of the same snapshot into the rehearsal server.
+4. Reads the stored archive back from Restic: checksum and table of contents.
+5. Restores its rows with `pg_restore --data-only --disable-triggers --single-transaction`, as a rollback would.
+6. Checks the restore:
+   - every table's row count against the snapshot, and the migration ledger against the applied migrations;
+   - each owned sequence is at or above its column's maximum;
+   - every foreign key between restored tables is re-added (which re-checks every row);
+   - every dependent view can be queried and every dependent materialized view refreshes.
+
+The point's `restore_rehearsal` records the result, what was checked and how long it took. Admin shows the point as "Targeted · N tables" or "Complete", with the rehearsal result. Targeted points taken before this rehearsal existed show "Restore not rehearsed".
+
+**Procedure, after a failed or reverted migration:**
+
+1. Pause deployment in Admin and stop writers to the affected tables (the operations worker and API writes to them).
+2. Return the schema to the point's `applied_migrations` with the migration's down step. If the schema cannot be returned exactly, use a complete point instead.
+3. In one transaction, truncate every table in the point's `target_tables`, without `CASCADE`. This includes `public.goose_db_version`, which the point restores to the ledger of step 2, as the rehearsal does. If `TRUNCATE` refuses because another table references one of them, stop and use a complete point. Then restore. Here `<snapshot>` and `<file>` are the point's `snapshot_id` and `filename`; `--data-only --disable-triggers` needs a superuser:
+
+   ```bash
+   restic --repo <repository> dump <snapshot> /<file> | pg_restore --data-only --disable-triggers --single-transaction --dbname football
+   ```
+4. Run the same checks as the rehearsal: row counts, sequences, foreign keys and views. Then resume deployment.
