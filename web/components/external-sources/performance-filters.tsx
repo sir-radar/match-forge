@@ -33,7 +33,10 @@ export function PerformanceRefinements({ market, competition, custom, from, to }
     </>}
     <label className="grid gap-1 text-sm">Market<select className={select} name="market" defaultValue={market} onChange={(event: ChangeEvent<HTMLSelectElement>) => apply({ market: event.target.value })}>
       <option value="">All markets</option><option value="RESULT_1X2">1X2</option><option value="DOUBLE_CHANCE">Double chance</option>
-      <option value="TOTAL_GOALS">Total goals</option><option value="BTTS">Both teams to score</option>
+      <option value="DRAW_NO_BET">Draw no bet</option><option value="TOTAL_GOALS">Total goals</option><option value="BTTS">Both teams to score</option>
+      <option value="CORRECT_SCORE">Correct score</option><option value="WIN_EITHER_HALF">Win either half</option>
+      <option value="HT_FT">HT/FT</option><option value="ASIAN_GOAL_HANDICAP">Asian handicap</option>
+      <option value="CORNERS_TOTAL">Total corners</option><option value="CARDS_TOTAL">Total cards</option>
       <option value="UNMAPPED">Unsupported markets</option>
     </select></label>
     <label className="grid gap-1 text-sm">Competition<Input type="search" name="competition" defaultValue={competition} maxLength={120} placeholder="Any competition"

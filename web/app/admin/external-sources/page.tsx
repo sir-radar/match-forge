@@ -2,6 +2,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { Suspense } from "react";
 import { CollectionActivity } from "@/components/external-sources/collection-activity";
+import { MarketCoverage } from "@/components/external-sources/market-coverage";
 import { SourceAudit } from "@/components/external-sources/source-audit";
 import { AddExternalSource } from "@/components/external-sources/manage-source";
 import { OwnerSessionProvider, OwnerSessionStatus } from "@/components/external-sources/owner-actions";
@@ -19,6 +20,7 @@ const SECTIONS = [
   { view: "", label: "Source management" },
   { view: "audit", label: "Access and adapter audit" },
   { view: "performance", label: "Prediction performance" },
+  { view: "coverage", label: "Market coverage" },
   { view: "activity", label: "Collection activity" },
 ] as const;
 
@@ -47,7 +49,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       </Suspense> : view === "performance" ? <>
         <PerformanceFilters day={day} scope={scope} />
         <Suspense key={JSON.stringify(scope)} fallback={<SectionLoading label="Loading prediction performance…" />}><SourcePerformance scope={scope} day={day} /></Suspense>
-      </> : view === "activity" ? <Suspense key={`${source}:${page}:${asOf ?? ""}`} fallback={<SectionLoading label="Loading collection activity…" />}>
+      </> : view === "coverage" ? <Suspense key={source} fallback={<SectionLoading label="Loading market coverage…" />}>
+        <MarketCoverage source={source} />
+      </Suspense> : view === "activity" ? <Suspense key={`${source}:${page}:${asOf ?? ""}`} fallback={<SectionLoading label="Loading collection activity…" />}>
         <CollectionActivity day={day} source={source} page={page} asOf={asOf} />
       </Suspense> : <>
         <AddExternalSource day={day} />
