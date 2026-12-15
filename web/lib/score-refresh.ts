@@ -8,12 +8,22 @@ export type ScoreRefreshState = "VERIFIED" | "UNRESOLVED" | "CONFLICTING" | "TEM
 export type ScoreRefreshExecutionStatus = "SUCCEEDED" | "PARTIAL" | "FAILED";
 export type ScoreRefreshCoverageStatus = "COMPLETE" | "INCOMPLETE" | "BLOCKED";
 
+export type ScoreRefreshAffectedFixture = {
+  fixture_id: string;
+  fixture_name: string;
+  competition_name?: string;
+  issue_type: string;
+  issue_label?: string;
+};
+
 export type ScoreRefreshRepair = {
   worker: string;
   status: string;
   run_id?: string;
   issue_types?: string[];
   fixture_count?: number;
+  failure_reason?: string;
+  affected_fixtures?: ScoreRefreshAffectedFixture[];
 };
 
 export type ScoreRefreshFixtureOutcome = {

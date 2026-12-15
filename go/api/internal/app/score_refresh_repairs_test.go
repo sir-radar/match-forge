@@ -67,8 +67,17 @@ func TestDispatchScoreRefreshPlanRoutesAndHandlesConflictsAndFailures(t *testing
 					"worker":        "RETRY_RECOVERABLE_MAPPINGS",
 					"issue_types":   []interface{}{"MISSING_PROVIDER_MAPPING"},
 					"fixture_count": float64(3),
-					"matchday":      "2026-12-14",
-					"timezone":      "Africa/Lagos",
+					"affected_fixtures": []interface{}{
+						map[string]interface{}{
+							"fixture_id":       "f-map-1",
+							"fixture_name":     "Celtic vs Hibernian",
+							"competition_name": "Premiership",
+							"issue_type":       "MISSING_PROVIDER_MAPPING",
+							"issue_label":      "Missing provider mapping",
+						},
+					},
+					"matchday": "2026-12-14",
+					"timezone": "Africa/Lagos",
 				},
 				map[string]interface{}{
 					"worker":        "VERIFY_RESULT_CONFLICT",
@@ -107,6 +116,9 @@ func TestDispatchScoreRefreshPlanRoutesAndHandlesConflictsAndFailures(t *testing
 	view := scoreRefreshView(run, false)
 	if len(view.Repairs) != 4 {
 		t.Fatalf("expected 4 repair views, got %d", len(view.Repairs))
+	}
+	if view.Repairs[2].FailureReason == "" || len(view.Repairs[2].AffectedFixtures) != 1 || view.Repairs[2].AffectedFixtures[0].FixtureName != "Celtic vs Hibernian" {
+		t.Fatalf("expected safe failure reason and affected fixtures on view, got %+v", view.Repairs[2])
 	}
 	encoded, _ := json.Marshal(view)
 	if strings.Contains(string(encoded), "queue unavailable") {

@@ -16,12 +16,22 @@ type scoreRefreshRepairStarter interface {
 	Start(ctx context.Context, request SyncRequest) (SyncRun, error)
 }
 
+type scoreRefreshAffectedFixture struct {
+	FixtureID       string `json:"fixture_id"`
+	FixtureName     string `json:"fixture_name"`
+	CompetitionName string `json:"competition_name,omitempty"`
+	IssueType       string `json:"issue_type"`
+	IssueLabel      string `json:"issue_label,omitempty"`
+}
+
 type scoreRefreshRepairView struct {
-	Worker       string   `json:"worker"`
-	Status       string   `json:"status"`
-	RunID        string   `json:"run_id,omitempty"`
-	IssueTypes   []string `json:"issue_types,omitempty"`
-	FixtureCount int      `json:"fixture_count,omitempty"`
+	Worker           string                        `json:"worker"`
+	Status           string                        `json:"status"`
+	RunID            string                        `json:"run_id,omitempty"`
+	IssueTypes       []string                      `json:"issue_types,omitempty"`
+	FixtureCount     int                           `json:"fixture_count,omitempty"`
+	FailureReason    string                        `json:"failure_reason,omitempty"`
+	AffectedFixtures []scoreRefreshAffectedFixture `json:"affected_fixtures,omitempty"`
 }
 
 func (runner *CommandSyncRunner) dispatchScoreRefreshRepairs(
@@ -114,6 +124,9 @@ func dispatchOneRepair(
 		"issue_types":   stringSlice(action["issue_types"]),
 		"fixture_count": intValue(action["fixture_count"]),
 	}
+	if affected, ok := action["affected_fixtures"].([]interface{}); ok && len(affected) > 0 {
+		entry["affected_fixtures"] = affected
+	}
 	repairReq, ok := buildRepairSyncRequest(parent, action)
 	if !ok {
 		entry["status"] = "NO_AUTOMATED_WORKER"
@@ -135,6 +148,7 @@ func dispatchOneRepair(
 	}
 	if err != nil {
 		entry["status"] = "DISPATCH_FAILED"
+		entry["failure_reason"] = "Background repair worker could not be started"
 		entry["error"] = err.Error()
 		return entry
 	}

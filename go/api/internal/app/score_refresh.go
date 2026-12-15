@@ -537,10 +537,12 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 				continue
 			}
 			rv := scoreRefreshRepairView{
-				Worker:       worker,
-				Status:       status,
-				IssueTypes:   stringSlice(item["issue_types"]),
-				FixtureCount: intValue(item["fixture_count"]),
+				Worker:           worker,
+				Status:           status,
+				IssueTypes:       stringSlice(item["issue_types"]),
+				FixtureCount:     intValue(item["fixture_count"]),
+				FailureReason:    stringValue(item["failure_reason"]),
+				AffectedFixtures: parseAffectedFixtures(item["affected_fixtures"]),
 			}
 			if runID, ok := item["run_id"].(string); ok && runID != "" {
 				rv.RunID = runID
@@ -549,4 +551,36 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 		}
 	}
 	return view
+}
+
+func stringValue(raw interface{}) string {
+	text, _ := raw.(string)
+	return text
+}
+
+func parseAffectedFixtures(raw interface{}) []scoreRefreshAffectedFixture {
+	items, ok := raw.([]interface{})
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]scoreRefreshAffectedFixture, 0, len(items))
+	for _, rawItem := range items {
+		m, ok := rawItem.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		fid, _ := m["fixture_id"].(string)
+		fname, _ := m["fixture_name"].(string)
+		if fid == "" && fname == "" {
+			continue
+		}
+		out = append(out, scoreRefreshAffectedFixture{
+			FixtureID:       fid,
+			FixtureName:     valueOrDefault(fname, fid),
+			CompetitionName: stringValue(m["competition_name"]),
+			IssueType:       stringValue(m["issue_type"]),
+			IssueLabel:      stringValue(m["issue_label"]),
+		})
+	}
+	return out
 }

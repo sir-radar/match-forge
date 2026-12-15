@@ -12,9 +12,20 @@ from psycopg import Connection
 
 from football.product.fixture_same_day import SERVED
 
+_ISSUE_LABELS: dict[str, str] = {
+    "DUPLICATE_FIXTURE": "Duplicate fixture",
+    "KICKOFF_DRIFT": "Kickoff discrepancy",
+    "PROVISIONAL_IDENTITY": "Identity resolution",
+    "MISSING_PROVIDER_MAPPING": "Missing provider mapping",
+    "OBSERVATION_LINKAGE": "Observation linkage",
+    "RESULT_CONFLICT": "Conflicting final score",
+}
+
 _UNRESOLVED_FIXTURES_SQL = f"""
 SELECT f.fixture_id::text,
        f.identity_status,
+       ht.name || ' vs ' || at.name AS fixture_name,
+       c.name AS competition_name,
        EXISTS (
            SELECT 1 FROM football.product_fixtures t
            WHERE t.fixture_id <> f.fixture_id
@@ -42,6 +53,9 @@ SELECT f.fixture_id::text,
            WHERE st.fixture_id = f.fixture_id AND st.outcome = 'IDENTITY_UNRESOLVED'
        ) AS has_identity_unresolved
 FROM football.product_fixtures f
+JOIN football.product_teams ht ON ht.team_id = f.home_team_id
+JOIN football.product_teams at ON at.team_id = f.away_team_id
+JOIN football.product_competitions c ON c.competition_id = f.competition_id
 WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
   AND f.kickoff_at <= statement_timestamp()
   AND f.status NOT IN ('POSTPONED', 'CANCELLED', 'ABANDONED', 'SUSPENDED')
@@ -54,6 +68,17 @@ WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
       SELECT 1 FROM football.product_result_recovery_candidates c
       WHERE c.fixture_id = f.fixture_id AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
   )
+"""
+
+_FIXTURE_LABELS_SQL = """
+SELECT f.fixture_id::text,
+       ht.name || ' vs ' || at.name AS fixture_name,
+       c.name AS competition_name
+FROM football.product_fixtures f
+JOIN football.product_teams ht ON ht.team_id = f.home_team_id
+JOIN football.product_teams at ON at.team_id = f.away_team_id
+JOIN football.product_competitions c ON c.competition_id = f.competition_id
+WHERE f.fixture_id = ANY(%s::uuid[])
 """
 
 _UNLINKED_OBS_SQL = """
@@ -116,10 +141,12 @@ def _route_issues(
     timezone: str,
     competition_id: str | None,
     verification_fids: Sequence[str] = (),
+    fixture_labels: Mapping[str, tuple[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Map detected issue classes to deduplicated, lane-aware background repair actions."""
     actions: list[dict[str, Any]] = []
     manual_review: list[dict[str, Any]] = []
+    labels = fixture_labels or {}
 
     if "DUPLICATE_FIXTURE" in issues:
         issue_types = ["DUPLICATE_FIXTURE"]
@@ -128,7 +155,16 @@ def _route_issues(
             issue_types.append("KICKOFF_DRIFT")
             fids.extend(issues["KICKOFF_DRIFT"])
         actions.append(
-            _action("RESOLVE_DUPLICATES", issue_types, fids, matchday, timezone, competition_id)
+            _action(
+                "RESOLVE_DUPLICATES",
+                issue_types,
+                fids,
+                matchday,
+                timezone,
+                competition_id,
+                labels=labels,
+                primary_issue="DUPLICATE_FIXTURE",
+            )
         )
     elif "KICKOFF_DRIFT" in issues:
         actions.append(
@@ -139,6 +175,8 @@ def _route_issues(
                 matchday,
                 timezone,
                 competition_id,
+                labels=labels,
+                primary_issue="KICKOFF_DRIFT",
             )
         )
 
@@ -149,11 +187,21 @@ def _route_issues(
     ]
     if coverage_types:
         fids = [fid for kind in coverage_types for fid in issues[kind]]
+        primary = coverage_types[0]
         if "MISSING_PROVIDER_MAPPING" in issues:
             coverage_types.append("MISSING_PROVIDER_MAPPING")
             fids.extend(issues["MISSING_PROVIDER_MAPPING"])
         actions.append(
-            _action("COVERAGE_GAP_REPAIR", coverage_types, fids, matchday, timezone, competition_id)
+            _action(
+                "COVERAGE_GAP_REPAIR",
+                coverage_types,
+                fids,
+                matchday,
+                timezone,
+                competition_id,
+                labels=labels,
+                primary_issue=primary,
+            )
         )
     elif "MISSING_PROVIDER_MAPPING" in issues:
         actions.append(
@@ -164,11 +212,14 @@ def _route_issues(
                 matchday,
                 timezone,
                 competition_id,
+                labels=labels,
+                primary_issue="MISSING_PROVIDER_MAPPING",
             )
         )
 
     conflict_fids = sorted(set(issues.get("RESULT_CONFLICT", ())) | set(verification_fids))
     for fid in conflict_fids[:5]:
+        fname, cname = labels.get(fid, (fid, ""))
         actions.append(
             {
                 "worker": "VERIFY_RESULT_CONFLICT",
@@ -176,6 +227,15 @@ def _route_issues(
                 "fixture_id": fid,
                 "fixture_ids": [fid],
                 "fixture_count": 1,
+                "affected_fixtures": [
+                    {
+                        "fixture_id": fid,
+                        "fixture_name": fname,
+                        "competition_name": cname,
+                        "issue_type": "RESULT_CONFLICT",
+                        "issue_label": _ISSUE_LABELS["RESULT_CONFLICT"],
+                    }
+                ],
                 "matchday": matchday,
                 "timezone": timezone,
                 **({"competition_id": competition_id} if competition_id else {}),
@@ -200,17 +260,49 @@ def _action(
     matchday: str,
     timezone: str,
     competition_id: str | None,
+    *,
+    labels: Mapping[str, tuple[str, str]] | None = None,
+    primary_issue: str = "",
 ) -> dict[str, Any]:
     unique_fids = sorted(set(fixture_ids))
+    issue_code = primary_issue or (issue_types[0] if issue_types else "")
+    issue_label = _ISSUE_LABELS.get(issue_code, issue_code)
+    label_map = labels or {}
+    affected = [
+        {
+            "fixture_id": fid,
+            "fixture_name": label_map.get(fid, (fid, ""))[0],
+            "competition_name": label_map.get(fid, (fid, ""))[1],
+            "issue_type": issue_code,
+            "issue_label": issue_label,
+        }
+        for fid in unique_fids
+    ]
     return {
         "worker": worker,
         "issue_types": issue_types,
         "fixture_ids": unique_fids[:100],
         "fixture_count": len(unique_fids),
+        "affected_fixtures": affected,
         "matchday": matchday,
         "timezone": timezone,
         **({"competition_id": competition_id} if competition_id else {}),
     }
+
+
+def _load_fixture_labels(
+    connection: Connection[Any],
+    fixture_ids: Sequence[str],
+    labels: dict[str, tuple[str, str]],
+) -> None:
+    missing = [fid for fid in fixture_ids if fid not in labels]
+    if not missing:
+        return
+    for fid, fname, cname in connection.execute(
+        _FIXTURE_LABELS_SQL, ([UUID(fid) for fid in missing],)
+    ).fetchall():
+        labels[str(fid)] = (str(fname or fid), str(cname or ""))
+    connection.commit()
 
 
 def build_repair_plan(
@@ -235,7 +327,14 @@ def build_repair_plan(
     )
 
     issues: dict[str, list[str]] = defaultdict(list)
-    for fid, identity_status, has_twin, has_drift, has_conflict, has_id_unres in rows:
+    fixture_labels: dict[str, tuple[str, str]] = {}
+    for row in rows:
+        fid, identity_status = str(row[0]), str(row[1])
+        if len(row) >= 8:
+            fname, cname, has_twin, has_drift, has_conflict, has_id_unres = row[2:8]
+            fixture_labels[fid] = (str(fname or fid), str(cname or ""))
+        else:
+            has_twin, has_drift, has_conflict, has_id_unres = row[2:6]
         if has_twin or has_dup_sig:
             issues["DUPLICATE_FIXTURE"].append(fid)
         if has_drift or has_kickoff_sig:
@@ -256,6 +355,8 @@ def build_repair_plan(
     verification_fids = (
         [str(fid) for fid in raw_verify] if isinstance(raw_verify, list) else []
     )
+    _load_fixture_labels(connection, [*missing_fids, *verification_fids], fixture_labels)
+
     comp_str = str(competition_root) if competition_root is not None else None
     actions, manual_review = _route_issues(
         issues,
@@ -263,6 +364,7 @@ def build_repair_plan(
         timezone=timezone,
         competition_id=comp_str,
         verification_fids=verification_fids,
+        fixture_labels=fixture_labels,
     )
     return {
         "actions": actions,

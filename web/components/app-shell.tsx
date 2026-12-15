@@ -7,6 +7,7 @@ import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { Logo } from "@/components/logo";
 import { Icon } from "@/components/icon";
 import { BackToTop } from "@/components/back-to-top";
+import { OperationalNotifications } from "@/components/operational-notifications";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -22,6 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
       <div className="min-h-screen bg-mf-surface">
         <a className="skip-link" href="#main">Skip to content</a>
+        <OperationalNotifications />
         {children}
         <MobileNavigation pathname={pathname} />
       </div>
@@ -46,7 +48,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Icon name="person" className="profile-mark" />
         </div>
       </header>
-      <main id="main" tabIndex={-1}>{children}</main>
+      <main id="main" tabIndex={-1}><OperationalNotifications />{children}</main>
       {pathname === "/" && <BackToTop />}
       <MobileNavigation pathname={pathname} />
       <footer className="footer-note">
