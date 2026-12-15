@@ -272,3 +272,41 @@ func TestScoreRefreshLookupRejoinsTheRunningRefreshOfItsScope(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoverySignalSQLIncludesSoccerVital(t *testing.T) {
+	if !strings.Contains(recoverySignalSQL, "'soccervital'") {
+		t.Fatalf("recoverySignalSQL must include soccervital as a routed recovery provider")
+	}
+}
+
+func TestScoreRefreshViewSeparatesExecutionAndCoverageStatusAndExposesOutcomes(t *testing.T) {
+	run := refreshRun("SUCCEEDED", "2026-12-15", "UTC")
+	run.Summary["execution_status"] = "SUCCEEDED"
+	run.Summary["coverage_status"] = "INCOMPLETE"
+	run.Summary["result"] = map[string]interface{}{
+		"outcome":                  "COMPLETE",
+		"execution_status":         "SUCCEEDED",
+		"coverage_status":          "INCOMPLETE",
+		"refreshed":                float64(2),
+		"consensus_applied":        float64(1),
+		"waiting_for_verification": float64(1),
+		"waiting_for_repair":       float64(1),
+	}
+	run.Summary["fixture_outcomes"] = map[string]interface{}{
+		"f1": map[string]interface{}{
+			"disposition":       "CONSENSUS_APPLIED",
+			"reason":            "Majority consensus applied; awaiting verification",
+			"consensus_applied": true,
+		},
+	}
+	view := scoreRefreshView(run, false)
+	if view.ExecutionStatus != "SUCCEEDED" || view.CoverageStatus != "INCOMPLETE" {
+		t.Fatalf("unexpected statuses: exec=%q cov=%q", view.ExecutionStatus, view.CoverageStatus)
+	}
+	if view.Result["consensus_applied"] != 1 || view.Result["waiting_for_verification"] != 1 {
+		t.Fatalf("unexpected result counts: %v", view.Result)
+	}
+	if view.FixtureOutcomes["f1"].Disposition != "CONSENSUS_APPLIED" || !view.FixtureOutcomes["f1"].ConsensusApplied {
+		t.Fatalf("unexpected fixture outcomes: %v", view.FixtureOutcomes)
+	}
+}

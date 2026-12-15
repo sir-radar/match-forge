@@ -45,6 +45,7 @@ from football.product.operational_support import (
     SyncCounts,
 )
 from football.product.provider_admission import ProviderSuspendedError, require_provider_permission
+from football.product.shared_feed_identity import FEED_ORIGIN
 from football.product.sync_support import _api_football_score_basis, _mapping
 from football.providers.base import ProviderFetchError
 from football.providers.fotmob import FotmobResponse
@@ -258,6 +259,8 @@ def due_fixtures(
     Automatic runs honour each fixture's own next check. An operator's fixture or
     date request selects its fixtures regardless of MatchForge's own schedule.
     """
+    origin_provider = FEED_ORIGIN.get(provider)
+    provider_codes = (provider, origin_provider) if origin_provider else (provider,)
     rows = connection.execute(
         f"""WITH target AS (
             SELECT c.fixture_id,'RECOVERY'::text AS purpose
@@ -268,7 +271,8 @@ def due_fixtures(
                   AND c.kickoff_at<((%(day)s::date+1)::timestamp AT TIME ZONE 'UTC')))
               AND (%(window_start)s::timestamptz IS NULL OR (
                   c.kickoff_at>=%(window_start)s AND c.kickoff_at<%(window_end)s
-                  AND c.kickoff_at<=statement_timestamp()))
+                  AND c.kickoff_at<=statement_timestamp()
+                  AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'))
             UNION ALL
             SELECT f.fixture_id,'CORRECTION'
             FROM football.product_fixtures f
@@ -289,29 +293,39 @@ def due_fixtures(
                   WHERE r.member_fixture_id=f.fixture_id AND r.active
                     AND (r.resolution_status NOT IN ('UNIQUE','DUPLICATE_RESOLVED')
                          OR r.representative_fixture_id<>f.fixture_id))
+        ),
+        selected AS (
+            SELECT DISTINCT ON (f.fixture_id)
+                   f.fixture_id,m.provider_match_id,
+                   (f.kickoff_at AT TIME ZONE 'UTC')::date AS utc_day,
+                   f.kickoff_at,t.purpose,COALESCE(s.attempts,0) AS attempts,
+                   s.outcome,s.last_checked_at,
+                   t.purpose='RECOVERY' AND f.status IN ('LIVE','HALF_TIME')
+                       AND f.kickoff_at>=statement_timestamp()-interval '2 days' AS live_urgent
+            FROM target t
+            JOIN football.product_fixtures f ON f.fixture_id=t.fixture_id
+            JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id AND {_EXACT_MAPPING}
+            JOIN football.providers p ON p.id=m.provider_id AND p.code = ANY(%(providers)s)
+            LEFT JOIN football.product_result_recovery_state s
+              ON s.fixture_id=f.fixture_id AND s.provider_code=%(provider)s
+            WHERE f.identity_status='VERIFIED'
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id)=%(competition_root)s)
+              AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
+                   OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
+                   OR (s.outcome IN ('IDENTITY_UNRESOLVED','RESULT_UNAVAILABLE')
+                       AND ({_IDENTITY_WAKE}))
+                   OR (t.purpose='RECOVERY' AND %(provider)s IN ({_OBSERVING_PROVIDERS})
+                       AND {_RETAINED_EVIDENCE_WAKE}))
+            ORDER BY f.fixture_id, (p.code = %(provider)s) DESC, m.created_at DESC
         )
-        SELECT f.fixture_id,m.provider_match_id,(f.kickoff_at AT TIME ZONE 'UTC')::date,
-               f.kickoff_at,t.purpose,COALESCE(s.attempts,0),s.outcome,s.last_checked_at,
-               t.purpose='RECOVERY' AND f.status IN ('LIVE','HALF_TIME')
-                   AND f.kickoff_at>=statement_timestamp()-interval '2 days'
-        FROM target t
-        JOIN football.product_fixtures f ON f.fixture_id=t.fixture_id
-        JOIN football.match_provider_mappings m ON m.match_id=f.fixture_id AND {_EXACT_MAPPING}
-        JOIN football.providers p ON p.id=m.provider_id AND p.code=%(provider)s
-        LEFT JOIN football.product_result_recovery_state s
-          ON s.fixture_id=f.fixture_id AND s.provider_code=p.code
-        WHERE f.identity_status='VERIFIED'
-          AND (%(competition_root)s::uuid IS NULL
-               OR football.product_competition_root(f.competition_id)=%(competition_root)s)
-          AND (%(manual)s OR s.fixture_id IS NULL OR s.next_check_at<=statement_timestamp()
-               OR s.purpose<>t.purpose OR m.created_at>s.last_checked_at
-               OR (s.outcome IN ('IDENTITY_UNRESOLVED','RESULT_UNAVAILABLE')
-                   AND ({_IDENTITY_WAKE}))
-               OR (t.purpose='RECOVERY' AND p.code IN ({_OBSERVING_PROVIDERS})
-                   AND {_RETAINED_EVIDENCE_WAKE}))
-        ORDER BY f.kickoff_at,f.fixture_id""",
+        SELECT fixture_id,provider_match_id,utc_day,kickoff_at,purpose,attempts,outcome,
+               last_checked_at,live_urgent
+        FROM selected
+        ORDER BY kickoff_at,fixture_id""",
         {
             "provider": provider,
+            "providers": list(provider_codes),
             "fixture": request.fixture_id,
             "day": request.day,
             "manual": request.manual,
@@ -1132,10 +1146,84 @@ def _ingest_for_recovery(
         )
 
 
+def trusted_cross_provider_targets(
+    connection: Connection[Any], provider: str, request: RecoveryRequest
+) -> dict[date, set[tuple[str, str, str]]]:
+    """Return UTC-date-grouped (comp_id, home_id, away_id) for unmapped VERIFIED candidates.
+
+    Only fixtures with already-trusted competition, home-team, and away-team mappings
+    for ``provider`` are returned; never matches by name similarity.
+    """
+    if request.window is None or provider in FEED_ORIGIN:
+        return {}
+    rows = connection.execute(
+        """SELECT (f.kickoff_at AT TIME ZONE 'UTC')::date AS utc_day,
+                   cm.provider_competition_id,
+                   hm.provider_team_id,
+                   am.provider_team_id
+              FROM football.product_result_recovery_candidates c
+              JOIN football.product_fixtures f ON f.fixture_id = c.fixture_id
+              JOIN football.providers p ON p.code = %(provider)s
+              JOIN football.competition_provider_mappings cm
+                ON cm.competition_id = f.competition_id
+               AND cm.provider_id = p.id
+               AND cm.valid_to IS NULL
+               AND cm.mapping_confidence = 1
+               AND cm.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic')
+               AND football.product_mapping_trusted('competition', cm.id, cm.competition_id)
+              JOIN LATERAL (
+                  SELECT m.provider_team_id
+                    FROM football.product_effective_team_mappings m
+                   WHERE m.provider_id = p.id
+                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                         = football.product_team_merge_at(f.home_team_id, statement_timestamp())
+                   ORDER BY m.effective_team_id = f.home_team_id DESC LIMIT 1
+              ) hm ON true
+              JOIN LATERAL (
+                  SELECT m.provider_team_id
+                    FROM football.product_effective_team_mappings m
+                   WHERE m.provider_id = p.id
+                     AND football.product_team_merge_at(m.effective_team_id, statement_timestamp())
+                         = football.product_team_merge_at(f.away_team_id, statement_timestamp())
+                   ORDER BY m.effective_team_id = f.away_team_id DESC LIMIT 1
+              ) am ON true
+             WHERE f.identity_status = 'VERIFIED'
+               AND c.recovery_reason <> 'HISTORY_UNQUALIFIED'
+               AND c.kickoff_at >= %(window_start)s
+               AND c.kickoff_at < %(window_end)s
+               AND c.kickoff_at <= statement_timestamp()
+               AND (%(competition_root)s::uuid IS NULL
+                    OR football.product_competition_root(f.competition_id) = %(competition_root)s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM football.match_provider_mappings existing
+                    WHERE existing.match_id = f.fixture_id
+                      AND existing.provider_id = p.id
+                      AND existing.valid_to IS NULL
+                      AND existing.mapping_confidence = 1
+                      AND existing.mapping_method IN (
+                          'deterministic', 'explicit_crosswalk', 'manual'
+                      )
+               )""",
+        {
+            "provider": provider,
+            "competition_root": request.competition_root,
+            **request.window_params,
+        },
+    ).fetchall()
+    connection.commit()
+    targets: dict[date, set[tuple[str, str, str]]] = {}
+    for utc_day, comp_id, home_id, away_id in rows:
+        targets.setdefault(utc_day, set()).add((str(comp_id), str(home_id), str(away_id)))
+    return targets
+
+
 def operational_route(
     sync: OperationalProviderSync,
     fetch: Callable[[date], Calendar],
     normalize: Callable[[Any], Sequence[FixtureObservation]],
+    *,
+    requestable: Callable[[date], bool] | None = None,
+    cross_targets: Mapping[date, set[tuple[str, str, str]]] | None = None,
 ) -> RecoveryRoute:
     """FotMob, PitchAPI or Soccerway through the operational observation owner."""
 
@@ -1152,8 +1240,19 @@ def operational_route(
         counts.successful_requests += 1
         snapshot = sync._record_response(f"fixtures-{day.isoformat()}", response)
         sync.connection.commit()
+        day_targets = cross_targets.get(day, ()) if cross_targets else ()
         rows = sync._calendar_rows(
-            tuple(row for row in normalize(response) if row.provider_match_id in requested),
+            tuple(
+                row
+                for row in normalize(response)
+                if row.provider_match_id in requested
+                or (
+                    row.provider_competition_id,
+                    row.provider_home_team_id,
+                    row.provider_away_team_id,
+                )
+                in day_targets
+            ),
             snapshot,
             day,
             counts,
@@ -1177,6 +1276,7 @@ def operational_route(
         sync.pacer.wait,
         acquire,
         replay,
+        requestable=requestable,
         discovery_tolerance=sync.kickoff_tolerance,
     )
 
@@ -1191,12 +1291,22 @@ def recover_provider_results(
     fixture_id: UUID | None = None,
     window: tuple[datetime, datetime] | None = None,
     competition_root: UUID | None = None,
+    requestable: Callable[[date], bool] | None = None,
 ) -> dict[str, object]:
-    """Recover FotMob or PitchAPI results for due exact mappings."""
-    return run_recovery(
-        operational_route(sync, fetch, normalize),
-        RecoveryRequest(limit, day, fixture_id, window, competition_root),
+    """Recover FotMob, PitchAPI or SoccerVital results for due exact mappings."""
+    request = RecoveryRequest(limit, day, fixture_id, window, competition_root)
+    cross_targets = (
+        trusted_cross_provider_targets(sync.connection, sync.provider_code, request)
+        if getattr(sync, "score_only", False)
+        else {}
     )
+    route = operational_route(
+        sync, fetch, normalize, requestable=requestable, cross_targets=cross_targets
+    )
+    summary = run_recovery(route, request)
+    if getattr(sync, "missing_mappings_detected", None):
+        summary["missing_mappings_detected"] = list(sync.missing_mappings_detected)
+    return summary
 
 
 def _api_football_terminal_rows(

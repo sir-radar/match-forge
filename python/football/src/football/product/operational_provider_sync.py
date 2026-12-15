@@ -51,6 +51,23 @@ class OperationalProviderSync(
             return fixture_id
         if not provider_permission(self.connection, self.provider_code, "CANONICAL").allows("FULL"):
             return None  # Staging only: keep the observation, bind nothing.
+        if self.score_only:
+            has_mapping = self.connection.execute(
+                """SELECT 1 FROM football.match_provider_mappings m
+                    JOIN football.providers p ON p.id = m.provider_id AND p.code = %s
+                    WHERE m.provider_match_id = %s AND m.valid_to IS NULL LIMIT 1""",
+                (self.provider_code, row.provider_match_id),
+            ).fetchone()
+            if has_mapping is None:
+                self.missing_mappings_detected.append(
+                    {
+                        "provider": self.provider_code,
+                        "provider_match_id": row.provider_match_id,
+                        "fixture_id": str(fixture_id),
+                        "reason": "feed_origin_missing_mapping",
+                    }
+                )
+            return fixture_id
         provider: Any = self.connection.execute(
             "SELECT id FROM football.providers WHERE code = %s", (self.provider_code,)
         ).fetchone()

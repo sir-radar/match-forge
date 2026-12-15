@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { displayDay } from "@/lib/display-date";
 import { Icon } from "@/components/icon";
 import { CLEAN_SUCCESS_EXPIRE_MS, OperationFeedbackNotice, type FeedbackTone } from "@/components/operation-feedback";
+import { buildScoreRefreshRepairFailureNotification, reportOperationalNotification } from "@/lib/operational-notifications";
 import {
   type ScoreRefresh, SCORE_REFRESH_DESCRIPTION, readStoredScoreRefresh, scoreRefreshFinished, scoreRefreshHasWarnings,
   scoreRefreshMessage, scoreRefreshPollDelay, scoreRefreshProgressMessage, scoreRefreshScopeKey, writeStoredScoreRefresh,
@@ -65,6 +66,8 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
         if (refresh === null || current.signal.aborted) return;
         if (scoreRefreshFinished(refresh)) {
           writeStoredScoreRefresh(key, null);
+          const notification = buildScoreRefreshRepairFailureNotification(refresh);
+          if (notification) reportOperationalNotification(notification);
           if (rejoin) return;
           update({ kind: "finished", refresh });
           if (!current.signal.aborted) finished.current();
@@ -79,6 +82,8 @@ export function useScoreRefresh(date: string, onFinished: () => void): ScoreRefr
           refresh = await api.scoreRefresh(refresh.run_id, current.signal);
           if (scoreRefreshFinished(refresh)) {
             writeStoredScoreRefresh(key, null);
+            const notification = buildScoreRefreshRepairFailureNotification(refresh);
+            if (notification) reportOperationalNotification(notification);
             update({ kind: "finished", refresh });
             if (!current.signal.aborted) finished.current();
             return;

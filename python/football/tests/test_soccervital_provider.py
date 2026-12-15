@@ -340,3 +340,33 @@ def test_published_names_ignore_only_dropped_punctuation() -> None:
     assert same_published_name("Istiklal Spor", " Istiklal Spor")
     assert not same_published_name("Arsenal", "Arsenal W")
     assert not same_published_name("", "")
+
+
+def test_soccervital_client_enforces_request_budget_and_429() -> None:
+    from io import BytesIO
+    from unittest.mock import Mock
+    from urllib.error import HTTPError
+
+    from football.providers.soccervital import SoccervitalRefusedError
+
+    budget = Mock()
+
+    def ok_fetch(_url: str, _body: bytes | None) -> tuple[bytes, str]:
+        return b"<html></html>", "text/html"
+
+    client = SoccervitalClient(fetcher=ok_fetch, request_budget=budget)
+    client.fetch_livescores(live_only=False)
+    budget.before_request.assert_called_once_with()
+    budget.record_http_error.assert_not_called()
+
+    err_429 = HTTPError("https://www.soccervital.com/", 429, "Too Many Requests", {}, BytesIO(b""))
+
+    def fail_429(_url: str, _body: bytes | None) -> tuple[bytes, str]:
+        raise SoccervitalRefusedError("429") from err_429
+
+    budget2 = Mock()
+    client2 = SoccervitalClient(fetcher=fail_429, request_budget=budget2)
+    with pytest.raises(SoccervitalRefusedError):
+        client2.fetch_livescores(live_only=False)
+    budget2.before_request.assert_called_once_with()
+    budget2.record_http_error.assert_called_once_with(err_429)

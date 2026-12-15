@@ -30,6 +30,30 @@ from football.product.result_recovery import RESOLVED
 _CONFLICT = frozenset({"RESULT_CONFLICT"})
 _UNAVAILABLE = frozenset({"PROVIDER_UNAVAILABLE", "PROVIDER_RATE_LIMITED"})
 
+FIXTURE_DISPOSITIONS = frozenset(
+    {
+        "SCORE_UPDATED",
+        "ALREADY_CORRECT",
+        "CONSENSUS_APPLIED",
+        "WAITING_FOR_VERIFICATION",
+        "VERIFICATION_ALREADY_ACTIVE",
+        "VERIFICATION_COMPLETED",
+        "VERIFICATION_FAILED",
+        "WAITING_FOR_REPAIR",
+        "REPAIR_ALREADY_ACTIVE",
+        "REPAIR_DISPATCH_FAILED",
+        "IDENTITY_UNRESOLVED",
+        "AMBIGUOUS_MATCH",
+        "NO_PROVIDER_RECORD",
+        "PROVIDER_HAS_NO_SCORE",
+        "PROVIDER_UNAVAILABLE",
+        "PROVIDER_DISABLED",
+        "PROVIDER_RATE_LIMITED",
+        "NOT_YET_PLAYED",
+        "NOT_APPLICABLE",
+    }
+)
+
 ProviderStep = Callable[[], Mapping[str, object] | None]
 
 
@@ -74,7 +98,8 @@ def matchday_summary(
         """WITH served AS (
             SELECT f.fixture_id,f.status,f.kickoff_at,
                    EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
-                           WHERE c.fixture_id=f.fixture_id) AS incomplete
+                           WHERE c.fixture_id=f.fixture_id
+                             AND c.recovery_reason <> 'HISTORY_UNQUALIFIED') AS incomplete
             FROM football.product_fixtures f
             WHERE f.kickoff_at>=%(start)s AND f.kickoff_at<%(end)s
               AND (%(competition_root)s::uuid IS NULL
@@ -168,10 +193,25 @@ def recover_from_retained_evidence(
     Resolve Duplicates and Correct Fixture Dates (and admin reconciliation).
     """
     moment = now or datetime.now(UTC)
+    finished_ids = [fid for fid, _, status in fixtures if status in {"FINISHED", "AWARDED"}]
+    missing_score_ids: set[UUID] = set()
+    if finished_ids:
+        missing_score_ids = {
+            row[0]
+            for row in connection.execute(
+                """SELECT fixture_id FROM football.product_fixtures
+                    WHERE fixture_id = ANY(%s::uuid[])
+                      AND (home_score IS NULL OR away_score IS NULL)""",
+                (finished_ids,),
+            ).fetchall()
+        }
+        _idle(connection)
     awaiting = [
         fid
         for fid, kickoff, status in fixtures
-        if matchday_integrity.is_awaiting_result(status, kickoff, moment)
+        if matchday_integrity.is_awaiting_result(
+            status, kickoff, moment, score_missing=(fid in missing_score_ids)
+        )
     ]
     retained = matchday_integrity.recover_retained_observations(
         connection, awaiting, now=moment, apply=True
@@ -185,6 +225,170 @@ def recover_from_retained_evidence(
     }
 
 
+def _repair_targets_by_fixture(
+    repair_plan: Mapping[str, Any] | None,
+) -> dict[str, tuple[str, str]]:
+    """Map fixture_id -> (worker, disposition) for planned repairs/verifications."""
+    targets: dict[str, tuple[str, str]] = {}
+    if not isinstance(repair_plan, Mapping):
+        return targets
+    actions = repair_plan.get("actions")
+    if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)):
+        return targets
+    for action in actions:
+        if not isinstance(action, Mapping):
+            continue
+        worker = str(action.get("worker") or "")
+        disp = (
+            "WAITING_FOR_VERIFICATION"
+            if worker == "VERIFY_RESULT_CONFLICT"
+            else "WAITING_FOR_REPAIR"
+        )
+        for fid in action.get("fixture_ids") or ():
+            targets.setdefault(str(fid), (worker, disp))
+    return targets
+
+
+def _resolve_unresolved_disposition(
+    identity_status: str,
+    outcomes: set[str],
+    repair_target: tuple[str, str] | None,
+    *,
+    providers_disabled: bool,
+) -> tuple[str, str]:
+    if repair_target is not None:
+        worker, disp = repair_target
+        reason = (
+            "Queued for conflict verification"
+            if disp == "WAITING_FOR_VERIFICATION"
+            else f"Queued for {worker}"
+        )
+        return disp, reason
+    if identity_status != "VERIFIED":
+        return "IDENTITY_UNRESOLVED", "Fixture identity is not verified"
+    if outcomes & _CONFLICT:
+        return "WAITING_FOR_VERIFICATION", "Conflicting provider results"
+    if "IDENTITY_UNRESOLVED" in outcomes:
+        return "AMBIGUOUS_MATCH", "Provider observation could not be uniquely matched"
+    if "PROVIDER_RATE_LIMITED" in outcomes:
+        return "PROVIDER_RATE_LIMITED", "Provider rate-limited"
+    if "PROVIDER_UNAVAILABLE" in outcomes:
+        return "PROVIDER_UNAVAILABLE", "Provider unavailable"
+    if "NOT_YET_PUBLISHED" in outcomes:
+        return "PROVIDER_HAS_NO_SCORE", "Provider has not published a score yet"
+    if "NOT_RETURNED" in outcomes:
+        return "NO_PROVIDER_RECORD", "No provider returned a record for this fixture"
+    if providers_disabled and not outcomes:
+        return "PROVIDER_DISABLED", "Eligible score providers are disabled"
+    return "NO_PROVIDER_RECORD", "No eligible provider returned a final score"
+
+
+def _classify_fixture_outcome(
+    row: tuple[Any, ...],
+    recovered: set[str],
+    consensus_applied: set[str],
+    verification_needed: set[str],
+    repair_targets: dict[str, tuple[str, str]],
+    *,
+    providers_disabled: bool,
+) -> tuple[str, dict[str, object]]:
+    fid, status, upcoming, incomplete, identity_status, outcomes_raw, by_provider = row
+    outcomes = set(outcomes_raw or ())
+    providers_checked = dict(by_provider) if isinstance(by_provider, Mapping) else {}
+    is_consensus = fid in consensus_applied
+    repair_target = repair_targets.get(fid)
+
+    if status in {"POSTPONED", "CANCELLED", "ABANDONED", "SUSPENDED"}:
+        disp, reason = "NOT_APPLICABLE", f"Fixture is {status.lower()}"
+    elif upcoming or (not incomplete and status not in {"FINISHED", "AWARDED"}):
+        disp, reason = "NOT_YET_PLAYED", "Match has not finished yet"
+    elif is_consensus and fid in verification_needed:
+        disp, reason = "CONSENSUS_APPLIED", "Majority consensus applied; awaiting verification"
+    elif fid in recovered:
+        disp, reason = "SCORE_UPDATED", "Score updated during refresh"
+    elif not incomplete and status in {"FINISHED", "AWARDED"}:
+        disp, reason = "ALREADY_CORRECT", "Final score already present"
+    else:
+        disp, reason = _resolve_unresolved_disposition(
+            str(identity_status or ""),
+            outcomes,
+            repair_target,
+            providers_disabled=providers_disabled,
+        )
+
+    entry: dict[str, object] = {
+        "disposition": disp,
+        "reason": reason,
+        "consensus_applied": is_consensus,
+        "providers_checked": providers_checked,
+    }
+    if repair_target is not None:
+        entry["repair_worker"] = repair_target[0]
+    return fid, entry
+
+
+def build_fixture_outcomes(
+    connection: Connection[Any],
+    window: tuple[datetime, datetime],
+    providers: Mapping[str, object],
+    recovered: set[str],
+    *,
+    consensus: Mapping[str, Any] | None = None,
+    repair_plan: Mapping[str, Any] | None = None,
+    competition_root: UUID | None = None,
+) -> dict[str, dict[str, object]]:
+    """Build per-fixture coverage dispositions for every served fixture in ``window``."""
+    rows = connection.execute(
+        """WITH served AS (
+            SELECT f.fixture_id, f.status, f.kickoff_at, f.identity_status,
+                   EXISTS (SELECT 1 FROM football.product_result_recovery_candidates c
+                           WHERE c.fixture_id = f.fixture_id
+                             AND c.recovery_reason <> 'HISTORY_UNQUALIFIED') AS incomplete
+            FROM football.product_fixtures f
+            WHERE f.kickoff_at >= %(start)s AND f.kickoff_at < %(end)s
+              AND (%(competition_root)s::uuid IS NULL
+                   OR football.product_competition_root(f.competition_id) = %(competition_root)s)
+              AND NOT EXISTS (
+                  SELECT 1 FROM football.fixture_identity_resolutions r
+                  WHERE r.member_fixture_id = f.fixture_id AND r.active
+                    AND r.representative_fixture_id <> f.fixture_id)
+        )
+        SELECT s.fixture_id::text, s.status, s.kickoff_at > statement_timestamp(),
+               s.incomplete, s.identity_status,
+               COALESCE(array_agg(DISTINCT st.outcome) FILTER (WHERE st.outcome IS NOT NULL), '{}'),
+               COALESCE(
+                   jsonb_object_agg(st.provider_code, st.outcome)
+                       FILTER (WHERE st.provider_code IS NOT NULL),
+                   '{}'::jsonb
+               )
+        FROM served s
+        LEFT JOIN football.product_result_recovery_state st ON st.fixture_id = s.fixture_id
+        GROUP BY s.fixture_id, s.status, s.kickoff_at, s.incomplete, s.identity_status""",
+        {"start": window[0], "end": window[1], "competition_root": competition_root},
+    ).fetchall()
+    connection.commit()
+
+    consensus_applied = set(str(x) for x in (consensus or {}).get("applied", ()) or ())
+    verification_needed = set(
+        str(x) for x in (consensus or {}).get("verification_needed", ()) or ()
+    )
+    repair_targets = _repair_targets_by_fixture(repair_plan)
+    providers_disabled = len(providers) == 0
+
+    outcomes: dict[str, dict[str, object]] = {}
+    for row in rows:
+        fid, entry = _classify_fixture_outcome(
+            row,
+            recovered,
+            consensus_applied,
+            verification_needed,
+            repair_targets,
+            providers_disabled=providers_disabled,
+        )
+        outcomes[fid] = entry
+    return dict(sorted(outcomes.items()))
+
+
 def refresh_summary(
     connection: Connection[Any],
     window: tuple[datetime, datetime],
@@ -193,6 +397,8 @@ def refresh_summary(
     prepass: Mapping[str, Any] | None = None,
     *,
     competition_root: UUID | None = None,
+    consensus: Mapping[str, Any] | None = None,
+    repair_plan: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
     """One compact run summary. A provider failure is reported, not a run failure:
     other providers' results stand and the fixtures stay with scheduled recovery."""
@@ -204,7 +410,25 @@ def refresh_summary(
                 recovered |= {f for f, o in fixtures.items() if o in RESOLVED}
     if prepass:
         recovered |= set(prepass.get("remediated_fixtures", ()))
+    if consensus:
+        recovered |= {str(fid) for fid in consensus.get("applied", ()) or ()}
     matchday = matchday_summary(connection, window, competition_root=competition_root)
+    fixture_outcomes = build_fixture_outcomes(
+        connection,
+        window,
+        providers,
+        recovered,
+        consensus=consensus,
+        repair_plan=repair_plan,
+        competition_root=competition_root,
+    )
+    result_block = refresh_result(
+        cast(Mapping[str, int], matchday["counts"]),
+        len(recovered),
+        providers,
+        errors,
+        fixture_outcomes=fixture_outcomes,
+    )
     summary: dict[str, object] = {
         "status": "COMPLETED",
         "scope": "SCORE_REFRESH",
@@ -214,6 +438,9 @@ def refresh_summary(
         "recovered_fixtures": sorted(recovered),
         "matchday": matchday["counts"],
         "fixture_states": matchday["fixtures"],
+        "fixture_outcomes": fixture_outcomes,
+        "execution_status": result_block["execution_status"],
+        "coverage_status": result_block["coverage_status"],
         "providers": {name: _provider_brief(result) for name, result in providers.items()},
         "provider_errors": dict(errors),
     }
@@ -225,9 +452,7 @@ def refresh_summary(
             db_recovered=prepass["db_recovered"],
             statuses_corrected=prepass["statuses_corrected"],
         )
-    summary["result"] = refresh_result(
-        cast(Mapping[str, int], matchday["counts"]), len(recovered), providers, errors
-    )
+    summary["result"] = result_block
     return summary
 
 
@@ -235,16 +460,37 @@ def refresh_summary(
 _ASSOCIATION_REASONS = ("WRITE_SCOPE_REFUSED", "IDENTITY_CONFLICT", "PROVIDER_ENTITIES_UNTRUSTED")
 
 
+def _outcome_counts(
+    fixture_outcomes: Mapping[str, Mapping[str, object]] | None,
+) -> tuple[int, int, int]:
+    consensus_count = 0
+    waiting_verification = 0
+    waiting_repair = 0
+    if not fixture_outcomes:
+        return consensus_count, waiting_verification, waiting_repair
+    for item in fixture_outcomes.values():
+        disp = item.get("disposition")
+        if item.get("consensus_applied"):
+            consensus_count += 1
+        if disp in {"CONSENSUS_APPLIED", "WAITING_FOR_VERIFICATION"}:
+            waiting_verification += 1
+        elif disp == "WAITING_FOR_REPAIR":
+            waiting_repair += 1
+    return consensus_count, waiting_verification, waiting_repair
+
+
 def refresh_result(
     counts: Mapping[str, int],
     refreshed: int,
     providers: Mapping[str, object],
     errors: Mapping[str, str],
+    *,
+    fixture_outcomes: Mapping[str, Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
     """The reader-facing outcome: safe counts only, never provider diagnostics.
 
-    ``outcome`` is COMPLETE when every provider ran, PARTIAL when some provider failed
-    or was unavailable but others ran, and FAILED when providers ran and none succeeded.
+    Separates ``execution_status`` (whether provider steps ran cleanly) from
+    ``coverage_status`` (whether every eligible fixture has a verified score).
     """
     total = len(providers)
     failed = sorted(set(errors) & set(providers))
@@ -258,18 +504,43 @@ def refresh_result(
             )  # fmt: skip
     verified = int(counts.get("VERIFIED", 0))
     unavailable = int(counts.get("TEMPORARILY_UNAVAILABLE", 0))
+    unresolved = int(counts.get("UNRESOLVED", 0)) + int(counts.get("CONFLICTING", 0))
     if total and len(failed) == total and not refreshed:
         outcome = "FAILED"
+        execution_status = "FAILED"
     elif failed or unavailable:
         outcome = "PARTIAL"
+        execution_status = "PARTIAL"
     else:
         outcome = "COMPLETE"
+        execution_status = "SUCCEEDED"
+
+    consensus_count, waiting_verification, waiting_repair = _outcome_counts(fixture_outcomes)
+
+    if execution_status == "FAILED":
+        coverage_status = "BLOCKED"
+    elif (
+        unresolved == 0
+        and unavailable == 0
+        and association == 0
+        and waiting_verification == 0
+        and waiting_repair == 0
+    ):
+        coverage_status = "COMPLETE"
+    else:
+        coverage_status = "INCOMPLETE"
+
     return {
         "outcome": outcome,
+        "execution_status": execution_status,
+        "coverage_status": coverage_status,
         "refreshed": refreshed,
         "no_new_score": max(0, verified - refreshed),
-        "unresolved": int(counts.get("UNRESOLVED", 0)) + int(counts.get("CONFLICTING", 0)),
+        "unresolved": unresolved,
         "unresolved_associations": association,
+        "consensus_applied": consensus_count,
+        "waiting_for_verification": waiting_verification,
+        "waiting_for_repair": waiting_repair,
         "skipped": sum(int(counts.get(k, 0)) for k in ("UPCOMING", "IN_PROGRESS", "NOT_PLAYED")),
         "temporarily_unavailable": unavailable,
         "providers_total": total,

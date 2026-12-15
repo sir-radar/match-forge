@@ -106,28 +106,43 @@ func (application *App) resolveIntegrityCompetition(ctx context.Context, competi
 	return normalized, nil
 }
 
+type scoreRefreshFixtureOutcome struct {
+	Disposition      string `json:"disposition"`
+	Reason           string `json:"reason,omitempty"`
+	ConsensusApplied bool   `json:"consensus_applied,omitempty"`
+	RepairWorker     string `json:"repair_worker,omitempty"`
+	RepairStatus     string `json:"repair_status,omitempty"`
+}
+
 type scoreRefreshStatus struct {
-	RunID         string            `json:"run_id"`
-	Status        string            `json:"status"`
-	Date          string            `json:"date"`
-	Timezone      string            `json:"timezone"`
-	CompetitionID string            `json:"competition_id,omitempty"`
-	Reused        bool              `json:"reused"`
-	RequestedAt   time.Time         `json:"requested_at"`
-	FinishedAt    *time.Time        `json:"finished_at"`
-	Recovered     *int              `json:"recovered,omitempty"`
-	States        map[string]int    `json:"states,omitempty"`
-	FixtureStates map[string]string `json:"fixture_states,omitempty"`
-	Progress      map[string]any    `json:"progress,omitempty"`
-	Result        map[string]any    `json:"result,omitempty"`
+	RunID           string                                `json:"run_id"`
+	Status          string                                `json:"status"`
+	Date            string                                `json:"date"`
+	Timezone        string                                `json:"timezone"`
+	CompetitionID   string                                `json:"competition_id,omitempty"`
+	Reused          bool                                  `json:"reused"`
+	RequestedAt     time.Time                             `json:"requested_at"`
+	FinishedAt      *time.Time                            `json:"finished_at"`
+	Recovered       *int                                  `json:"recovered,omitempty"`
+	ExecutionStatus string                                `json:"execution_status,omitempty"`
+	CoverageStatus  string                                `json:"coverage_status,omitempty"`
+	States          map[string]int                        `json:"states,omitempty"`
+	FixtureStates   map[string]string                     `json:"fixture_states,omitempty"`
+	FixtureOutcomes map[string]scoreRefreshFixtureOutcome `json:"fixture_outcomes,omitempty"`
+	Progress        map[string]any                        `json:"progress,omitempty"`
+	Result          map[string]any                        `json:"result,omitempty"`
+	Repairs         []scoreRefreshRepairView              `json:"repairs,omitempty"`
 }
 
 // Only these summary fields reach a reader; provider diagnostics never do.
 var (
-	scoreRefreshPhases       = map[string]bool{"EVIDENCE": true, "PROVIDERS": true, "SUMMARY": true}
-	scoreRefreshOutcomes     = map[string]bool{"COMPLETE": true, "PARTIAL": true, "FAILED": true}
-	scoreRefreshProgressInts = []string{"fixtures_in_scope", "providers_total", "providers_completed"}
-	scoreRefreshResultInts   = []string{"refreshed", "no_new_score", "unresolved", "unresolved_associations",
+	scoreRefreshPhases            = map[string]bool{"EVIDENCE": true, "PROVIDERS": true, "SUMMARY": true}
+	scoreRefreshOutcomes          = map[string]bool{"COMPLETE": true, "PARTIAL": true, "FAILED": true}
+	scoreRefreshExecutionStatuses = map[string]bool{"SUCCEEDED": true, "PARTIAL": true, "FAILED": true}
+	scoreRefreshCoverageStatuses  = map[string]bool{"COMPLETE": true, "INCOMPLETE": true, "BLOCKED": true}
+	scoreRefreshProgressInts      = []string{"fixtures_in_scope", "providers_total", "providers_completed"}
+	scoreRefreshResultInts        = []string{"refreshed", "no_new_score", "unresolved", "unresolved_associations",
+		"consensus_applied", "waiting_for_verification", "waiting_for_repair",
 		"skipped", "temporarily_unavailable", "providers_total", "providers_failed"}
 )
 
@@ -453,6 +468,30 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 		view.Progress = safeSummaryBlock(run.Summary["progress"], "phase", scoreRefreshPhases, scoreRefreshProgressInts)
 	} else {
 		view.Result = safeSummaryBlock(run.Summary["result"], "outcome", scoreRefreshOutcomes, scoreRefreshResultInts)
+		if rawResult, ok := run.Summary["result"].(map[string]interface{}); ok {
+			if execStatus, ok := rawResult["execution_status"].(string); ok && scoreRefreshExecutionStatuses[execStatus] {
+				view.ExecutionStatus = execStatus
+				if view.Result != nil {
+					view.Result["execution_status"] = execStatus
+				}
+			}
+			if covStatus, ok := rawResult["coverage_status"].(string); ok && scoreRefreshCoverageStatuses[covStatus] {
+				view.CoverageStatus = covStatus
+				if view.Result != nil {
+					view.Result["coverage_status"] = covStatus
+				}
+			}
+		}
+		if view.ExecutionStatus == "" {
+			if execStatus, ok := run.Summary["execution_status"].(string); ok && scoreRefreshExecutionStatuses[execStatus] {
+				view.ExecutionStatus = execStatus
+			}
+		}
+		if view.CoverageStatus == "" {
+			if covStatus, ok := run.Summary["coverage_status"].(string); ok && scoreRefreshCoverageStatuses[covStatus] {
+				view.CoverageStatus = covStatus
+			}
+		}
 	}
 	if fixtures, ok := run.Summary["fixture_states"].(map[string]interface{}); ok {
 		view.FixtureStates = map[string]string{}
@@ -462,5 +501,86 @@ func scoreRefreshView(run SyncRun, reused bool) scoreRefreshStatus {
 			}
 		}
 	}
+	if outcomes, ok := run.Summary["fixture_outcomes"].(map[string]interface{}); ok {
+		view.FixtureOutcomes = map[string]scoreRefreshFixtureOutcome{}
+		for fixture, raw := range outcomes {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			disp, _ := item["disposition"].(string)
+			if disp == "" {
+				continue
+			}
+			reason, _ := item["reason"].(string)
+			consensusApplied, _ := item["consensus_applied"].(bool)
+			repairWorker, _ := item["repair_worker"].(string)
+			repairStatus, _ := item["repair_status"].(string)
+			view.FixtureOutcomes[fixture] = scoreRefreshFixtureOutcome{
+				Disposition:      disp,
+				Reason:           reason,
+				ConsensusApplied: consensusApplied,
+				RepairWorker:     repairWorker,
+				RepairStatus:     repairStatus,
+			}
+		}
+	}
+	if repairs, ok := run.Summary["repair_dispatches"].([]interface{}); ok {
+		for _, raw := range repairs {
+			item, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			worker, _ := item["worker"].(string)
+			status, _ := item["status"].(string)
+			if worker == "" || status == "" {
+				continue
+			}
+			rv := scoreRefreshRepairView{
+				Worker:           worker,
+				Status:           status,
+				IssueTypes:       stringSlice(item["issue_types"]),
+				FixtureCount:     intValue(item["fixture_count"]),
+				FailureReason:    stringValue(item["failure_reason"]),
+				AffectedFixtures: parseAffectedFixtures(item["affected_fixtures"]),
+			}
+			if runID, ok := item["run_id"].(string); ok && runID != "" {
+				rv.RunID = runID
+			}
+			view.Repairs = append(view.Repairs, rv)
+		}
+	}
 	return view
+}
+
+func stringValue(raw interface{}) string {
+	text, _ := raw.(string)
+	return text
+}
+
+func parseAffectedFixtures(raw interface{}) []scoreRefreshAffectedFixture {
+	items, ok := raw.([]interface{})
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]scoreRefreshAffectedFixture, 0, len(items))
+	for _, rawItem := range items {
+		m, ok := rawItem.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		fid, _ := m["fixture_id"].(string)
+		fname, _ := m["fixture_name"].(string)
+		if fid == "" && fname == "" {
+			continue
+		}
+		out = append(out, scoreRefreshAffectedFixture{
+			FixtureID:       fid,
+			FixtureName:     valueOrDefault(fname, fid),
+			CompetitionName: stringValue(m["competition_name"]),
+			IssueType:       stringValue(m["issue_type"]),
+			IssueLabel:      stringValue(m["issue_label"]),
+		})
+	}
+	return out
 }

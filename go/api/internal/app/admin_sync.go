@@ -785,6 +785,11 @@ func (runner *CommandSyncRunner) execute(
 // activates its source before the run is reported complete, so a client that
 // refreshes on completion sees the activated source.
 func (runner *CommandSyncRunner) finish(ctx context.Context, runID string, summary map[string]interface{}, request SyncRequest) {
+	if request.Type == SyncResultRecovery && request.ScoreRefreshMatchday != "" {
+		if dispatches := runner.dispatchScoreRefreshRepairs(context.WithoutCancel(runner.ctx), request, summary); len(dispatches) > 0 {
+			summary["repair_dispatches"] = dispatches
+		}
+	}
 	encoded, err := json.Marshal(summary)
 	if err != nil {
 		runner.fail(runID, err)

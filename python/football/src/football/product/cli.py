@@ -1411,6 +1411,41 @@ def _pitchapi_live_settings() -> dict[str, Any]:
     }
 
 
+def _pitchapi_scoped_league_id(
+    connection: psycopg.Connection[Any], competition_root: UUID
+) -> str | None:
+    """Return the single trusted PitchAPI league ID for ``competition_root``, if unique."""
+    rows = connection.execute(
+        """SELECT DISTINCT m.provider_competition_id
+             FROM football.competition_provider_mappings m
+             JOIN football.providers p ON p.id = m.provider_id AND p.code = 'pitchapi'
+            WHERE football.product_competition_root(m.competition_id) = %s
+              AND m.valid_to IS NULL
+              AND m.mapping_confidence = 1
+              AND m.mapping_method IN ('deterministic', 'explicit_crosswalk', 'manual')
+              AND football.product_mapping_trusted('competition', m.id, m.competition_id)
+              AND m.provider_competition_id ~ '^l_[A-Za-z0-9]+$'""",
+        (competition_root,),
+    ).fetchall()
+    connection.commit()
+    return str(rows[0][0]) if len(rows) == 1 else None
+
+
+def _pitchapi_fetch_fn(
+    connection: psycopg.Connection[Any],
+    client: PitchApiClient,
+    competition_root: UUID | None,
+) -> Callable[[date], Any]:
+    if competition_root is not None:
+        league_id = _pitchapi_scoped_league_id(connection, competition_root)
+        if league_id is not None:
+            def fetch_league(_day: date) -> Any:
+                return client.league_matches(league_id, status="all")
+
+            return fetch_league
+    return client.matches_by_date
+
+
 def _live_pitchapi_client(
     connection: psycopg.Connection[Any], *, yield_to_live: bool = False, max_attempts: int = 4
 ) -> PitchApiClient:
@@ -1448,8 +1483,8 @@ def _api_football_recovery_window() -> int | None:
 
 
 def _api_football_recovery_reserve() -> int:
-    """Remaining daily API-Football requests that recovery leaves for live sync."""
-    reserve = int(os.environ.get("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", "50"))
+    """Remaining daily API-Football requests that recovery leaves for live sync (90/10 policy)."""
+    reserve = int(os.environ.get("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", "10"))
     if reserve < 0:
         raise ValueError("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE must be >= 0")
     return reserve
@@ -1471,6 +1506,15 @@ def _recover_results(
     summary = summarize_recovery(
         connection, RecoveryRequest(args.limit, args.date, args.fixture_id), results, errors
     )
+    if args.fixture_id is not None:
+        try:
+            from football.product.score_consensus import reconcile_consensus_for_fixtures
+
+            summary["consensus_verification"] = reconcile_consensus_for_fixtures(
+                connection, [args.fixture_id], apply=True, allow_correction=True
+            )
+        except Exception as error:  # noqa: BLE001
+            summary["consensus_verification"] = {"error": str(error)[:200]}
     summary["provider_configuration"] = _recovery_provider_configuration()
     return summary
 
@@ -1492,10 +1536,22 @@ def _recovery_steps(
     no entity it does not already map.
     """
     steps: list[tuple[str, RecoveryStep]] = []
-    for provider, make_client, normalize in (
-        ("fotmob", _live_fotmob_client, normalize_daily_matches),
-        ("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),
-    ):
+    providers: tuple[
+        tuple[
+            str,
+            Callable[[psycopg.Connection[Any]], FotmobClient | PitchApiClient],
+            Callable[[Any], Any],
+        ],
+        ...,
+    ] = (
+        (("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),)
+        if score_only
+        else (
+            ("fotmob", _live_fotmob_client, normalize_daily_matches),
+            ("pitchapi", _live_pitchapi_client, normalize_pitchapi_matches),
+        )
+    )
+    for provider, make_client, normalize in providers:
         if os.environ.get(f"MATCHFORGE_{provider.upper()}_ENABLED") != "true":
             continue
 
@@ -1518,10 +1574,16 @@ def _recovery_steps(
                 minimum_interval_seconds=float(
                     os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
                 ),
+                score_only=score_only,
+            )
+            fetch_fn = (
+                _pitchapi_fetch_fn(connection, cast(PitchApiClient, client), competition_root)
+                if provider == "pitchapi"
+                else client.matches_by_date
             )
             return recover_provider_results(
                 sync,
-                client.matches_by_date,
+                fetch_fn,
                 normalize,
                 limit=args.limit,
                 day=args.date,
@@ -1534,7 +1596,7 @@ def _recovery_steps(
     if _soccerway_enabled():
 
         def run_soccerway(connection: psycopg.Connection[Any]) -> dict[str, object]:
-            sync, client = _soccerway_sync(connection, args.data_root)
+            sync, client = _soccerway_sync(connection, args.data_root, score_only=score_only)
             return recover_soccerway_results(
                 sync,
                 client,
@@ -1551,7 +1613,7 @@ def _recovery_steps(
     if _soccervital_enabled():
 
         def run_soccervital(connection: psycopg.Connection[Any]) -> dict[str, object]:
-            sync, client = _soccervital_sync(connection, args.data_root)
+            sync, client = _soccervital_sync(connection, args.data_root, score_only=score_only)
             return recover_soccervital_results(
                 sync,
                 client,
@@ -1595,6 +1657,62 @@ def _recovery_steps(
     return steps
 
 
+def _reconcile_score_consensus(
+    connection: psycopg.Connection[Any],
+    fixtures: list[tuple[UUID, datetime, str]],
+) -> dict[str, object]:
+    try:
+        from football.product.score_consensus import reconcile_consensus_for_fixtures
+
+        return reconcile_consensus_for_fixtures(
+            connection, [fid for fid, _, _ in fixtures], apply=True, allow_correction=False
+        )
+    except Exception as error:  # noqa: BLE001 - consensus error must never lose scores
+        return {
+            "applied": [],
+            "corrected": [],
+            "verification_needed": [],
+            "error": str(error)[:200],
+        }
+
+
+def _apply_consensus_to_summary(
+    summary: dict[str, object], consensus: dict[str, object]
+) -> None:
+    consensus_applied = consensus.get("applied")
+    if isinstance(consensus_applied, list) and consensus_applied:
+        existing_rec = set(cast(list[str], summary.get("recovered_fixtures", [])))
+        merged_rec = sorted(existing_rec | {str(fid) for fid in consensus_applied})
+        summary["recovered_fixtures"] = merged_rec
+        summary["recovered"] = len(merged_rec)
+    summary["consensus"] = consensus
+
+
+def _classify_score_refresh_repairs(
+    connection: psycopg.Connection[Any],
+    window: tuple[datetime, datetime],
+    results: dict[str, object],
+    args: argparse.Namespace,
+    competition_root: UUID | None,
+    *,
+    consensus: dict[str, object] | None = None,
+) -> dict[str, object]:
+    try:
+        from football.product.score_refresh_repairs import build_repair_plan
+
+        return build_repair_plan(
+            connection,
+            window,
+            results,
+            matchday=args.matchday,
+            timezone=args.timezone,
+            competition_root=competition_root,
+            consensus=consensus,
+        )
+    except Exception as error:  # noqa: BLE001 - repair classification must never lose scores
+        return {"actions": [], "manual_review": [], "classification_error": str(error)[:200]}
+
+
 def _refresh_scores(
     connection: psycopg.Connection[Any], args: argparse.Namespace
 ) -> dict[str, object]:
@@ -1603,9 +1721,9 @@ def _refresh_scores(
     Scores only: every session runs under the ``score_only`` write scope, and no
     identity reconciliation, duplicate consolidation, kickoff relocation, fixture
     discovery or competition alignment runs. Retained provider evidence is applied
-    first; FotMob, PitchAPI, Soccerway and SoccerVital then run at once, each on its
-    own connection, and API-Football runs last so its daily quota is spent only on
-    fixtures the others left unresolved.
+    first; PitchAPI, Soccerway and SoccerVital then run at once (FotMob is excluded
+    from Score Refresh), each on its own connection, and API-Football runs last so
+    its daily quota is spent only on fixtures the others left unresolved.
     """
     if args.date is not None or args.fixture_id is not None:
         raise ValueError("--matchday cannot be combined with --date or --fixture-id")
@@ -1680,10 +1798,26 @@ def _refresh_scores(
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in scheduled if s[0] == "api_football"]))
     mark = timed("providers", mark)
+    consensus = _reconcile_score_consensus(connection, fixtures)
+    mark = timed("consensus", mark)
+    repair_plan = _classify_score_refresh_repairs(
+        connection, window, results, args, competition_root, consensus=consensus
+    )
+    mark = timed("repair_classification", mark)
     report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
-        connection, window, results, errors, prepass=prepass, competition_root=competition_root
+        connection,
+        window,
+        results,
+        errors,
+        prepass=prepass,
+        competition_root=competition_root,
+        consensus=consensus,
+        repair_plan=repair_plan,
     )
+    _apply_consensus_to_summary(summary, consensus)
+    if repair_plan:
+        summary["repair_plan"] = repair_plan
     timed("summary", mark)
     timings["total"] = round(time.monotonic() - started, 3)
     summary["fixtures_in_scope"] = len(fixtures)
@@ -2051,19 +2185,21 @@ def _soccervital_enabled() -> bool:
 
 
 def _soccervital_sync(
-    connection: psycopg.Connection[Any], data_root: Path
+    connection: psycopg.Connection[Any], data_root: Path, *, score_only: bool = False
 ) -> tuple[OperationalProviderSync, SoccervitalClient]:
     if not _soccervital_enabled():
         raise ValueError("SoccerVital is disabled (MATCHFORGE_SOCCERVITAL_ENABLED=false)")
     require_provider_permission(connection, "soccervital")
     connection.commit()
+    budget = HistoryRequestBudget(connection, "soccervital", historical=False, yield_to_live=False)
     sync = OperationalProviderSync(
         connection,
         data_root,
         provider_code="soccervital",
         minimum_interval_seconds=1.0,
+        score_only=score_only,
     )
-    return sync, SoccervitalClient()
+    return sync, SoccervitalClient(request_budget=budget)
 
 
 def _soccervital_sync_cmd(
@@ -2104,7 +2240,11 @@ MAX_BACKFILL_REQUESTS_PER_HOUR = int(3600 / SOCCERWAY_MIN_INTERVAL_SECONDS)
 
 
 def _soccerway_sync(
-    connection: psycopg.Connection[Any], data_root: Path, *, historical: bool = False
+    connection: psycopg.Connection[Any],
+    data_root: Path,
+    *,
+    historical: bool = False,
+    score_only: bool = False,
 ) -> tuple[OperationalProviderSync, SoccerwayClient]:
     if not _soccerway_enabled():
         raise ValueError("Soccerway is disabled (MATCHFORGE_SOCCERWAY_ENABLED=false)")
@@ -2115,6 +2255,7 @@ def _soccerway_sync(
         data_root,
         provider_code="soccerway",
         minimum_interval_seconds=SOCCERWAY_MIN_INTERVAL_SECONDS,
+        score_only=score_only,
     )
     # The live and backfill workers have separate lanes and share the provider's cooldown.
     budget = HistoryRequestBudget(
