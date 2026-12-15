@@ -182,7 +182,7 @@ describe("High-Probability Markets Discovery UI", () => {
     }
   });
 
-  it("renders compact inline indicator inside .xg without altering .teams layout or revealing market details", async () => {
+  it("renders compact inline indicator next to away team inside .teams without altering layout or revealing market details", async () => {
     const longTeamsFixture = {
       ...qualifyingFixtureRaw,
       home: { id: "home-long", name: "Asociación Deportiva Tarma Metropolitana", crest_url: null },
@@ -202,8 +202,9 @@ describe("High-Probability Markets Discovery UI", () => {
     expect(screen.getAllByTestId("high-probability-indicator")).toHaveLength(1);
     expect(indicator.textContent).toBe("2");
     expect(indicator.className).not.toContain("col-span-full");
-    expect(indicator.closest(".xg")).not.toBeNull();
-    expect(indicator.closest(".teams")).toBeNull();
+    expect(indicator.closest(".away-team")).not.toBeNull();
+    expect(indicator.closest(".teams")).not.toBeNull();
+    expect(indicator.closest(".xg")).toBeNull();
 
     const qualRow = indicator.closest("article.fixture")!;
     const teamsEl = qualRow.querySelector(".teams")!;
