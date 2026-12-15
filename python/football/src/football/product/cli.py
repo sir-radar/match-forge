@@ -1522,6 +1522,119 @@ def _recover_results(
 RecoveryStep = Callable[[psycopg.Connection[Any]], dict[str, object]]
 
 
+def _score_refresh_fotmob_client(
+    connection: psycopg.Connection[Any],
+    *,
+    day: date | None,
+    window: tuple[datetime, datetime] | None,
+    fixture_id: UUID | None,
+    competition_root: UUID | None,
+) -> tuple[FotmobClient, Any]:
+    from football.product.score_refresh_fotmob import create_score_refresh_fotmob_client
+
+    return create_score_refresh_fotmob_client(
+        connection,
+        day=day,
+        window=window,
+        fixture_id=fixture_id,
+        competition_root=competition_root,
+    )
+
+
+def _merge_fotmob_deferrals(
+    summary: dict[str, object], plan: Any, client: FotmobClient
+) -> None:
+    deferred = list(plan.deferred_entries())
+    runtime_deferred = client.last_deferred_leagues
+    if runtime_deferred:
+        by_id = {target.league_id: target for target in plan.selected}
+        for item in runtime_deferred:
+            lid = str(item.get("league_id", ""))
+            target = by_id.get(lid)
+            entry: dict[str, object] = {
+                "league_id": lid,
+                "reason": str(item.get("reason", "deferred")),
+            }
+            if target is not None:
+                entry["exclusive_fixtures"] = target.exclusive_fixtures
+                entry["unresolved_fixtures"] = target.unresolved_fixtures
+                entry["fixture_ids"] = list(target.fixture_ids)
+            if not any(existing.get("league_id") == lid for existing in deferred):
+                deferred.append(entry)
+    if deferred:
+        summary["deferred_leagues"] = deferred
+        deferred_fixtures = sorted(
+            {
+                str(fid)
+                for entry in deferred
+                for fid in cast(list[str], entry.get("fixture_ids") or [])
+            }
+        )
+        if deferred_fixtures:
+            summary["deferred_fixtures"] = deferred_fixtures
+
+
+def _score_refresh_fotmob_step(
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime] | None,
+    competition_root: UUID | None,
+) -> tuple[str, RecoveryStep]:
+    from football.product.provider_history_scopes import RetainedLeaguePages
+
+    def run_score_refresh_fotmob(connection: psycopg.Connection[Any]) -> dict[str, object]:
+        sync = OperationalProviderSync(
+            connection,
+            args.data_root,
+            provider_code="fotmob",
+            stale_after_seconds=int(
+                os.environ.get("MATCHFORGE_LIVE_STALE_AFTER_SECONDS", "180")
+            ),
+            minimum_interval_seconds=float(
+                os.environ.get("MATCHFORGE_PROVIDER_MIN_INTERVAL_SECONDS", "1")
+            ),
+            score_only=True,
+        )
+        client, plan = _score_refresh_fotmob_client(
+            connection,
+            day=args.date,
+            window=window,
+            fixture_id=args.fixture_id,
+            competition_root=competition_root,
+        )
+        client.attach_page_cache(RetainedLeaguePages(sync))
+        try:
+            summary = recover_provider_results(
+                sync,
+                client.matches_by_date,
+                normalize_daily_matches,
+                limit=args.limit,
+                day=args.date,
+                fixture_id=args.fixture_id,
+                window=window,
+                competition_root=competition_root,
+            )
+        finally:
+            client.attach_page_cache(None)
+        _merge_fotmob_deferrals(summary, plan, client)
+        return summary
+
+    return ("fotmob", run_score_refresh_fotmob)
+
+
+def _maybe_add_score_refresh_fotmob(
+    steps: list[tuple[str, RecoveryStep]],
+    args: argparse.Namespace,
+    window: tuple[datetime, datetime] | None,
+    competition_root: UUID | None,
+    *,
+    score_only: bool,
+) -> None:
+    from football.product.score_refresh_fotmob import score_refresh_fotmob_enabled
+
+    if score_only and score_refresh_fotmob_enabled():
+        steps.append(_score_refresh_fotmob_step(args, window, competition_root))
+
+
 def _recovery_steps(
     args: argparse.Namespace,
     window: tuple[datetime, datetime] | None,
@@ -1536,6 +1649,7 @@ def _recovery_steps(
     no entity it does not already map.
     """
     steps: list[tuple[str, RecoveryStep]] = []
+    _maybe_add_score_refresh_fotmob(steps, args, window, competition_root, score_only=score_only)
     providers: tuple[
         tuple[
             str,

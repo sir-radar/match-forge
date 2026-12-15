@@ -68,12 +68,16 @@ class UrllibHttpTransport:
         http_error_observer: Callable[[HTTPError], None] | None = None,
         compressed: bool = False,
         keep_alive: bool = False,
+        max_attempts: int = _MAX_TRANSPORT_ATTEMPTS,
     ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least 1")
         self._user_agent = user_agent
         self._accept = accept
         self._compressed = compressed
         self._request_guard = request_guard
         self._http_error_observer = http_error_observer
+        self._max_attempts = int(max_attempts)
         self._pool: Any = None
         if keep_alive:
             import urllib3
@@ -100,7 +104,7 @@ class UrllibHttpTransport:
         self, url: str, *, timeout_seconds: float, max_bytes: int
     ) -> HttpResponseV1:
         request = Request(url, headers=self._headers())
-        for attempt in range(1, _MAX_TRANSPORT_ATTEMPTS + 1):
+        for attempt in range(1, self._max_attempts + 1):
             if self._request_guard is not None:
                 self._request_guard()
             failure: HTTPError | URLError | OSError | ProviderIncompleteBodyError
@@ -147,12 +151,12 @@ class UrllibHttpTransport:
                         **({"age": headers.get("Age")} if headers.get("Age") else {}),
                     },
                 )
-            if retryable and attempt < _MAX_TRANSPORT_ATTEMPTS:
+            if retryable and attempt < self._max_attempts:
                 sleep(delay)
                 continue
             status_text = str(status) if status is not None else "none"
             raise ProviderFetchError(
-                f"provider fetch failed for {url}: attempt {attempt}/{_MAX_TRANSPORT_ATTEMPTS}; "
+                f"provider fetch failed for {url}: attempt {attempt}/{self._max_attempts}; "
                 f"exception={type(failure).__name__}; http_status={status_text}; {failure}"
             ) from failure
         raise AssertionError("bounded transport retry loop exited unexpectedly")
@@ -162,7 +166,7 @@ class UrllibHttpTransport:
     ) -> HttpResponseV1:
         import urllib3.exceptions
 
-        for attempt in range(1, _MAX_TRANSPORT_ATTEMPTS + 1):
+        for attempt in range(1, self._max_attempts + 1):
             if self._request_guard is not None:
                 self._request_guard()
             delay = _RETRY_DELAYS_SECONDS[min(attempt, len(_RETRY_DELAYS_SECONDS)) - 1]
@@ -176,12 +180,12 @@ class UrllibHttpTransport:
                     preload_content=False,
                 )
             except (urllib3.exceptions.HTTPError, OSError) as error:
-                if attempt < _MAX_TRANSPORT_ATTEMPTS:
+                if attempt < self._max_attempts:
                     sleep(delay)
                     continue
                 raise ProviderFetchError(
                     f"provider fetch failed for {url}: attempt "
-                    f"{attempt}/{_MAX_TRANSPORT_ATTEMPTS}; "
+                    f"{attempt}/{self._max_attempts}; "
                     f"exception={type(error).__name__}; http_status=none; {error}"
                 ) from error
             result = self._handle_pooled_response(resp, url, attempt, delay, max_bytes)
@@ -199,12 +203,12 @@ class UrllibHttpTransport:
                 err = HTTPError(url, resp.status, resp.reason or "", resp.headers, None)
                 if self._http_error_observer is not None:
                     self._http_error_observer(err)
-                if resp.status in _RETRYABLE_HTTP_STATUSES and attempt < _MAX_TRANSPORT_ATTEMPTS:
+                if resp.status in _RETRYABLE_HTTP_STATUSES and attempt < self._max_attempts:
                     sleep(retry_after_seconds(resp.headers.get("Retry-After")) or delay)
                     return None
                 raise ProviderFetchError(
                     f"provider fetch failed for {url}: attempt {attempt}/"
-                    f"{_MAX_TRANSPORT_ATTEMPTS}; exception=HTTPError; http_status={resp.status}"
+                    f"{self._max_attempts}; exception=HTTPError; http_status={resp.status}"
                 )
             chunks: list[bytes] = []
             total = 0

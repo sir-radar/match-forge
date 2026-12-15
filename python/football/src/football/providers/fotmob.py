@@ -22,7 +22,7 @@ import threading
 import time as clock
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol, cast
@@ -214,6 +214,9 @@ class FotmobClient:
         browser_league_fetcher: Callable[[str, str | None], FotmobResponse] | None = None,
         browser_match_fetcher: Callable[[str], FotmobResponse] | None = None,
         max_browser_fallbacks: int = 5,
+        web_concurrency: int = 1,
+        web_daily_deadline_seconds: float | None = None,
+        preserve_league_order: bool = False,
     ) -> None:
         if timeout_seconds <= 0 or max_bytes <= 0 or web_max_bytes <= 0:
             raise ValueError("FotMob transport limits must be positive")
@@ -247,8 +250,16 @@ class FotmobClient:
         self._browser_league_fetcher = browser_league_fetcher
         self._browser_match_fetcher = browser_match_fetcher
         self._max_browser_fallbacks = max(0, max_browser_fallbacks)
+        self._web_concurrency = max(1, int(web_concurrency))
+        self._web_daily_deadline_seconds = web_daily_deadline_seconds
+        self._preserve_league_order = preserve_league_order
+        self._last_deferred_leagues: list[dict[str, str]] = []
         self._web_lock = threading.Lock()
         self.acquisition = FotmobAcquisitionState(preferred=acquisition)
+
+    @property
+    def last_deferred_leagues(self) -> list[dict[str, str]]:
+        return [dict(item) for item in self._last_deferred_leagues]
 
     def matches_by_date(self, day: date) -> FotmobResponse:
         return self._dispatch(
@@ -718,26 +729,111 @@ class FotmobClient:
                 queue.append(parent)
             return None
 
-    def _web_daily(self, day: date) -> FotmobResponse:
-        """A daily listing assembled from the league pages that schedule matches that day.
+    def _partition_cached_daily_leagues(
+        self, ids: list[str]
+    ) -> tuple[list[tuple[str, FotmobResponse]], list[dict[str, str]], list[str]]:
+        pages: list[tuple[str, FotmobResponse]] = []
+        skipped: list[dict[str, str]] = []
+        pending_ids: list[str] = []
+        for lid in ids:
+            if lid in self._league_failures:
+                skipped.append({"league": lid, "reason": self._league_failures[lid]})
+                continue
+            key = (lid, None)
+            cached = self._league_pages.get(key)
+            if cached is None and self._page_cache is not None:
+                cached = self._page_cache.load(lid)
+                if cached is not None:
+                    self._league_pages[key] = cached
+            if cached is not None:
+                pages.append((lid, cached))
+            else:
+                pending_ids.append(lid)
+        return pages, skipped, pending_ids
 
-        Rows are copied verbatim, except that an unplayed midnight row gains the
-        ``matchDateTbd`` flag its match page states; ``sources`` records every page.
-        One failed league page is skipped and reported, not fatal to the others.
-        """
-        if self._web_league_ids is None:
-            raise ProviderFetchError("FotMob web daily listing needs a league scope")
-        ids = sorted({_provider_id(value) for value in self._web_league_ids(day)}, key=int)
-        ids = ids[: self._web_max_leagues]
+    def _handle_daily_future(
+        self,
+        fut: Future[FotmobResponse],
+        lid: str,
+        pages: list[tuple[str, FotmobResponse]],
+        skipped: list[dict[str, str]],
+        deferred: list[dict[str, str]],
+    ) -> str | None:
+        try:
+            page = fut.result()
+        except (ProviderFetchError, FotmobPayloadError) as error:
+            refusal = _is_rate_or_access_refusal(error)
+            if refusal is not None:
+                deferred.append({"league_id": lid, "reason": refusal})
+                return refusal
+            reason = str(error)[:200]
+            self._league_failures[lid] = reason
+            skipped.append({"league": lid, "reason": reason})
+            if self._page_cache is not None:
+                is_stage = isinstance(error, FotmobNoLeaguePage)
+                self._page_cache.failed(lid, reason, permanent=is_stage)
+            return None
+        if self._page_cache is not None:
+            self._page_cache.store(lid, page)
+        pages.append((lid, page))
+        return None
+
+    def _collect_daily_pages_bounded(
+        self, ids: list[str]
+    ) -> tuple[list[tuple[str, FotmobResponse]], list[dict[str, str]], list[dict[str, str]]]:
+        pages, skipped, pending_ids = self._partition_cached_daily_leagues(ids)
+        deferred: list[dict[str, str]] = []
+        if not pending_ids:
+            return pages, skipped, deferred
+        deadline = (
+            clock.monotonic() + self._web_daily_deadline_seconds
+            if self._web_daily_deadline_seconds is not None
+            else None
+        )
+        executor = ThreadPoolExecutor(
+            max_workers=min(self._web_concurrency, len(pending_ids)),
+            thread_name_prefix="fotmob-web",
+        )
+        future_to_id = {executor.submit(self._web_league, lid, None): lid for lid in pending_ids}
+        remaining: set[Future[FotmobResponse]] = set(future_to_id)
+        abort_reason: str | None = None
+        while remaining:
+            timeout = max(0.0, deadline - clock.monotonic()) if deadline is not None else None
+            if timeout is not None and timeout == 0.0:
+                abort_reason = "deadline_exceeded"
+                break
+            done, remaining = wait(remaining, timeout=timeout, return_when=FIRST_COMPLETED)
+            if not done:
+                abort_reason = "deadline_exceeded"
+                break
+            for fut in done:
+                abort_reason = self._handle_daily_future(
+                    fut, future_to_id[fut], pages, skipped, deferred
+                )
+                if abort_reason is not None:
+                    break
+            if abort_reason is not None:
+                break
+        if remaining:
+            for fut in remaining:
+                fut.cancel()
+                deferred.append(
+                    {"league_id": future_to_id[fut], "reason": abort_reason or "deadline_exceeded"}
+                )
+            executor.shutdown(wait=False, cancel_futures=True)
+        else:
+            executor.shutdown(wait=True)
+        order = {lid: idx for idx, lid in enumerate(ids)}
+        pages.sort(key=lambda item: order.get(item[0], len(order)))
+        return pages, skipped, deferred
+
+    def _assemble_daily_leagues(
+        self, day: date, pages: Sequence[tuple[str, FotmobResponse]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         leagues: list[dict[str, Any]] = []
         sources: list[dict[str, str]] = []
-        skipped: list[dict[str, str]] = []
         seen: set[str] = set()
-        queue = list(ids)
-        for league_id in queue:
-            page = self._daily_league_page(league_id, queue, skipped)
-            if page is None:
-                continue
+        for league_id, page in pages:
             data = cast(Mapping[str, Any], page.data)
             sources.append({"url": page.resource_url, "sha256": page.sha256})
             rows = []
@@ -763,15 +859,53 @@ class FotmobClient:
                 if isinstance(country, str) and country.strip():
                     entry["ccode"] = country.strip()
                 leagues.append(entry)
+        return leagues, sources
+
+    def _web_daily(self, day: date) -> FotmobResponse:
+        """A daily listing assembled from the league pages that schedule matches that day.
+
+        Rows are copied verbatim, except that an unplayed midnight row gains the
+        ``matchDateTbd`` flag its match page states; ``sources`` records every page.
+        One failed league page is skipped and reported, not fatal to the others.
+        """
+        if self._web_league_ids is None:
+            raise ProviderFetchError("FotMob web daily listing needs a league scope")
+        all_ids = _dedupe_league_ids(
+            self._web_league_ids(day), preserve_order=self._preserve_league_order
+        )
+        ids = all_ids[: self._web_max_leagues]
+        deferred = [
+            {"league_id": lid, "reason": "max_leagues_cap"}
+            for lid in all_ids[self._web_max_leagues :]
+        ]
+        if self._web_concurrency == 1 and self._web_daily_deadline_seconds is None:
+            pages: list[tuple[str, FotmobResponse]] = []
+            skipped: list[dict[str, str]] = []
+            queue = list(ids)
+            for league_id in queue:
+                page = self._daily_league_page(league_id, queue, skipped)
+                if page is not None:
+                    pages.append((league_id, page))
+        else:
+            pages, skipped, extra_deferred = self._collect_daily_pages_bounded(ids)
+            deferred.extend(extra_deferred)
+        self._last_deferred_leagues = deferred
+        leagues, sources = self._assemble_daily_leagues(day, pages)
         if ids and not sources:
+            if deferred:
+                raise ProviderFetchError(
+                    f"FotMob league pages deferred for {day.isoformat()}: {deferred[0]['reason']}"
+                )
             raise ProviderFetchError(f"every FotMob league page failed for {day.isoformat()}")
-        payload = {
+        payload: dict[str, Any] = {
             "acquisition": WEB_LEAGUE_PAGES,
             "date": day.isoformat(),
             "leagues": leagues,
             "sources": sources,
             "skipped": skipped,
         }
+        if deferred:
+            payload["deferred_leagues"] = deferred
         return self._web_response(
             f"{_WEB_BASE_URL}/leagues?date={day.strftime('%Y%m%d')}",
             payload,
@@ -1237,4 +1371,28 @@ def infer_season_from_league_page(
         min(kickoffs) - timedelta(days=2) <= kickoff_at <= max(kickoffs) + timedelta(days=2)
     ):
         return selected
+    return None
+
+
+def _dedupe_league_ids(raw_ids: Iterable[str], *, preserve_order: bool) -> list[str]:
+    """Normalize and deduplicate FotMob league IDs."""
+    if preserve_order:
+        return list(dict.fromkeys(_provider_id(value) for value in raw_ids))
+    return sorted({_provider_id(value) for value in raw_ids}, key=int)
+
+
+def _is_rate_or_access_refusal(error: BaseException) -> str | None:
+    """Classify errors that must stop further FotMob requests immediately."""
+    if isinstance(error, FotmobAccessError):
+        return "access_refused"
+    message = str(error)
+    if "http_status=403" in message:
+        return "access_refused"
+    if (
+        type(error).__name__ == "HistoryDeferred"
+        or "http_status=429" in message
+        or "PROVIDER_RETRY_AFTER" in message
+        or "PROVIDER_BUDGET_EXHAUSTED" in message
+    ):
+        return "rate_limited"
     return None
