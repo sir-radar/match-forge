@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { useRequest } from "@/components/backup/use-request";
 import type { StreamState } from "@/hooks/use-backup-stream";
-import { backupApi, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
+import { backupApi, destinationLabel, destinationPath, formatBytes, formatDate, formatDuration, jobStatusLabel, nextAction, stageLabel, type BackupJob, type BackupRecord, type BackupView } from "@/lib/backup";
 
 const panel = "grid gap-5 rounded-sm border border-mf-highest bg-mf-lowest p-6";
 
@@ -63,6 +63,9 @@ function ActiveBackup({ job, stream, generatedAt, onOpen }: { job: BackupJob; st
       <Fact label="Elapsed">{formatDuration(((job.paused_at ? Date.parse(job.paused_at) : now) - Date.parse(started)) / 1000)}</Fact>
       <Fact label="Last update">{lastUpdate(job, now)}</Fact>
       <Fact label="Attempt">{job.attempts || "Not started"} · <button type="button" className="underline" onClick={() => onOpen(job.id)}>Activity and log</button></Fact>
+      {job.destination && <Fact label="Destination">{destinationLabel(job.destination)}
+        {destinationPath(job.destination) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(job.destination)}</code>}
+      </Fact>}
     </dl>
   </section>;
 }
@@ -120,6 +123,12 @@ function IdlePanel({ view, onOpen }: { view: BackupView; onOpen: (id: string) =>
       <div className="max-w-2xl">
         <h2 id="live-backup" className="text-xl font-semibold"><span role="status">{title}</span></h2>
         <p className="mf-muted mt-1 text-sm">{last ? lastOutcome(last) : "Progress appears here while a backup runs."}</p>
+        {last?.state === "COMPLETED" && (last.destination ?? view.destination.configured) && (
+          <p className="mf-muted mt-1 text-xs">
+            Stored on {destinationLabel(last.destination ?? view.destination.configured)}
+            {destinationPath(last.destination ?? view.destination.configured) && <> at <code className="break-all">{destinationPath(last.destination ?? view.destination.configured)}</code></>}
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
         {last && <button type="button" className="mf-button" onClick={() => onOpen(last.id)}>View details</button>}

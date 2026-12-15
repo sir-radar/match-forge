@@ -17,13 +17,14 @@ export type BackupJob = {
   error_message: string | null; requested_at: string; started_at: string | null; updated_at: string;
   heartbeat_at: string | null; paused_at: string | null; finished_at: string | null; stale: boolean;
   can_pause: boolean; can_resume: boolean; can_cancel: boolean; can_retry: boolean; pause_effect?: string;
+  destination?: BackupLocation | null;
 };
 export type BackupRecord = {
   id: string; source: "JOB" | "LEGACY"; trigger: "MANUAL" | "SCHEDULED"; state: BackupState; scope: BackupScope | null;
   requested_at: string; started_at: string | null; finished_at: string | null; snapshot_id: string | null;
   protected: boolean; expired_at: string | null; error_code: string | null; error_message: string | null;
   captured_at: string | null; verified_at: string | null; original_bytes: number | null; added_bytes: number | null;
-  can_retry: boolean;
+  can_retry: boolean; destination?: BackupLocation | null;
 };
 export type BackupEvent = { id: number; recorded_at: string; kind: string; stage: BackupStage | null; actor: string; detail: Record<string, unknown> };
 export type BackupSchedule = {
@@ -31,10 +32,19 @@ export type BackupSchedule = {
   interval_days?: number; anchor?: string; timezone: string;
 };
 export type BackupRetention = { enabled: boolean; keep_last: number; keep_daily: number; keep_weekly: number; keep_monthly: number };
-type BackupLocation = { kind?: string; bucket?: string; prefix?: string; region?: string; endpoint?: string; volume_uuid?: string };
+export type BackupLocation = {
+  kind?: string; bucket?: string; prefix?: string; region?: string; endpoint?: string; volume_uuid?: string;
+  volume_name?: string; mount_path?: string; repository_path?: string; storage?: string;
+  filesystem?: string; free_bytes?: number; capacity_bytes?: number;
+};
+export type BackupDrive = {
+  volume_name?: string; mount_point?: string; repository_path?: string; volume_uuid: string;
+  filesystem: string; filesystem_encrypted: boolean; writable?: boolean;
+  free_bytes: number; capacity_bytes: number; bus?: string; storage?: string; enrolled?: boolean;
+};
 export type DestinationCheck = {
   state?: string; message?: string; checked_at?: string; encryption?: string; destination?: BackupLocation;
-  drive?: { free_bytes: number; capacity_bytes: number; filesystem: string } | null;
+  drive?: BackupDrive | null; detected_drives?: BackupDrive[];
 };
 type ReleaseDecision = keyof typeof RELEASE_DECISIONS;
 export type BackupView = {
@@ -64,6 +74,7 @@ export type BackupDetail = BackupRecord & {
 export type BackupPreflight = {
   state: string; message: string; scope?: BackupScope; known_unavailable_dependencies: number | null;
   unavailable_sha256: string | null; governed_sha256: string | null; excluded_dependencies: number | null;
+  destination?: BackupLocation | null; drive?: BackupDrive | null; detected_drives?: BackupDrive[];
   referenced_files: number; referenced_bytes: number; capture_bytes: number; working_bytes: number;
 };
 export type BackupHistoryPage = { backups: BackupRecord[]; total: number; page: number; page_size: number };
@@ -129,7 +140,8 @@ export const retentionReasonLabel = (reason: string) => RETENTION_REASONS[reason
 // What the operator can do about a failure. Codes without an entry need the log.
 const NEXT_ACTIONS: Record<string, string> = {
   DISCONNECTED: "Connect the backup drive, then retry.", WRONG_DRIVE: "Connect the enrolled backup drive, then retry.",
-  READ_ONLY: "Make the drive writable, then retry.", LOW_SPACE: "Free some space, then retry.",
+  READ_ONLY: "Make the drive writable, then retry.", PERMISSION_DENIED: "Check backup drive permissions, then retry.",
+  LOW_SPACE: "Free some space, then retry.",
   CREDENTIALS: "Check the stored recovery password or storage access key, then retry.",
   STORAGE_ACCESS_DENIED: "Allow the access key to list, read, write and delete in the bucket, then retry.",
   BUCKET_MISSING: "Check the bucket name and region, then retry.",
@@ -173,7 +185,16 @@ export function scheduleLabel({ source, settings, interval_days }: BackupView["s
 
 export function destinationLabel(location: BackupLocation | null | undefined): string {
   if (!location?.kind) return "Not checked yet";
-  return location.kind === "S3" ? `S3 · ${location.bucket ?? "bucket"}` : "External drive";
+  if (location.kind === "S3") return `S3 · ${location.bucket ?? "bucket"}`;
+  if (location.volume_name) return `External drive · ${location.volume_name}`;
+  if (location.mount_path) return `External drive · ${location.mount_path}`;
+  return "External drive";
+}
+
+export function destinationPath(location: BackupLocation | null | undefined): string | null {
+  if (!location) return null;
+  if (location.kind === "S3") return location.endpoint ? `${location.endpoint}/${location.bucket ?? ""}${location.prefix ? `/${location.prefix}` : ""}` : null;
+  return location.repository_path ?? location.mount_path ?? null;
 }
 
 // Reading -------------------------------------------------------------------------------

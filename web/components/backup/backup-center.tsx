@@ -9,7 +9,7 @@ import { ScheduleDialog } from "@/components/backup/schedule-dialog";
 import { SettingsDialog } from "@/components/backup/settings-dialog";
 import { StartDialog } from "@/components/backup/start-dialog";
 import { useBackupStream } from "@/hooks/use-backup-stream";
-import { backupScopeLabel, destinationLabel, formatBytes, formatDate, releaseDecisionLabel, scheduleLabel, type BackupView } from "@/lib/backup";
+import { backupScopeLabel, destinationLabel, destinationPath, formatBytes, formatDate, releaseDecisionLabel, scheduleLabel, type BackupView } from "@/lib/backup";
 
 const HEALTH = { HEALTHY: ["Healthy", "2"], ATTENTION: ["Attention required", undefined], FAILED: ["Failed", "1"] } as const;
 
@@ -55,7 +55,10 @@ function Overview({ view }: { view: BackupView }) {
       <Fact label="Backups stored">{view.stored.backups}</Fact>
       <Fact label="Storage used">{formatBytes(view.stored.repository_bytes)}</Fact>
       <Fact label="Next backup">{view.schedule.next_run_at ? formatDate(view.schedule.next_run_at) : "None planned"}<span className="mf-muted block text-xs">{scheduleLabel(view.schedule)}</span></Fact>
-      <Fact label="Destination">{destinationLabel(view.destination.configured)}<DestinationNote view={view} /></Fact>
+      <Fact label="Destination">{destinationLabel(view.destination.configured)}
+        {destinationPath(view.destination.configured) && <code className="mf-muted block text-xs break-all">{destinationPath(view.destination.configured)}</code>}
+        <DestinationNote view={view} />
+      </Fact>
     </dl>}
   </section>;
 }

@@ -154,6 +154,10 @@ def test_the_drive_stays_the_default_and_the_release_agents_destination(
         ("write /data/x: no space left on device", "LOW_SPACE"),
         ("unable to create lock in backend: repository is already locked", "REPOSITORY_LOCKED"),
         ("pack 1234 contains errors", "VERIFICATION_FAILED"),
+        ("write /Volumes/Drive/data: input/output error", "DISCONNECTED"),
+        ("open /Volumes/Drive/data: device not configured", "DISCONNECTED"),
+        ("write /Volumes/Drive/data: read-only file system", "READ_ONLY"),
+        ("open /Volumes/Drive/data: permission denied", "PERMISSION_DENIED"),
     ],
 )
 def test_restic_failures_name_the_cause(stderr: str, code: str) -> None:

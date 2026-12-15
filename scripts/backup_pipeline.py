@@ -29,6 +29,7 @@ from scripts.backup_destination import (
     destination,
     inspect_destination,
     require_capacity,
+    revalidate_destination,
 )
 from scripts.backup_job import JobControl, LocalJob, remove_staged
 from scripts.backup_recovery import (
@@ -74,9 +75,13 @@ class Pipeline:
         self.read_back = self.job.root / "read-back"
         self.manifest = self.job.root / "recovery.json"
         self.volume_before: int | None = None
+        self.volume_info: dict[str, Any] = {}
+        self.expected_device_id: int | None = None
 
     def run(self) -> dict[str, Any]:
         _, volume = destination(self.config)
+        self.volume_info = volume
+        self.expected_device_id = volume.get("device_id")
         self.volume_before = volume.get("free_bytes")
         self.restore_checkpoint()
         if "captured" not in self.job.checkpoint:
@@ -164,7 +169,7 @@ class Pipeline:
                 "Recovery is incomplete. Resolve missing original files before retrying.",
             )
         captured["destination"] = {
-            **self.config.describe(),
+            **self.config.describe(self.volume_info),
             "key_recovery": "Owner attested separate password; password is not in this backup.",
         }
         write_json(self.payload / "recovery.json", captured)
@@ -183,6 +188,7 @@ class Pipeline:
 
     def upload(self) -> None:
         self.job.stage("UPLOADING", "Compressing, encrypting and uploading")
+        revalidate_destination(self.config, self.expected_device_id)
         restic, volume = destination(self.config)
         if "upload_started" in self.job.checkpoint:
             # An interrupted attempt can leave finished packs that no index lists, or even a
@@ -235,6 +241,7 @@ class Pipeline:
 
     def verify_upload(self) -> None:
         self.job.stage("VERIFYING", "Checking the repository structure and checksums")
+        revalidate_destination(self.config, self.expected_device_id)
         restic, _ = destination(self.config)
         # A drive is read in full, which also catches decay in older backups. A bucket is
         # checked for every object and size, and this backup is then downloaded in full:
@@ -319,11 +326,11 @@ class Pipeline:
             )
         uploaded, sizes = self.job.checkpoint["uploaded"], self.job.checkpoint["captured"]
         plan, governed = self.plan, self.scope == GOVERNED_SCOPE
-        drive = inspect_destination(self.config)
+        drive = revalidate_destination(self.config, self.expected_device_id)
         return {
             "backup": True,
             "scope": self.scope,
-            "destination": self.config.describe(),
+            "destination": self.config.describe(drive or self.volume_info),
             "repository_id": self.config.repository_id,
             "volume_uuid": self.config.volume_uuid or None,
             "unavailable_sha256": plan["unavailable_sha256"] if plan else None,
