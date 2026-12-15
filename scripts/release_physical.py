@@ -195,8 +195,16 @@ class PhysicalPoints:
                 if repair["action"] != "NONE":
                     result["repair"] = repair
                 if self.due():
-                    point = self.recovery.run_point()
-                    result["scheduled_point"] = _summary(point)
+                    # A standby just started or rebuilt is still recovering to a
+                    # consistent state; a point now would fail. Wait for a later cycle.
+                    state = health(self.config)["state"]
+                    if state == "HEALTHY":
+                        result["scheduled_point"] = _summary(self.recovery.run_point())
+                    else:
+                        result["scheduled_point"] = {
+                            "state": "WAITING",
+                            "reason": f"Standby is {state}; the point waits until it is healthy.",
+                        }
                 result["forgotten_ids"] = self.forget_archives(keep or set())
         except (ReplicaError, OSError, subprocess.SubprocessError, ValueError) as error:
             result["error"] = f"{type(error).__name__}: {str(error)[:300]}"
