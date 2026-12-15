@@ -105,6 +105,15 @@ func TestReleaseProjectionReportsBackupStorage(t *testing.T) {
 	if status.State != "WAITING_FOR_DESTINATION" || status.PendingPoints != 2 || status.NewestPointCopied || status.Error == nil || status.Failures == nil || *status.Failures != 1 {
 		t.Fatalf("copy status not projected: %+v", status)
 	}
+}
+
+func TestReleaseProjectionReportsPhysicalPoints(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	body, now := projectedTestReleases(t, serving)
+	backups := projectReleases(body, serving, now).Backups
+	if backups == nil {
+		t.Fatal("backup storage not projected")
+	}
 	physical := backups.Physical
 	if physical == nil || physical.Mode != "GATE" || physical.Standby.State != "HEALTHY" || !physical.Gate.Open ||
 		physical.NewestVerified == nil || physical.NewestVerified.Amcheck == nil || *physical.NewestVerified.Amcheck != "PASS" {
