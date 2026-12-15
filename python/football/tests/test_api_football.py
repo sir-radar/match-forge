@@ -455,3 +455,86 @@ def test_fixture_leagues_do_not_require_absent_standings_metadata() -> None:
         {"league": {"id": 999, "season": 2026}},
     ]
     assert _league_seasons(rows) == [(39, 2026), (999, 2026)]
+
+
+def test_status_bypasses_quota_and_records_telemetry() -> None:
+    client = ApiFootballClient(
+        "secret",
+        request_budget=_UntouchedBudget(),
+        transport=lambda _url, _headers: HttpResponseV1(
+            payload=b'{"errors":[],"response":{"subscription":{"plan":"Free"},"requests":{"current":7,"limit_day":100}}}',
+            status=200,
+            content_type="application/json",
+            etag=None,
+            last_modified=None,
+            headers={"x-ratelimit-requests-remaining": "93", "x-ratelimit-remaining": "9"},
+        ),
+    )
+    resp = client.status()
+    assert resp.rows == (
+        {"subscription": {"plan": "Free"}, "requests": {"current": 7, "limit_day": 100}},
+    )
+    snap = client.telemetry_snapshot()
+    assert snap["requests_by_endpoint"] == {"/status": 1}
+    assert snap["last_remaining_day"] == 93
+    assert snap["last_remaining_minute"] == 9
+
+
+def test_postgres_budget_fails_closed_when_db_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from football.product.api_football import PostgresApiFootballBudget
+    from psycopg import OperationalError
+
+    def broken_connect(*_args: object, **_kwargs: object) -> object:
+        raise OperationalError("db down")
+
+    monkeypatch.setattr("football.product.api_football.connect", broken_connect)
+    budget = PostgresApiFootballBudget("postgresql://invalid/db", floor=20, daily_limit=100)
+    with pytest.raises(ApiFootballError, match="failing closed"):
+        budget.before_request()
+
+
+def test_postgres_budget_enforces_reserve_daily_and_minute_caps() -> None:
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    from football.product.api_football import PostgresApiFootballBudget
+
+    db_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not db_url:
+        pytest.skip("TEST_DATABASE_URL / DATABASE_URL not set")
+
+    from psycopg import connect
+
+    with connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
+        )
+
+    normal = PostgresApiFootballBudget(db_url, floor=20, daily_limit=25, minute_limit=10)
+    reserve = PostgresApiFootballBudget(db_url, floor=0, daily_limit=25, minute_limit=10)
+    try:
+        # 5 usable normal requests (25 - 20 = 5), concurrent workers cannot overspend
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(normal.before_request) for _ in range(8)]
+            ok = []
+            blocked = 0
+            for fut in futures:
+                try:
+                    ok.append(fut.result())
+                except ApiFootballError:
+                    blocked += 1
+        assert len(ok) == 5
+        assert blocked == 3
+
+        # Normal caller is now blocked by the 20-request reserve; reserve caller can still proceed
+        with pytest.raises(ApiFootballError, match="quota or cooldown active"):
+            normal.before_request()
+        res_6 = reserve.before_request()
+        assert res_6.sequence == 6
+    finally:
+        normal.close()
+        reserve.close()
+        with connect(db_url, autocommit=True) as conn:
+            conn.execute(
+                "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
+            )

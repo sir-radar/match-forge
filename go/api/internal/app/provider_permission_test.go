@@ -28,7 +28,7 @@ func TestSyncProviderNamesOnlySingleProviderTypes(t *testing.T) {
 		{Type: SyncHistoryBackfill, HistoryProvider: "fotmob"}: "fotmob",
 		{Type: SyncHistoryBackfill}:                            "",
 		{Type: SyncAllData}:                                    "",
-		{Type: SyncMVP}:                                        "",
+		{Type: SyncMVP}:                                        "api_football",
 		{Type: SyncOfficialSources}:                            "",
 		{Type: SyncProviderIntegrity, HistoryProvider: "x"}:    "",
 	} {

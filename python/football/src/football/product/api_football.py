@@ -4,27 +4,58 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol, cast
 
-from psycopg import connect
+from psycopg import Connection, connect
+from psycopg import Error as PsycopgError
 
 from football.product.history_requests import retry_after_time
 from football.product.kickoff_time import valid_timezone
 from football.providers.base import HttpResponseV1, ProviderFetchError, open_bounded, read_bounded
 
 API_BASE_URL = "https://v3.football.api-sports.io"
+DEFAULT_DAILY_LIMIT = 100
+DEFAULT_MINUTE_LIMIT = 10
+DEFAULT_DAILY_RESERVE = 20
 # Cloudflare reports here whether this host's traffic leaves through WARP. It is never
 # the provider's own host, so the check itself cannot reach API-Football over the VPN.
 VPN_TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
 VPN_RETRY_DELAY = timedelta(minutes=5)
 Transport = Callable[[str, Mapping[str, str]], bytes | HttpResponseV1]
+
+
+def _int_env(name: str, default: int, *, minimum: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+def api_football_daily_limit() -> int:
+    return _int_env("MATCHFORGE_API_FOOTBALL_DAILY_LIMIT", DEFAULT_DAILY_LIMIT, minimum=1)
+
+
+def api_football_minute_limit() -> int:
+    return _int_env("MATCHFORGE_API_FOOTBALL_MINUTE_LIMIT", DEFAULT_MINUTE_LIMIT, minimum=1)
+
+
+def api_football_daily_reserve() -> int:
+    return _int_env("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", DEFAULT_DAILY_RESERVE, minimum=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,51 +90,154 @@ class RequestBudget(Protocol):
 class PostgresApiFootballBudget:
     """Persistent daily request circuit; reset is date-based, not a guessed timestamp."""
 
-    def __init__(self, database_url: str, floor: int = 0) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        floor: int | None = None,
+        *,
+        daily_limit: int | None = None,
+        minute_limit: int | None = None,
+    ) -> None:
         """``floor`` leaves that many of the day's reported remaining requests unused.
 
-        Bulk history work sets it so that live synchronization and the last in-window
-        result recovery request of a date are never starved by backfill.
+        Bulk history and normal background work leave the configured daily reserve
+        (default 20 of 100) for controlled manual operations and recovery.
         """
-        if floor < 0:
+        resolved_floor = api_football_daily_reserve() if floor is None else floor
+        resolved_daily = api_football_daily_limit() if daily_limit is None else daily_limit
+        resolved_minute = api_football_minute_limit() if minute_limit is None else minute_limit
+        if resolved_floor < 0:
             raise ValueError("floor must be non-negative")
+        if resolved_daily <= 0:
+            raise ValueError("daily_limit must be positive")
+        if resolved_minute <= 0:
+            raise ValueError("minute_limit must be positive")
         self.database_url = database_url
-        self.floor = floor
+        self.floor = resolved_floor
+        self.daily_limit = resolved_daily
+        self.minute_limit = resolved_minute
+        self._lock = threading.Lock()
+        self._connection: Connection[Any] | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._connection is not None:
+                with suppress(Exception):
+                    self._connection.close()
+                self._connection = None
+
+    @staticmethod
+    def _drop_connection(conn: Connection[Any] | None, *, autocommit: bool) -> None:
+        if conn is None:
+            return
+        with suppress(Exception):
+            if not autocommit and not conn.closed:
+                conn.rollback()
+        with suppress(Exception):
+            conn.close()
+
+    @contextmanager
+    def _cursor(self, *, autocommit: bool) -> Iterator[Any]:
+        with self._lock:
+            for attempt in range(2):
+                conn = self._connection
+                try:
+                    if conn is None or conn.closed:
+                        conn = connect(self.database_url, autocommit=autocommit)
+                        self._connection = conn
+                    elif conn.autocommit != autocommit:
+                        conn.autocommit = autocommit
+                    with conn.cursor() as cursor:
+                        yield cursor
+                    if not autocommit:
+                        conn.commit()
+                    return
+                except PsycopgError as error:
+                    self._drop_connection(conn, autocommit=autocommit)
+                    self._connection = None
+                    if attempt == 1:
+                        raise ApiFootballError(
+                            "API-Football quota accounting unavailable; failing closed"
+                        ) from error
 
     def before_request(self) -> RequestReservation:
-        with (
-            connect(self.database_url, autocommit=True) as connection,
-            connection.cursor() as cursor,
-        ):
+        usable_daily = max(0, self.daily_limit - self.floor)
+        if usable_daily == 0:
+            raise ApiFootballError(
+                "API-Football quota or cooldown active; request suppressed"
+            )
+        with self._cursor(autocommit=True) as cursor:
             cursor.execute(
                 """WITH request_clock AS (SELECT clock_timestamp() AS requested_at)
                    INSERT INTO football.provider_request_budgets (
-                       provider_code, window_date, requests_used, deferred_until
+                       provider_code, window_date, requests_used, remaining_requests,
+                       exhausted, minute_window, minute_remaining, deferred_until
                    ) SELECT 'api_football', (requested_at AT TIME ZONE 'UTC')::date, 1,
+                       %(daily_limit)s - 1, (%(daily_limit)s <= 1),
+                       requested_at, %(minute_limit)s - 1,
                        (SELECT max(deferred_until) FROM football.provider_request_budgets
                         WHERE provider_code = 'api_football') FROM request_clock
-                   WHERE NOT EXISTS (SELECT 1 FROM football.provider_request_budgets
+                   WHERE %(usable_daily)s > 0
+                     AND NOT EXISTS (SELECT 1 FROM football.provider_request_budgets
                        WHERE provider_code = 'api_football' AND deferred_until > requested_at)
                    ON CONFLICT (provider_code, window_date) DO UPDATE SET
                        requests_used = football.provider_request_budgets.requests_used + 1,
-                       remaining_requests =
-                           football.provider_request_budgets.remaining_requests - 1,
-                       exhausted = COALESCE(
-                           football.provider_request_budgets.remaining_requests = 1, false),
-                       minute_remaining = CASE WHEN
-                           football.provider_request_budgets.minute_window >
+                       remaining_requests = LEAST(
+                           COALESCE(
+                               football.provider_request_budgets.remaining_requests,
+                               %(daily_limit)s
+                           ) - 1,
+                           GREATEST(
+                               0,
+                               %(daily_limit)s
+                               - (football.provider_request_budgets.requests_used + 1)
+                           )
+                       ),
+                       exhausted = (
+                           football.provider_request_budgets.requests_used + 1 >= %(daily_limit)s
+                           OR COALESCE(
+                               football.provider_request_budgets.remaining_requests = 1, false
+                           )
+                       ),
+                       minute_window = CASE WHEN
+                           football.provider_request_budgets.minute_window IS NULL
+                           OR football.provider_request_budgets.minute_window <=
                                (SELECT requested_at FROM request_clock) - interval '1 minute'
-                           THEN football.provider_request_budgets.minute_remaining - 1
-                           ELSE football.provider_request_budgets.minute_remaining END,
+                           THEN (SELECT requested_at FROM request_clock)
+                           ELSE football.provider_request_budgets.minute_window END,
+                       minute_remaining = CASE WHEN
+                           football.provider_request_budgets.minute_window IS NULL
+                           OR football.provider_request_budgets.minute_window <=
+                               (SELECT requested_at FROM request_clock) - interval '1 minute'
+                           THEN %(minute_limit)s - 1
+                           ELSE LEAST(
+                               COALESCE(
+                                   football.provider_request_budgets.minute_remaining,
+                                   %(minute_limit)s
+                               ),
+                               %(minute_limit)s
+                           ) - 1 END,
                        deferred_until = GREATEST(
                            football.provider_request_budgets.deferred_until,
-                           CASE WHEN football.provider_request_budgets.minute_remaining = 1 AND
-                               football.provider_request_budgets.minute_window >
+                           CASE WHEN
+                               football.provider_request_budgets.minute_window IS NOT NULL
+                               AND football.provider_request_budgets.minute_window >
                                    (SELECT requested_at FROM request_clock) - interval '1 minute'
-                           THEN (SELECT requested_at FROM request_clock) + interval '1 minute'
+                               AND LEAST(
+                                   COALESCE(
+                                       football.provider_request_budgets.minute_remaining,
+                                       %(minute_limit)s
+                                   ),
+                                   %(minute_limit)s
+                               ) <= 1
+                           THEN (
+                               football.provider_request_budgets.minute_window
+                               + interval '1 minute'
+                           )
                            END),
                        updated_at = clock_timestamp()
                    WHERE NOT football.provider_request_budgets.exhausted
+                     AND football.provider_request_budgets.requests_used < %(usable_daily)s
                      AND (football.provider_request_budgets.remaining_requests IS NULL
                           OR football.provider_request_budgets.remaining_requests > %(floor)s)
                      AND (football.provider_request_budgets.minute_window IS NULL
@@ -112,22 +246,29 @@ class PostgresApiFootballBudget:
                           OR football.provider_request_budgets.minute_remaining IS NULL
                           OR football.provider_request_budgets.minute_remaining > 0)
                      AND (football.provider_request_budgets.deferred_until IS NULL
-                          OR football.provider_request_budgets.deferred_until <= clock_timestamp())
+                          OR football.provider_request_budgets.deferred_until <=
+                              (SELECT requested_at FROM request_clock))
                    RETURNING window_date, requests_used,
                              (SELECT requested_at FROM request_clock)""",
-                {"floor": self.floor},
+                {
+                    "floor": self.floor,
+                    "daily_limit": self.daily_limit,
+                    "minute_limit": self.minute_limit,
+                    "usable_daily": usable_daily,
+                },
             )
             row = cursor.fetchone()
             if row is None:
                 until = cursor.execute(
                     """SELECT GREATEST(max(deferred_until),
                         max(CASE WHEN window_date=(clock_timestamp() AT TIME ZONE 'UTC')::date
-                            AND (exhausted OR remaining_requests<=%(floor)s)
+                            AND (exhausted OR remaining_requests<=%(floor)s
+                                 OR requests_used>=%(usable_daily)s)
                             THEN (window_date+1)::timestamp AT TIME ZONE 'UTC' END),
                         max(CASE WHEN minute_remaining=0
                             THEN minute_window+interval '1 minute' END))
                     FROM football.provider_request_budgets WHERE provider_code='api_football'""",
-                    {"floor": self.floor},
+                    {"floor": self.floor, "usable_daily": usable_daily},
                 ).fetchone()
                 raise ApiFootballError(
                     "API-Football quota or cooldown active; request suppressed",
@@ -138,10 +279,7 @@ class PostgresApiFootballBudget:
     def record_response(
         self, reservation: RequestReservation, remaining: int | None, minute_remaining: int | None
     ) -> None:
-        with (
-            connect(self.database_url) as connection,
-            connection.cursor() as cursor,
-        ):
+        with self._cursor(autocommit=False) as cursor:
             cursor.execute(
                 """SELECT remaining_requests, requests_used, exhausted,
                           minute_window, minute_remaining
@@ -189,10 +327,7 @@ class PostgresApiFootballBudget:
             return
         lowered = detail.casefold()
         daily = "daily" in lowered or "for the day" in lowered
-        with (
-            connect(self.database_url, autocommit=True) as connection,
-            connection.cursor() as cursor,
-        ):
+        with self._cursor(autocommit=True) as cursor:
             cursor.execute(
                 """UPDATE football.provider_request_budgets
                       SET remaining_requests = CASE WHEN %s THEN 0 ELSE remaining_requests END,
@@ -205,10 +340,7 @@ class PostgresApiFootballBudget:
 
     def snapshot(self) -> BudgetSnapshot:
         """Read today's UTC budget state and any active provider cooldown."""
-        with (
-            connect(self.database_url, autocommit=True) as connection,
-            connection.cursor() as cursor,
-        ):
+        with self._cursor(autocommit=True) as cursor:
             row = cursor.execute(
                 """WITH clock AS (SELECT clock_timestamp() AS now)
                    SELECT (now AT TIME ZONE 'UTC')::date AS window_date,
@@ -328,6 +460,69 @@ class ApiResponse:
     partial: bool = False
 
 
+@dataclass
+class ApiFootballTelemetry:
+    """Thread-safe per-client request, VPN, HTTP, and parse telemetry."""
+
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    requests_by_endpoint: dict[str, int] = field(default_factory=dict)
+    errors_by_endpoint: dict[str, int] = field(default_factory=dict)
+    vpn_checks: int = 0
+    vpn_blocked: int = 0
+    vpn_check_ms: float = 0.0
+    http_requests: int = 0
+    http_ms: float = 0.0
+    parse_ms: float = 0.0
+    last_remaining_day: int | None = None
+    last_remaining_minute: int | None = None
+
+    def record_vpn(self, elapsed_ms: float, *, blocked: bool) -> None:
+        with self._lock:
+            self.vpn_checks += 1
+            self.vpn_check_ms += elapsed_ms
+            if blocked:
+                self.vpn_blocked += 1
+
+    def record_request(self, path: str) -> None:
+        with self._lock:
+            self.requests_by_endpoint[path] = self.requests_by_endpoint.get(path, 0) + 1
+
+    def record_error(self, path: str) -> None:
+        with self._lock:
+            self.errors_by_endpoint[path] = self.errors_by_endpoint.get(path, 0) + 1
+
+    def record_http(self, elapsed_ms: float) -> None:
+        with self._lock:
+            self.http_requests += 1
+            self.http_ms += elapsed_ms
+
+    def record_parse(self, elapsed_ms: float) -> None:
+        with self._lock:
+            self.parse_ms += elapsed_ms
+
+    def record_quota(self, remaining_day: int | None, remaining_minute: int | None) -> None:
+        with self._lock:
+            if remaining_day is not None:
+                self.last_remaining_day = remaining_day
+            if remaining_minute is not None:
+                self.last_remaining_minute = remaining_minute
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "requests_by_endpoint": dict(self.requests_by_endpoint),
+                "errors_by_endpoint": dict(self.errors_by_endpoint),
+                "vpn_checks": self.vpn_checks,
+                "vpn_blocked": self.vpn_blocked,
+                "vpn_check_ms": round(self.vpn_check_ms, 2),
+                "http_requests": self.http_requests,
+                "http_ms": round(self.http_ms, 2),
+                "parse_ms": round(self.parse_ms, 2),
+                "last_remaining_day": self.last_remaining_day,
+                "last_remaining_minute": self.last_remaining_minute,
+            }
+
+
 class ApiFootballClient:
     def __init__(
         self,
@@ -343,6 +538,14 @@ class ApiFootballClient:
         # An injected transport owns its own network path; the real one is always guarded.
         self._guarded = transport is None
         self._request_budget = request_budget
+        self.telemetry = ApiFootballTelemetry()
+
+    def telemetry_snapshot(self) -> dict[str, Any]:
+        return self.telemetry.snapshot()
+
+    def status(self) -> ApiResponse:
+        """Query GET /status (0 quota cost, still VPN-guarded)."""
+        return self._get("/status", {}, consume_quota=False, expect_object=True)
 
     def competitions(self) -> ApiResponse:
         return self._get("/leagues", {"current": "true"})
@@ -417,18 +620,38 @@ class ApiFootballClient:
     def fixture_players(self, fixture_id: int) -> ApiResponse:
         return self._get("/fixtures/players", {"fixture": str(fixture_id)})
 
-    def _admit_request(self) -> RequestReservation | None:
+    def _admit_request(self, *, consume_quota: bool = True) -> RequestReservation | None:
         """Check the VPN first, so a withheld request never consumes quota."""
         if self._guarded:
-            require_vpn_off()
-        return self._request_budget.before_request() if self._request_budget else None
+            vpn_start = time.perf_counter()
+            try:
+                require_vpn_off()
+            except ApiFootballVpnBlocked:
+                self.telemetry.record_vpn((time.perf_counter() - vpn_start) * 1000.0, blocked=True)
+                raise
+            self.telemetry.record_vpn((time.perf_counter() - vpn_start) * 1000.0, blocked=False)
+        if not consume_quota or self._request_budget is None:
+            return None
+        return self._request_budget.before_request()
 
-    def _get(self, path: str, query: Mapping[str, str]) -> ApiResponse:
-        reservation = self._admit_request()
-        url = f"{API_BASE_URL}{path}?{urllib.parse.urlencode(sorted(query.items()))}"
+    def _get(
+        self,
+        path: str,
+        query: Mapping[str, str],
+        *,
+        consume_quota: bool = True,
+        expect_object: bool = False,
+    ) -> ApiResponse:
+        reservation = self._admit_request(consume_quota=consume_quota)
+        self.telemetry.record_request(path)
+        encoded = urllib.parse.urlencode(sorted(query.items()))
+        url = f"{API_BASE_URL}{path}?{encoded}" if encoded else f"{API_BASE_URL}{path}"
+        http_start = time.perf_counter()
         try:
             result = self._transport(url, {"x-apisports-key": self._api_key})
         except urllib.error.HTTPError as error:
+            self.telemetry.record_http((time.perf_counter() - http_start) * 1000.0)
+            self.telemetry.record_error(path)
             self._record_http_error(reservation, error)
             retry = error.headers.get("Retry-After") if error.headers else None
             raise ApiFootballError(
@@ -438,17 +661,26 @@ class ApiFootballClient:
                 else None,
             ) from error
         except (OSError, urllib.error.URLError, ProviderFetchError) as error:
+            self.telemetry.record_http((time.perf_counter() - http_start) * 1000.0)
+            self.telemetry.record_error(path)
             raise ApiFootballError(f"API-Football request failed for {path}") from error
+        self.telemetry.record_http((time.perf_counter() - http_start) * 1000.0)
         fetched_at = datetime.now(UTC)
         raw = result.payload if isinstance(result, HttpResponseV1) else result
         headers = result.headers if isinstance(result, HttpResponseV1) else {}
         remaining, minute_remaining = self._record_quota(reservation, headers)
+        self.telemetry.record_quota(remaining, minute_remaining)
+        parse_start = time.perf_counter()
         try:
             payload = cast(dict[str, Any], json.loads(raw))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            self.telemetry.record_parse((time.perf_counter() - parse_start) * 1000.0)
+            self.telemetry.record_error(path)
             raise ApiFootballError("API-Football returned invalid JSON") from error
+        self.telemetry.record_parse((time.perf_counter() - parse_start) * 1000.0)
         provider_errors = payload.get("errors")
         if provider_errors not in ({}, []):
+            self.telemetry.record_error(path)
             detail = str(provider_errors)
             if self._request_budget is not None and reservation is not None:
                 self._request_budget.record_rejection(reservation, detail)
@@ -463,9 +695,7 @@ class ApiFootballClient:
                 capability_status=capability_status,
                 retry_after=_quota_retry_after(detail, datetime.now(UTC)),
             )
-        response = payload.get("response")
-        if not isinstance(response, list):
-            raise ApiFootballError("API-Football response must contain a list")
+        rows = self._extract_rows(path, payload, expect_object=expect_object)
         paging = payload.get("paging")
         paging_current = 1
         paging_total = 1
@@ -490,7 +720,7 @@ class ApiFootballClient:
             path,
             fetched_at,
             raw,
-            tuple(cast(list[Mapping[str, Any]], response)),
+            rows,
             remaining,
             minute_remaining,
             paging_current=paging_current,
@@ -498,6 +728,20 @@ class ApiFootballClient:
             results_count=results_count,
             partial=paging_current < paging_total,
         )
+
+    def _extract_rows(
+        self, path: str, payload: Mapping[str, Any], *, expect_object: bool
+    ) -> tuple[Mapping[str, Any], ...]:
+        response = payload.get("response")
+        if expect_object:
+            if not isinstance(response, Mapping):
+                self.telemetry.record_error(path)
+                raise ApiFootballError("API-Football response must contain an object")
+            return (response,)
+        if not isinstance(response, list):
+            self.telemetry.record_error(path)
+            raise ApiFootballError("API-Football response must contain a list")
+        return tuple(cast(list[Mapping[str, Any]], response))
 
     def _get_paginated(
         self, path: str, query: Mapping[str, str], *, paginate: bool = False
