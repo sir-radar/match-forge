@@ -163,9 +163,7 @@ class PostgresApiFootballBudget:
     def before_request(self) -> RequestReservation:
         usable_daily = max(0, self.daily_limit - self.floor)
         if usable_daily == 0:
-            raise ApiFootballError(
-                "API-Football quota or cooldown active; request suppressed"
-            )
+            raise ApiFootballError("API-Football quota or cooldown active; request suppressed")
         with self._cursor(autocommit=True) as cursor:
             cursor.execute(
                 """WITH request_clock AS (SELECT clock_timestamp() AS requested_at)

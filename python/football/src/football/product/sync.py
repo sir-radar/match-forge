@@ -156,9 +156,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         timings_ms["total_ms"] = round((time.perf_counter() - run_started) * 1000.0, 2)
         budget_after = self._read_budget_state(daily_reserve=resolved_reserve)
         telemetry_snapshot = (
-            self.client.telemetry_snapshot()
-            if hasattr(self.client, "telemetry_snapshot")
-            else {}
+            self.client.telemetry_snapshot() if hasattr(self.client, "telemetry_snapshot") else {}
         )
         result: dict[str, Any] = {
             "competitions": competition_count,
