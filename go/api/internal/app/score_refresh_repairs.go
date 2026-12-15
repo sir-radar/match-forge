@@ -64,10 +64,12 @@ func dispatchScoreRefreshPlan(
 				continue
 			}
 			worker, _ := action["worker"].(string)
-			if worker == "" || seenWorkers[worker] {
+			fixtureID, _ := action["fixture_id"].(string)
+			dedupKey := worker + "|" + fixtureID
+			if worker == "" || seenWorkers[dedupKey] {
 				continue
 			}
-			seenWorkers[worker] = true
+			seenWorkers[dedupKey] = true
 			dispatches = append(dispatches, dispatchOneRepair(dispatchCtx, starter, recentSucceeded, request, action))
 		}
 	}
@@ -180,6 +182,16 @@ func buildRepairSyncRequest(parent SyncRequest, action map[string]interface{}) (
 			Initiator: scoreRefreshRepairInitiator,
 			Date:      matchday,
 		}, true
+	case "VERIFY_RESULT_CONFLICT":
+		fixtureID, _ := action["fixture_id"].(string)
+		if fixtureID == "" {
+			return SyncRequest{}, false
+		}
+		return SyncRequest{
+			Type:      SyncResultRecovery,
+			Initiator: "score-refresh-verification",
+			FixtureID: fixtureID,
+		}, true
 	default:
 		return SyncRequest{}, false
 	}
@@ -212,6 +224,15 @@ func (runner *CommandSyncRunner) recentlyCompletedRepairRun(ctx context.Context,
 			ORDER BY finished_at DESC LIMIT 1`,
 			req.DateCorrectionMatchday, req.DateCorrectionTimezone, req.IntegrityCompetitionID,
 			scoreRefreshRepairDedupWindow.String(),
+		).Scan(&runID)
+	case req.Type == SyncResultRecovery && req.FixtureID != "":
+		err = runner.pool.QueryRow(ctx, `
+			SELECT run_id::text FROM football.product_sync_runs
+			WHERE sync_type = 'RESULT_RECOVERY' AND status = 'SUCCEEDED'
+			  AND parameters->>'fixture_id' = $1
+			  AND finished_at > clock_timestamp() - $2::interval
+			ORDER BY finished_at DESC LIMIT 1`,
+			req.FixtureID, scoreRefreshRepairDedupWindow.String(),
 		).Scan(&runID)
 	case req.Type == SyncCoverageGapRepair || req.Type == SyncRetryRecoverableMappings:
 		err = runner.pool.QueryRow(ctx, `

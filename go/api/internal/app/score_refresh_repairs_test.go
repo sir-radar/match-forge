@@ -70,14 +70,14 @@ func TestDispatchScoreRefreshPlanRoutesAndHandlesConflictsAndFailures(t *testing
 					"matchday":      "2026-12-14",
 					"timezone":      "Africa/Lagos",
 				},
-			},
-			"manual_review": []interface{}{
 				map[string]interface{}{
-					"issue_type":  "RESULT_CONFLICT",
-					"route":       "RESOLUTION_CENTER_REVIEW",
-					"fixture_ids": []interface{}{"f-conflict-1"},
+					"worker":        "VERIFY_RESULT_CONFLICT",
+					"fixture_id":    "f-conflict-1",
+					"issue_types":   []interface{}{"RESULT_CONFLICT"},
+					"fixture_count": float64(1),
 				},
 			},
+			"manual_review": []interface{}{},
 		},
 	}
 
@@ -94,8 +94,8 @@ func TestDispatchScoreRefreshPlanRoutesAndHandlesConflictsAndFailures(t *testing
 	if dispatches[2]["status"] != "DISPATCH_FAILED" {
 		t.Fatalf("expected DISPATCH_FAILED on queue error, got %v", dispatches[2])
 	}
-	if dispatches[3]["status"] != "NO_AUTOMATED_WORKER" || dispatches[3]["worker"] != "RESOLUTION_CENTER_REVIEW" {
-		t.Fatalf("expected NO_AUTOMATED_WORKER for result conflict, got %v", dispatches[3])
+	if dispatches[3]["status"] != "ALREADY_ACTIVE" || dispatches[3]["worker"] != "VERIFY_RESULT_CONFLICT" {
+		t.Fatalf("expected ALREADY_ACTIVE for VERIFY_RESULT_CONFLICT, got %v", dispatches[3])
 	}
 
 	// Verify scoreRefreshView exposes safe repairs without internal error details.

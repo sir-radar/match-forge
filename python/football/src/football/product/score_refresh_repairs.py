@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID
@@ -115,6 +115,7 @@ def _route_issues(
     matchday: str,
     timezone: str,
     competition_id: str | None,
+    verification_fids: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Map detected issue classes to deduplicated, lane-aware background repair actions."""
     actions: list[dict[str, Any]] = []
@@ -166,13 +167,27 @@ def _route_issues(
             )
         )
 
-    if "RESULT_CONFLICT" in issues:
+    conflict_fids = sorted(set(issues.get("RESULT_CONFLICT", ())) | set(verification_fids))
+    for fid in conflict_fids[:5]:
+        actions.append(
+            {
+                "worker": "VERIFY_RESULT_CONFLICT",
+                "issue_types": ["RESULT_CONFLICT"],
+                "fixture_id": fid,
+                "fixture_ids": [fid],
+                "fixture_count": 1,
+                "matchday": matchday,
+                "timezone": timezone,
+                **({"competition_id": competition_id} if competition_id else {}),
+            }
+        )
+    if len(conflict_fids) > 5:
         manual_review.append(
             {
                 "issue_type": "RESULT_CONFLICT",
                 "route": "RESOLUTION_CENTER_REVIEW",
-                "fixture_ids": sorted(set(issues["RESULT_CONFLICT"])),
-                "reason": "Conflicting final scores require manual Resolution Center review",
+                "fixture_ids": conflict_fids[5:],
+                "reason": "Remaining conflicting final scores queued for Resolution Center review",
             }
         )
     return actions, manual_review
@@ -206,6 +221,7 @@ def build_repair_plan(
     matchday: date,
     timezone: str,
     competition_root: UUID | None = None,
+    consensus: Mapping[str, object] | None = None,
 ) -> dict[str, Any]:
     """Classify unresolved Score Refresh issues and plan non-blocking background repairs."""
     params = {"start": window[0], "end": window[1], "competition_root": competition_root}
@@ -236,9 +252,17 @@ def build_repair_plan(
     if unlinked_count > 0 and "OBSERVATION_LINKAGE" not in issues:
         issues["OBSERVATION_LINKAGE"] = []
 
+    raw_verify = consensus.get("verification_needed") if isinstance(consensus, Mapping) else None
+    verification_fids = (
+        [str(fid) for fid in raw_verify] if isinstance(raw_verify, list) else []
+    )
     comp_str = str(competition_root) if competition_root is not None else None
     actions, manual_review = _route_issues(
-        issues, matchday=matchday.isoformat(), timezone=timezone, competition_id=comp_str
+        issues,
+        matchday=matchday.isoformat(),
+        timezone=timezone,
+        competition_id=comp_str,
+        verification_fids=verification_fids,
     )
     return {
         "actions": actions,

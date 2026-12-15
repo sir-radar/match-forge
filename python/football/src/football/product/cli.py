@@ -1506,6 +1506,15 @@ def _recover_results(
     summary = summarize_recovery(
         connection, RecoveryRequest(args.limit, args.date, args.fixture_id), results, errors
     )
+    if args.fixture_id is not None:
+        try:
+            from football.product.score_consensus import reconcile_consensus_for_fixtures
+
+            summary["consensus_verification"] = reconcile_consensus_for_fixtures(
+                connection, [args.fixture_id], apply=True, allow_correction=True
+            )
+        except Exception as error:  # noqa: BLE001
+            summary["consensus_verification"] = {"error": str(error)[:200]}
     summary["provider_configuration"] = _recovery_provider_configuration()
     return summary
 
@@ -1648,12 +1657,45 @@ def _recovery_steps(
     return steps
 
 
+def _reconcile_score_consensus(
+    connection: psycopg.Connection[Any],
+    fixtures: list[tuple[UUID, datetime, str]],
+) -> dict[str, object]:
+    try:
+        from football.product.score_consensus import reconcile_consensus_for_fixtures
+
+        return reconcile_consensus_for_fixtures(
+            connection, [fid for fid, _, _ in fixtures], apply=True, allow_correction=False
+        )
+    except Exception as error:  # noqa: BLE001 - consensus error must never lose scores
+        return {
+            "applied": [],
+            "corrected": [],
+            "verification_needed": [],
+            "error": str(error)[:200],
+        }
+
+
+def _apply_consensus_to_summary(
+    summary: dict[str, object], consensus: dict[str, object]
+) -> None:
+    consensus_applied = consensus.get("applied")
+    if isinstance(consensus_applied, list) and consensus_applied:
+        existing_rec = set(cast(list[str], summary.get("recovered_fixtures", [])))
+        merged_rec = sorted(existing_rec | {str(fid) for fid in consensus_applied})
+        summary["recovered_fixtures"] = merged_rec
+        summary["recovered"] = len(merged_rec)
+    summary["consensus"] = consensus
+
+
 def _classify_score_refresh_repairs(
     connection: psycopg.Connection[Any],
     window: tuple[datetime, datetime],
     results: dict[str, object],
     args: argparse.Namespace,
     competition_root: UUID | None,
+    *,
+    consensus: dict[str, object] | None = None,
 ) -> dict[str, object]:
     try:
         from football.product.score_refresh_repairs import build_repair_plan
@@ -1665,6 +1707,7 @@ def _classify_score_refresh_repairs(
             matchday=args.matchday,
             timezone=args.timezone,
             competition_root=competition_root,
+            consensus=consensus,
         )
     except Exception as error:  # noqa: BLE001 - repair classification must never lose scores
         return {"actions": [], "manual_review": [], "classification_error": str(error)[:200]}
@@ -1755,14 +1798,17 @@ def _refresh_scores(
     results.pop("api_football_import", None)
     results.update(run_concurrently([s for s in scheduled if s[0] == "api_football"]))
     mark = timed("providers", mark)
+    consensus = _reconcile_score_consensus(connection, fixtures)
+    mark = timed("consensus", mark)
     repair_plan = _classify_score_refresh_repairs(
-        connection, window, results, args, competition_root
+        connection, window, results, args, competition_root, consensus=consensus
     )
     mark = timed("repair_classification", mark)
     report({**progress, "phase": "SUMMARY", "providers_completed": completed})
     summary = refresh_summary(
         connection, window, results, errors, prepass=prepass, competition_root=competition_root
     )
+    _apply_consensus_to_summary(summary, consensus)
     if repair_plan:
         summary["repair_plan"] = repair_plan
     timed("summary", mark)

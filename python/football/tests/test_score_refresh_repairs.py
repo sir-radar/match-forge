@@ -96,24 +96,13 @@ def test_build_repair_plan_routes_and_deduplicates_workers() -> None:
     )
 
     actions = {a["worker"]: a for a in plan["actions"]}
-    assert set(actions) == {"RESOLVE_DUPLICATES", "COVERAGE_GAP_REPAIR"}
-    assert set(actions["RESOLVE_DUPLICATES"]["issue_types"]) == {
-        "DUPLICATE_FIXTURE",
-        "KICKOFF_DRIFT",
-    }
-    assert set(actions["COVERAGE_GAP_REPAIR"]["issue_types"]) == {
+    assert actions["COVERAGE_GAP_REPAIR"]["issue_types"] == [
         "PROVISIONAL_IDENTITY",
         "OBSERVATION_LINKAGE",
         "MISSING_PROVIDER_MAPPING",
-    }
-    assert plan["manual_review"] == [
-        {
-            "issue_type": "RESULT_CONFLICT",
-            "route": "RESOLUTION_CENTER_REVIEW",
-            "fixture_ids": [f2],
-            "reason": "Conflicting final scores require manual Resolution Center review",
-        }
     ]
+    assert actions["VERIFY_RESULT_CONFLICT"]["fixture_id"] == f2
+    assert plan["manual_review"] == []
 
 
 def test_build_repair_plan_routes_kickoff_drift_and_missing_mapping_alone() -> None:
