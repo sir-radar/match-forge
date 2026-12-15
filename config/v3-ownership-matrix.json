@@ -530,6 +530,26 @@
       "kind": "evidence",
       "writer": "matchforge_owner"
     },
+    "market_catalogue": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_worker"
+    },
+    "market_threshold_audit_events": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "market_threshold_global_settings": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
+    "market_threshold_overrides": {
+      "domain": "operations",
+      "kind": "operational",
+      "writer": "matchforge_api"
+    },
     "match_corner_labels": {
       "domain": "science",
       "kind": "scientific",
