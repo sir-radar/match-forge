@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -101,12 +103,18 @@ func TestMultiplePreparedWorkerDatabasesAccepted(t *testing.T) {
 
 func TestSeedURLMarksOnlyTheTestConnection(t *testing.T) {
 	for url, want := range map[string]string{
-		"postgres://u@h/db":     "postgres://u@h/db?options=-c%20matchforge.test_seed=on",
-		"postgres://u@h/db?a=b": "postgres://u@h/db?a=b&options=-c%20matchforge.test_seed=on",
+		"postgres://u@h/db":     "postgres://u@h/db?options=-c%20matchforge.test_seed%3Don",
+		"postgres://u@h/db?a=b": "postgres://u@h/db?a=b&options=-c%20matchforge.test_seed%3Don",
 		"host=h dbname=db":      "host=h dbname=db options='-c matchforge.test_seed=on'",
 	} {
 		if got := SeedURL(url); got != want {
 			t.Errorf("SeedURL(%q) = %q, want %q", url, got, want)
+		}
+		config, err := pgx.ParseConfig(SeedURL(url))
+		if err != nil {
+			t.Errorf("pgx cannot parse SeedURL(%q): %v", url, err)
+		} else if got := config.RuntimeParams["options"]; got != "-c matchforge.test_seed=on" {
+			t.Errorf("SeedURL(%q) options = %q", url, got)
 		}
 	}
 }

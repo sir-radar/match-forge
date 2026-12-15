@@ -222,7 +222,8 @@ func SeedURL(url string) string {
 		if strings.Contains(url, "?") {
 			separator = "&"
 		}
-		return url + separator + "options=" + strings.ReplaceAll(option, " ", "%20")
+		// pgx v5.11 refuses an unescaped "=" inside a query value, so escape it too.
+		return url + separator + "options=" + strings.NewReplacer(" ", "%20", "=", "%3D").Replace(option)
 	}
 	return url + " options='" + option + "'"
 }
