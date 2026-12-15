@@ -111,10 +111,7 @@ the Data Sync sub-page for the official-source registry: add or discover sources
 admission, schedules, run now, backfill and per-scope history. An open source
 (`?open=`) renders first as a server-rendered workspace with link tabs (`tab=`)
 and an editor (`edit=1`, optional `prefill=`) whose preview and save are client
-islands; onboarding moves behind a disclosure. Its runs also appear in the Data
-Sync audit log. Market Readiness (`/admin/market-readiness`),
-Resolution Center, External Sources, Backup & Recovery and Storage Management keep
-their own pages.
+islands; onboarding moves behind a disclosure. Its runs also appear in the Data Sync audit log. Market Readiness (`/admin/market-readiness`), Market Threshold Management (`/admin/market-thresholds`), Resolution Center, External Sources, Backup & Recovery and Storage Management keep their own pages.
 
 ## 8. Design Reference Notes
 

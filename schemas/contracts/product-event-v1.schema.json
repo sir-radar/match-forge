@@ -38,12 +38,12 @@
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "enum": ["created", "kickoff", "status", "score", "identity", "details", "live", "events", "statistics", "lineups", "resource", "freshness", "forecast", "recovery", "context", "interpretation", "performance", "market_reliability", "comparison", "settlement", "settlement_verification", "control", "captured", "run_status", "progress"] }
+          "items": { "enum": ["created", "kickoff", "status", "score", "identity", "details", "live", "events", "statistics", "lineups", "resource", "freshness", "forecast", "recovery", "context", "interpretation", "performance", "market_reliability", "comparison", "settlement", "settlement_verification", "control", "captured", "run_status", "progress", "thresholds"] }
         },
         "invalidates": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "enum": ["fixture", "live", "context", "forecasts", "interpretation", "performance", "market_reliability", "predictions", "sync_run", "provider"] }
+          "items": { "enum": ["fixture", "live", "context", "forecasts", "interpretation", "high_probability_markets", "market_thresholds", "performance", "market_reliability", "predictions", "sync_run", "provider"] }
         },
         "payload": {
           "type": "object",

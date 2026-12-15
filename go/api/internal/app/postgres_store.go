@@ -312,7 +312,13 @@ func (store *PostgresProductStore) fixturesOn(ctx context.Context, querier produ
 		}
 		groups[index].Fixtures = append(groups[index].Fixtures, fixture)
 	}
-	return groups, validateFixtureRoute(ctx, querier, relation, rows.Err())
+	if err := validateFixtureRoute(ctx, querier, relation, rows.Err()); err != nil {
+		return nil, err
+	}
+	if err := store.attachFixtureHighProbabilitySummaries(ctx, querier, groups); err != nil {
+		return nil, err
+	}
+	return groups, nil
 }
 
 func (store *PostgresProductStore) LiveFixture(ctx context.Context, fixtureID string) (LiveMatch, error) {

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, useId, useRef, type KeyboardEvent, type CSSProperties, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import type { Competition, Fixture, FormWindow, Forecast, LiveMatch, MatchContext, ScoreCell } from "@/lib/contracts";
+import type { Competition, Fixture, FixtureHighProbabilityMarkets, FormWindow, Forecast, LiveMatch, MatchContext, ScoreCell } from "@/lib/contracts";
 import { useResource } from "@/hooks/use-resource";
 import { EmptyState, ResourceError, ResourceLoading } from "@/components/resource-state";
 import { percent, ProbabilityBar } from "@/components/probability-bar";
@@ -11,13 +11,15 @@ import { Icon } from "@/components/icon";
 import { MissingLiveScore } from "@/components/missing-live-score";
 import { TableScroll } from "@/components/table-scroll";
 import { ForecastReading, MarketExplorer } from "@/components/market-explorer";
+import { HighProbabilityMarketsPanel } from "@/components/high-probability-markets-panel";
 import type { InterpretationResponse } from "@/lib/interpretation";
 import { RivalryNote } from "@/components/rivalry-badge";
 import type { FixtureChanges } from "@/components/fixture-explorer";
 import { pendingResultLabel } from "@/lib/fixture-filters";
 
-const tabs = ["Live Match", "Overview", "Markets", "Score matrix", "H2H context", "Team statistics", "Simulation evidence", "Diagnostics", "Forecast history"] as const;
-type Tab = (typeof tabs)[number];
+const HIGH_PROB_TAB = "High-Probability Markets" as const;
+const baseTabs = ["Live Match", "Overview", "Markets", "Score matrix", "H2H context", "Team statistics", "Simulation evidence", "Diagnostics", "Forecast history"] as const;
+type Tab = typeof HIGH_PROB_TAB | (typeof baseTabs)[number];
 
 export function ExpandedFixture({ fixture, competition, changes }: { fixture: Fixture; competition: Competition; changes?: FixtureChanges }) {
   const resources = useMatchAnalysisResources(fixture, changes);
@@ -43,6 +45,7 @@ type AnalysisResources = {
   forecast: Resource<Forecast>;
   interpretation: Resource<InterpretationResponse>;
   live: Resource<LiveMatch>;
+  highProbability: Resource<FixtureHighProbabilityMarkets>;
 };
 
 // Bounded retries for a context report that is still being built (503).
@@ -73,10 +76,14 @@ function useMatchAnalysisResources(fixture: Fixture, changes: FixtureChanges = {
   const interpretation = useResource(`interpretation-${fixture.id}-${forecastId ?? "none"}`, interpretationLoad);
   const liveLoad = useCallback((signal: AbortSignal) => api.live(fixture.id, signal), [fixture.id]);
   const live = useResource(`live-${fixture.id}`, liveLoad);
+  const hasForecastOrMarker = fixture.forecast !== null || (fixture.high_probability_markets?.qualifying_count ?? 0) > 0;
+  const highProbLoad = useCallback((signal: AbortSignal) => hasForecastOrMarker ? api.highProbabilityMarkets(fixture.id, signal) : Promise.reject(new Error("Forecast unavailable")), [fixture.id, hasForecastOrMarker]);
+  const highProbability = useResource(`high-prob-${fixture.id}-${forecastId ?? "none"}`, highProbLoad);
   useReloadOnChange(changes.live, live.retry);
   useReloadOnChange(changes.context, () => { contextRetryCount.current = 0; retryContext(); });
   useReloadOnChange(changes.interpretation, interpretation.retry);
-  return { context, forecast, interpretation, live };
+  useReloadOnChange(changes.high_probability_markets, highProbability.retry);
+  return { context, forecast, interpretation, live, highProbability };
 }
 
 // Reloads when the change counter moves past the value seen at mount.
@@ -91,24 +98,34 @@ function useReloadOnChange(count: number | undefined, reload: () => void) {
   }, [count]);
 }
 
+function defaultStandardTab(fixture: Fixture): Tab {
+  return ["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status) ? "Live Match" : "Overview";
+}
+
 function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
-  const [tab, setTab] = useState<Tab>(["LIVE", "HALF_TIME", "INTERRUPTED", "SUSPENDED"].includes(fixture.status) ? "Live Match" : "Overview");
+  const qualifyingCount = resources.highProbability.data
+    ? resources.highProbability.data.qualifying_count
+    : (fixture.high_probability_markets?.qualifying_count ?? 0);
+  const hasHighProbability = qualifyingCount > 0;
+  const visibleTabs: readonly Tab[] = hasHighProbability ? [HIGH_PROB_TAB, ...baseTabs] : baseTabs;
+  const [tab, setTab] = useState<Tab>(hasHighProbability ? HIGH_PROB_TAB : defaultStandardTab(fixture));
+  const activeTab: Tab = !hasHighProbability && tab === HIGH_PROB_TAB ? defaultStandardTab(fixture) : tab;
   const tabsId = useId();
   const tabButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const navigateTabs = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const target = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
-    if (target === null) return; event.preventDefault(); setTab(tabs[target]); tabButtons.current[target]?.focus();
+    const target = event.key === "ArrowRight" ? (index + 1) % visibleTabs.length : event.key === "ArrowLeft" ? (index + visibleTabs.length - 1) % visibleTabs.length : event.key === "Home" ? 0 : event.key === "End" ? visibleTabs.length - 1 : null;
+    if (target === null) return; event.preventDefault(); setTab(visibleTabs[target]); tabButtons.current[target]?.focus();
   };
   const { context, forecast, live } = resources;
   return <>
     <div className="tab-list" role="tablist" aria-label="Match analysis">
-      {tabs.map((name, index) => <button key={name} ref={(node) => { tabButtons.current[index] = node; }} id={`${tabsId}-tab-${index}`} role="tab" tabIndex={tab === name ? 0 : -1} aria-selected={tab === name} aria-controls={`${tabsId}-panel-${index}`} onKeyDown={(event) => navigateTabs(event, index)} onClick={() => setTab(name)}>{name}</button>)}
+      {visibleTabs.map((name, index) => <button key={name} ref={(node) => { tabButtons.current[index] = node; }} id={`${tabsId}-tab-${index}`} role="tab" tabIndex={activeTab === name ? 0 : -1} aria-selected={activeTab === name} aria-controls={`${tabsId}-panel-${index}`} onKeyDown={(event) => navigateTabs(event, index)} onClick={() => setTab(name)}>{name}</button>)}
     </div>
-    {tabs.map((name, index) => <div key={name} id={`${tabsId}-panel-${index}`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${index}`} tabIndex={0} hidden={tab !== name} className="tab-panel">
-      {tab === name && <>
-      <TabContent tab={tab} fixture={fixture} resources={resources} competitionId={competitionId} />
-      {tab === "Live Match" && live.error && <ResourceError message={live.error} retry={live.retry} />}
-      <AnalysisStatus tab={tab} hasForecast={fixture.forecast !== null} context={context} forecast={forecast} />
+    {visibleTabs.map((name, index) => <div key={name} id={`${tabsId}-panel-${index}`} role="tabpanel" aria-labelledby={`${tabsId}-tab-${index}`} tabIndex={0} hidden={activeTab !== name} className="tab-panel">
+      {activeTab === name && <>
+      <TabContent tab={activeTab} fixture={fixture} resources={resources} competitionId={competitionId} />
+      {activeTab === "Live Match" && live.error && <ResourceError message={live.error} retry={live.retry} />}
+      <AnalysisStatus tab={activeTab} hasForecast={fixture.forecast !== null} context={context} forecast={forecast} />
       </>}
     </div>)}
   </>;
@@ -116,6 +133,7 @@ function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fix
 
 function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const content: Record<Tab, ReactNode> = {
+    [HIGH_PROB_TAB]: <HighProbabilityMarketsPanel data={resources.highProbability.data} loading={resources.highProbability.loading} error={resources.highProbability.error} retry={resources.highProbability.retry} />,
     "Live Match": resources.live.error && resources.live.data === null ? null : <LiveMatchPanel fixture={fixture} live={resources.live.data} />,
     "Overview": <Overview fixture={fixture} forecast={resources.forecast.data} context={resources.context} interpretation={resources.interpretation} />,
     "Markets": <MarketsTab fixture={fixture} forecast={resources.forecast.data} interpretation={resources.interpretation} competitionId={competitionId} />,
@@ -130,7 +148,7 @@ function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixt
 }
 
 function AnalysisStatus({ tab, hasForecast, context, forecast }: { tab: Tab; hasForecast: boolean; context: Resource<MatchContext>; forecast: Resource<Forecast> }) {
-  if (tab === "Live Match") return null;
+  if (tab === "Live Match" || tab === HIGH_PROB_TAB) return null;
   if (["Simulation evidence", "Diagnostics", "Forecast history"].includes(tab)) return null;
   return <>
     {(context.loading || (hasForecast && forecast.loading)) && <ResourceLoading label="Loading match analysis" />}

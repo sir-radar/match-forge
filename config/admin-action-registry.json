@@ -8,6 +8,7 @@
     "Live Sync": "/admin/live-sync",
     "External Sources": "/admin/external-sources",
     "Rivalries": "/admin/rivalries",
+    "Market Thresholds": "/admin/market-thresholds",
     "Backup & Recovery": "/admin/backup",
     "Storage Management": "/admin/storage",
     "Fixture pages and daily listings": "/fixtures",
@@ -30,7 +31,8 @@
     "RESOLUTION_EVENT": "Append-only Resolution Center event or decision row.",
     "RELEASE_LEDGER": "Release agent ledger, operation state or pause record.",
     "OWNER_CONFIRMATION": "Owner confirmation or approval row bound to the exact subject digest.",
-    "SOURCE_REGISTRY": "Versioned external or official source registry change."
+    "SOURCE_REGISTRY": "Versioned external or official source registry change.",
+    "THRESHOLD_AUDIT": "Append-only market_threshold_audit_events row."
   },
   "routes": {
     "POST /v1/admin/resolution/preview": { "domain": "Resolution Center", "class": "READ_ONLY", "automation": "OWNER_INITIATED", "evidence": "NONE" },
@@ -102,6 +104,11 @@
     "POST /v1/admin/rivalries/{rivalry_id}/actions": { "domain": "Rivalries", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "RESOLUTION_EVENT" },
     "POST /v1/admin/rivalry-bindings": { "domain": "Rivalries", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "RESOLUTION_EVENT" },
     "POST /v1/admin/owner-session": { "domain": "Owner access", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "NONE" },
-    "POST /v1/admin/owner-confirmations": { "domain": "Owner access", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "OWNER_CONFIRMATION" }
+    "POST /v1/admin/owner-confirmations": { "domain": "Owner access", "class": "PROTECTED", "automation": "OWNER_CONFIRMATION", "evidence": "OWNER_CONFIRMATION" },
+    "POST /v1/admin/market-thresholds/global": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
+    "POST /v1/admin/market-thresholds/markets/{market_id}": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
+    "POST /v1/admin/market-thresholds/markets/{market_id}/reset": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
+    "POST /v1/admin/market-thresholds/reset-all": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" },
+    "POST /v1/admin/market-thresholds/restore": { "domain": "Market Thresholds", "class": "GOVERNED", "automation": "OWNER_CONFIRMATION", "evidence": "THRESHOLD_AUDIT" }
   }
 }
