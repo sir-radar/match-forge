@@ -36,7 +36,7 @@ from football.forecasting.penaltyblog_models import (
     persist_research_artifact,
 )
 from football.forecasting.snapshot import build_forecast_snapshot
-from football.product.api_football import ApiFootballClient
+from football.product.api_football import ApiFootballClient, PostgresApiFootballBudget
 from football.product.model_forecasts import (
     model_forecast_payload,
     persist_model_artifact,
@@ -324,6 +324,13 @@ def _evaluate(args: argparse.Namespace) -> dict[str, object]:
 
 
 def _benchmark(args: argparse.Namespace, environment: Mapping[str, str]) -> dict[str, object]:
+    database_url = (
+        args.database_url
+        or environment.get("FOOTBALL_DATABASE_URL")
+        or environment.get("DATABASE_URL")
+    )
+    if not database_url:
+        raise ValueError("DATABASE_URL is required to persist external benchmarks")
     if args.provider == "api_football":
         enabled = environment.get("API_FOOTBALL_PREDICTIONS_ENABLED", "false").casefold()
         if enabled != "true":
@@ -335,21 +342,19 @@ def _benchmark(args: argparse.Namespace, environment: Mapping[str, str]) -> dict
                 failure_reason="API_FOOTBALL_PREDICTIONS_ENABLED is false",
             )
         else:
-            response = ApiFootballClient(environment.get("API_FOOTBALL_API_KEY", "")).predictions(
-                int(args.provider_fixture_id)
-            )
+            budget = PostgresApiFootballBudget(database_url)
+            try:
+                response = ApiFootballClient(
+                    environment.get("API_FOOTBALL_API_KEY", ""),
+                    request_budget=budget,
+                ).predictions(int(args.provider_fixture_id))
+            finally:
+                budget.close()
             benchmark = parse_api_football_prediction(response, args.provider_fixture_id)
     else:
         enabled = environment.get("SPORTMONKS_PREDICTIONS_ENABLED", "false").casefold()
         token = environment.get("SPORTMONKS_API_TOKEN") if enabled == "true" else None
         benchmark = SportmonksPredictionClient(token).fixture_probability(args.provider_fixture_id)
-    database_url = (
-        args.database_url
-        or environment.get("FOOTBALL_DATABASE_URL")
-        or environment.get("DATABASE_URL")
-    )
-    if not database_url:
-        raise ValueError("DATABASE_URL is required to persist external benchmarks")
     with psycopg.connect(database_url) as connection:
         persisted = persist_probability_benchmark(connection, benchmark)
     return {

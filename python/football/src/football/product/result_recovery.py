@@ -1417,7 +1417,7 @@ def api_football_route(
         day: date, requested: frozenset[str], counts: SyncCounts
     ) -> tuple[dict[str, ReturnedResult], UUID]:
         try:
-            response = sync.client.fixtures_for_date(day)
+            response = sync.client.fixtures_for_date(day, paginate=True)
         except ApiFootballError as error:
             if error.capability_status is CapabilityStatus.PLAN_RESTRICTION:
                 raise ProviderScopeUnsupported(str(error)[:300]) from error

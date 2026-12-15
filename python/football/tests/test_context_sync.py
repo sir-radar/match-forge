@@ -34,7 +34,7 @@ def test_context_sync_is_disabled_by_default() -> None:
     assert not config.injury_enabled
     assert not config.lineup_enabled
     assert config.request_cap == 100
-    assert config.daily_reserve == 20
+    assert config.daily_reserve == 10
 
 
 def test_injury_and_lineup_polling_windows_and_intervals() -> None:

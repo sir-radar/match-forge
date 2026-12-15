@@ -30,10 +30,11 @@ func providerFetchLevels(param string) string {
 }
 
 // syncProviders are the providers a single-provider sync type can fetch from.
-var syncProviders = []string{"openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway", "soccervital"}
+var syncProviders = []string{"api_football", "openfootball", "football_data_uk", "fotmob", "pitchapi", "soccerway", "soccervital"}
 
 // syncTypeProviders names the provider of each sync type tied to exactly one.
 var syncTypeProviders = map[SyncType]string{
+	SyncMVP:               "api_football",
 	SyncOpenFootball:      "openfootball",
 	SyncFootballDataUK:    "football_data_uk",
 	SyncFotMob:            "fotmob",
