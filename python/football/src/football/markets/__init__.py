@@ -6,6 +6,14 @@ from football.markets.interpreter import (
     map_external_market,
     normalize_market_text,
 )
+from football.markets.rectification import (
+    ImmutableMarketResolutionError,
+    ProviderCoverageSummary,
+    load_active_alias_overrides,
+    provider_market_coverage_report,
+    record_alias_override,
+    record_prediction_market_resolution,
+)
 from football.markets.settlement import (
     MatchSettlementData,
     SettlementOutcome,
@@ -28,6 +36,7 @@ from football.markets.taxonomy import (
 __all__ = [
     "EXTERNAL_RECOGNITION_MARKETS",
     "EXTERNAL_SETTLEMENT_MARKETS",
+    "ImmutableMarketResolutionError",
     "MARKET_SPECS",
     "MARKET_SPEC_BY_ID",
     "MarketCategory",
@@ -35,13 +44,18 @@ __all__ = [
     "MarketPeriod",
     "MarketSpec",
     "MatchSettlementData",
+    "ProviderCoverageSummary",
     "RequiredData",
     "SettlementOutcome",
     "get_market_spec",
     "interpret_market",
+    "load_active_alias_overrides",
     "map_external_market",
     "market_aliases_map",
     "markets_by_category",
     "normalize_market_text",
+    "provider_market_coverage_report",
+    "record_alias_override",
+    "record_prediction_market_resolution",
     "settle_market",
 ]
