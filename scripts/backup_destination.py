@@ -207,6 +207,38 @@ def validate_volume(info: dict[str, Any], config: BackupConfig, mounted: bool) -
         )
 
 
+def _external_drive_info(ident: str, enrolled_uuid: str) -> dict[str, Any] | None:
+    try:
+        raw = subprocess.run(
+            ["diskutil", "info", "-plist", ident],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout
+        info = plistlib.loads(raw)
+        mount = info.get("MountPoint")
+        if not mount or info.get("Internal") is not False:
+            return None
+        usage = shutil.disk_usage(mount)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        return None
+    uuid = str(info.get("VolumeUUID") or "")
+    return {
+        "volume_name": info.get("VolumeName") or Path(mount).name,
+        "mount_point": str(mount),
+        "repository_path": str(Path(mount) / "MatchForgeBackup"),
+        "volume_uuid": uuid,
+        "filesystem": str(info.get("FilesystemType") or ""),
+        "filesystem_encrypted": info.get("Encryption") is True,
+        "writable": info.get("WritableVolume", info.get("Writable")) is True,
+        "free_bytes": usage.free,
+        "capacity_bytes": usage.total,
+        "bus": str(info.get("BusProtocol") or ""),
+        "storage": "EXTERNAL",
+        "enrolled": bool(enrolled_uuid and uuid == enrolled_uuid),
+    }
+
+
 def discover_external_drives(enrolled_uuid: str = "") -> list[dict[str, Any]]:
     """List mounted external volumes via diskutil, or [] if unavailable."""
     try:
@@ -230,41 +262,10 @@ def discover_external_drives(enrolled_uuid: str = "") -> list[dict[str, Any]]:
     drives: list[dict[str, Any]] = []
     seen_mounts: set[str] = set()
     for ident in identifiers:
-        try:
-            raw = subprocess.run(
-                ["diskutil", "info", "-plist", ident],
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
-            info = plistlib.loads(raw)
-        except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
-            continue
-        mount = info.get("MountPoint")
-        if not mount or mount in seen_mounts or info.get("Internal") is not False:
-            continue
-        seen_mounts.add(mount)
-        try:
-            usage = shutil.disk_usage(mount)
-        except OSError:
-            continue
-        uuid = str(info.get("VolumeUUID") or "")
-        drives.append(
-            {
-                "volume_name": info.get("VolumeName") or Path(mount).name,
-                "mount_point": str(mount),
-                "repository_path": str(Path(mount) / "MatchForgeBackup"),
-                "volume_uuid": uuid,
-                "filesystem": str(info.get("FilesystemType") or ""),
-                "filesystem_encrypted": info.get("Encryption") is True,
-                "writable": info.get("WritableVolume", info.get("Writable")) is True,
-                "free_bytes": usage.free,
-                "capacity_bytes": usage.total,
-                "bus": str(info.get("BusProtocol") or ""),
-                "storage": "EXTERNAL",
-                "enrolled": bool(enrolled_uuid and uuid == enrolled_uuid),
-            }
-        )
+        entry = _external_drive_info(ident, enrolled_uuid)
+        if entry is not None and entry["mount_point"] not in seen_mounts:
+            seen_mounts.add(entry["mount_point"])
+            drives.append(entry)
     return drives
 
 
@@ -320,7 +321,8 @@ def revalidate_destination(config: BackupConfig, expected_device_id: int | None)
     if expected_device_id is not None and current_dev != expected_device_id:
         raise BackupError(
             "WRONG_DRIVE",
-            "The volume at the backup mount point changed during the backup. Reconnect the enrolled drive.",
+            "The volume at the backup mount point changed during the backup. "
+            "Reconnect the enrolled drive.",
         )
     return inspect_volume(config)
 

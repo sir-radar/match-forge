@@ -27,7 +27,6 @@ from scripts.backup_destination import (
     BackupError,
     Restic,
     destination,
-    inspect_destination,
     require_capacity,
     revalidate_destination,
 )
