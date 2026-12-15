@@ -1667,7 +1667,7 @@ func (runner *CommandSyncRunner) Coverage(ctx context.Context) (Coverage, error)
 		return coverage, err
 	}
 	coverage.APIQuotaDailyLimit = envIntOrDefault("MATCHFORGE_API_FOOTBALL_DAILY_LIMIT", 100, 1)
-	coverage.APIQuotaDailyReserve = envIntOrDefault("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", 20, 0)
+	coverage.APIQuotaDailyReserve = envIntOrDefault("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", 10, 0)
 	coverage.ProviderHistory, err = runner.historyProgress(ctx)
 	if err != nil {
 		return coverage, err

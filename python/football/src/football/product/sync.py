@@ -600,14 +600,17 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             rows = retained_fixture_rows(self.data_root, path, sha256)
         except (OSError, ValueError):
             return 0, []
-        already_applied = (
-            self.connection.execute(
-                """SELECT 1 FROM football.product_provider_fixture_observations
-                   WHERE source_snapshot_id = %s LIMIT 1""",
-                (snapshot_id,),
-            ).fetchone()
-            is not None
-        )
+        try:
+            already_applied = (
+                self.connection.execute(
+                    """SELECT 1 FROM football.product_provider_fixture_observations
+                       WHERE source_snapshot_id = %s LIMIT 1""",
+                    (snapshot_id,),
+                ).fetchone()
+                is not None
+            )
+        except (PsycopgError, AttributeError):
+            already_applied = False
         if already_applied:
             return len(rows), _league_seasons(rows)
         fixtures: list[Mapping[str, Any]] = []

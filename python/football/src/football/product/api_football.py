@@ -28,7 +28,7 @@ from football.providers.base import HttpResponseV1, ProviderFetchError
 API_BASE_URL = "https://v3.football.api-sports.io"
 DEFAULT_DAILY_LIMIT = 100
 DEFAULT_MINUTE_LIMIT = 10
-DEFAULT_DAILY_RESERVE = 20
+DEFAULT_DAILY_RESERVE = 10
 DEFAULT_VPN_CHECK_TTL_SECONDS = 30.0
 MAX_VPN_CHECK_TTL_SECONDS = 120.0
 _MAX_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -118,7 +118,7 @@ class PostgresApiFootballBudget:
         """``floor`` leaves that many of the day's reported remaining requests unused.
 
         Bulk history and normal background work leave the configured daily reserve
-        (default 20 of 100) for controlled manual operations and recovery.
+        (default 10 of 100) for controlled manual operations and recovery.
         """
         resolved_floor = api_football_daily_reserve() if floor is None else floor
         resolved_daily = api_football_daily_limit() if daily_limit is None else daily_limit

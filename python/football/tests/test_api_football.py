@@ -620,24 +620,27 @@ def test_postgres_budget_enforces_reserve_daily_and_minute_caps() -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     from football.product.api_football import PostgresApiFootballBudget
+    from psycopg import connect
 
     db_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
     if not db_url:
         pytest.skip("TEST_DATABASE_URL / DATABASE_URL not set")
-
-    from psycopg import connect
 
     with connect(db_url, autocommit=True) as conn:
         conn.execute(
             "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
         )
 
-    normal = PostgresApiFootballBudget(db_url, floor=20, daily_limit=25, minute_limit=10)
-    reserve = PostgresApiFootballBudget(db_url, floor=0, daily_limit=25, minute_limit=10)
+    normal = PostgresApiFootballBudget(db_url, floor=10, daily_limit=100, minute_limit=200)
+    reserve = PostgresApiFootballBudget(db_url, floor=0, daily_limit=100, minute_limit=200)
     try:
-        # 5 usable normal requests (25 - 20 = 5), concurrent workers cannot overspend
+        # 1. Admit 90 normal requests (including concurrent burst) and NULL headers
+        for _ in range(82):
+            res = normal.before_request()
+            normal.record_response(res, None, None)
+
         with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = [pool.submit(normal.before_request) for _ in range(8)]
+            futures = [pool.submit(normal.before_request) for _ in range(12)]
             ok = []
             blocked = 0
             for fut in futures:
@@ -645,17 +648,79 @@ def test_postgres_budget_enforces_reserve_daily_and_minute_caps() -> None:
                     ok.append(fut.result())
                 except ApiFootballError:
                     blocked += 1
-        assert len(ok) == 5
-        assert blocked == 3
+        assert len(ok) == 8
+        assert blocked == 4
 
-        # Normal caller is now blocked by the 20-request reserve; reserve caller can still proceed
-        with pytest.raises(ApiFootballError, match="quota or cooldown active"):
+        # 2. 91st normal request is deferred
+        with pytest.raises(ApiFootballError, match="quota or cooldown active") as caught:
             normal.before_request()
-        res_6 = reserve.before_request()
-        assert res_6.sequence == 6
+        assert caught.value.retry_after is not None
+
+        # 3. Priority caller (floor=0) can consume the 10-request reserve (91..100)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            res_futures = [pool.submit(reserve.before_request) for _ in range(12)]
+            res_ok = []
+            res_blocked = 0
+            for fut in res_futures:
+                try:
+                    res_ok.append(fut.result())
+                except ApiFootballError:
+                    res_blocked += 1
+        assert len(res_ok) == 10
+        assert res_blocked == 2
+
+        # 4. 101st request is blocked even for priority caller
+        with pytest.raises(ApiFootballError, match="quota or cooldown active"):
+            reserve.before_request()
     finally:
         normal.close()
         reserve.close()
+        with connect(db_url, autocommit=True) as conn:
+            conn.execute(
+                "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
+            )
+
+
+def test_postgres_budget_enforces_minute_limit_and_utc_day_reset() -> None:
+    import os
+
+    from football.product.api_football import PostgresApiFootballBudget
+    from psycopg import connect
+
+    db_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if not db_url:
+        pytest.skip("TEST_DATABASE_URL / DATABASE_URL not set")
+
+    today_utc = datetime.now(UTC).date()
+    yesterday_utc = today_utc - timedelta(days=1)
+    today_midnight = datetime.combine(today_utc, datetime.min.time(), UTC)
+    with connect(db_url, autocommit=True) as conn:
+        conn.execute(
+            "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
+        )
+        # Seed an exhausted yesterday row whose cooldown expired at UTC midnight today
+        conn.execute(
+            """INSERT INTO football.provider_request_budgets (
+                   provider_code, window_date, requests_used, remaining_requests,
+                   exhausted, deferred_until
+               ) VALUES ('api_football', %s, 100, 0, true, %s)""",
+            (yesterday_utc, today_midnight),
+        )
+
+    budget = PostgresApiFootballBudget(db_url, floor=10, daily_limit=100, minute_limit=10)
+    try:
+        # Today's UTC day resets cleanly at sequence 1..10, and 11th in the same minute defers
+        for idx in range(1, 11):
+            res = budget.before_request()
+            assert res.window_date == today_utc
+            assert res.sequence == idx
+            budget.record_response(res, None, None)
+        with pytest.raises(ApiFootballError, match="quota or cooldown active") as caught:
+            budget.before_request()
+        assert caught.value.retry_after is not None
+        assert caught.value.retry_after > datetime.now(UTC)
+    finally:
+        budget.close()
         with connect(db_url, autocommit=True) as conn:
             conn.execute(
                 "DELETE FROM football.provider_request_budgets WHERE provider_code = 'api_football'"
