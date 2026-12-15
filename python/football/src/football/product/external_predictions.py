@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +17,8 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 
 from football.identity.names import normalize_team_name
+from football.markets.interpreter import interpret_market
+from football.markets.rectification import load_active_alias_overrides
 from football.product.domain import map_external_market, sha256_json, stable_id
 
 
@@ -241,10 +243,27 @@ def retain_predictions(
         raise ValueError("collected_at must include a timezone")
     from football.product.external_prediction_recovery import refresh_prediction_binding
 
+    alias_overrides = (
+        load_active_alias_overrides(connection)
+        if any(row.market == "UNMAPPED" for row in rows)
+        else {}
+    )
+    resolved_rows = []
+    for row in rows:
+        if row.market == "UNMAPPED" and alias_overrides:
+            interpreted = interpret_market(
+                row.original_selection or row.selection,
+                provider_code=source_code,
+                alias_overrides=alias_overrides,
+            )
+            if interpreted.recognized:
+                row = replace(row, market=interpreted.market_id, selection=interpreted.selection)
+        resolved_rows.append(row)
+
     # Serialize exact source revisions even when one request has extra fixture metadata.
     # The same source-content order serializes overlapping import batches.
     revisions = sorted(
-        ((prediction_content_sha256(source_code, row), row) for row in rows),
+        ((prediction_content_sha256(source_code, row), row) for row in resolved_rows),
         key=lambda item: item[0],
     )
     publication = PredictionPublication()
