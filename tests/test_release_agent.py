@@ -2585,6 +2585,30 @@ def test_targets_the_database_cannot_confirm_escalate_to_a_full_backup(harness: 
     assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
 
 
+def test_a_failed_targeted_rehearsal_escalates_and_a_failed_full_backup_blocks(
+    harness: Harness,
+) -> None:
+    from scripts.release_agent import IncompleteTargets
+
+    def rehearsal_fails(*_: Any, **__: Any) -> dict[str, Any]:
+        raise IncompleteTargets(
+            "The targeted backup did not pass its restore rehearsal: Restored rows differ."
+        )
+
+    harness.backups.create_targeted = rehearsal_fails  # type: ignore[attr-defined]
+    harness.backups.recent_verified_point = lambda **_: None  # type: ignore[attr-defined]
+    harness.backups.available = False
+    sql = declared_migration("DATA_MUTATION", "UPDATE football.fixtures SET status = 'FT';")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_fix.sql": sql})
+    harness.cycle()
+    record = harness.record(sha)
+    decision = record["backup_decision"]
+    assert decision["escalated"] and "restore rehearsal" in decision["escalation_reason"]
+    assert record["state"] == "BLOCKED" and record["gates"]["backup"] == "BLOCKED"
+    assert harness.database.versions == [] and harness.state()["running"]["sha"] != sha
+    assert harness.backups.created == []
+
+
 def test_an_analysis_from_an_older_agent_cannot_select_a_targeted_backup() -> None:
     decision = Agent.classify_backup_decision(
         {
