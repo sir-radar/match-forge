@@ -18,9 +18,9 @@ func TestThresholdPolicyResolutionAndValidation(t *testing.T) {
 		GlobalDefaultPct: 80.0,
 		PolicyVersion:    3,
 		Overrides: map[string]float64{
-			"BTTS":           70.0,
-			"TOTAL_GOALS":    85.0,
-			"CORNERS_TOTAL":  75.5,
+			"BTTS":            70.0,
+			"TOTAL_GOALS_2_5": 85.0,
+			"CORNERS_TOTAL":   75.5,
 		},
 	}
 
@@ -68,8 +68,8 @@ func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
 		"BTTS": {
 			MarketID: "BTTS", DisplayName: "Both Teams to Score (BTTS)", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
 		},
-		"TOTAL_GOALS": {
-			MarketID: "TOTAL_GOALS", DisplayName: "Total Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		"TOTAL_GOALS_1_5": {
+			MarketID: "TOTAL_GOALS_1_5", DisplayName: "Over/Under 1.5 Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
 		},
 		"DOUBLE_CHANCE": {
 			MarketID: "DOUBLE_CHANCE", DisplayName: "Double Chance", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
@@ -97,9 +97,10 @@ func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
 				},
 			},
 			{
-				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total Goals",
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 1.5",
+				"parameters": map[string]any{"line": 1.5},
 				"selections": []map[string]any{
-					{"key": "OVER_1_5", "label": "Over 1.5", "probability": 0.7999, "exact": true},
+					{"key": "OVER", "label": "Over 1.5", "probability": 0.7999, "exact": true},
 				},
 			},
 			{
@@ -195,6 +196,177 @@ func (s *thresholdStoreStub) UpdateGlobalMarketThreshold(context.Context, Update
 }
 func (s *thresholdStoreStub) SetMarketThresholdOverride(context.Context, string, SetMarketThresholdRequest, string) (MarketThresholdsView, error) {
 	return s.view, s.err
+}
+
+func TestTotalGoalsPerLineIndependenceAndExclusion(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	catalogue := map[string]MarketCatalogueEntry{
+		"TOTAL_GOALS": {
+			MarketID: "TOTAL_GOALS", DisplayName: "Over/Under", Category: "GOALS",
+			PredictionEnabled: false, SupportStatus: "DEPRECATED", Deprecated: true,
+		},
+		"TOTAL_GOALS_0_5": {
+			MarketID: "TOTAL_GOALS_0_5", DisplayName: "Over/Under 0.5 Goals", Category: "GOALS",
+			PredictionEnabled: false, SupportStatus: "RECOGNIZED_ONLY",
+		},
+		"TOTAL_GOALS_1_5": {
+			MarketID: "TOTAL_GOALS_1_5", DisplayName: "Over/Under 1.5 Goals", Category: "GOALS",
+			PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+		"TOTAL_GOALS_2_5": {
+			MarketID: "TOTAL_GOALS_2_5", DisplayName: "Over/Under 2.5 Goals", Category: "GOALS",
+			PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+		"TOTAL_GOALS_3_5": {
+			MarketID: "TOTAL_GOALS_3_5", DisplayName: "Over/Under 3.5 Goals", Category: "GOALS",
+			PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+		"TOTAL_GOALS_4_5": {
+			MarketID: "TOTAL_GOALS_4_5", DisplayName: "Over/Under 4.5 Goals", Category: "GOALS",
+			PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+		"TOTAL_GOALS_5_5": {
+			MarketID: "TOTAL_GOALS_5_5", DisplayName: "Over/Under 5.5 Goals", Category: "GOALS",
+			PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+	}
+
+	// Each line has its own independent threshold override.
+	policy := ThresholdPolicy{
+		GlobalDefaultPct: 80.0,
+		PolicyVersion:    2,
+		Overrides: map[string]float64{
+			"TOTAL_GOALS_1_5": 82.0,
+			"TOTAL_GOALS_2_5": 70.0,
+			"TOTAL_GOALS_3_5": 75.0,
+			"TOTAL_GOALS_4_5": 88.0,
+			"TOTAL_GOALS_5_5": 92.0,
+		},
+	}
+
+	// Interpretation report containing 0.5 (must be excluded), all 5 supported lines (both OVER & UNDER),
+	// and an unsupported 6.5 line (must be excluded).
+	interp, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 0.5",
+				"parameters": map[string]any{"line": 0.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 0.5", "probability": 0.99, "exact": true},
+					{"key": "UNDER", "label": "Under 0.5", "probability": 0.01, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 1.5",
+				"parameters": map[string]any{"line": 1.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 1.5", "probability": 0.85, "exact": true},
+					{"key": "UNDER", "label": "Under 1.5", "probability": 0.15, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 2.5",
+				"parameters": map[string]any{"line": 2.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 2.5", "probability": 0.72, "exact": true},
+					{"key": "UNDER", "label": "Under 2.5", "probability": 0.28, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 3.5",
+				"parameters": map[string]any{"line": 3.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 3.5", "probability": 0.24, "exact": true},
+					{"key": "UNDER", "label": "Under 3.5", "probability": 0.76, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 4.5",
+				"parameters": map[string]any{"line": 4.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 4.5", "probability": 0.10, "exact": true},
+					{"key": "UNDER", "label": "Under 4.5", "probability": 0.90, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 5.5",
+				"parameters": map[string]any{"line": 5.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 5.5", "probability": 0.05, "exact": true},
+					{"key": "UNDER", "label": "Under 5.5", "probability": 0.95, "exact": true},
+				},
+			},
+			{
+				"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 6.5",
+				"parameters": map[string]any{"line": 6.5},
+				"selections": []map[string]any{
+					{"key": "OVER", "label": "Over 6.5", "probability": 0.01, "exact": true},
+					{"key": "UNDER", "label": "Under 6.5", "probability": 0.99, "exact": true},
+				},
+			},
+		},
+	})
+
+	entries, distinctCount := EvaluateHighProbabilityMarkets([]eligibleForecastRecord{
+		{
+			FixtureID: "f-goals", ForecastID: "fc-goals", ModelID: "model-a", ModelVersion: "v1",
+			CreatedAt: now, ForecastHorizon: "24H", Interpretation: interp,
+		},
+	}, policy, catalogue)
+
+	if distinctCount != 5 {
+		t.Fatalf("distinctCount = %d, want 5 (1.5..5.5 independently qualified; 0.5 and 6.5 excluded)", distinctCount)
+	}
+	if len(entries) != 5 {
+		t.Fatalf("len(entries) = %d, want 5", len(entries))
+	}
+	gotByMarket := map[string]QualifyingMarketEntry{}
+	for _, entry := range entries {
+		if entry.MarketID == "TOTAL_GOALS" || entry.MarketID == "TOTAL_GOALS_0_5" || entry.MarketID == "TOTAL_GOALS_6_5" {
+			t.Fatalf("unexpected excluded market qualified: %+v", entry)
+		}
+		gotByMarket[entry.MarketID] = entry
+	}
+
+	want := map[string]struct {
+		sel       string
+		label     string
+		threshold float64
+	}{
+		"TOTAL_GOALS_1_5": {"OVER", "Over 1.5", 82.0},
+		"TOTAL_GOALS_2_5": {"OVER", "Over 2.5", 70.0},
+		"TOTAL_GOALS_3_5": {"UNDER", "Under 3.5", 75.0},
+		"TOTAL_GOALS_4_5": {"UNDER", "Under 4.5", 88.0},
+		"TOTAL_GOALS_5_5": {"UNDER", "Under 5.5", 92.0},
+	}
+	for marketID, expected := range want {
+		got, ok := gotByMarket[marketID]
+		if !ok {
+			t.Fatalf("missing qualifying entry for %s", marketID)
+		}
+		if got.SelectionKey != expected.sel || got.SelectionLabel != expected.label || got.ThresholdPct != expected.threshold {
+			t.Fatalf("%s = %+v, want sel=%s label=%s threshold=%v", marketID, got, expected.sel, expected.label, expected.threshold)
+		}
+	}
+
+	// Scalar probabilities fallback: supports OVER & UNDER for all 5 lines (including complement) and excludes 0.5.
+	scalarJSON, _ := json.Marshal(map[string]float64{
+		"total_over_0_5":  0.99,
+		"total_over_1_5":  0.86,
+		"total_under_2_5": 0.81,
+		"total_over_3_5":  0.14, // complement UNDER 3.5 = 0.86
+		"total_under_4_5": 0.91,
+		"total_under_5_5": 0.96,
+	})
+	scalarEntries, scalarCount := EvaluateHighProbabilityMarkets([]eligibleForecastRecord{
+		{
+			FixtureID: "f-scalar", ForecastID: "fc-scalar", ModelID: "model-a", ModelVersion: "v1",
+			CreatedAt: now, ForecastHorizon: "24H", ProbabilitiesJSON: scalarJSON,
+		},
+	}, policy, catalogue)
+	if scalarCount != 5 || len(scalarEntries) != 5 {
+		t.Fatalf("scalar count/entries = %d/%d, want 5/5: %+v", scalarCount, len(scalarEntries), scalarEntries)
+	}
 }
 
 func TestMarketThresholdAdminAuthAndValidation(t *testing.T) {

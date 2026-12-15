@@ -196,6 +196,97 @@ def _category_for_definition(
     return definition.group
 
 
+SUPPORTED_TOTAL_GOAL_LINES: tuple[str, ...] = ("1.5", "2.5", "3.5", "4.5", "5.5")
+
+_TOTAL_GOAL_LINE_EXTERNAL: frozenset[str] = frozenset({"1.5", "2.5", "3.5"})
+
+_TOTAL_GOAL_LINE_ALIASES: dict[str, tuple[str, ...]] = {
+    "1.5": (
+        "O/U 1.5",
+        "Over/Under 1.5",
+        "Total Goals 1.5",
+        "over 1.5",
+        "under 1.5",
+        "ov1.5",
+        "o1.5",
+        "+1.5",
+        "u1.5",
+        "-1.5",
+    ),
+    "2.5": (
+        "O/U 2.5",
+        "Over/Under 2.5",
+        "Total Goals 2.5",
+        "over 2.5",
+        "under 2.5",
+        "ov2.5",
+        "o2.5",
+        "+2.5",
+        "u2.5",
+        "-2.5",
+    ),
+    "3.5": (
+        "O/U 3.5",
+        "Over/Under 3.5",
+        "Total Goals 3.5",
+        "over 3.5",
+        "under 3.5",
+        "ov3.5",
+        "o3.5",
+        "+3.5",
+        "u3.5",
+        "-3.5",
+    ),
+    "4.5": (
+        "O/U 4.5",
+        "Over/Under 4.5",
+        "Total Goals 4.5",
+        "over 4.5",
+        "under 4.5",
+        "ov4.5",
+        "o4.5",
+        "+4.5",
+        "u4.5",
+        "-4.5",
+    ),
+    "5.5": (
+        "O/U 5.5",
+        "Over/Under 5.5",
+        "Total Goals 5.5",
+        "over 5.5",
+        "under 5.5",
+        "ov5.5",
+        "o5.5",
+        "+5.5",
+        "u5.5",
+        "-5.5",
+    ),
+}
+
+
+def _total_goal_line_entries(champion_models: tuple[str, ...]) -> list[CanonicalMarketEntry]:
+    entries: list[CanonicalMarketEntry] = []
+    for line in SUPPORTED_TOTAL_GOAL_LINES:
+        suffix = line.replace(".", "_")
+        ext_supported = line in _TOTAL_GOAL_LINE_EXTERNAL
+        entries.append(
+            CanonicalMarketEntry(
+                market_id=f"TOTAL_GOALS_{suffix}",
+                display_name=f"Over/Under {line} Goals",
+                category="GOALS",
+                aliases=_TOTAL_GOAL_LINE_ALIASES[line],
+                prediction_enabled=True,
+                support_status="PREDICTION_ENABLED",
+                external_normalization_supported=ext_supported,
+                settlement_supported=ext_supported,
+                producing_models=champion_models,
+                deprecated=False,
+                inconsistencies=(),
+            )
+        )
+    return entries
+
+
 @lru_cache(maxsize=1)
 def canonical_market_catalogue() -> tuple[CanonicalMarketEntry, ...]:
     """Return every canonical market recognized by MatchForge in deterministic order."""
@@ -209,6 +300,29 @@ def canonical_market_catalogue() -> tuple[CanonicalMarketEntry, ...]:
     for definition in market_catalogue():
         market_id = definition.market_id
         seen_ids.add(market_id)
+        if market_id == "TOTAL_GOALS":
+            entries.append(
+                CanonicalMarketEntry(
+                    market_id="TOTAL_GOALS",
+                    display_name="Over/Under",
+                    category="GOALS",
+                    aliases=("OVER_UNDER", "Over/Under", "Total goals", "O/U", "Goal line"),
+                    prediction_enabled=False,
+                    support_status="DEPRECATED",
+                    external_normalization_supported=True,
+                    settlement_supported=True,
+                    producing_models=(),
+                    deprecated=True,
+                    inconsistencies=(
+                        "Superseded by per-line canonical markets TOTAL_GOALS_1_5 through "
+                        "TOTAL_GOALS_5_5; retained for historical alias and audit compatibility.",
+                    ),
+                )
+            )
+            for line_entry in _total_goal_line_entries(champion_models):
+                seen_ids.add(line_entry.market_id)
+                entries.append(line_entry)
+            continue
         projected = projected_map.get(market_id, [])
         cov_entries = cov_by_target.get(market_id, [])
         prediction_enabled = bool(projected)

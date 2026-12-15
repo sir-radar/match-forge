@@ -207,9 +207,10 @@ type projectedInterpretationReport struct {
 }
 
 type projectedMarketPayload struct {
-	MarketID   string                     `json:"market_id"`
-	Group      string                     `json:"group"`
-	Label      string                     `json:"label"`
+	MarketID   string                      `json:"market_id"`
+	Group      string                      `json:"group"`
+	Label      string                      `json:"label"`
+	Parameters map[string]any              `json:"parameters"`
 	Selections []projectedSelectionPayload `json:"selections"`
 }
 
@@ -233,6 +234,114 @@ func validProbability(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0.0 && value <= 1.0
 }
 
+type totalGoalLineSpec struct {
+	Line        float64
+	LineText    string
+	KeySuffix   string
+	MarketID    string
+	DisplayName string
+}
+
+var supportedTotalGoalLines = []totalGoalLineSpec{
+	{Line: 1.5, LineText: "1.5", KeySuffix: "1_5", MarketID: "TOTAL_GOALS_1_5", DisplayName: "Over/Under 1.5 Goals"},
+	{Line: 2.5, LineText: "2.5", KeySuffix: "2_5", MarketID: "TOTAL_GOALS_2_5", DisplayName: "Over/Under 2.5 Goals"},
+	{Line: 3.5, LineText: "3.5", KeySuffix: "3_5", MarketID: "TOTAL_GOALS_3_5", DisplayName: "Over/Under 3.5 Goals"},
+	{Line: 4.5, LineText: "4.5", KeySuffix: "4_5", MarketID: "TOTAL_GOALS_4_5", DisplayName: "Over/Under 4.5 Goals"},
+	{Line: 5.5, LineText: "5.5", KeySuffix: "5_5", MarketID: "TOTAL_GOALS_5_5", DisplayName: "Over/Under 5.5 Goals"},
+}
+
+func findTotalGoalLineByFloat(line float64) (totalGoalLineSpec, bool) {
+	for _, spec := range supportedTotalGoalLines {
+		if math.Abs(line-spec.Line) < 1e-6 {
+			return spec, true
+		}
+	}
+	return totalGoalLineSpec{}, false
+}
+
+func findTotalGoalLineByMarketID(marketID string) (totalGoalLineSpec, bool) {
+	for _, spec := range supportedTotalGoalLines {
+		if spec.MarketID == marketID {
+			return spec, true
+		}
+	}
+	return totalGoalLineSpec{}, false
+}
+
+func parseTotalGoalLineParam(params map[string]any) (totalGoalLineSpec, bool) {
+	if len(params) == 0 {
+		return totalGoalLineSpec{}, false
+	}
+	raw, ok := params["line"]
+	if !ok || raw == nil {
+		return totalGoalLineSpec{}, false
+	}
+	switch v := raw.(type) {
+	case float64:
+		return findTotalGoalLineByFloat(v)
+	case int:
+		return findTotalGoalLineByFloat(float64(v))
+	case string:
+		trimmed := strings.TrimSpace(v)
+		for _, spec := range supportedTotalGoalLines {
+			if trimmed == spec.LineText || trimmed == spec.KeySuffix {
+				return spec, true
+			}
+		}
+	}
+	return totalGoalLineSpec{}, false
+}
+
+func parseTotalGoalSelectionKey(rawKey string) (side string, lineSuffix string) {
+	upper := strings.ToUpper(strings.TrimSpace(rawKey))
+	upper = strings.TrimPrefix(upper, "TOTAL_")
+	switch {
+	case upper == "OVER":
+		return "OVER", ""
+	case upper == "UNDER":
+		return "UNDER", ""
+	case strings.HasPrefix(upper, "OVER_"):
+		return "OVER", strings.TrimPrefix(upper, "OVER_")
+	case strings.HasPrefix(upper, "UNDER_"):
+		return "UNDER", strings.TrimPrefix(upper, "UNDER_")
+	default:
+		return "", ""
+	}
+}
+
+func resolveTotalGoalsCandidate(
+	market projectedMarketPayload,
+	sel projectedSelectionPayload,
+) (marketID, defaultName, selectionKey, selectionLabel string, ok bool) {
+	side, keySuffix := parseTotalGoalSelectionKey(sel.Key)
+	if side == "" {
+		return "", "", "", "", false
+	}
+
+	var spec totalGoalLineSpec
+	var found bool
+	if market.MarketID == "TOTAL_GOALS" {
+		if spec, found = parseTotalGoalLineParam(market.Parameters); !found && keySuffix != "" {
+			for _, candidate := range supportedTotalGoalLines {
+				if candidate.KeySuffix == keySuffix {
+					spec, found = candidate, true
+					break
+				}
+			}
+		}
+	} else {
+		spec, found = findTotalGoalLineByMarketID(market.MarketID)
+	}
+	if !found {
+		return "", "", "", "", false
+	}
+
+	if side == "OVER" {
+		return spec.MarketID, spec.DisplayName, "OVER", "Over " + spec.LineText, true
+	}
+	return spec.MarketID, spec.DisplayName, "UNDER", "Under " + spec.LineText, true
+}
+
 func isProductionEnabledMarket(catalogue map[string]MarketCatalogueEntry, marketID string) (MarketCatalogueEntry, bool) {
 	entry, ok := catalogue[marketID]
 	if !ok || entry.Deprecated || !entry.PredictionEnabled || entry.SupportStatus != "PREDICTION_ENABLED" {
@@ -250,6 +359,39 @@ func extractCandidateSelections(
 		if err := json.Unmarshal(record.Interpretation, &report); err == nil && len(report.Markets) > 0 {
 			out := make([]candidateMarketSelection, 0, len(report.Markets)*2)
 			for _, market := range report.Markets {
+				if market.MarketID == "TOTAL_GOALS" || strings.HasPrefix(market.MarketID, "TOTAL_GOALS_") {
+					for _, sel := range market.Selections {
+						if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
+							continue
+						}
+						resolvedID, defaultName, selKey, selLabel, ok := resolveTotalGoalsCandidate(market, sel)
+						if !ok {
+							continue
+						}
+						catEntry, enabled := isProductionEnabledMarket(catalogue, resolvedID)
+						if !enabled {
+							continue
+						}
+						marketName := defaultName
+						category := "GOALS"
+						if catEntry.DisplayName != "" {
+							marketName = catEntry.DisplayName
+						}
+						if catEntry.Category != "" {
+							category = catEntry.Category
+						}
+						out = append(out, candidateMarketSelection{
+							MarketID:       resolvedID,
+							MarketName:     marketName,
+							Category:       category,
+							SelectionKey:   selKey,
+							SelectionLabel: selLabel,
+							Probability:    *sel.Probability,
+						})
+					}
+					continue
+				}
+
 				catEntry, ok := isProductionEnabledMarket(catalogue, market.MarketID)
 				if !ok {
 					continue
@@ -309,10 +451,6 @@ func extractPublishedScalarSelections(
 		{"draw", "RESULT_1X2", "Match Result (1X2)", "MATCH_RESULT", "DRAW", "Draw"},
 		{"away", "RESULT_1X2", "Match Result (1X2)", "MATCH_RESULT", "AWAY", "Away win"},
 		{"btts_yes", "BTTS", "Both Teams to Score (BTTS)", "GOALS", "YES", "Yes"},
-		{"total_over_1_5", "TOTAL_GOALS", "Total goals over/under 1.5", "GOALS", "OVER_1_5", "Over 1.5"},
-		{"total_over_2_5", "TOTAL_GOALS", "Total goals over/under 2.5", "GOALS", "OVER_2_5", "Over 2.5"},
-		{"total_under_2_5", "TOTAL_GOALS", "Total goals over/under 2.5", "GOALS", "UNDER_2_5", "Under 2.5"},
-		{"total_under_3_5", "TOTAL_GOALS", "Total goals over/under 3.5", "GOALS", "UNDER_3_5", "Under 3.5"},
 		{"home_clean_sheet", "CLEAN_SHEET", "Clean sheet", "GOALS", "HOME", "Home clean sheet"},
 		{"away_clean_sheet", "CLEAN_SHEET", "Clean sheet", "GOALS", "AWAY", "Away clean sheet"},
 	}
@@ -392,6 +530,67 @@ func extractPublishedScalarSelections(
 					SelectionLabel: dc.label,
 					Probability:    dc.prob,
 				})
+			}
+		}
+	}
+	for _, spec := range supportedTotalGoalLines {
+		entry, enabled := isProductionEnabledMarket(catalogue, spec.MarketID)
+		if !enabled {
+			continue
+		}
+		name, cat := spec.DisplayName, "GOALS"
+		if entry.DisplayName != "" {
+			name = entry.DisplayName
+		}
+		if entry.Category != "" {
+			cat = entry.Category
+		}
+		overVal, hasOver := probs["total_over_"+spec.KeySuffix]
+		underVal, hasUnder := probs["total_under_"+spec.KeySuffix]
+		if hasOver && validProbability(overVal) {
+			out = append(out, candidateMarketSelection{
+				MarketID:       spec.MarketID,
+				MarketName:     name,
+				Category:       cat,
+				SelectionKey:   "OVER",
+				SelectionLabel: "Over " + spec.LineText,
+				Probability:    overVal,
+			})
+			if !hasUnder {
+				comp := 1.0 - overVal
+				if validProbability(comp) {
+					out = append(out, candidateMarketSelection{
+						MarketID:       spec.MarketID,
+						MarketName:     name,
+						Category:       cat,
+						SelectionKey:   "UNDER",
+						SelectionLabel: "Under " + spec.LineText,
+						Probability:    comp,
+					})
+				}
+			}
+		}
+		if hasUnder && validProbability(underVal) {
+			out = append(out, candidateMarketSelection{
+				MarketID:       spec.MarketID,
+				MarketName:     name,
+				Category:       cat,
+				SelectionKey:   "UNDER",
+				SelectionLabel: "Under " + spec.LineText,
+				Probability:    underVal,
+			})
+			if !hasOver {
+				comp := 1.0 - underVal
+				if validProbability(comp) {
+					out = append(out, candidateMarketSelection{
+						MarketID:       spec.MarketID,
+						MarketName:     name,
+						Category:       cat,
+						SelectionKey:   "OVER",
+						SelectionLabel: "Over " + spec.LineText,
+						Probability:    comp,
+					})
+				}
 			}
 		}
 	}
