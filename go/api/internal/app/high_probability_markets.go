@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -13,6 +14,12 @@ import (
 const (
 	defaultGlobalThresholdPct = 80.0
 	thresholdEpsilon          = 1e-12
+
+	HighProbOutcomeWon     = "WON"
+	HighProbOutcomeLost    = "LOST"
+	HighProbOutcomeVoid    = "VOID"
+	HighProbOutcomePending = "PENDING"
+	HighProbStatusSettled  = "SETTLED"
 )
 
 var (
@@ -20,11 +27,20 @@ var (
 	errConflict         = errors.New("threshold configuration was modified by another administrator; reload and retry")
 )
 
+// FixtureHighProbabilityOutcomeSummary holds the settled outcome fraction for a finished fixture.
+type FixtureHighProbabilityOutcomeSummary struct {
+	Status        string `json:"status"`
+	WonCount      int    `json:"won_count"`
+	EligibleCount int    `json:"eligible_count"`
+	VoidCount     int    `json:"void_count"`
+}
+
 // FixtureHighProbabilitySummary is the minimal fixture-card marker payload.
 // It intentionally omits market names, selections, and probabilities.
 type FixtureHighProbabilitySummary struct {
-	QualifyingCount int   `json:"qualifying_count"`
-	PolicyVersion   int64 `json:"policy_version"`
+	QualifyingCount int                                   `json:"qualifying_count"`
+	PolicyVersion   int64                                 `json:"policy_version"`
+	Outcome         *FixtureHighProbabilityOutcomeSummary `json:"outcome,omitempty"`
 }
 
 // BookmakerOddsInfo holds optional bookmaker odds for a qualifying market when available.
@@ -50,16 +66,28 @@ type QualifyingMarketEntry struct {
 	PredictedAt     time.Time          `json:"predicted_at"`
 	Freshness       string             `json:"freshness"`
 	BookmakerOdds   *BookmakerOddsInfo `json:"bookmaker_odds"`
+	Outcome         *string            `json:"outcome,omitempty"`
 }
 
 // FixtureHighProbabilityMarkets is the detail-tab payload for one fixture.
 type FixtureHighProbabilityMarkets struct {
-	FixtureID                 string                  `json:"fixture_id"`
-	QualifyingCount           int                     `json:"qualifying_count"`
-	GlobalDefaultThresholdPct float64                 `json:"global_default_threshold_pct"`
-	PolicyVersion             int64                   `json:"policy_version"`
-	EvaluatedAt               time.Time               `json:"evaluated_at"`
-	Markets                   []QualifyingMarketEntry `json:"markets"`
+	FixtureID                 string                                `json:"fixture_id"`
+	QualifyingCount           int                                   `json:"qualifying_count"`
+	GlobalDefaultThresholdPct float64                               `json:"global_default_threshold_pct"`
+	PolicyVersion             int64                                 `json:"policy_version"`
+	EvaluatedAt               time.Time                             `json:"evaluated_at"`
+	Outcome                   *FixtureHighProbabilityOutcomeSummary `json:"outcome,omitempty"`
+	Markets                   []QualifyingMarketEntry               `json:"markets"`
+}
+
+type fixtureSettlementContext struct {
+	Status           string
+	HomeScore        *int
+	AwayScore        *int
+	ResultScoreBasis string
+	Disputed         bool
+	HomeTeamName     string
+	AwayTeamName     string
 }
 
 // MarketCatalogueEntry mirrors one row of football.market_catalogue.
@@ -350,9 +378,125 @@ func isProductionEnabledMarket(catalogue map[string]MarketCatalogueEntry, market
 	return entry, true
 }
 
+func canonicalHighProbMarketName(marketID, catalogueDisplayName, fallbackLabel string) string {
+	if marketID == "BTTS" {
+		return "Both Teams to Score (BTTS)"
+	}
+	if catalogueDisplayName != "" {
+		return catalogueDisplayName
+	}
+	return fallbackLabel
+}
+
+func substituteTeamPlaceholders(text, homeName, awayName string) string {
+	home := strings.TrimSpace(homeName)
+	if home == "" {
+		home = "Home"
+	}
+	away := strings.TrimSpace(awayName)
+	if away == "" {
+		away = "Away"
+	}
+	text = strings.ReplaceAll(text, "{home}", home)
+	return strings.ReplaceAll(text, "{away}", away)
+}
+
+func paramString(params map[string]any, key string) string {
+	if len(params) == 0 {
+		return ""
+	}
+	raw, ok := params[key]
+	if !ok || raw == nil {
+		return ""
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
+func paramFloat(params map[string]any, key string) (float64, bool) {
+	if len(params) == 0 {
+		return 0, false
+	}
+	raw, ok := params[key]
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func formatLineSuffix(line float64) string {
+	s := strconv.FormatFloat(line, 'f', -1, 64)
+	return strings.ReplaceAll(s, ".", "_")
+}
+
+func disambiguateSelection(
+	market projectedMarketPayload,
+	sel projectedSelectionPayload,
+	homeName, awayName string,
+) (string, string) {
+	selKey := strings.TrimSpace(sel.Key)
+	selLabel := substituteTeamPlaceholders(sel.Label, homeName, awayName)
+	team := paramString(market.Parameters, "team")
+	teamLabel := "Home"
+	if team == "AWAY" {
+		teamLabel = "Away"
+	}
+	if team == "HOME" && strings.TrimSpace(homeName) != "" {
+		teamLabel = strings.TrimSpace(homeName)
+	} else if team == "AWAY" && strings.TrimSpace(awayName) != "" {
+		teamLabel = strings.TrimSpace(awayName)
+	}
+
+	switch market.MarketID {
+	case "TEAM_TO_SCORE":
+		if team != "" {
+			return team + "_" + strings.ToUpper(selKey), teamLabel + " to score — " + selLabel
+		}
+	case "CLEAN_SHEET":
+		if team != "" {
+			return team + "_" + strings.ToUpper(selKey), teamLabel + " clean sheet — " + selLabel
+		}
+	case "WIN_TO_NIL":
+		if team != "" {
+			return team + "_" + strings.ToUpper(selKey), teamLabel + " win to nil — " + selLabel
+		}
+	case "TEAM_GOALS":
+		if line, ok := paramFloat(market.Parameters, "line"); ok && team != "" {
+			return team + "_" + strings.ToUpper(selKey) + "_" + formatLineSuffix(line), selLabel
+		}
+	case "TEAM_EXACT_GOALS", "TEAM_GOAL_RANGE":
+		if team != "" {
+			return team + "_" + strings.ToUpper(selKey), selLabel
+		}
+	case "ASIAN_GOAL_HANDICAP", "EUROPEAN_GOAL_HANDICAP":
+		if hcap, ok := paramFloat(market.Parameters, "home_handicap"); ok {
+			return strings.ToUpper(selKey) + "_" + strconv.FormatFloat(hcap, 'f', -1, 64), selLabel
+		}
+	case "RESULT_GOALS", "DOUBLE_CHANCE_GOALS", "GOALS_BTTS":
+		if line, ok := paramFloat(market.Parameters, "goal_line"); ok {
+			return strings.ToUpper(selKey) + "_" + formatLineSuffix(line), selLabel
+		}
+	}
+	return selKey, selLabel
+}
+
 func extractCandidateSelections(
 	record eligibleForecastRecord,
 	catalogue map[string]MarketCatalogueEntry,
+	homeName, awayName string,
 ) []candidateMarketSelection {
 	if len(record.Interpretation) > 0 {
 		var report projectedInterpretationReport
@@ -372,11 +516,8 @@ func extractCandidateSelections(
 						if !enabled {
 							continue
 						}
-						marketName := defaultName
+						marketName := canonicalHighProbMarketName(resolvedID, catEntry.DisplayName, defaultName)
 						category := "GOALS"
-						if catEntry.DisplayName != "" {
-							marketName = catEntry.DisplayName
-						}
 						if catEntry.Category != "" {
 							category = catEntry.Category
 						}
@@ -396,11 +537,12 @@ func extractCandidateSelections(
 				if !ok {
 					continue
 				}
-				marketName := market.Label
+				marketName := canonicalHighProbMarketName(
+					market.MarketID,
+					catEntry.DisplayName,
+					substituteTeamPlaceholders(market.Label, homeName, awayName),
+				)
 				category := market.Group
-				if catEntry.DisplayName != "" {
-					marketName = catEntry.DisplayName
-				}
 				if catEntry.Category != "" {
 					category = catEntry.Category
 				}
@@ -408,12 +550,13 @@ func extractCandidateSelections(
 					if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
 						continue
 					}
+					selKey, selLabel := disambiguateSelection(market, sel, homeName, awayName)
 					out = append(out, candidateMarketSelection{
 						MarketID:       market.MarketID,
 						MarketName:     marketName,
 						Category:       category,
-						SelectionKey:   sel.Key,
-						SelectionLabel: sel.Label,
+						SelectionKey:   selKey,
+						SelectionLabel: selLabel,
 						Probability:    *sel.Probability,
 					})
 				}
@@ -464,10 +607,8 @@ func extractPublishedScalarSelections(
 		if !ok {
 			continue
 		}
-		name, cat := m.defaultName, m.defaultCat
-		if entry.DisplayName != "" {
-			name = entry.DisplayName
-		}
+		name := canonicalHighProbMarketName(m.marketID, entry.DisplayName, m.defaultName)
+		cat := m.defaultCat
 		if entry.Category != "" {
 			cat = entry.Category
 		}
@@ -483,10 +624,8 @@ func extractPublishedScalarSelections(
 	if bttsYes, ok := probs["btts_yes"]; ok && validProbability(bttsYes) {
 		bttsNo := 1.0 - bttsYes
 		if entry, ok := isProductionEnabledMarket(catalogue, "BTTS"); ok && validProbability(bttsNo) {
-			name, cat := "Both Teams to Score (BTTS)", "GOALS"
-			if entry.DisplayName != "" {
-				name = entry.DisplayName
-			}
+			name := canonicalHighProbMarketName("BTTS", entry.DisplayName, "Both Teams to Score (BTTS)")
+			cat := "GOALS"
 			if entry.Category != "" {
 				cat = entry.Category
 			}
@@ -607,6 +746,28 @@ func EvaluateHighProbabilityMarkets(
 	policy ThresholdPolicy,
 	catalogue map[string]MarketCatalogueEntry,
 ) ([]QualifyingMarketEntry, int) {
+	return evaluateHighProbabilityMarkets(forecasts, policy, catalogue, "", "")
+}
+
+func evaluateAndSettleHighProbabilityMarkets(
+	forecasts []eligibleForecastRecord,
+	policy ThresholdPolicy,
+	catalogue map[string]MarketCatalogueEntry,
+	settlementCtx fixtureSettlementContext,
+) ([]QualifyingMarketEntry, int, *FixtureHighProbabilityOutcomeSummary) {
+	entries, distinctCount := evaluateHighProbabilityMarkets(
+		forecasts, policy, catalogue, settlementCtx.HomeTeamName, settlementCtx.AwayTeamName,
+	)
+	entries, summary := SettleHighProbabilityMarkets(entries, settlementCtx)
+	return entries, distinctCount, summary
+}
+
+func evaluateHighProbabilityMarkets(
+	forecasts []eligibleForecastRecord,
+	policy ThresholdPolicy,
+	catalogue map[string]MarketCatalogueEntry,
+	homeName, awayName string,
+) ([]QualifyingMarketEntry, int) {
 	type modelSelectionKey struct {
 		modelID      string
 		modelVersion string
@@ -623,7 +784,7 @@ func EvaluateHighProbabilityMarkets(
 	entries := []QualifyingMarketEntry{}
 
 	for _, fc := range forecasts {
-		candidates := extractCandidateSelections(fc, catalogue)
+		candidates := extractCandidateSelections(fc, catalogue, homeName, awayName)
 		for _, cand := range candidates {
 			if !validProbability(cand.Probability) {
 				continue
@@ -692,6 +853,528 @@ func EvaluateHighProbabilityMarkets(
 	})
 
 	return entries, len(distinctMarkets)
+}
+
+// SettleHighProbabilityMarkets evaluates qualifying entries against an authoritative
+// finished regulation result. It leaves all outcomes nil unless the fixture is FINISHED,
+// has non-negative regulation-90 scores, has no active result dispute, and every
+// qualifying market can be deterministically settled.
+func SettleHighProbabilityMarkets(
+	entries []QualifyingMarketEntry,
+	ctx fixtureSettlementContext,
+) ([]QualifyingMarketEntry, *FixtureHighProbabilityOutcomeSummary) {
+	if len(entries) == 0 {
+		return entries, nil
+	}
+	if ctx.Status != "FINISHED" ||
+		ctx.HomeScore == nil || ctx.AwayScore == nil ||
+		*ctx.HomeScore < 0 || *ctx.AwayScore < 0 ||
+		ctx.ResultScoreBasis != "REGULATION_90" ||
+		ctx.Disputed {
+		return entries, nil
+	}
+
+	home, away := *ctx.HomeScore, *ctx.AwayScore
+	type marketSelectionKey struct {
+		marketID     string
+		selectionKey string
+	}
+	distinctOutcomes := make(map[marketSelectionKey]string, len(entries))
+	entryOutcomes := make([]string, len(entries))
+	for i, entry := range entries {
+		key := marketSelectionKey{marketID: entry.MarketID, selectionKey: entry.SelectionKey}
+		outcome, seen := distinctOutcomes[key]
+		if !seen {
+			outcome = settleQualifyingSelection(entry.MarketID, entry.SelectionKey, home, away)
+			if outcome == HighProbOutcomePending {
+				return entries, nil
+			}
+			distinctOutcomes[key] = outcome
+		}
+		entryOutcomes[i] = outcome
+	}
+
+	for i := range entries {
+		o := entryOutcomes[i]
+		entries[i].Outcome = &o
+	}
+
+	wonCount, eligibleCount, voidCount := 0, 0, 0
+	for _, outcome := range distinctOutcomes {
+		switch outcome {
+		case HighProbOutcomeWon:
+			wonCount++
+			eligibleCount++
+		case HighProbOutcomeLost:
+			eligibleCount++
+		case HighProbOutcomeVoid:
+			voidCount++
+		}
+	}
+	if eligibleCount == 0 {
+		return entries, nil
+	}
+	return entries, &FixtureHighProbabilityOutcomeSummary{
+		Status:        HighProbStatusSettled,
+		WonCount:      wonCount,
+		EligibleCount: eligibleCount,
+		VoidCount:     voidCount,
+	}
+}
+
+func boolOutcome(win bool) string {
+	if win {
+		return HighProbOutcomeWon
+	}
+	return HighProbOutcomeLost
+}
+
+func settleQualifyingSelection(marketID, selectionKey string, home, away int) string {
+	key := strings.ToUpper(strings.TrimSpace(selectionKey))
+	total := home + away
+
+	switch marketID {
+	case "RESULT_1X2":
+		switch key {
+		case "HOME", "HOME_WIN":
+			return boolOutcome(home > away)
+		case "DRAW":
+			return boolOutcome(home == away)
+		case "AWAY", "AWAY_WIN":
+			return boolOutcome(away > home)
+		}
+	case "DOUBLE_CHANCE":
+		switch key {
+		case "HOME_OR_DRAW":
+			return boolOutcome(home >= away)
+		case "AWAY_OR_DRAW", "DRAW_OR_AWAY":
+			return boolOutcome(away >= home)
+		case "HOME_OR_AWAY":
+			return boolOutcome(home != away)
+		}
+	case "DRAW_NO_BET":
+		if home == away {
+			return HighProbOutcomeVoid
+		}
+		switch key {
+		case "HOME":
+			return boolOutcome(home > away)
+		case "AWAY":
+			return boolOutcome(away > home)
+		}
+	case "HOME_NO_BET":
+		if home > away {
+			return HighProbOutcomeVoid
+		}
+		switch key {
+		case "DRAW":
+			return boolOutcome(home == away)
+		case "AWAY":
+			return boolOutcome(away > home)
+		}
+	case "AWAY_NO_BET":
+		if away > home {
+			return HighProbOutcomeVoid
+		}
+		switch key {
+		case "HOME":
+			return boolOutcome(home > away)
+		case "DRAW":
+			return boolOutcome(home == away)
+		}
+	case "WINNING_MARGIN":
+		diff := home - away
+		switch key {
+		case "HOME_4_PLUS":
+			return boolOutcome(diff >= 4)
+		case "HOME_3":
+			return boolOutcome(diff == 3)
+		case "HOME_2":
+			return boolOutcome(diff == 2)
+		case "HOME_1":
+			return boolOutcome(diff == 1)
+		case "DRAW":
+			return boolOutcome(diff == 0)
+		case "AWAY_1":
+			return boolOutcome(diff == -1)
+		case "AWAY_2":
+			return boolOutcome(diff == -2)
+		case "AWAY_3":
+			return boolOutcome(diff == -3)
+		case "AWAY_4_PLUS":
+			return boolOutcome(diff <= -4)
+		}
+	case "TOTAL_GOALS_1_5", "TOTAL_GOALS_2_5", "TOTAL_GOALS_3_5", "TOTAL_GOALS_4_5", "TOTAL_GOALS_5_5":
+		spec, ok := findTotalGoalLineByMarketID(marketID)
+		if !ok {
+			return HighProbOutcomePending
+		}
+		switch key {
+		case "OVER":
+			return boolOutcome(float64(total) > spec.Line)
+		case "UNDER":
+			return boolOutcome(float64(total) < spec.Line)
+		}
+	case "BTTS":
+		switch key {
+		case "YES", "BTTS_YES":
+			return boolOutcome(home > 0 && away > 0)
+		case "NO", "BTTS_NO":
+			return boolOutcome(home == 0 || away == 0)
+		}
+	case "SCORING_TEAMS":
+		switch key {
+		case "ONLY_HOME":
+			return boolOutcome(home > 0 && away == 0)
+		case "ONLY_AWAY":
+			return boolOutcome(home == 0 && away > 0)
+		case "BOTH":
+			return boolOutcome(home > 0 && away > 0)
+		case "NEITHER":
+			return boolOutcome(home == 0 && away == 0)
+		}
+	case "TEAM_TO_SCORE":
+		switch key {
+		case "HOME_YES":
+			return boolOutcome(home > 0)
+		case "HOME_NO":
+			return boolOutcome(home == 0)
+		case "AWAY_YES":
+			return boolOutcome(away > 0)
+		case "AWAY_NO":
+			return boolOutcome(away == 0)
+		}
+	case "CLEAN_SHEET":
+		switch key {
+		case "HOME", "HOME_YES":
+			return boolOutcome(away == 0)
+		case "HOME_NO":
+			return boolOutcome(away > 0)
+		case "AWAY", "AWAY_YES":
+			return boolOutcome(home == 0)
+		case "AWAY_NO":
+			return boolOutcome(home > 0)
+		}
+	case "WIN_TO_NIL":
+		switch key {
+		case "HOME_YES":
+			return boolOutcome(home > away && away == 0)
+		case "HOME_NO":
+			return boolOutcome(!(home > away && away == 0))
+		case "AWAY_YES":
+			return boolOutcome(away > home && home == 0)
+		case "AWAY_NO":
+			return boolOutcome(!(away > home && home == 0))
+		}
+	case "ODD_EVEN_GOALS":
+		switch key {
+		case "ODD":
+			return boolOutcome(total%2 == 1)
+		case "EVEN":
+			return boolOutcome(total%2 == 0)
+		}
+	case "EXACT_TOTAL_GOALS":
+		if key == "7_PLUS" {
+			return boolOutcome(total >= 7)
+		}
+		if n, err := strconv.Atoi(key); err == nil && n >= 0 {
+			return boolOutcome(total == n)
+		}
+	case "GOAL_RANGE":
+		if low, high, ok := parseIntRange(key); ok {
+			return boolOutcome(total >= low && total <= high)
+		}
+	case "TEAM_GOALS":
+		return settleTeamGoals(key, home, away)
+	case "TEAM_EXACT_GOALS":
+		return settleTeamExactGoals(key, home, away)
+	case "TEAM_GOAL_RANGE":
+		return settleTeamGoalRange(key, home, away)
+	case "CORRECT_SCORE":
+		return settleCorrectScore(key, home, away)
+	case "ASIAN_GOAL_HANDICAP":
+		return settleAsianHandicap(key, home, away)
+	case "EUROPEAN_GOAL_HANDICAP":
+		return settleEuropeanHandicap(key, home, away)
+	case "RESULT_GOALS", "DOUBLE_CHANCE_GOALS", "GOALS_BTTS", "RESULT_BTTS", "DOUBLE_CHANCE_BTTS", "RESULT_OR_GOALS", "RESULT_OR_BTTS":
+		return settleCombinedMarket(marketID, key, home, away)
+	}
+	return HighProbOutcomePending
+}
+
+func parseIntRange(s string) (int, int, bool) {
+	parts := strings.Split(s, "_")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	low, err1 := strconv.Atoi(parts[0])
+	high, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return low, high, true
+}
+
+func parseLineSuffix(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(strings.ReplaceAll(s, "_", "."), 64)
+	return f, err == nil
+}
+
+func settleTeamGoals(key string, home, away int) string {
+	parts := strings.SplitN(key, "_", 3)
+	if len(parts) != 3 {
+		return HighProbOutcomePending
+	}
+	goals := home
+	switch parts[0] {
+	case "HOME":
+		goals = home
+	case "AWAY":
+		goals = away
+	default:
+		return HighProbOutcomePending
+	}
+	line, ok := parseLineSuffix(parts[2])
+	if !ok {
+		return HighProbOutcomePending
+	}
+	switch parts[1] {
+	case "OVER":
+		return boolOutcome(float64(goals) > line)
+	case "UNDER":
+		return boolOutcome(float64(goals) < line)
+	default:
+		return HighProbOutcomePending
+	}
+}
+
+func settleTeamExactGoals(key string, home, away int) string {
+	parts := strings.SplitN(key, "_", 2)
+	if len(parts) != 2 {
+		return HighProbOutcomePending
+	}
+	goals := home
+	switch parts[0] {
+	case "HOME":
+		goals = home
+	case "AWAY":
+		goals = away
+	default:
+		return HighProbOutcomePending
+	}
+	if parts[1] == "3_PLUS" {
+		return boolOutcome(goals >= 3)
+	}
+	n, err := strconv.Atoi(parts[1])
+	if err != nil || n < 0 {
+		return HighProbOutcomePending
+	}
+	return boolOutcome(goals == n)
+}
+
+func settleTeamGoalRange(key string, home, away int) string {
+	parts := strings.SplitN(key, "_", 2)
+	if len(parts) != 2 {
+		return HighProbOutcomePending
+	}
+	goals := home
+	switch parts[0] {
+	case "HOME":
+		goals = home
+	case "AWAY":
+		goals = away
+	default:
+		return HighProbOutcomePending
+	}
+	low, high, ok := parseIntRange(parts[1])
+	if !ok {
+		return HighProbOutcomePending
+	}
+	return boolOutcome(goals >= low && goals <= high)
+}
+
+func settleCorrectScore(key string, home, away int) string {
+	switch key {
+	case "OTHER_HOME":
+		return boolOutcome((home > 4 || away > 4) && home > away)
+	case "OTHER_DRAW":
+		return boolOutcome((home > 4 || away > 4) && home == away)
+	case "OTHER_AWAY":
+		return boolOutcome((home > 4 || away > 4) && away > home)
+	}
+	trimmed := strings.TrimPrefix(key, "SCORE_")
+	parts := strings.Split(trimmed, "_")
+	if len(parts) != 2 {
+		return HighProbOutcomePending
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	a, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || a < 0 {
+		return HighProbOutcomePending
+	}
+	return boolOutcome(home == h && away == a)
+}
+
+func settleAsianHandicap(key string, home, away int) string {
+	parts := strings.SplitN(key, "_", 2)
+	if len(parts) != 2 {
+		return HighProbOutcomePending
+	}
+	homeHcap, err := strconv.ParseFloat(parts[1], 64)
+	if err != nil {
+		return HighProbOutcomePending
+	}
+	var margin float64
+	switch parts[0] {
+	case "HOME":
+		margin = float64(home-away) + homeHcap
+	case "AWAY":
+		margin = float64(away-home) - homeHcap
+	default:
+		return HighProbOutcomePending
+	}
+	switch {
+	case margin >= 0.5-1e-9:
+		return HighProbOutcomeWon
+	case margin <= -0.5+1e-9:
+		return HighProbOutcomeLost
+	default:
+		// Push (0) or split-stake half-win/half-loss (+/-0.25) cannot be reduced to a binary win/loss.
+		return HighProbOutcomeVoid
+	}
+}
+
+func settleEuropeanHandicap(key string, home, away int) string {
+	parts := strings.SplitN(key, "_", 2)
+	if len(parts) != 2 {
+		return HighProbOutcomePending
+	}
+	homeHcap, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return HighProbOutcomePending
+	}
+	adjHome := home + homeHcap
+	switch parts[0] {
+	case "HOME":
+		return boolOutcome(adjHome > away)
+	case "DRAW":
+		return boolOutcome(adjHome == away)
+	case "AWAY":
+		return boolOutcome(away > adjHome)
+	default:
+		return HighProbOutcomePending
+	}
+}
+
+func matchResultCondition(token string, home, away int) (bool, bool) {
+	switch token {
+	case "HOME":
+		return home > away, true
+	case "DRAW":
+		return home == away, true
+	case "AWAY":
+		return away > home, true
+	case "HOME_OR_DRAW":
+		return home >= away, true
+	case "AWAY_OR_DRAW", "DRAW_OR_AWAY":
+		return away >= home, true
+	case "HOME_OR_AWAY":
+		return home != away, true
+	default:
+		return false, false
+	}
+}
+
+func bttsCondition(token string, home, away int) (bool, bool) {
+	switch token {
+	case "YES":
+		return home > 0 && away > 0, true
+	case "NO":
+		return home == 0 || away == 0, true
+	default:
+		return false, false
+	}
+}
+
+func totalGoalsCondition(side string, line float64, home, away int) (bool, bool) {
+	total := float64(home + away)
+	switch side {
+	case "OVER":
+		return total > line, true
+	case "UNDER":
+		return total < line, true
+	default:
+		return false, false
+	}
+}
+
+func settleCombinedMarket(marketID, key string, home, away int) string {
+	switch marketID {
+	case "RESULT_BTTS", "DOUBLE_CHANCE_BTTS", "RESULT_OR_BTTS":
+		idx := strings.LastIndex(key, "_")
+		if idx <= 0 {
+			return HighProbOutcomePending
+		}
+		resCond, ok1 := matchResultCondition(key[:idx], home, away)
+		bttsCond, ok2 := bttsCondition(key[idx+1:], home, away)
+		if !ok1 || !ok2 {
+			return HighProbOutcomePending
+		}
+		if marketID == "RESULT_OR_BTTS" {
+			return boolOutcome(resCond || bttsCond)
+		}
+		return boolOutcome(resCond && bttsCond)
+
+	case "RESULT_GOALS", "DOUBLE_CHANCE_GOALS":
+		// Expected format: <RESULT_OR_DC>_<OVER|UNDER>_<lineSuffix>
+		parts := strings.Split(key, "_")
+		if len(parts) < 4 {
+			return HighProbOutcomePending
+		}
+		line, okLine := parseLineSuffix(parts[len(parts)-2] + "_" + parts[len(parts)-1])
+		if !okLine {
+			return HighProbOutcomePending
+		}
+		side := parts[len(parts)-3]
+		resToken := strings.Join(parts[:len(parts)-3], "_")
+		resCond, ok1 := matchResultCondition(resToken, home, away)
+		totCond, ok2 := totalGoalsCondition(side, line, home, away)
+		if !ok1 || !ok2 {
+			return HighProbOutcomePending
+		}
+		return boolOutcome(resCond && totCond)
+
+	case "GOALS_BTTS":
+		// Expected format: <OVER|UNDER>_<YES|NO>_<lineSuffix>
+		parts := strings.Split(key, "_")
+		if len(parts) != 4 {
+			return HighProbOutcomePending
+		}
+		line, okLine := parseLineSuffix(parts[2] + "_" + parts[3])
+		if !okLine {
+			return HighProbOutcomePending
+		}
+		totCond, ok1 := totalGoalsCondition(parts[0], line, home, away)
+		bttsCond, ok2 := bttsCondition(parts[1], home, away)
+		if !ok1 || !ok2 {
+			return HighProbOutcomePending
+		}
+		return boolOutcome(totCond && bttsCond)
+
+	case "RESULT_OR_GOALS":
+		// Expected format: <HOME|DRAW|AWAY>_<OVER|UNDER> (line is always 2.5)
+		idx := strings.LastIndex(key, "_")
+		if idx <= 0 {
+			return HighProbOutcomePending
+		}
+		resCond, ok1 := matchResultCondition(key[:idx], home, away)
+		totCond, ok2 := totalGoalsCondition(key[idx+1:], 2.5, home, away)
+		if !ok1 || !ok2 {
+			return HighProbOutcomePending
+		}
+		return boolOutcome(resCond || totCond)
+	}
+	return HighProbOutcomePending
 }
 
 func formatOptionalReason(raw string) *string {

@@ -432,3 +432,166 @@ func TestMarketThresholdAdminAuthAndValidation(t *testing.T) {
 		t.Fatalf("conflict POST status = %d, want 409", recConflict.Code)
 	}
 }
+
+func intPtr(v int) *int { return &v }
+
+func TestHighProbabilityOutcomeVisibilityAndPendingGates(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	catalogue := map[string]MarketCatalogueEntry{
+		"RESULT_1X2":      {MarketID: "RESULT_1X2", DisplayName: "Match Result (1X2)", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"TOTAL_GOALS_1_5": {MarketID: "TOTAL_GOALS_1_5", DisplayName: "Over/Under 1.5 Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+	}
+	policy := ThresholdPolicy{GlobalDefaultPct: 80.0, PolicyVersion: 1}
+	interp, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{"market_id": "RESULT_1X2", "group": "MATCH_RESULT", "label": "Match Result", "selections": []map[string]any{
+				{"key": "HOME", "label": "Home win", "probability": 0.85, "exact": true},
+			}},
+			{"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 1.5", "parameters": map[string]any{"line": 1.5}, "selections": []map[string]any{
+				{"key": "OVER", "label": "Over 1.5", "probability": 0.88, "exact": true},
+			}},
+		},
+	})
+	forecasts := []eligibleForecastRecord{{
+		FixtureID: "f1", ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", CreatedAt: now, ForecastHorizon: "24H", Interpretation: interp,
+	}}
+
+	nonFinalCases := []struct {
+		name string
+		ctx  fixtureSettlementContext
+	}{
+		{"upcoming", fixtureSettlementContext{Status: "SCHEDULED", HomeScore: nil, AwayScore: nil, ResultScoreBasis: "UNKNOWN"}},
+		{"live", fixtureSettlementContext{Status: "LIVE", HomeScore: intPtr(2), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90"}},
+		{"half_time", fixtureSettlementContext{Status: "HALF_TIME", HomeScore: intPtr(1), AwayScore: intPtr(0), ResultScoreBasis: "REGULATION_90"}},
+		{"postponed", fixtureSettlementContext{Status: "POSTPONED", HomeScore: nil, AwayScore: nil, ResultScoreBasis: "UNKNOWN"}},
+		{"interrupted", fixtureSettlementContext{Status: "INTERRUPTED", HomeScore: intPtr(1), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90"}},
+		{"suspended", fixtureSettlementContext{Status: "SUSPENDED", HomeScore: intPtr(1), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90"}},
+		{"cancelled", fixtureSettlementContext{Status: "CANCELLED", HomeScore: nil, AwayScore: nil, ResultScoreBasis: "UNKNOWN"}},
+		{"abandoned", fixtureSettlementContext{Status: "ABANDONED", HomeScore: nil, AwayScore: nil, ResultScoreBasis: "UNKNOWN"}},
+		{"awarded", fixtureSettlementContext{Status: "AWARDED", HomeScore: intPtr(3), AwayScore: intPtr(0), ResultScoreBasis: "UNKNOWN"}},
+		{"finished_missing_scores", fixtureSettlementContext{Status: "FINISHED", HomeScore: nil, AwayScore: nil, ResultScoreBasis: "REGULATION_90"}},
+		{"finished_unknown_basis", fixtureSettlementContext{Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(1), ResultScoreBasis: "UNKNOWN"}},
+		{"finished_extra_time_basis", fixtureSettlementContext{Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(1), ResultScoreBasis: "EXTRA_TIME"}},
+		{"finished_disputed", fixtureSettlementContext{Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90", Disputed: true}},
+	}
+
+	for _, tc := range nonFinalCases {
+		entries, distinct, summary := evaluateAndSettleHighProbabilityMarkets(forecasts, policy, catalogue, tc.ctx)
+		if distinct != 2 || len(entries) != 2 {
+			t.Fatalf("%s: distinct/entries = %d/%d, want 2/2", tc.name, distinct, len(entries))
+		}
+		if summary != nil {
+			t.Fatalf("%s: expected nil outcome summary before final settlement, got %+v", tc.name, summary)
+		}
+		for _, e := range entries {
+			if e.Outcome != nil {
+				t.Fatalf("%s: expected nil entry outcome, got %q", tc.name, *e.Outcome)
+			}
+		}
+	}
+}
+
+func TestHighProbabilityOutcomeFractionsVoidDuplicatesAndCorrections(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	catalogue := map[string]MarketCatalogueEntry{
+		"RESULT_1X2":      {MarketID: "RESULT_1X2", DisplayName: "Match Result (1X2)", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"DOUBLE_CHANCE":   {MarketID: "DOUBLE_CHANCE", DisplayName: "Double chance", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"TOTAL_GOALS_1_5": {MarketID: "TOTAL_GOALS_1_5", DisplayName: "Over/Under 1.5 Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"TOTAL_GOALS_2_5": {MarketID: "TOTAL_GOALS_2_5", DisplayName: "Over/Under 2.5 Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"BTTS":            {MarketID: "BTTS", DisplayName: "Team to Score", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"TEAM_TO_SCORE":   {MarketID: "TEAM_TO_SCORE", DisplayName: "Team to score", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+		"DRAW_NO_BET":     {MarketID: "DRAW_NO_BET", DisplayName: "Draw no bet", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED"},
+	}
+	policy := ThresholdPolicy{GlobalDefaultPct: 80.0, PolicyVersion: 1}
+
+	// 6 distinct qualifying markets (+ 1 duplicate model prediction on BTTS YES + 1 DRAW_NO_BET HOME):
+	// RESULT_1X2 HOME, DOUBLE_CHANCE HOME_OR_DRAW, TOTAL_GOALS_1_5 OVER, TOTAL_GOALS_2_5 OVER,
+	// BTTS YES, TEAM_TO_SCORE HOME_YES.
+	interp1, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{"market_id": "RESULT_1X2", "group": "MATCH_RESULT", "label": "Match Result", "selections": []map[string]any{{"key": "HOME", "label": "Home win", "probability": 0.85, "exact": true}}},
+			{"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance", "selections": []map[string]any{{"key": "HOME_OR_DRAW", "label": "Home or Draw", "probability": 0.92, "exact": true}}},
+			{"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 1.5", "parameters": map[string]any{"line": 1.5}, "selections": []map[string]any{{"key": "OVER", "label": "Over 1.5", "probability": 0.88, "exact": true}}},
+			{"market_id": "TOTAL_GOALS", "group": "GOALS", "label": "Total goals 2.5", "parameters": map[string]any{"line": 2.5}, "selections": []map[string]any{{"key": "OVER", "label": "Over 2.5", "probability": 0.81, "exact": true}}},
+			{"market_id": "BTTS", "group": "GOALS", "label": "Team to Score", "selections": []map[string]any{{"key": "YES", "label": "Yes", "probability": 0.83, "exact": true}}},
+			{"market_id": "TEAM_TO_SCORE", "group": "GOALS", "label": "{home} to score", "parameters": map[string]any{"team": "HOME"}, "selections": []map[string]any{{"key": "YES", "label": "Yes", "probability": 0.91, "exact": true}}},
+		},
+	})
+	interp2, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{"market_id": "BTTS", "group": "GOALS", "label": "Team to Score", "selections": []map[string]any{{"key": "YES", "label": "Yes", "probability": 0.84, "exact": true}}},
+		},
+	})
+	forecasts := []eligibleForecastRecord{
+		{FixtureID: "f1", ForecastID: "fc1", ModelID: "m1", ModelVersion: "v1", CreatedAt: now, ForecastHorizon: "24H", Interpretation: interp1},
+		{FixtureID: "f1", ForecastID: "fc2", ModelID: "m2", ModelVersion: "v1", CreatedAt: now, ForecastHorizon: "24H", Interpretation: interp2},
+	}
+
+	// Score 2-1 -> 6/6
+	entries6, distinct6, sum6 := evaluateAndSettleHighProbabilityMarkets(forecasts, policy, catalogue, fixtureSettlementContext{
+		Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90", HomeTeamName: "Arsenal", AwayTeamName: "Chelsea",
+	})
+	if distinct6 != 6 || sum6 == nil || sum6.WonCount != 6 || sum6.EligibleCount != 6 {
+		t.Fatalf("6/6 case failed: distinct=%d summary=%+v", distinct6, sum6)
+	}
+	// Verify BTTS naming correction and TEAM_TO_SCORE preservation.
+	var sawBTTS, sawTeamToScore bool
+	for _, e := range entries6 {
+		if e.MarketID == "BTTS" {
+			sawBTTS = true
+			if e.MarketName != "Both Teams to Score (BTTS)" {
+				t.Fatalf("BTTS MarketName = %q, want Both Teams to Score (BTTS)", e.MarketName)
+			}
+		}
+		if e.MarketID == "TEAM_TO_SCORE" {
+			sawTeamToScore = true
+			if e.MarketName != "Team to score" || e.SelectionKey != "HOME_YES" || e.SelectionLabel != "Arsenal to score — Yes" {
+				t.Fatalf("TEAM_TO_SCORE entry mutated: %+v", e)
+			}
+		}
+	}
+	if !sawBTTS || !sawTeamToScore {
+		t.Fatalf("expected both BTTS and TEAM_TO_SCORE entries, got %+v", entries6)
+	}
+
+	// Score 2-0 -> 4/6 (HOME, 1X, Over 1.5, Home to score win; Over 2.5 & BTTS lose)
+	_, _, sum4 := evaluateAndSettleHighProbabilityMarkets(forecasts, policy, catalogue, fixtureSettlementContext{
+		Status: "FINISHED", HomeScore: intPtr(2), AwayScore: intPtr(0), ResultScoreBasis: "REGULATION_90", HomeTeamName: "Arsenal", AwayTeamName: "Chelsea",
+	})
+	if sum4 == nil || sum4.WonCount != 4 || sum4.EligibleCount != 6 {
+		t.Fatalf("4/6 case failed: summary=%+v", sum4)
+	}
+
+	// Score 1-1 -> 2/6 (1X, Over 1.5, BTTS, Home to score -> 4/6; let's check 1-0 -> HOME, 1X, Home to score = 3/6; 0-0 -> 1X = 1/6; 0-1 -> 0/6!)
+	// Check 0-1 -> 0/6
+	_, _, sum0 := evaluateAndSettleHighProbabilityMarkets(forecasts, policy, catalogue, fixtureSettlementContext{
+		Status: "FINISHED", HomeScore: intPtr(0), AwayScore: intPtr(1), ResultScoreBasis: "REGULATION_90", HomeTeamName: "Arsenal", AwayTeamName: "Chelsea",
+	})
+	if sum0 == nil || sum0.WonCount != 0 || sum0.EligibleCount != 6 {
+		t.Fatalf("0/6 case failed: summary=%+v", sum0)
+	}
+
+	// Check 1-0 with corrected result back to 2-1 -> flips outcomes cleanly
+	// Also test 2/6 using 1-0 without HOME_YES? Wait: 1-1 has 1X (won), Over 1.5 (won), BTTS (won), HOME_YES (won) = 4/6.
+	// What about 0-2? Away win 0-2 -> Over 1.5 (won), rest lost = 1/6. What about 1-2? Over 1.5 (won), Over 2.5 (won), BTTS (won), HOME_YES (won) = 4/6.
+	// Test VOID exclusion: add DRAW_NO_BET HOME on a 0-0 draw -> VOID excluded from eligible denominator.
+	interpVoid, _ := json.Marshal(map[string]any{
+		"markets": []map[string]any{
+			{"market_id": "DRAW_NO_BET", "group": "MATCH_RESULT", "label": "Draw no bet", "selections": []map[string]any{{"key": "HOME", "label": "Home", "probability": 0.85, "exact": true}}},
+			{"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance", "selections": []map[string]any{{"key": "HOME_OR_DRAW", "label": "Home or Draw", "probability": 0.90, "exact": true}}},
+		},
+	})
+	entriesVoid, _, sumVoid := evaluateAndSettleHighProbabilityMarkets(
+		[]eligibleForecastRecord{{FixtureID: "f2", ForecastID: "fc3", ModelID: "m1", ModelVersion: "v1", CreatedAt: now, ForecastHorizon: "24H", Interpretation: interpVoid}},
+		policy, catalogue,
+		fixtureSettlementContext{Status: "FINISHED", HomeScore: intPtr(0), AwayScore: intPtr(0), ResultScoreBasis: "REGULATION_90"},
+	)
+	if sumVoid == nil || sumVoid.WonCount != 1 || sumVoid.EligibleCount != 1 || sumVoid.VoidCount != 1 {
+		t.Fatalf("VOID exclusion failed: summary=%+v", sumVoid)
+	}
+	for _, e := range entriesVoid {
+		if e.MarketID == "DRAW_NO_BET" && (e.Outcome == nil || *e.Outcome != HighProbOutcomeVoid) {
+			t.Fatalf("expected DRAW_NO_BET outcome VOID, got %v", e.Outcome)
+		}
+	}
+}

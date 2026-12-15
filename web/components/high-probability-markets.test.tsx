@@ -110,7 +110,6 @@ function okJson(body: unknown) {
 
 describe("High-Probability Markets Discovery UI", () => {
   beforeEach(() => {
-    FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
@@ -238,6 +237,131 @@ describe("High-Probability Markets Discovery UI", () => {
       expect(screen.queryByRole("tab", { name: "High-Probability Markets" })).toBeNull();
     });
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("hides outcome fraction and colours for upcoming, live, and pending finished fixtures, and shows 6/6, 4/6, 2/6, 0/6 when settled", async () => {
+    const upcomingFixture = { ...qualifyingFixtureRaw, id: "f-up", status: "SCHEDULED", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: null } };
+    const liveFixture = { ...qualifyingFixtureRaw, id: "f-live", status: "LIVE", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: { status: "SETTLED", won_count: 6, eligible_count: 6, void_count: 0 } } };
+    const pendingFinished = { ...qualifyingFixtureRaw, id: "f-pend", status: "FINISHED", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: null } };
+    const settled6 = { ...qualifyingFixtureRaw, id: "f-6", status: "FINISHED", home_score: 2, away_score: 1, result_score_basis: "REGULATION_90", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: { status: "SETTLED", won_count: 6, eligible_count: 6, void_count: 0 } } };
+    const settled4 = { ...qualifyingFixtureRaw, id: "f-4", status: "FINISHED", home_score: 2, away_score: 0, result_score_basis: "REGULATION_90", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: { status: "SETTLED", won_count: 4, eligible_count: 6, void_count: 0 } } };
+    const settled2 = { ...qualifyingFixtureRaw, id: "f-2", status: "FINISHED", home_score: 1, away_score: 0, result_score_basis: "REGULATION_90", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: { status: "SETTLED", won_count: 2, eligible_count: 6, void_count: 0 } } };
+    const settled0 = { ...qualifyingFixtureRaw, id: "f-0", status: "FINISHED", home_score: 0, away_score: 1, result_score_basis: "REGULATION_90", high_probability_markets: { qualifying_count: 6, policy_version: 1, outcome: { status: "SETTLED", won_count: 0, eligible_count: 6, void_count: 0 } } };
+
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v1/competitions")) return okJson([]);
+      if (url.includes("/v1/fixtures?")) {
+        return okJson({ groups: [{ competition, fixtures: [upcomingFixture, liveFixture, pendingFinished, settled6, settled4, settled2, settled0] }], checkpoint: "v1;fixtures:2026-12-15=1" });
+      }
+      return okJson({});
+    }));
+
+    render(<FixtureExplorer initialDate="2026-12-15" />);
+    const indicators = await screen.findAllByTestId("high-probability-indicator");
+    expect(indicators.map((el) => el.textContent)).toEqual(["6", "6", "6", "6/6", "4/6", "2/6", "0/6"]);
+  });
+
+  it("applies green, red, and neutral styling per settled market option, normalizes BTTS naming, and updates on result correction", async () => {
+    vi.useFakeTimers();
+    try {
+      let corrected = false;
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/competitions")) return okJson([]);
+        if (url.includes("/v1/fixtures?")) {
+          return okJson({
+            groups: [{
+              competition,
+              fixtures: [{
+                ...qualifyingFixtureRaw,
+                id: "f-settled",
+                status: "FINISHED",
+                home_score: corrected ? 0 : 2,
+                away_score: corrected ? 1 : 1,
+                result_score_basis: "REGULATION_90",
+                version: corrected ? 2 : 1,
+                high_probability_markets: {
+                  qualifying_count: 4,
+                  policy_version: 1,
+                  outcome: { status: "SETTLED", won_count: corrected ? 1 : 3, eligible_count: 3, void_count: 1 },
+                },
+              }],
+            }],
+            checkpoint: `v1;fixtures:2026-12-15=${corrected ? 2 : 1}`,
+          });
+        }
+        if (url.includes("/high-probability-markets")) {
+          return okJson({
+            fixture_id: "f-settled",
+            qualifying_count: 4,
+            global_default_threshold_pct: 80.0,
+            policy_version: 1,
+            evaluated_at: "2026-12-15T18:00:00Z",
+            outcome: { status: "SETTLED", won_count: corrected ? 1 : 3, eligible_count: 3, void_count: 1 },
+            markets: [
+              { ...highProbPayload.markets[0], market_id: "BTTS", market_name: "Team to Score", selection_key: "YES", selection_label: "Yes", outcome: corrected ? "LOST" : "WON" },
+              { ...highProbPayload.markets[0], market_id: "TEAM_TO_SCORE", market_name: "Team to score", selection_key: "HOME_YES", selection_label: "Arsenal to score — Yes", outcome: corrected ? "LOST" : "WON" },
+              { ...highProbPayload.markets[0], market_id: "RESULT_1X2", market_name: "Match Result (1X2)", selection_key: "AWAY", selection_label: "Away win", outcome: corrected ? "WON" : "LOST" },
+              { ...highProbPayload.markets[0], market_id: "DRAW_NO_BET", market_name: "Draw no bet", selection_key: "HOME", selection_label: "Home win", outcome: "VOID" },
+            ],
+          });
+        }
+        if (url.includes("/interpretation")) return okJson({ fixture_id: "f-settled", forecast_id: "forecast-1", status: "AVAILABLE", interpretation: { ...record, fixture_id: "f-settled", forecast_id: "forecast-1" } });
+        if (url.includes("/forecasts/")) return okJson({ ...qualifyingFixtureRaw.forecast, fixture_id: "f-settled", model_label: "MVP_FORECAST", model_algorithm_version: "v1", created_at: "2026-12-15T06:00:00Z", football_cutoff: "2026-12-15T06:00:00Z", knowledge_cutoff: "2026-12-15T06:00:00Z", knowledge_mode: "bitemporal", publication_mode: "MVP_OWNER_AUTHORIZED", score_matrix: [{ home_goals: 1, away_goals: 0, probability: 0.14 }] });
+        if (url.includes("/context")) return okJson({ fixture_id: "f-settled", home_form: [], away_form: [], h2h: [], h2h_summary: { meetings: 0, home_wins: 0, draws: 0, away_wins: 0, home_goals: 0, away_goals: 0 }, home_team_statistics: null, away_team_statistics: null, standings: [], data_availability: { recent_form: false, h2h: false, standings: false, team_stats: false } });
+        if (url.includes("/live")) return okJson({ fixture_id: "f-settled", status: "FINISHED", home: qualifyingFixtureRaw.home, away: qualifyingFixtureRaw.away, home_score: corrected ? 0 : 2, away_score: corrected ? 1 : 1, match_minute: null, added_time: null, period: "FULL_TIME", events: [], statistics: [], availability: { score: true, events: false, statistics: false }, partial: false });
+        return okJson({});
+      }));
+
+      await act(async () => { render(<FixtureExplorer initialDate="2026-12-15" />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+
+      const indicator = screen.getByTestId("high-probability-indicator");
+      expect(indicator.textContent).toBe("3/3");
+
+      await act(async () => {
+        fireEvent.click(indicator.closest("button")!);
+        await vi.advanceTimersByTimeAsync(1);
+      });
+
+      expect(screen.getByText("Both Teams to Score (BTTS)")).toBeTruthy();
+      expect(screen.getByText("Team to score")).toBeTruthy();
+      expect(screen.getByText("Arsenal to score — Yes")).toBeTruthy();
+
+      const cardsBefore = document.querySelectorAll<HTMLElement>("[data-market-outcome]");
+      expect(cardsBefore).toHaveLength(4);
+      expect(cardsBefore[0].dataset.marketOutcome).toBe("WON");
+      expect(cardsBefore[0].className).toContain("bg-emerald-950/35");
+      expect(cardsBefore[2].dataset.marketOutcome).toBe("LOST");
+      expect(cardsBefore[2].className).toContain("bg-rose-950/35");
+      expect(cardsBefore[3].dataset.marketOutcome).toBe("VOID");
+      expect(cardsBefore[3].className).toContain("bg-mf-container");
+
+      // Corrected result arrives via SSE -> updates fraction and flips colours
+      corrected = true;
+      act(() => {
+        FakeEventSource.latest().emit("change", committedChange("fixtures:2026-12-15", 2, {
+          entity_type: "fixture",
+          entity_id: "f-settled",
+          version: 2,
+          previous_version: 1,
+          changes: ["score"],
+          invalidates: ["fixture"],
+          payload: {},
+        }));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+
+      expect(screen.getByTestId("high-probability-indicator").textContent).toBe("1/3");
+      const cardsAfter = document.querySelectorAll<HTMLElement>("[data-market-outcome]");
+      expect(cardsAfter[0].dataset.marketOutcome).toBe("LOST");
+      expect(cardsAfter[0].className).toContain("bg-rose-950/35");
+      expect(cardsAfter[2].dataset.marketOutcome).toBe("WON");
+      expect(cardsAfter[2].className).toContain("bg-emerald-950/35");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -191,16 +191,51 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 	return result, nil
 }
 
+func (store *PostgresProductStore) loadDisputedFixtureIDs(
+	ctx context.Context,
+	querier productQuerier,
+	fixtureIDs []string,
+) (map[string]bool, error) {
+	disputed := make(map[string]bool)
+	if len(fixtureIDs) == 0 {
+		return disputed, nil
+	}
+	rows, err := querier.Query(ctx, `
+		SELECT fixture_id::text
+		FROM football.product_result_disputes
+		WHERE fixture_id = ANY($1::uuid[])
+	`, fixtureIDs)
+	if err != nil {
+		return nil, productQueryError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		disputed[id] = true
+	}
+	return disputed, rows.Err()
+}
+
 func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 	ctx context.Context,
 	querier productQuerier,
 	groups []FixtureGroup,
 ) error {
 	fixtureIDs := make([]string, 0)
+	finishedIDs := make([]string, 0)
 	for _, group := range groups {
 		for _, fixture := range group.Fixtures {
 			if fixture.Forecast != nil && fixture.Visibility == "" {
 				fixtureIDs = append(fixtureIDs, fixture.ID)
+				if fixture.Status == "FINISHED" &&
+					fixture.ResultScoreBasis == "REGULATION_90" &&
+					fixture.HomeScore != nil &&
+					fixture.AwayScore != nil {
+					finishedIDs = append(finishedIDs, fixture.ID)
+				}
 			}
 		}
 	}
@@ -216,6 +251,10 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 	if err != nil {
 		return err
 	}
+	disputedByID, err := store.loadDisputedFixtureIDs(ctx, querier, finishedIDs)
+	if err != nil {
+		return err
+	}
 
 	for gi := range groups {
 		for fi := range groups[gi].Fixtures {
@@ -224,11 +263,25 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 			if len(recs) == 0 {
 				continue
 			}
-			_, distinctCount := EvaluateHighProbabilityMarkets(recs, policy, catalogueMap)
+			_, distinctCount, outcomeSummary := evaluateAndSettleHighProbabilityMarkets(
+				recs,
+				policy,
+				catalogueMap,
+				fixtureSettlementContext{
+					Status:           fix.Status,
+					HomeScore:        fix.HomeScore,
+					AwayScore:        fix.AwayScore,
+					ResultScoreBasis: fix.ResultScoreBasis,
+					Disputed:         disputedByID[fix.ID],
+					HomeTeamName:     fix.Home.Name,
+					AwayTeamName:     fix.Away.Name,
+				},
+			)
 			if distinctCount > 0 {
 				fix.HighProbabilityMarkets = &FixtureHighProbabilitySummary{
 					QualifyingCount: distinctCount,
 					PolicyVersion:   policy.PolicyVersion,
+					Outcome:         outcomeSummary,
 				}
 			}
 		}
@@ -240,20 +293,38 @@ func (store *PostgresProductStore) FixtureHighProbabilityMarkets(
 	ctx context.Context,
 	fixtureID string,
 ) (FixtureHighProbabilityMarkets, error) {
-	var canonicalIDPtr *string
+	var canonicalID string
+	var settlementCtx fixtureSettlementContext
 	err := store.pool.QueryRow(ctx, `
-		SELECT COALESCE(
-			(SELECT s.successor_fixture_id::text FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
-			(SELECT pf.fixture_id::text FROM football.product_fixtures pf WHERE pf.fixture_id = $1::uuid)
+		WITH resolved AS (
+			SELECT COALESCE(
+				(SELECT s.successor_fixture_id FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
+				(SELECT pf.fixture_id FROM football.product_fixtures pf WHERE pf.fixture_id = $1::uuid)
+			) AS fixture_id
 		)
-	`, fixtureID).Scan(&canonicalIDPtr)
+		SELECT pf.fixture_id::text, pf.status, pf.home_score, pf.away_score, pf.result_score_basis,
+		       ht.name, at.name,
+		       EXISTS (SELECT 1 FROM football.product_result_disputes d WHERE d.fixture_id = pf.fixture_id)
+		FROM resolved r
+		JOIN football.product_fixtures pf ON pf.fixture_id = r.fixture_id
+		JOIN football.product_teams ht ON ht.team_id = pf.home_team_id
+		JOIN football.product_teams at ON at.team_id = pf.away_team_id
+	`, fixtureID).Scan(
+		&canonicalID,
+		&settlementCtx.Status,
+		&settlementCtx.HomeScore,
+		&settlementCtx.AwayScore,
+		&settlementCtx.ResultScoreBasis,
+		&settlementCtx.HomeTeamName,
+		&settlementCtx.AwayTeamName,
+		&settlementCtx.Disputed,
+	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return FixtureHighProbabilityMarkets{}, errProductNotFound
+		}
 		return FixtureHighProbabilityMarkets{}, productQueryError(err)
 	}
-	if canonicalIDPtr == nil || *canonicalIDPtr == "" {
-		return FixtureHighProbabilityMarkets{}, errProductNotFound
-	}
-	canonicalID := *canonicalIDPtr
 
 	policy, _, catalogueMap, _, err := store.loadThresholdPolicyAndCatalogue(ctx, store.pool)
 	if err != nil {
@@ -263,13 +334,19 @@ func (store *PostgresProductStore) FixtureHighProbabilityMarkets(
 	if err != nil {
 		return FixtureHighProbabilityMarkets{}, err
 	}
-	entries, distinctCount := EvaluateHighProbabilityMarkets(forecastsByFixture[canonicalID], policy, catalogueMap)
+	entries, distinctCount, outcomeSummary := evaluateAndSettleHighProbabilityMarkets(
+		forecastsByFixture[canonicalID],
+		policy,
+		catalogueMap,
+		settlementCtx,
+	)
 	return FixtureHighProbabilityMarkets{
 		FixtureID:                 canonicalID,
 		QualifyingCount:           distinctCount,
 		GlobalDefaultThresholdPct: policy.GlobalDefaultPct,
 		PolicyVersion:             policy.PolicyVersion,
 		EvaluatedAt:               time.Now().UTC(),
+		Outcome:                   outcomeSummary,
 		Markets:                   entries,
 	}, nil
 }

@@ -79,7 +79,8 @@ function useMatchAnalysisResources(fixture: Fixture, changes: FixtureChanges = {
   const hasForecastOrMarker = fixture.forecast !== null || (fixture.high_probability_markets?.qualifying_count ?? 0) > 0;
   const highProbLoad = useCallback((signal: AbortSignal) => hasForecastOrMarker ? api.highProbabilityMarkets(fixture.id, signal) : Promise.reject(new Error("Forecast unavailable")), [fixture.id, hasForecastOrMarker]);
   const highProbability = useResource(`high-prob-${fixture.id}-${forecastId ?? "none"}`, highProbLoad);
-  useReloadOnChange(changes.live, live.retry);
+  useReloadOnChange(changes.live, () => { live.retry(); highProbability.retry(); });
+  useReloadOnChange(changes.fixture, highProbability.retry);
   useReloadOnChange(changes.context, () => { contextRetryCount.current = 0; retryContext(); });
   useReloadOnChange(changes.interpretation, interpretation.retry);
   useReloadOnChange(changes.high_probability_markets, highProbability.retry);
@@ -133,7 +134,7 @@ function MatchAnalysisTabs({ fixture, resources, competitionId }: { fixture: Fix
 
 function TabContent({ tab, fixture, resources, competitionId }: { tab: Tab; fixture: Fixture; resources: AnalysisResources; competitionId: string }) {
   const content: Record<Tab, ReactNode> = {
-    [HIGH_PROB_TAB]: <HighProbabilityMarketsPanel data={resources.highProbability.data} loading={resources.highProbability.loading} error={resources.highProbability.error} retry={resources.highProbability.retry} />,
+    [HIGH_PROB_TAB]: <HighProbabilityMarketsPanel data={resources.highProbability.data} fixtureStatus={fixture.status} loading={resources.highProbability.loading} error={resources.highProbability.error} retry={resources.highProbability.retry} />,
     "Live Match": resources.live.error && resources.live.data === null ? null : <LiveMatchPanel fixture={fixture} live={resources.live.data} />,
     "Overview": <Overview fixture={fixture} forecast={resources.forecast.data} context={resources.context} interpretation={resources.interpretation} />,
     "Markets": <MarketsTab fixture={fixture} forecast={resources.forecast.data} interpretation={resources.interpretation} competitionId={competitionId} />,

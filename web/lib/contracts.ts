@@ -74,9 +74,19 @@ export type Fixture = {
 const rivalryKinds = ["DERBY", "RIVALRY"] as const;
 const rivalryTypes = ["SAME_CITY", "REGIONAL", "HISTORIC", "CULTURAL_OR_POLITICAL", "INSTITUTIONAL"] as const;
 
+export type HighProbabilityMarketOutcome = "WON" | "LOST" | "VOID";
+
+export type FixtureHighProbabilityOutcomeSummary = {
+  status: "SETTLED";
+  won_count: number;
+  eligible_count: number;
+  void_count: number;
+};
+
 export type FixtureHighProbabilitySummary = {
   qualifying_count: number;
   policy_version: number;
+  outcome?: FixtureHighProbabilityOutcomeSummary | null;
 };
 
 export type BookmakerOddsInfo = {
@@ -100,6 +110,7 @@ export type QualifyingMarketEntry = {
   predicted_at: string;
   freshness: string;
   bookmaker_odds: BookmakerOddsInfo | null;
+  outcome?: HighProbabilityMarketOutcome | null;
 };
 
 export type FixtureHighProbabilityMarkets = {
@@ -108,6 +119,7 @@ export type FixtureHighProbabilityMarkets = {
   global_default_threshold_pct: number;
   policy_version: number;
   evaluated_at: string;
+  outcome?: FixtureHighProbabilityOutcomeSummary | null;
   markets: QualifyingMarketEntry[];
 };
 
@@ -2812,12 +2824,27 @@ export function parseProductEvent(value: unknown): ProductEvent {
   };
 }
 
+const highProbabilityOutcomeStates = ["WON", "LOST", "VOID"] as const;
+
+function parseHighProbabilityOutcomeSummary(value: unknown, field: string): FixtureHighProbabilityOutcomeSummary | null {
+  if (value === undefined || value === null) return null;
+  const item = object(value, field);
+  return {
+    status: oneOf(item.status, `${field}.status`, ["SETTLED"] as const),
+    won_count: integer(item.won_count, `${field}.won_count`, 0),
+    eligible_count: integer(item.eligible_count, `${field}.eligible_count`, 0),
+    void_count: integer(item.void_count, `${field}.void_count`, 0),
+  };
+}
+
 export function parseHighProbabilitySummary(value: unknown): FixtureHighProbabilitySummary | null {
   if (value === undefined || value === null) return null;
   const item = object(value, "high_probability_markets");
+  const outcome = parseHighProbabilityOutcomeSummary(item.outcome, "high_probability_markets.outcome");
   return {
     qualifying_count: integer(item.qualifying_count, "high_probability_markets.qualifying_count", 0),
     policy_version: integer(item.policy_version, "high_probability_markets.policy_version", 1),
+    ...(outcome === null ? {} : { outcome }),
   };
 }
 
@@ -2829,12 +2856,14 @@ function percentage(value: unknown, field: string): number {
 
 export function parseFixtureHighProbabilityMarkets(value: unknown): FixtureHighProbabilityMarkets {
   const item = object(value, "fixture high-probability markets");
+  const outcome = parseHighProbabilityOutcomeSummary(item.outcome, "outcome");
   return {
     fixture_id: text(item.fixture_id, "fixture_id"),
     qualifying_count: integer(item.qualifying_count, "qualifying_count", 0),
     global_default_threshold_pct: percentage(item.global_default_threshold_pct, "global_default_threshold_pct"),
     policy_version: integer(item.policy_version, "policy_version", 1),
     evaluated_at: timestamp(item.evaluated_at, "evaluated_at"),
+    ...(outcome === null ? {} : { outcome }),
     markets: array(item.markets, "markets").map((raw) => {
       const m = object(raw, "qualifying market");
       let bookmaker_odds: BookmakerOddsInfo | null = null;
@@ -2847,6 +2876,9 @@ export function parseFixtureHighProbabilityMarkets(value: unknown): FixtureHighP
           decimal_odds: decimal,
         };
       }
+      const entryOutcome = m.outcome === undefined || m.outcome === null
+        ? null
+        : oneOf(m.outcome, "market.outcome", highProbabilityOutcomeStates);
       return {
         market_id: text(m.market_id, "market_id"),
         market_name: text(m.market_name, "market_name"),
@@ -2863,6 +2895,7 @@ export function parseFixtureHighProbabilityMarkets(value: unknown): FixtureHighP
         predicted_at: timestamp(m.predicted_at, "predicted_at"),
         freshness: text(m.freshness, "freshness"),
         bookmaker_odds,
+        ...(entryOutcome === null ? {} : { outcome: entryOutcome }),
       };
     }),
   };
