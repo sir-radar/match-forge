@@ -37,9 +37,7 @@ TRANSIENT = frozenset({"DATABASE_UNAVAILABLE", "REPOSITORY_LOCKED", "STORAGE_UNR
 
 
 class BackupError(ValueError):
-    def __init__(
-        self, code: str, message: str, *, detail: dict[str, Any] | None = None
-    ) -> None:
+    def __init__(self, code: str, message: str, *, detail: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.detail = detail
@@ -303,9 +301,7 @@ def inspect_volume(config: BackupConfig) -> dict[str, Any]:
     }
 
 
-def revalidate_destination(
-    config: BackupConfig, expected_device_id: int | None
-) -> dict[str, Any]:
+def revalidate_destination(config: BackupConfig, expected_device_id: int | None) -> dict[str, Any]:
     """Re-verify that the enrolled external volume is still mounted at the same device."""
     if config.store is not None:
         return {}

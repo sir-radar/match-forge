@@ -190,9 +190,7 @@ def test_discover_external_drives_and_revalidate_destination(
             "AllDisksAndPartitions": [
                 {
                     "DeviceIdentifier": "disk4",
-                    "APFSVolumes": [
-                        {"DeviceIdentifier": "disk4s1", "MountPoint": str(tmp_path)}
-                    ],
+                    "APFSVolumes": [{"DeviceIdentifier": "disk4s1", "MountPoint": str(tmp_path)}],
                 }
             ]
         }

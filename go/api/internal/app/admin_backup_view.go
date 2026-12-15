@@ -91,9 +91,9 @@ type BackupJobView struct {
 	PausedAt            *time.Time `json:"paused_at"`
 	FinishedAt          *time.Time `json:"finished_at"`
 	// Stale means the worker stopped reporting; the system recovers it by itself.
-	Stale       bool   `json:"stale"`
-	CanPause    bool   `json:"can_pause"`
-	CanResume   bool   `json:"can_resume"`
+	Stale       bool           `json:"stale"`
+	CanPause    bool           `json:"can_pause"`
+	CanResume   bool           `json:"can_resume"`
 	CanCancel   bool           `json:"can_cancel"`
 	CanRetry    bool           `json:"can_retry"`
 	PauseEffect string         `json:"pause_effect,omitempty"`
