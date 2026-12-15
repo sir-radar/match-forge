@@ -463,6 +463,40 @@ type ReleaseBackupCopyStatus struct {
 	LastSuccessAt       *string `json:"last_success_at,omitempty"`
 }
 
+// ReleaseBackupPhysicalPoint summarizes one standby physical point: State is
+// VERIFIED, FAILED or a stage name while it runs.
+type ReleaseBackupPhysicalPoint struct {
+	PointID    string  `json:"point_id"`
+	State      string  `json:"state"`
+	Reason     *string `json:"reason,omitempty"`
+	StartedAt  *string `json:"started_at,omitempty"`
+	FinishedAt *string `json:"finished_at,omitempty"`
+	StopLSN    *string `json:"stop_lsn,omitempty"`
+	Amcheck    *string `json:"amcheck,omitempty"`
+}
+
+// ReleaseBackupPhysical is the standby physical-point mechanism: its mode (OFF,
+// STANDBY or GATE), the standby's health, the newest verified point, the newest
+// point of the operating cluster that passed an isolated restore, and whether a
+// release may use a physical point now.
+type ReleaseBackupPhysical struct {
+	Mode    string `json:"mode"`
+	Standby struct {
+		State            string   `json:"state"`
+		LagBytes         *int64   `json:"lag_bytes,omitempty"`
+		ReplayAgeSeconds *float64 `json:"replay_age_seconds,omitempty"`
+		ObservedAt       *string  `json:"observed_at,omitempty"`
+	} `json:"standby"`
+	NewestVerified   *ReleaseBackupPhysicalPoint `json:"newest_verified"`
+	LastAttempt      *ReleaseBackupPhysicalPoint `json:"last_attempt"`
+	RealDataEvidence *ReleaseBackupPhysicalPoint `json:"real_data_evidence"`
+	Gate             struct {
+		Open   bool   `json:"open"`
+		Reason string `json:"reason"`
+	} `json:"gate"`
+	Error *string `json:"error,omitempty"`
+}
+
 // ReleaseBackups is the agent's latest view of its backup storage.
 type ReleaseBackups struct {
 	ObservedAt   string                             `json:"observed_at"`
@@ -471,6 +505,7 @@ type ReleaseBackups struct {
 	Destinations []ReleaseBackupDestination         `json:"destinations"`
 	Copies       map[string]string                  `json:"copies,omitempty"`
 	CopyStatus   map[string]ReleaseBackupCopyStatus `json:"copy_status,omitempty"`
+	Physical     *ReleaseBackupPhysical             `json:"physical,omitempty"`
 }
 
 type ReleaseQueue struct {

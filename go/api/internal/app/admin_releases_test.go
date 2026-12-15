@@ -34,7 +34,11 @@ const releaseTestState = `{
     "copies": {"ntc": "WAITING_FOR_DESTINATION"},
     "copy_status": {"ntc": {"state": "WAITING_FOR_DESTINATION", "detail": "2 verified point(s) exist only on the primary repository.",
       "pending_points": 2, "pending_logical_bytes": 2000, "pending_since": "2026-11-17T08:00:00Z", "newest_copied_point": null,
-      "newest_point_copied": false, "failures": 1, "error": "ntc: Restic exited 1: Fatal: no space left on device"}}},
+      "newest_point_copied": false, "failures": 1, "error": "ntc: Restic exited 1: Fatal: no space left on device"}},
+    "physical": {"mode": "GATE", "standby": {"state": "HEALTHY", "lag_bytes": 0, "replay_age_seconds": 0.4},
+      "newest_verified": {"point_id": "p1", "state": "VERIFIED", "finished_at": "2026-11-17T09:00:00Z", "amcheck": "PASS"},
+      "last_attempt": {"point_id": "p1", "state": "VERIFIED"}, "real_data_evidence": {"point_id": "p1", "state": "VERIFIED"},
+      "gate": {"open": true, "reason": "Standby healthy; a physical point of this cluster passed restore."}}},
   "releases": [
     {"release_id": "base", "sha": "%[1]s", "kind": "BASELINE", "state": "SUCCEEDED", "step": "VERIFY", "gates": {"ci": "PASS"}},
     {"release_id": "r2", "sha": "%[3]s", "kind": "MERGE", "state": "BLOCKED", "step": "BACKUP",
@@ -100,6 +104,20 @@ func TestReleaseProjectionReportsBackupStorage(t *testing.T) {
 	status := backups.CopyStatus["ntc"]
 	if status.State != "WAITING_FOR_DESTINATION" || status.PendingPoints != 2 || status.NewestPointCopied || status.Error == nil || status.Failures == nil || *status.Failures != 1 {
 		t.Fatalf("copy status not projected: %+v", status)
+	}
+}
+
+func TestReleaseProjectionReportsPhysicalPoints(t *testing.T) {
+	serving := strings.Repeat("a", 40)
+	body, now := projectedTestReleases(t, serving)
+	backups := projectReleases(body, serving, now).Backups
+	if backups == nil {
+		t.Fatal("backup storage not projected")
+	}
+	physical := backups.Physical
+	if physical == nil || physical.Mode != "GATE" || physical.Standby.State != "HEALTHY" || !physical.Gate.Open ||
+		physical.NewestVerified == nil || physical.NewestVerified.Amcheck == nil || *physical.NewestVerified.Amcheck != "PASS" {
+		t.Fatalf("physical points not projected: %+v", physical)
 	}
 }
 

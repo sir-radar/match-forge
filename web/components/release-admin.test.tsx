@@ -231,6 +231,29 @@ describe("release Admin", () => {
     expect(() => parseReleaseView({ ...view(), backups: { ...backups, copy_status: { ntc: { state: "DUE" } } } })).toThrow("Invalid backup copy status");
   });
 
+  it("reports standby snapshot points and says when releases fall back to the logical backup", () => {
+    const destinations = [{ name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: true, reason: null, points: 3 }];
+    const physical = { mode: "GATE", standby: { state: "LAGGING", lag_bytes: 300_000_000 },
+      newest_verified: { point_id: "p1", state: "VERIFIED", finished_at: "2026-12-14T18:00:00Z", amcheck: "PASS" },
+      last_attempt: { point_id: "p2", state: "FAILED", reason: "WAL_MISSING: Restored snapshot lacks WAL 0000001E." },
+      real_data_evidence: { point_id: "p1", state: "VERIFIED" }, gate: { open: false, reason: "Standby is LAGGING." } };
+    const backups = { observed_at: "2026-12-14T19:00:00Z", activity: "IDLE", message: "", destinations, physical };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    const points = within(screen.getByRole("group", { name: "Standby snapshot points" }));
+    expect(points.getByText(/Releases use the logical backup. Standby is LAGGING./)).toBeVisible();
+    expect(points.getByText(/behind · 300,000,000 bytes behind/)).toBeVisible();
+    expect(points.getByText(/2026-12-14T18:00:00Z · restored in isolation, pg_amcheck passed/)).toBeVisible();
+    expect(points.getByText(/FAILED: WAL_MISSING/)).toBeVisible();
+    expect(() => parseReleaseView({ ...view(), backups: { ...backups, physical: { ...physical, mode: "ON" } } })).toThrow("Invalid physical backup status");
+  });
+
+  it("hides standby snapshot points while they are off", () => {
+    const physical = { mode: "OFF", standby: { state: "NOT_CONFIGURED" }, newest_verified: null, last_attempt: null, real_data_evidence: null, gate: { open: false, reason: "off" } };
+    const backups = { observed_at: "2026-12-14T19:00:00Z", activity: "IDLE", message: "", destinations: [], physical };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), backups })} createSource={() => fakeSource().source} />);
+    expect(screen.queryByRole("group", { name: "Standby snapshot points" })).toBeNull();
+  });
+
   it("shows an unmounted drive as not mounted rather than describing the internal disk", () => {
     const backups = { observed_at: "2026-12-14T10:00:00Z", activity: "IDLE", message: "", copies: { ntc: "PENDING" }, destinations: [
       { name: "ntc", kind: "ENROLLED_DRIVE", role: "COPY", available: false, reason: "ntc: DISCONNECTED — Connect the enrolled external drive and retry.", points: 0,

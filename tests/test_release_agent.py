@@ -3039,3 +3039,54 @@ def test_config_takes_the_operating_cluster_from_the_reviewed_pin(tmp_path: Path
     config = Config.load(path)
     assert config.database_system_identifier == OPERATING_CLUSTER
     assert config.migration_lock_timeout_seconds == 10
+
+
+def test_a_verified_physical_point_is_the_release_point(harness: Harness) -> None:
+    calls: list[list[str]] = []
+
+    def physical(record: dict[str, Any], migrations: list[Path], progress: Any) -> Any:
+        calls.append([p.name for p in migrations])
+        return {
+            "snapshot_id": "phys1",
+            "format": "PHYSICAL_TAR",
+            "restore_rehearsal": {
+                "status": "PASS",
+                "method": "PHYSICAL_RESTORE",
+                "migrations": None,
+            },
+        }, "ok"
+
+    harness.backups.physical_release_point = physical  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    assert harness.record(sha)["backup_decision"]["method"] == "PHYSICAL_VERIFIED_RESTORE"
+    assert harness.backups.created == []  # no logical point was needed
+    assert calls == [["20261210020000_refresh.sql"]]  # migrations rehearsed on the clone
+
+
+def test_a_failed_physical_point_falls_back_to_the_logical_point(harness: Harness) -> None:
+    def physical(*_: Any) -> Any:
+        return None, "Physical point failed (ReplicaError: Standby replayed 0/1 but not 0/2)."
+
+    harness.backups.physical_release_point = physical  # type: ignore[attr-defined]
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert record["backup_decision"]["method"] == "FULL_VERIFIED_RESTORE"
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+    fallback = [e for e in record["events"] if e["event"] == "BACKUP_FALLBACK"]
+    assert fallback and "Taking the logical point" in fallback[0]["detail"]
+
+
+def test_physical_points_switched_off_leave_the_logical_gate_silent(harness: Harness) -> None:
+    harness.backups.physical_release_point = (  # type: ignore[attr-defined]
+        lambda *_: (None, "Physical release points are off.")
+    )
+    sql = declared_migration("DATA_MUTATION", "SELECT football.refresh_all();")
+    sha = harness.merge({"infrastructure/migrations/20261210020000_refresh.sql": sql})
+    assert harness.cycle()["running"]["sha"] == sha
+    record = harness.record(sha)
+    assert harness.backups.created == [(sha, "VERIFIED_RESTORE")]
+    assert not [e for e in record["events"] if e["event"] == "BACKUP_FALLBACK"]

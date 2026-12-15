@@ -1,0 +1,503 @@
+{
+  "title": "Standby physical release points: acceptance at small and full size",
+  "pr": 1281,
+  "recorded": "2026-12-15",
+  "owner_decision": "2026-12-15: the agreed 35-minute production logical-backup median is the controlling baseline; the same-test-database comparison is supplementary.",
+  "environment": {
+    "vm": "OrbStack, 4 vCPU, 3 GiB, btrfs, kernel 7.2",
+    "postgres": "18.6-bookworm",
+    "restic": "0.19.1 (Linux build in the VM, macOS build on the host)"
+  },
+  "baseline": {
+    "production_logical_median_seconds": 2100,
+    "source": "28 production logical points since 10 December 2026"
+  },
+  "full_size": {
+    "database_bytes": 31368312511,
+    "logical_same_database": {
+      "passed": true,
+      "at": "2026-12-15T00:49:35Z",
+      "timings": {
+        "dump_and_archive_seconds": 322.9,
+        "restic_dump_seconds": 24.7,
+        "pg_restore_seconds": 703.5,
+        "time_to_verified_point_seconds": 1051.1
+      },
+      "dump_bytes": 21178622154,
+      "rows": {
+        "source_at_check": 200000000,
+        "restored": 200000000
+      }
+    },
+    "tar_stream_before": {
+      "first_point": {
+        "timings": {
+          "cleanup_items": 0.0,
+          "preflight_seconds": 2.1,
+          "waiting_for_replay_seconds": 1.1,
+          "snapshotting_seconds": 5.9,
+          "archiving_seconds": 848.6,
+          "restore_seconds": 174.6,
+          "boot_seconds": 2.9,
+          "amcheck_seconds": 0.5,
+          "verifying_seconds": 185.7
+        },
+        "time_to_verified_point_seconds": 1043.4
+      },
+      "repeat_point": {
+        "passed": true,
+        "at": "2026-12-14T23:38:48Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 2.0,
+          "preflight_seconds": 6.6,
+          "waiting_for_replay_seconds": 7.4,
+          "snapshotting_seconds": 17.8,
+          "archiving_seconds": 1296.8,
+          "restore_seconds": 236.1,
+          "boot_seconds": 3.5,
+          "amcheck_seconds": 0.7,
+          "verifying_seconds": 256.3
+        },
+        "time_to_verified_point_seconds": 1584.9,
+        "repository_bytes_added": 1625758726
+      }
+    },
+    "direct_files_read_concurrency_4": {
+      "normal": {
+        "passed": true,
+        "at": "2026-12-15T02:58:06Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 0.0,
+          "preflight_seconds": 1.5,
+          "waiting_for_replay_seconds": 0.9,
+          "snapshotting_seconds": 5.2,
+          "archiving_seconds": 285.5,
+          "restore_seconds": 68.1,
+          "boot_seconds": 2.7,
+          "amcheck_seconds": 0.2,
+          "verifying_seconds": 79.8
+        },
+        "restore": {
+          "attempt_1_seconds": 71.5,
+          "attempt_2_seconds": 64.4,
+          "overwrite_refused": true
+        },
+        "verification": {
+          "replay_lsn": "E/7BC8EEC8",
+          "reached_target": true,
+          "system_identifier": "7719352491540013104",
+          "migration_version": 20261214000000,
+          "tables": 5,
+          "amcheck": "PASS"
+        }
+      },
+      "repeat_point": {
+        "passed": true,
+        "at": "2026-12-15T03:12:09Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 2.0,
+          "preflight_seconds": 7.6,
+          "waiting_for_replay_seconds": 13.5,
+          "snapshotting_seconds": 17.6,
+          "archiving_seconds": 371.1,
+          "restore_seconds": 84.1,
+          "boot_seconds": 3.4,
+          "amcheck_seconds": 0.3,
+          "verifying_seconds": 108.4
+        },
+        "archive": {
+          "method": "RESTIC_DIRECT_FILES",
+          "full_read": false,
+          "files_new": 65,
+          "files_changed": 52,
+          "files_unmodified": 1267,
+          "data_added_bytes": 31468782521,
+          "bytes_processed": 32490878191
+        },
+        "time_to_verified_point_seconds": 518.2,
+        "repository_bytes_added": 1583883205
+      },
+      "repeat_production_writes": {
+        "passed": true,
+        "at": "2026-12-15T04:47:20Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 0.0,
+          "preflight_seconds": 1.9,
+          "waiting_for_replay_seconds": 2.9,
+          "snapshotting_seconds": 33.3,
+          "archiving_seconds": 467.4,
+          "restore_seconds": 81.7,
+          "boot_seconds": 2.6,
+          "amcheck_seconds": 0.5,
+          "verifying_seconds": 104.6
+        },
+        "archive": {
+          "method": "RESTIC_DIRECT_FILES",
+          "full_read": false,
+          "files_new": 65,
+          "files_changed": 52,
+          "files_unmodified": 1268,
+          "data_added_bytes": 32598985488,
+          "bytes_processed": 32629576835
+        },
+        "time_to_verified_point_seconds": 610.1,
+        "repository_bytes_added": 1668975840,
+        "updates": 1160000,
+        "inserts": 83000,
+        "hot_rows": 26000000,
+        "writes_seconds": 5081.3
+      }
+    },
+    "first_point_direct_files": {
+      "timings": {
+        "cleanup_items": 0.0,
+        "preflight_seconds": 1.5,
+        "waiting_for_replay_seconds": 0.9,
+        "snapshotting_seconds": 5.2,
+        "archiving_seconds": 285.5,
+        "restore_seconds": 68.1,
+        "boot_seconds": 2.7,
+        "amcheck_seconds": 0.2,
+        "verifying_seconds": 79.8
+      },
+      "archive": {
+        "method": "RESTIC_DIRECT_FILES",
+        "full_read": true,
+        "files_new": 1321,
+        "files_changed": 0,
+        "files_unmodified": 0,
+        "data_added_bytes": 31398815277,
+        "bytes_processed": 31425975422
+      },
+      "time_to_verified_point_seconds": 372.9
+    },
+    "direct_files_read_concurrency_2": {
+      "normal": {
+        "passed": true,
+        "at": "2026-12-15T00:58:30Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 0.0,
+          "preflight_seconds": 1.2,
+          "waiting_for_replay_seconds": 0.5,
+          "snapshotting_seconds": 3.9,
+          "archiving_seconds": 309.1,
+          "restore_seconds": 68.0,
+          "boot_seconds": 2.7,
+          "amcheck_seconds": 0.5,
+          "verifying_seconds": 78.9
+        },
+        "restore": {
+          "attempt_1_seconds": 66.1,
+          "attempt_2_seconds": 63.6,
+          "overwrite_refused": true
+        },
+        "verification": {
+          "replay_lsn": "E/7BF1BDF8",
+          "reached_target": true,
+          "system_identifier": "7719317041048899630",
+          "migration_version": 20261214000000,
+          "tables": 5,
+          "amcheck": "PASS"
+        }
+      },
+      "repeat_point": {
+        "passed": true,
+        "at": "2026-12-15T01:15:31Z",
+        "reason": null,
+        "timings": {
+          "cleanup_items": 2.0,
+          "preflight_seconds": 5.0,
+          "waiting_for_replay_seconds": 10.2,
+          "snapshotting_seconds": 10.9,
+          "archiving_seconds": 534.9,
+          "restore_seconds": 111.5,
+          "boot_seconds": 3.0,
+          "amcheck_seconds": 0.5,
+          "verifying_seconds": 131.9
+        },
+        "archive": {
+          "method": "RESTIC_DIRECT_FILES",
+          "full_read": false,
+          "files_new": 65,
+          "files_changed": 52,
+          "files_unmodified": 1267,
+          "data_added_bytes": 31561581267,
+          "bytes_processed": 32491934903
+        },
+        "time_to_verified_point_seconds": 692.9,
+        "repository_bytes_added": 1587797346
+      },
+      "primary_restart": {
+        "passed": true,
+        "at": "2026-12-15T01:26:16Z",
+        "standby_rows": 200000000,
+        "repair": {
+          "action": "RESTARTED",
+          "before": "DISCONNECTED",
+          "after": "HEALTHY"
+        }
+      },
+      "machine_loss": {
+        "passed": true,
+        "at": "2026-12-15T02:29:43Z",
+        "reason": null,
+        "verification": {
+          "replay_lsn": "E/FD7B25C0",
+          "reached_target": true,
+          "system_identifier": "7719317041048899630",
+          "migration_version": 20261214000000,
+          "tables": 5,
+          "amcheck": "PASS"
+        },
+        "copy_seconds": 83.1,
+        "recover_seconds": 109.1,
+        "restic_check": true
+      }
+    }
+  },
+  "small_scale_scenarios": {
+    "logical_baseline": {
+      "passed": true,
+      "at": "2026-12-14T23:51:51Z",
+      "timings": {
+        "dump_and_archive_seconds": 3.2,
+        "restic_dump_seconds": 1.2,
+        "pg_restore_seconds": 7.8,
+        "time_to_verified_point_seconds": 12.2
+      },
+      "dump_bytes": 203998886,
+      "rows": {
+        "source_at_check": 2000000,
+        "restored": 2000000
+      }
+    },
+    "normal": {
+      "passed": true,
+      "at": "2026-12-14T23:52:32Z",
+      "reason": null,
+      "timings": {
+        "cleanup_items": 0.0,
+        "preflight_seconds": 1.9,
+        "waiting_for_replay_seconds": 0.9,
+        "snapshotting_seconds": 4.7,
+        "archiving_seconds": 7.1,
+        "restore_seconds": 4.2,
+        "boot_seconds": 2.7,
+        "amcheck_seconds": 1.7,
+        "verifying_seconds": 14.3
+      },
+      "restore": {
+        "attempt_1_seconds": 3.6,
+        "attempt_2_seconds": 3.4,
+        "overwrite_refused": true
+      },
+      "verification": {
+        "replay_lsn": "0/189194B8",
+        "reached_target": true,
+        "system_identifier": "7719311506220097583",
+        "migration_version": 20261214000000,
+        "tables": 5,
+        "amcheck": "PASS"
+      }
+    },
+    "repeat_point": {
+      "passed": true,
+      "at": "2026-12-14T23:58:26Z",
+      "reason": null,
+      "timings": {
+        "cleanup_items": 2.0,
+        "preflight_seconds": 1.5,
+        "waiting_for_replay_seconds": 3.8,
+        "snapshotting_seconds": 9.5,
+        "archiving_seconds": 14.4,
+        "restore_seconds": 5.8,
+        "boot_seconds": 2.6,
+        "amcheck_seconds": 3.9,
+        "verifying_seconds": 18.1
+      },
+      "archive": {
+        "method": "RESTIC_DIRECT_FILES",
+        "full_read": false,
+        "files_new": 32,
+        "files_changed": 27,
+        "files_unmodified": 1263,
+        "data_added_bytes": 829741300,
+        "bytes_processed": 877806352
+      },
+      "time_to_verified_point_seconds": 47.3,
+      "repository_bytes_added": 71410856
+    },
+    "standby_down": {
+      "passed": true,
+      "at": "2026-12-14T23:58:40Z",
+      "reason": "STANDBY_STANDBY_DOWN: Standby is STANDBY_DOWN."
+    },
+    "lagging": {
+      "passed": true,
+      "at": "2026-12-14T23:59:30Z",
+      "reason": "REPLICATION_LAG: Standby replayed 0/3C7520E0 but not 0/3F4FA060 within 20s.",
+      "lag_bytes": 128888760
+    },
+    "drive": {
+      "passed": true,
+      "at": "2026-12-14T23:59:32Z",
+      "outcomes": {
+        "unmounted_directory": "DISCONNECTED",
+        "wrong_uuid": "WRONG_DRIVE",
+        "internal_disk": "WRONG_DRIVE"
+      }
+    },
+    "space": {
+      "passed": true,
+      "at": "2026-12-14T23:59:45Z"
+    },
+    "interrupted": {
+      "passed": true,
+      "at": "2026-12-15T00:02:09Z",
+      "outcomes": {
+        "SNAPSHOTTING": {
+          "retry": "VERIFIED",
+          "interrupted_marked": 1,
+          "sessions_left_by_kill": 1,
+          "sessions_left_after_retry": 0,
+          "partials_left": []
+        },
+        "ARCHIVING": {
+          "retry": "VERIFIED",
+          "interrupted_marked": 2,
+          "sessions_left_by_kill": 0,
+          "sessions_left_after_retry": 0,
+          "partials_left": []
+        }
+      }
+    },
+    "corrupt_archive": {
+      "passed": true,
+      "at": "2026-12-15T00:02:50Z",
+      "reason": "RESTORE_FAILED: Restic exited 1: rror\":{\"message\":\"decrypting blob \\u003cdata/947396a4\\u003e from pack 67a59d3068df241b4a1edda2b288767667734ec06dc7ce1cf9e63967f7b5a536 failed: ciphertext verification failed\"},\"during\":\"restore\",\"item\":\"/base/16384/16419\"} {\"message_type\":\"exit_error\",\"code\":1,\"message\":\"Fatal: There were 1 errors\"}"
+    },
+    "corrupt_snapshot": {
+      "passed": true,
+      "at": "2026-12-15T00:05:44Z",
+      "reason": "VERIFICATION_FAILED: Recovered cluster fails queries: docker exec -u \u2026 exited 2: psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  invalid page in block 1 of relation \"base/16384/1259\"",
+      "verification": {}
+    },
+    "failed_restore": {
+      "passed": true,
+      "at": "2026-12-15T00:06:41Z",
+      "reason": "WAL_MISSING: Restored snapshot lacks WAL 000000010000000000000076 (1 of 2)."
+    },
+    "concurrent": {
+      "passed": true,
+      "at": "2026-12-15T00:07:42Z",
+      "results": [
+        "BUSY",
+        "VERIFIED",
+        "BUSY"
+      ]
+    },
+    "logical_intact": {
+      "passed": true,
+      "at": "2026-12-15T00:08:10Z"
+    },
+    "standby_restart": {
+      "passed": true,
+      "at": "2026-12-15T00:08:45Z",
+      "repair": {
+        "action": "RESTARTED",
+        "before": "STANDBY_DOWN",
+        "after": "HEALTHY"
+      }
+    },
+    "primary_restart": {
+      "passed": true,
+      "at": "2026-12-15T00:09:07Z",
+      "standby_rows": 2000000,
+      "repair": {
+        "action": "RESTARTED",
+        "before": "DISCONNECTED",
+        "after": "HEALTHY"
+      }
+    },
+    "wal_limit": {
+      "passed": true,
+      "at": "2026-12-15T00:11:11Z",
+      "repair": {
+        "action": "REBUILT",
+        "before": "STANDBY_DOWN",
+        "basebackup_seconds": 15.2
+      },
+      "slot_status_after_limit": "lost",
+      "max_retained_bytes": 160197200
+    },
+    "failover": {
+      "passed": true,
+      "at": "2026-12-15T00:11:33Z",
+      "repair": {
+        "action": "REBUILT",
+        "before": "STANDBY_DOWN",
+        "basebackup_seconds": 9.3
+      },
+      "fenced": true,
+      "promote_seconds": 0.5
+    },
+    "machine_loss": {
+      "passed": true,
+      "at": "2026-12-15T00:12:29Z",
+      "reason": null,
+      "verification": {
+        "replay_lsn": "0/7BE18BB8",
+        "reached_target": true,
+        "system_identifier": "7719311506220097583",
+        "migration_version": 20261214000000,
+        "tables": 5,
+        "amcheck": "PASS"
+      },
+      "copy_seconds": 4.5,
+      "recover_seconds": 37.9,
+      "restic_check": true
+    }
+  },
+  "production_write_profile": {
+    "window_minutes": 30.7,
+    "inserts": 7121,
+    "updates": 99032,
+    "deletes": 4637,
+    "tables_changed": 43,
+    "tables_total": 239,
+    "bytes_in_changed_tables_fraction": 0.78,
+    "source": "pg_stat_user_tables via make operating-sql, read-only, 15 December 2026"
+  },
+  "summary": [
+    {
+      "case": "first point",
+      "seconds": 372.9,
+      "vs_production_median": 0.822,
+      "vs_logical_same_database": 0.645
+    },
+    {
+      "case": "repeat, uniform writes",
+      "seconds": 518.2,
+      "vs_production_median": 0.753,
+      "vs_logical_same_database": 0.507
+    },
+    {
+      "case": "repeat, production write pattern",
+      "seconds": 610.1,
+      "vs_production_median": 0.709,
+      "vs_logical_same_database": 0.42
+    }
+  ],
+  "summary_restore": {
+    "physical_seconds": [
+      84.1,
+      81.7
+    ],
+    "logical_pg_restore_seconds": 703.5
+  }
+}

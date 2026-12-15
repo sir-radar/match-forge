@@ -67,6 +67,14 @@ from scripts.release_environment import (
     validate,
 )
 from scripts.release_impact import analyze_impact
+from scripts.release_physical import (
+    FORMAT as PHYSICAL_FORMAT,
+)
+from scripts.release_physical import (
+    PhysicalPoints,
+    require_isolated_clone,
+    verify_physical_copy,
+)
 from scripts.release_risk import SHA, classify, merge_review, migration_blobs
 
 # Seconds a release waits in one cycle for a running operation step to yield.
@@ -1762,6 +1770,93 @@ class ResticBackups:
         point["retention_result"] = {"status": "DEFERRED_TO_MAINTENANCE"}
         return point
 
+    def physical(self) -> PhysicalPoints | None:
+        """Standby points, when infrastructure/replica/production.json enables them."""
+        try:
+            target, _ = self.available()
+        except (Block, Retry, OSError, ValueError):
+            return None
+        if target.kind != "LOCAL_REPOSITORY":
+            return None
+        try:
+            return PhysicalPoints.for_agent(
+                self.config.state_dir,
+                self.environment,
+                target.repository,
+                target.environment["RESTIC_PASSWORD_FILE"],
+                self.config.database_system_identifier,
+                tools=self.config.workspace / ".tools",
+            )
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def physical_release_point(
+        self,
+        record: dict[str, Any],
+        migrations: list[Path],
+        progress: Callable[[str], None],
+    ) -> tuple[dict[str, Any] | None, str]:
+        """A verified physical release point, or None and why the logical one is taken."""
+        physical = self.physical()
+        if physical is None:
+            return None, "Physical release points are off."
+        opened, reason = physical.gate()
+        if not opened:
+            return None, reason
+        target, _ = self.available()
+        user = self.environment.get("POSTGRES_USER", "postgres")
+        database = self.environment.get("POSTGRES_DB", "football")
+
+        def rehearse(name: str) -> dict[str, Any] | None:
+            if not migrations:
+                return None
+            return self.rehearse_migrations(
+                name,
+                user,
+                database,
+                migrations,
+                guard=lambda: require_isolated_clone(name, physical.settings.primary_container),
+            )
+
+        try:
+            point = physical.release_point(
+                record,
+                self.database.applied(),
+                rehearse,
+                {"name": target.name, "kind": target.kind, "repository_id": target.repository_id},
+                progress,
+            )
+        except Exception as error:  # noqa: BLE001 - any failure falls back to the logical point
+            return None, f"Physical point failed ({type(error).__name__}: {str(error)[:300]})."
+        catalog = self.catalog()
+        catalog["points"].append({**point, "copies": {}})
+        self.save_catalog(catalog)
+        return point, "Physical point verified."
+
+    def maintain_physical(self, idle: bool) -> dict[str, Any] | None:
+        physical = self.physical()
+        if physical is None:
+            return None
+        catalog = self.catalog()
+        referenced = {
+            p["snapshot_id"]
+            for p in catalog["points"]
+            if p.get("format") == PHYSICAL_FORMAT and not p.get("forgotten_at")
+        }
+        newest_releases = [
+            p["snapshot_id"]
+            for p in catalog["points"]
+            if p.get("format") == PHYSICAL_FORMAT and not p.get("forgotten_at")
+        ][-physical.settings.keep_archives :]
+        status = physical.maintain(idle, keep=set(newest_releases))
+        dropped = set(status.pop("forgotten_ids", []))
+        if dropped & referenced:
+            for point in catalog["points"]:
+                if point.get("snapshot_id") in dropped:
+                    point["forgotten_at"] = iso(self.clock())
+            self.save_catalog(catalog)
+        return status
+
     def recent_verified_point(
         self,
         *,
@@ -1774,7 +1869,8 @@ class ResticBackups:
         for point in reversed(self.catalog().get("points", [])):
             if not point.get("verified_at") or point.get("forgotten_at"):
                 continue
-            if point.get("scope", "DATABASE_ONLY") != "DATABASE_ONLY":
+            # A physical point holds the whole cluster, so it covers the database too.
+            if point.get("scope", "DATABASE_ONLY") not in {"DATABASE_ONLY", "CLUSTER"}:
                 continue
             if require_restore and (point.get("restore_rehearsal") or {}).get("status") != "PASS":
                 continue
@@ -2264,17 +2360,27 @@ class ResticBackups:
                 point["snapshot_id"],
                 timeout=7200,
             )
-            snapshots = json.loads(self.run(target, "snapshots", "--json", "--tag", self.TAG))
+            snapshots = json.loads(self.run(target, "snapshots", "--json"))
             copied = {
                 snapshot.get("original") or snapshot["id"]: snapshot["id"] for snapshot in snapshots
             }
-            self.verify(
-                target,
-                copied[point["snapshot_id"]],
-                point["filename"],
-                point["sha256"],
-                point.get("target_tables") or (),
-            )
+            if point.get("format") == PHYSICAL_FORMAT:
+                # The root tree ID binds every file's content; the full read-back proves
+                # every blob on the drive decrypts and matches its hash.
+                trees = {snapshot["id"]: snapshot.get("tree") for snapshot in snapshots}
+                if trees.get(copied[point["snapshot_id"]]) != point["sha256"]:
+                    raise ValueError("The copied physical point's tree differs from the source.")
+                verify_physical_copy(
+                    self.read_back(target, copied[point["snapshot_id"]], point["filename"])
+                )
+            else:
+                self.verify(
+                    target,
+                    copied[point["snapshot_id"]],
+                    point["filename"],
+                    point["sha256"],
+                    point.get("target_tables") or (),
+                )
             point.setdefault("copies", {})[target.name] = "COPIED"
             self.save_catalog(catalog)
 
@@ -2841,7 +2947,12 @@ class ResticBackups:
             )
 
     def rehearse_migrations(
-        self, name: str, user: str, database: str, migrations: list[Path]
+        self,
+        name: str,
+        user: str,
+        database: str,
+        migrations: list[Path],
+        guard: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Apply each migration's Up section to the restored copy, one transaction each.
 
@@ -2849,7 +2960,12 @@ class ResticBackups:
         A migration that does not finish within the budget is stopped there. It refuses
         a container that reaches the operating cluster.
         """
-        self.require_rehearsal_cluster(name, user, database)
+        # A physical clone shares the operating cluster's identifier, so it brings its
+        # own isolation guard instead of the identity check.
+        if guard is not None:
+            guard()
+        else:
+            self.require_rehearsal_cluster(name, user, database)
         budget = self.config.migration_budget_seconds
         results: list[dict[str, Any]] = []
         status = "PASS"
@@ -4261,6 +4377,11 @@ class Agent:
         try:
             with resource_lock(self.config.state_dir, "release-backups") as acquired:
                 status = self.backups.maintain(idle, publish) if acquired else previous
+                maintain_physical = getattr(self.backups, "maintain_physical", None)
+                if acquired and maintain_physical is not None:
+                    physical = maintain_physical(idle)
+                    if physical is not None:
+                        status = status | {"physical": physical}
         except Exception as error:  # noqa: BLE001 - maintenance must never stop releases
             status = previous | {"message": f"Backup maintenance failed: {type(error).__name__}."}
         updated = status | {"activity": "IDLE"}
@@ -5484,11 +5605,24 @@ class Agent:
             else "VERIFIED_CHECKSUM"
         )
         decision["method"] = f"FULL_{full_req}"
+        migrations = self.rehearsal_migrations(record)
+        physical = getattr(self.backups, "physical_release_point", None)
+        if physical is not None:
+            outcome: tuple[dict[str, Any] | None, str] = physical(
+                record, migrations, lambda name: self.backup_phase(record, f"PHYSICAL_{name}")
+            )
+            point, reason = outcome
+            decision["physical"] = reason
+            if point is not None:
+                decision["method"] = "PHYSICAL_VERIFIED_RESTORE"
+                return point
+            if not reason.startswith("Physical release points are"):
+                self.event(record, "BACKUP_FALLBACK", f"{reason} Taking the logical point.")
         return self.backups.create(
             record,
             full_req,
             progress=lambda name: self.backup_phase(record, name),
-            migrations=self.rehearsal_migrations(record),
+            migrations=migrations,
         )
 
     def backup_phase(self, record: dict[str, Any], name: str | None) -> None:

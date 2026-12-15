@@ -825,6 +825,69 @@ or starting the compatible release.
    restore database, container or staging directory, inspect the exact failed run
    and verify its identity before any separately approved cleanup.
 
+## Standby physical release points
+
+The release agent can take its pre-migration recovery point from a streaming
+standby instead of a full logical dump. The implementation is in
+`scripts/replica_recovery.py` (standby, snapshot, archive, isolated restore) and
+`scripts/release_physical.py` (gate, maintenance, release-catalogue entry);
+settings are in `infrastructure/replica/production.json`.
+
+**Topology.** The standby `matchforge-standby` shares the primary container's
+network namespace and replicates over `127.0.0.1` through the stock trust rule,
+so no role, password, `pg_hba` or compose change and no primary restart is
+needed. It listens on its socket only. Its slot `matchforge_standby` is bounded
+by `max_slot_wal_keep_size` (16 GB), set with `ALTER SYSTEM` and a reload: a
+standby that falls that far behind loses its slot and is rebuilt; the primary
+never fills its disk for it.
+
+**A point.** `pg_backup_start` on the standby, a reflink copy of its data
+directory, `pg_backup_stop`, then the WAL it needs, with its manifest
+`matchforge-snapshot.json`. Restic then backs the copy up to the internal
+repository under the tag `matchforge-physical-point`, running in a network-less
+container on the Docker VM (the checksum-pinned Linux build from
+`python scripts/install_restic.py --docker-vm`) with the point mounted read-only at
+`/point`. Because every point has that path, Restic finds the previous point and
+skips files whose size and mtime are unchanged; at least once every 24 hours a
+point re-reads every file. The point's checksum is the Restic root tree ID, which
+binds every file's content. It is then restored into a network-less
+container, recovered to the stop LSN, promoted and checked with `pg_amcheck`, its
+system identifier and migration ledger compared. Only then is it recorded.
+
+**Acceptance.** On a 31 GB test cluster a point reached a verified state in 373 s
+(first), 518 s (after writes across every file) and 610 s (after production's
+measured write pattern), against the 35-minute production logical median; restore
+took 68 to 84 s against 704 s for `pg_restore`. All 18 scenarios passed, including
+machine loss from the drive copy
+([evidence](evidence/replica-standby-acceptance-2026-12-15.json)).
+
+**Gate.** `mode` is `OFF`, `STANDBY` (keep the standby and take scheduled points,
+never use them for a release) or `GATE`. In `GATE` a release that needs a
+verified restore uses a physical point only when the standby is `HEALTHY` and a
+physical point of the operating cluster itself (same system identifier) passed
+the isolated restore within `evidence_days`. The release's migrations are
+rehearsed on the promoted clone, which must be network-less, publish no port
+and carry the verifier label. Otherwise, or on any failure, the agent records
+`BACKUP_FALLBACK` with the reason and takes the logical point as before.
+
+**Maintenance and retention.** Between releases, under the `release-backups`
+lock, the agent restarts or rebuilds a stopped, disconnected or slot-less
+standby and takes a scheduled physical point every `point_interval_hours`. The
+newest `keep_archives` physical archives and every one the release catalogue
+references are kept. Logical scheduled points, operation backups and their
+retention are unchanged.
+
+**Copies.** Physical release points are copied to the enrolled drive newest
+first like logical ones. A copy counts only when the copied snapshot has the same
+root tree and a full read-back decrypts every blob and lists `backup_label`,
+`global/pg_control` and the manifest.
+
+**Restore.** Restore the snapshot's `/point` directory (`restic restore
+<snapshot>:/point --target <empty data directory>`) and start it with
+`recovery_target = 'immediate'`, which stops where the copy becomes consistent
+(the manifest's stop LSN) without needing later WAL, then promote it;
+`python -m scripts.replica_recovery restore` does this into an isolated container.
+
 ## Physical backups and PITR
 
 Keep logical dumps and encrypted Restic snapshots as the operating recovery
