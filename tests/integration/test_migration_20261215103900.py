@@ -78,6 +78,19 @@ def test_market_threshold_migration_seeds_and_enforces_constraints() -> None:
                 (event_row[0],),
             )
 
+        # Committed product events accept the report + fixture threshold invalidation shape.
+        c.execute(
+            "SELECT football.stage_product_events(%s::jsonb)",
+            (
+                '[{"scope":"admin:sync","entity_type":"report",'
+                '"entity_id":"00000000-0000-0000-0000-000000000001",'
+                '"changes":["thresholds"],"invalidates":["market_thresholds","high_probability_markets"]},'
+                '{"scope":"fixtures:2026-12-15","entity_type":"fixture",'
+                '"entity_id":"00000000-0000-0000-0000-000000000002",'
+                '"changes":["thresholds"],"invalidates":["high_probability_markets"]}]',
+            ),
+        )
+
         _migrate(url, "down-to", PREVIOUS)
         exists = c.execute(
             "SELECT to_regclass('football.market_catalogue')"

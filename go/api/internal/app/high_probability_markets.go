@@ -233,6 +233,14 @@ func validProbability(value float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0.0 && value <= 1.0
 }
 
+func isProductionEnabledMarket(catalogue map[string]MarketCatalogueEntry, marketID string) (MarketCatalogueEntry, bool) {
+	entry, ok := catalogue[marketID]
+	if !ok || entry.Deprecated || !entry.PredictionEnabled || entry.SupportStatus != "PREDICTION_ENABLED" {
+		return MarketCatalogueEntry{}, false
+	}
+	return entry, true
+}
+
 func extractCandidateSelections(
 	record eligibleForecastRecord,
 	catalogue map[string]MarketCatalogueEntry,
@@ -242,19 +250,17 @@ func extractCandidateSelections(
 		if err := json.Unmarshal(record.Interpretation, &report); err == nil && len(report.Markets) > 0 {
 			out := make([]candidateMarketSelection, 0, len(report.Markets)*2)
 			for _, market := range report.Markets {
-				catEntry, inCat := catalogue[market.MarketID]
-				if inCat && catEntry.Deprecated {
+				catEntry, ok := isProductionEnabledMarket(catalogue, market.MarketID)
+				if !ok {
 					continue
 				}
 				marketName := market.Label
 				category := market.Group
-				if inCat {
-					if catEntry.DisplayName != "" {
-						marketName = catEntry.DisplayName
-					}
-					if catEntry.Category != "" {
-						category = catEntry.Category
-					}
+				if catEntry.DisplayName != "" {
+					marketName = catEntry.DisplayName
+				}
+				if catEntry.Category != "" {
+					category = catEntry.Category
 				}
 				for _, sel := range market.Selections {
 					if !sel.Exact || sel.Probability == nil || !validProbability(*sel.Probability) {
@@ -316,17 +322,16 @@ func extractPublishedScalarSelections(
 		if !ok || !validProbability(val) {
 			continue
 		}
+		entry, ok := isProductionEnabledMarket(catalogue, m.marketID)
+		if !ok {
+			continue
+		}
 		name, cat := m.defaultName, m.defaultCat
-		if entry, exists := catalogue[m.marketID]; exists {
-			if entry.Deprecated {
-				continue
-			}
-			if entry.DisplayName != "" {
-				name = entry.DisplayName
-			}
-			if entry.Category != "" {
-				cat = entry.Category
-			}
+		if entry.DisplayName != "" {
+			name = entry.DisplayName
+		}
+		if entry.Category != "" {
+			cat = entry.Category
 		}
 		out = append(out, candidateMarketSelection{
 			MarketID:       m.marketID,
@@ -339,15 +344,13 @@ func extractPublishedScalarSelections(
 	}
 	if bttsYes, ok := probs["btts_yes"]; ok && validProbability(bttsYes) {
 		bttsNo := 1.0 - bttsYes
-		if validProbability(bttsNo) {
+		if entry, ok := isProductionEnabledMarket(catalogue, "BTTS"); ok && validProbability(bttsNo) {
 			name, cat := "Both Teams to Score (BTTS)", "GOALS"
-			if entry, exists := catalogue["BTTS"]; exists && !entry.Deprecated {
-				if entry.DisplayName != "" {
-					name = entry.DisplayName
-				}
-				if entry.Category != "" {
-					cat = entry.Category
-				}
+			if entry.DisplayName != "" {
+				name = entry.DisplayName
+			}
+			if entry.Category != "" {
+				cat = entry.Category
 			}
 			out = append(out, candidateMarketSelection{
 				MarketID:       "BTTS",
@@ -362,15 +365,13 @@ func extractPublishedScalarSelections(
 	home, okH := probs["home"]
 	draw, okD := probs["draw"]
 	away, okA := probs["away"]
-	if okH && okD && okA && validProbability(home) && validProbability(draw) && validProbability(away) {
+	if dcEntry, ok := isProductionEnabledMarket(catalogue, "DOUBLE_CHANCE"); ok && okH && okD && okA && validProbability(home) && validProbability(draw) && validProbability(away) {
 		dcName, dcCat := "Double Chance", "MATCH_RESULT"
-		if entry, exists := catalogue["DOUBLE_CHANCE"]; exists && !entry.Deprecated {
-			if entry.DisplayName != "" {
-				dcName = entry.DisplayName
-			}
-			if entry.Category != "" {
-				dcCat = entry.Category
-			}
+		if dcEntry.DisplayName != "" {
+			dcName = dcEntry.DisplayName
+		}
+		if dcEntry.Category != "" {
+			dcCat = dcEntry.Category
 		}
 		dcSelections := []struct {
 			key   string

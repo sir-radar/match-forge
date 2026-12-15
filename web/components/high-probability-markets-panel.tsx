@@ -105,8 +105,8 @@ export function HighProbabilityMarketsPanel({ data, loading, error, retry }: Pro
       </div>
 
       <p className="text-xs text-mf-muted">
-        Model probabilities reflect calibrated outcome likelihoods against configured qualification
-        thresholds, not betting value, edge, or profitability.
+        Thresholds filter on predicted model probability; an 80% default does not imply 80%
+        historical accuracy, realized hit rate, or betting value.
       </p>
     </div>
   );

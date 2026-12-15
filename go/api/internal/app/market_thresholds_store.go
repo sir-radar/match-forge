@@ -153,6 +153,15 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 			WHERE reg.artifact_sha256 = f.model_artifact_sha256
 			  AND reg.lifecycle_state IN ('RESEARCH', 'CHALLENGER', 'RETIRED')
 		  )
+		  AND (
+			NOT EXISTS (SELECT 1 FROM football.runtime_model_registrations)
+			OR EXISTS (
+				SELECT 1
+				FROM football.runtime_model_registrations champ
+				WHERE champ.artifact_sha256 = f.model_artifact_sha256
+				  AND champ.lifecycle_state = 'CHAMPION'
+			)
+		  )
 		ORDER BY f.fixture_id, f.model_label, f.model_algorithm_version, f.created_at DESC, f.forecast_id DESC
 	`, fixtureIDs)
 	if err != nil {
@@ -454,7 +463,7 @@ func stageThresholdChangeProductEvents(ctx context.Context, tx pgx.Tx) error {
 	}
 	items = append(items, stagedItem{
 		Scope:       adminSyncScope,
-		EntityType:  "market_thresholds",
+		EntityType:  "report",
 		EntityID:    "00000000-0000-0000-0000-000000000001",
 		Changes:     []string{"thresholds"},
 		Invalidates: []string{"market_thresholds", "high_probability_markets"},

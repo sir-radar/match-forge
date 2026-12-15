@@ -153,6 +153,8 @@ describe("High-Probability Markets Discovery UI", () => {
     await screen.findByText("Over 1.5 Goals");
     expect(screen.getByText("87.00%")).toBeTruthy();
     expect(screen.getByText("82.50%")).toBeTruthy();
+    expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/an 80% default does not imply 80% historical accuracy/i)).toBeTruthy();
     unmount();
 
     render(<ExpandedFixture fixture={plainFixture} competition={group.competition} />);

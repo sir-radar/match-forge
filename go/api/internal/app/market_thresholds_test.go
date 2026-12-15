@@ -66,13 +66,16 @@ func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	catalogue := map[string]MarketCatalogueEntry{
 		"BTTS": {
-			MarketID: "BTTS", DisplayName: "Both Teams to Score (BTTS)", Category: "GOALS", PredictionEnabled: true,
+			MarketID: "BTTS", DisplayName: "Both Teams to Score (BTTS)", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
 		},
 		"TOTAL_GOALS": {
-			MarketID: "TOTAL_GOALS", DisplayName: "Total Goals", Category: "GOALS", PredictionEnabled: true,
+			MarketID: "TOTAL_GOALS", DisplayName: "Total Goals", Category: "GOALS", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
 		},
 		"DOUBLE_CHANCE": {
-			MarketID: "DOUBLE_CHANCE", DisplayName: "Double Chance", Category: "MATCH_RESULT", PredictionEnabled: true,
+			MarketID: "DOUBLE_CHANCE", DisplayName: "Double Chance", Category: "MATCH_RESULT", PredictionEnabled: true, SupportStatus: "PREDICTION_ENABLED",
+		},
+		"CORNERS_TOTAL": {
+			MarketID: "CORNERS_TOTAL", DisplayName: "Corners Total", Category: "CORNERS", PredictionEnabled: false, SupportStatus: "RESEARCH_ONLY",
 		},
 	}
 	policy := ThresholdPolicy{
@@ -103,6 +106,19 @@ func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
 				"market_id": "DOUBLE_CHANCE", "group": "MATCH_RESULT", "label": "Double Chance",
 				"selections": []map[string]any{
 					{"key": "HOME_OR_DRAW", "label": "1X", "probability": 0.87, "exact": true},
+				},
+			},
+			// Non-production and uncatalogued markets must never qualify even at 95%.
+			{
+				"market_id": "CORNERS_TOTAL", "group": "CORNERS", "label": "Corners Total",
+				"selections": []map[string]any{
+					{"key": "OVER_8_5", "label": "Over 8.5", "probability": 0.95, "exact": true},
+				},
+			},
+			{
+				"market_id": "UNCATALOGUED_MARKET", "group": "GOALS", "label": "Uncatalogued",
+				"selections": []map[string]any{
+					{"key": "YES", "label": "Yes", "probability": 0.95, "exact": true},
 				},
 			},
 		},
@@ -158,6 +174,11 @@ func TestEvaluateHighProbabilityMarketsBoundariesAndMultiModel(t *testing.T) {
 	if entries[2].MarketID != "BTTS" || entries[2].ModelID != "model-a" || entries[2].Probability != 0.80 {
 		t.Fatalf("unexpected third entry: %+v", entries[2])
 	}
+	for _, entry := range entries {
+		if entry.BookmakerOdds != nil {
+			t.Fatalf("expected nil BookmakerOdds without blocking qualification, got %+v", entry.BookmakerOdds)
+		}
+	}
 }
 
 type thresholdStoreStub struct {
@@ -189,16 +210,27 @@ func TestMarketThresholdAdminAuthAndValidation(t *testing.T) {
 		stub,
 	)
 
-	// Unauthorized POST without owner credential -> 403
-	req := httptest.NewRequest(http.MethodPost, "/v1/admin/market-thresholds/global", bytes.NewBufferString(`{"threshold_pct":75,"expected_version":1}`))
-	req.Host = "127.0.0.1:8080"
-	req.RemoteAddr = "127.0.0.1:54321"
-	req.Header.Set("Origin", "http://127.0.0.1:3000")
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	application.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("unauthorized POST status = %d, want 403", rec.Code)
+	// Unauthorized POSTs without owner credential -> 403 across all mutation endpoints
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/v1/admin/market-thresholds/global", `{"threshold_pct":75,"expected_version":1}`},
+		{"/v1/admin/market-thresholds/markets/BTTS", `{"threshold_pct":70,"expected_version":0}`},
+		{"/v1/admin/market-thresholds/markets/BTTS/reset", `{"expected_version":1}`},
+		{"/v1/admin/market-thresholds/reset-all", `{"expected_global_version":1}`},
+		{"/v1/admin/market-thresholds/restore", `{"event_id":"11111111-1111-4111-8111-111111111111","expected_version":1}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		req.Host = "127.0.0.1:8080"
+		req.RemoteAddr = "127.0.0.1:54321"
+		req.Header.Set("Origin", "http://127.0.0.1:3000")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("unauthorized POST %s status = %d, want 403", tc.path, rec.Code)
+		}
 	}
 
 	// Authorized POST with owner credential -> 200

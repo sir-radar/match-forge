@@ -222,7 +222,7 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
           <div>
             <h2 className="text-base font-semibold text-mf-ink">Global Default Threshold</h2>
             <p className="text-xs text-mf-muted">
-              Every market without an individual override inherits this threshold. Current:{" "}
+              Every market without an individual override inherits this threshold (an 80% default is a model-probability cutoff, not a guarantee of 80% historical accuracy). Current:{" "}
               <strong className="font-mono text-mf-primary">{data.global.default_threshold_pct.toFixed(2)}%</strong> ·{" "}
               Updated {formatDateTime(data.global.updated_at)} by {data.global.updated_by} ·{" "}
               {overriddenCount} {overriddenCount === 1 ? "override" : "overrides"} active across {data.markets.length} markets ({enabledCount} prediction-enabled)
