@@ -15,10 +15,15 @@ export type ReleaseBackupTimings = {
   dump_and_upload_seconds?: number; checksum_read_seconds?: number; stage_and_checksum_seconds?: number;
   archive_list_seconds?: number; restore_seconds?: number; restore_plan?: ReleaseRestorePlan;
   cleanup_seconds?: number; retention_seconds?: number; retention_and_copy_seconds?: number;
+  rehearsal_schema_seconds?: number; rehearsal_restore_seconds?: number; rehearsal_verify_seconds?: number;
 };
 export type ReleaseBackupPoint = {
   destination: string; snapshot_id: string; scope: string; scope_note: string; captured_at: string; verified_at: string; bytes?: number; toc_entries?: number;
-  restore_rehearsal: { status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null; server_settings?: string } | null;
+  target_tables?: string[];
+  restore_rehearsal: {
+    status: string; duration_seconds: number; mode?: string; jobs?: number; fallback?: string | null; server_settings?: string;
+    sequences_checked?: number; foreign_keys_checked?: number; views_checked?: number;
+  } | null;
   timings?: ReleaseBackupTimings;
 };
 type RestoreSample = { sha: string; bytes: number; seconds: number; mode?: string };
@@ -699,6 +704,21 @@ const EFFECT_LABELS: Record<string, string> = {
 export const effectLabel = (effect: string | undefined) => (effect && EFFECT_LABELS[effect]) ?? effect ?? "Not recorded";
 const RESTORE_MODES: Record<string, string> = {
   STAGED_PARALLEL: "Staged archive, parallel restore", STAGED_SERIAL: "Staged archive, serial restore", SERIAL_STREAM: "Serial streamed restore",
+  TARGETED_DATA_INTO_SCHEMA: "Targeted rows restored into the operating schema",
+};
+/** Whether a point can bring back the whole database or only some of its tables. */
+export const backupScopeLabel = (point: Pick<ReleaseBackupPoint, "scope" | "target_tables">) => {
+  if (point.scope === "TARGETED_TABLES") {
+    const count = point.target_tables?.length ?? 0;
+    return `Targeted · ${count} table${count === 1 ? "" : "s"}`;
+  }
+  return point.scope === "CLUSTER" ? "Complete · whole cluster" : "Complete · whole database";
+};
+/** A point is restore-verified only when its rehearsal passed; older targeted points never had one. */
+export const rehearsalStatusLabel = (point: Pick<ReleaseBackupPoint, "restore_rehearsal">) => {
+  const status = point.restore_rehearsal?.status;
+  if (!status) return "Restore not rehearsed";
+  return status === "PASS" ? "Restore rehearsal passed" : `Restore rehearsal ${status.toLowerCase()}`;
 };
 export const restoreModeLabel = (mode: string | undefined) => mode ? RESTORE_MODES[mode] ?? mode : "Serial streamed restore";
 const BACKUP_METHODS: Record<string, string> = {

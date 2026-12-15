@@ -6,7 +6,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { TableScroll } from "@/components/table-scroll";
 import { DISPLAY_TIME_ZONE } from "@/lib/display-date";
 import { safeHttpUrl } from "@/lib/url";
-import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
+import { BUILD_CACHE_LABELS, RELEASE_GATES, RELEASE_STEPS, backupMethodLabel, backupRequirementLabel, backupScopeLabel, effectLabel, gateLabel, operationLabel, operationNextStep, operationProgress, operationWorkerLabel, rehearsalStatusLabel, releaseStateLabel, requestBuildCachePrune, requestOperationRetry, requestReleaseExemption, requestReleaseRetry, restoreModeLabel, seconds, setDeploymentPause, setOperationPause, shortSha, stepLabel, watchReleases, type BuildCacheName, type BuildCacheRequest, type DuplicateSweepSummary, type ReleaseBackupCopyStatus, type ReleaseBackupDestination, type ReleaseBackupLocation, type ReleaseBackupPhysical, type ReleaseBackupPoint, type ReleaseBackups, type ReleaseManualExemption, type ReleaseMotherPRExemption, type ReleaseOperation, type ReleaseRecord, type ReleaseView } from "@/lib/releases";
 
 const panel = "rounded-sm border border-mf-highest bg-mf-lowest p-5";
 const count = (value: number) => value.toLocaleString("en-GB");
@@ -642,8 +642,12 @@ function RehearsalTiming({ rehearsal }: { rehearsal: NonNullable<ReleaseBackupPo
 
 function BackupTimeline({ point }: { point: ReleaseBackupPoint }) {
   const timings = point.timings ?? {}, rehearsal = point.restore_rehearsal, plan = timings.restore_plan;
+  const targeted = point.scope === "TARGETED_TABLES";
   return <div>
     <h3>Release point</h3>
+    <p>{backupScopeLabel(point)} · {rehearsalStatusLabel(point)}{targeted && point.target_tables && point.target_tables.length > 0 && <> · <code>{point.target_tables.join(", ")}</code></>}</p>
+    {targeted && <p>Restores only these tables into the existing schema. A complete point is still needed to recover the whole database.</p>}
+    {targeted && rehearsal?.status === "PASS" && <p>Checked after restore: row counts and the migration ledger, {rehearsal.sequences_checked ?? 0} owned sequence(s), {rehearsal.foreign_keys_checked ?? 0} foreign key(s), {rehearsal.views_checked ?? 0} dependent view(s).</p>}
     <dl className="grid gap-3 sm:grid-cols-3">
       <div><dt>Dump and encrypted upload</dt><dd>{seconds(timings.dump_and_upload_seconds)}{point.bytes !== undefined && ` · ${gb(point.bytes)}`}</dd></div>
       <div><dt>{timings.checksum_read_seconds !== undefined && timings.archive_list_seconds === undefined ? "Checksum and archive listing" : "Checksum verification"}</dt><dd>{timings.stage_and_checksum_seconds !== undefined ? `${seconds(timings.stage_and_checksum_seconds)} · one read, staged for restore` : seconds(timings.checksum_read_seconds)}</dd></div>
@@ -911,6 +915,7 @@ function ReleaseHistory({ releases, pagination, latestId }: Pick<ReleaseView, "r
         <td><GateList record={record} /></td>
         <td>{record.backup_requirement && <p>{backupRequirementLabel(record.backup_requirement)}</p>}
           {record.backup_point ? <>{record.backup_point.destination} · <code>{shortSha(record.backup_point.snapshot_id)}</code>
+            <p>{backupScopeLabel(record.backup_point)} · {rehearsalStatusLabel(record.backup_point)}</p>
             {record.backup_point.restore_rehearsal && <p><RehearsalTiming rehearsal={record.backup_point.restore_rehearsal} /></p>}
             <RestoreComparison comparison={record.restore_comparison} /></> : gateLabel(record.gates.backup)}</td>
         <td><HistoryOutcome record={record} showDetails={record.release_id !== latestId} /></td>
