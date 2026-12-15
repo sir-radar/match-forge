@@ -5,7 +5,7 @@ import { ActionButton, SourceActionError } from "@/components/external-sources/o
 import { Input } from "@/components/ui/input";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { useRequest } from "@/components/backup/use-request";
-import { backupApi, BackupRequestError, destinationLabel, formatBytes, formatDate, retentionReasonLabel, type BackupRetention, type BackupView, type RetentionItem } from "@/lib/backup";
+import { backupApi, BackupRequestError, destinationLabel, destinationPath, formatBytes, formatDate, retentionReasonLabel, type BackupRetention, type BackupView, type RetentionItem } from "@/lib/backup";
 
 const COUNTS = [["keep_last", "Latest"], ["keep_daily", "Daily"], ["keep_weekly", "Weekly"], ["keep_monthly", "Monthly"]] as const;
 const DEFAULT: BackupRetention = { enabled: true, keep_last: 7, keep_daily: 7, keep_weekly: 4, keep_monthly: 6 };
@@ -24,7 +24,9 @@ function Destination({ initial }: { initial: BackupView["destination"] }) {
   return <section aria-labelledby="backup-destination" className="grid gap-3">
     <h3 id="backup-destination" className="font-semibold">Destination</h3>
     <dl className="grid grid-cols-2 gap-4">
-      <Fact label="Location">{destinationLabel(place)}</Fact>
+      <Fact label="Location">{destinationLabel(place)}
+        {destinationPath(place) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(place)}</code>}
+      </Fact>
       <Fact label="Connection">{!check ? "Not checked yet" : connected ? "Connected" : check.message}</Fact>
       {place?.kind === "S3" && <>
         <Fact label="Region">{place.region || "Not set"}</Fact>

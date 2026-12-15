@@ -91,12 +91,13 @@ type BackupJobView struct {
 	PausedAt            *time.Time `json:"paused_at"`
 	FinishedAt          *time.Time `json:"finished_at"`
 	// Stale means the worker stopped reporting; the system recovers it by itself.
-	Stale       bool   `json:"stale"`
-	CanPause    bool   `json:"can_pause"`
-	CanResume   bool   `json:"can_resume"`
-	CanCancel   bool   `json:"can_cancel"`
-	CanRetry    bool   `json:"can_retry"`
-	PauseEffect string `json:"pause_effect,omitempty"`
+	Stale       bool           `json:"stale"`
+	CanPause    bool           `json:"can_pause"`
+	CanResume   bool           `json:"can_resume"`
+	CanCancel   bool           `json:"can_cancel"`
+	CanRetry    bool           `json:"can_retry"`
+	PauseEffect string         `json:"pause_effect,omitempty"`
+	Destination map[string]any `json:"destination,omitempty"`
 }
 
 // backupPauseEffects says what a pause keeps, which depends on the step it interrupts.
@@ -119,6 +120,7 @@ func (job backupJob) view(now time.Time) *BackupJobView {
 		RequestedAt: job.RequestedAt, StartedAt: job.StartedAt, UpdatedAt: job.UpdatedAt,
 		HeartbeatAt: job.HeartbeatAt, PausedAt: job.PausedAt, FinishedAt: job.FinishedAt,
 		CanPause: job.canPause(), CanResume: job.State == backupPaused, CanCancel: job.canCancel(), CanRetry: job.canRetry(),
+		Destination: job.Destination,
 	}
 	if job.State == backupQueued && job.NextAttemptAt.After(now) {
 		view.NextAttemptAt = &job.NextAttemptAt
@@ -151,15 +153,17 @@ type BackupRecord struct {
 	VerifiedAt   *time.Time `json:"verified_at"`
 	// OriginalBytes is what the backup restores to. AddedBytes is what it added to the
 	// repository after compression and deduplication.
-	OriginalBytes *int64 `json:"original_bytes"`
-	AddedBytes    *int64 `json:"added_bytes"`
-	CanRetry      bool   `json:"can_retry"`
+	OriginalBytes *int64         `json:"original_bytes"`
+	AddedBytes    *int64         `json:"added_bytes"`
+	CanRetry      bool           `json:"can_retry"`
+	Destination   map[string]any `json:"destination,omitempty"`
 }
 
 const backupRecordSelect = `SELECT job_id::text, source, trigger, state, scope, requested_at, started_at,
 	finished_at, snapshot_id, protected, expired_at, error_code, error_message,
 	(summary->>'captured_at')::timestamptz, (summary->>'verified_at')::timestamptz,
-	(summary->>'logical_bytes')::bigint, (summary->>'data_added_packed_bytes')::bigint
+	(summary->>'logical_bytes')::bigint, (summary->>'data_added_packed_bytes')::bigint,
+	summary->'destination'
 	FROM football.backup_history `
 
 func scanBackupRecord(row pgx.CollectableRow) (BackupRecord, error) {
@@ -167,7 +171,7 @@ func scanBackupRecord(row pgx.CollectableRow) (BackupRecord, error) {
 	err := row.Scan(&record.ID, &record.Source, &record.Trigger, &record.State, &record.Scope,
 		&record.RequestedAt, &record.StartedAt, &record.FinishedAt, &record.SnapshotID, &record.Protected,
 		&record.ExpiredAt, &record.ErrorCode, &record.ErrorMessage, &record.CapturedAt, &record.VerifiedAt,
-		&record.OriginalBytes, &record.AddedBytes)
+		&record.OriginalBytes, &record.AddedBytes, &record.Destination)
 	record.CanRetry = record.Source == "JOB" &&
 		backupJob{State: record.State, ErrorCode: record.ErrorCode}.canRetry()
 	return record, err

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Fact, Modal, Problem } from "@/components/backup/modal";
 import { useRequest } from "@/components/backup/use-request";
-import { backupApi, backupScopeLabel, formatBytes, type BackupPreflight } from "@/lib/backup";
+import { backupApi, backupScopeLabel, destinationLabel, destinationPath, formatBytes, type BackupPreflight } from "@/lib/backup";
 
 /** Checks the destination, files and space, shows what the backup covers, then starts it. */
 export function StartDialog({ onClose }: { onClose: () => void }) {
@@ -22,7 +22,12 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
   return <Modal title="Back up now" onClose={onClose}>
     {pending === "check" && <p role="status" className="text-sm">Checking the destination, files and free space…</p>}
     {preflight && pending !== "check" && <p role={ready ? undefined : "alert"} className={`text-sm ${ready ? "" : "text-mf-error"}`}>{preflight.message}</p>}
+    {!ready && preflight && pending !== "check" && <DetectedDrives preflight={preflight} />}
     {ready && <dl className="grid grid-cols-2 gap-4">
+      <Fact label="Destination">{destinationLabel(preflight.destination)}
+        {destinationPath(preflight.destination) && <code className="mf-muted mt-0.5 block text-xs break-all">{destinationPath(preflight.destination)}</code>}
+      </Fact>
+      <Fact label="Destination free space">{preflight.drive ? `${formatBytes(preflight.drive.free_bytes)} of ${formatBytes(preflight.drive.capacity_bytes)} (${preflight.drive.filesystem})` : "Object storage"}</Fact>
       <Fact label="Covers">{backupScopeLabel(preflight.scope)}</Fact>
       <Fact label="Data to back up">About {formatBytes(preflight.capture_bytes)}</Fact>
       <Fact label="Registered files">{preflight.referenced_files.toLocaleString("en-GB")}</Fact>
@@ -35,6 +40,21 @@ export function StartDialog({ onClose }: { onClose: () => void }) {
       {!ready && <button type="button" className="mf-button" disabled={pending !== null} onClick={() => void check()}>Check again</button>}
     </div>
   </Modal>;
+}
+
+function DetectedDrives({ preflight }: { preflight: BackupPreflight }) {
+  const expectedPath = destinationPath(preflight.destination);
+  const drives = preflight.detected_drives ?? [];
+  if (!expectedPath && drives.length === 0) return null;
+  return <div className="grid gap-2 rounded-sm border border-mf-highest p-3 text-xs">
+    {expectedPath && <p>Expected destination: <code className="break-all">{expectedPath}</code></p>}
+    {drives.length > 0 ? <div>
+      <p className="font-semibold">Detected external drives:</p>
+      <ul className="mt-1 grid gap-1">{drives.map((drive) => <li key={drive.volume_uuid || drive.mount_point}>
+        {drive.volume_name ?? "External volume"} ({drive.mount_point}) · {formatBytes(drive.free_bytes)} free{drive.enrolled ? " · enrolled" : " · not enrolled"}
+      </li>)}</ul>
+    </div> : <p className="mf-muted">No external drives detected.</p>}
+  </div>;
 }
 
 function Exclusions({ preflight }: { preflight: BackupPreflight }) {

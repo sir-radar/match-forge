@@ -14,7 +14,9 @@ from scripts.backup_destination import (
     BackupError,
     Restic,
     credential_environment,
+    discover_external_drives,
     require_capacity,
+    revalidate_destination,
     validate_volume,
 )
 from scripts.recovery_files import RecoveryReferenceError
@@ -176,3 +178,63 @@ def test_failed_restic_command_records_private_cause(
     assert diagnostic["private_restic_command"] == "backup"
     assert diagnostic["private_restic_exit_code"] == 1
     assert "already locked" in diagnostic["private_restic_stderr"]
+
+
+def test_discover_external_drives_and_revalidate_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plistlib
+
+    list_plist = plistlib.dumps(
+        {
+            "AllDisksAndPartitions": [
+                {
+                    "DeviceIdentifier": "disk4",
+                    "APFSVolumes": [{"DeviceIdentifier": "disk4s1", "MountPoint": str(tmp_path)}],
+                }
+            ]
+        }
+    )
+    info_plist = plistlib.dumps(
+        {
+            "MountPoint": str(tmp_path),
+            "Internal": False,
+            "VolumeName": "MatchForge SSD",
+            "VolumeUUID": "ext-uuid-1",
+            "FilesystemType": "apfs",
+            "Encryption": True,
+            "WritableVolume": True,
+            "BusProtocol": "USB",
+        }
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if cmd[:3] == ["diskutil", "list", "-plist"]:
+            return subprocess.CompletedProcess(cmd, 0, list_plist, b"")
+        return subprocess.CompletedProcess(cmd, 0, info_plist, b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    drives = discover_external_drives("ext-uuid-1")
+    assert len(drives) == 1
+    assert drives[0]["volume_name"] == "MatchForge SSD"
+    assert drives[0]["mount_point"] == str(tmp_path)
+    assert drives[0]["repository_path"] == str(tmp_path / "MatchForgeBackup")
+    assert drives[0]["enrolled"] is True
+    assert drives[0]["storage"] == "EXTERNAL"
+
+    cfg = BackupConfig(tmp_path, "ext-uuid-1", "repo-1", "", "")
+    described = cfg.describe(drives[0])
+    assert described["volume_name"] == "MatchForge SSD"
+    assert described["repository_path"] == str(tmp_path / "MatchForgeBackup")
+
+    # Unmounted directory at mount point must fail closed as DISCONNECTED, never fall back.
+    monkeypatch.setattr(os.path, "ismount", lambda _p: False)
+    with pytest.raises(BackupError) as disconnected:
+        revalidate_destination(cfg, None)
+    assert disconnected.value.code == "DISCONNECTED"
+
+    # Device ID mismatch must fail closed as WRONG_DRIVE.
+    monkeypatch.setattr(os.path, "ismount", lambda _p: True)
+    with pytest.raises(BackupError) as swapped:
+        revalidate_destination(cfg, -1)
+    assert swapped.value.code == "WRONG_DRIVE"

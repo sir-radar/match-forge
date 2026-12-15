@@ -85,12 +85,28 @@ it("keeps the cancel dialog open with the API's reason when it is refused", asyn
   expect(await screen.findByRole("alert")).toHaveTextContent("This backup has already finished");
 });
 
-it("blocks a start that the preflight refuses", async () => {
-  answers["/admin/api/backup/preview"] = () => Response.json({ state: "DISCONNECTED", message: "Connect the enrolled external drive and retry." });
+it("blocks a start that the preflight refuses and shows detected drives", async () => {
+  answers["/admin/api/backup/preview"] = () => Response.json({
+    state: "DISCONNECTED",
+    message: "Connect the enrolled external drive and retry.",
+    destination: { kind: "DRIVE", mount_path: "/Volumes/MatchForge Backup", repository_path: "/Volumes/MatchForge Backup/MatchForgeBackup" },
+    detected_drives: [{ volume_name: "Other SSD", mount_point: "/Volumes/Other SSD", volume_uuid: "other-1", filesystem: "apfs", filesystem_encrypted: false, free_bytes: 500000000, capacity_bytes: 1000000000, enrolled: false }],
+  });
   show(idle);
   await userEvent.click(screen.getByRole("button", { name: "Back up now" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Connect the enrolled external drive");
+  const dialog = screen.getByRole("dialog", { name: "Back up now" });
+  expect(within(dialog).getByText("/Volumes/MatchForge Backup/MatchForgeBackup")).toBeVisible();
+  expect(within(dialog).getByText(/Other SSD/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Start backup" })).toBeDisabled();
+});
+
+it("shows destination volume name and repository path on active and completed backups", () => {
+  show(fixture);
+  expect(screen.getAllByText(/External drive · MatchForge Backup/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText("/Volumes/MatchForge Backup/MatchForgeBackup").length).toBeGreaterThan(0);
+  emit("view", idle);
+  expect(screen.getByText(/Stored on External drive · MatchForge Backup/)).toBeVisible();
 });
 
 it("explains a failure and offers a retry", async () => {

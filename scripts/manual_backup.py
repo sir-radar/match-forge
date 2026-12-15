@@ -25,6 +25,7 @@ from scripts.backup_destination import (
     BackupConfig,
     BackupError,
     destination,
+    discover_external_drives,
     require_capacity,
 )
 from scripts.backup_job import STAGING, JobControl, JobInterrupted, LocalJob, remove_staged
@@ -109,8 +110,11 @@ def preview(
             if low_space
             else "Preflight passed. Snapshot checksums will be verified during capture."
         ),
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         **estimate,
         "working_bytes": local,
     }
@@ -180,6 +184,9 @@ def admin_action(args: argparse.Namespace, details: dict[str, Any]) -> dict[str,
     scope, inventory = admin_policy()
     details.update(policy_details(scope, inventory))
     config = BackupConfig.selected()
+    details["destination"] = config.describe()
+    if config.store is None:
+        details["detected_drives"] = discover_external_drives(config.volume_uuid)
     if args.action == "check":
         return check_destination(config)
     plan = admin_plan(scope, inventory)
@@ -216,7 +223,12 @@ def admin_run(args: argparse.Namespace, details: dict[str, Any]) -> dict[str, An
             connection.execute(
                 "UPDATE football.backup_jobs SET destination = %s, repository_id = %s "
                 "WHERE job_id = %s AND current_run_id = %s",
-                (json.dumps(config.describe()), config.repository_id, job.job_id, run_id),
+                (
+                    json.dumps(config.describe(destination(config)[1])),
+                    config.repository_id,
+                    job.job_id,
+                    run_id,
+                ),
             )
             remove_finished_staging(connection, job)
         result = run_pipeline(config, plan, job, governed=governed)
@@ -268,8 +280,11 @@ def check_destination(config: BackupConfig) -> dict[str, Any]:
         "state": "READY",
         "message": "The destination accepted a read, a write and a delete.",
         "checked_at": datetime.now(UTC).isoformat(),
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         "has_backups": bool(snapshots),
         "encryption": "AES-256, encrypted before upload",
     }
@@ -280,8 +295,11 @@ def backup_status(config: BackupConfig) -> dict[str, Any]:
     return {
         "state": "READY",
         "message": "Enrolled encrypted repository is available.",
-        "destination": config.describe(),
+        "destination": config.describe(volume),
         "drive": volume or None,
+        "detected_drives": discover_external_drives(config.volume_uuid)
+        if config.store is None
+        else [],
         "repository_unlocked": not restic.run("list", "locks").strip(),
     }
 
