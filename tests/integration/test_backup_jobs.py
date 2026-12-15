@@ -516,4 +516,3 @@ def test_capture_excludes_post_snapshot_writes_and_does_not_block_on_long_tx(
         assert report["snapshot_lsn"]
         assert report["snapshot_xid"]
         assert report["relations"]["football.backup_events"]["rows"] == 1
-
