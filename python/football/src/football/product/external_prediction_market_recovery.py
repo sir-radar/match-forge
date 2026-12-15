@@ -12,6 +12,7 @@ from football.markets.rectification import (
     load_active_alias_overrides,
     record_prediction_market_resolution,
 )
+from football.markets.taxonomy import get_market_spec
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,18 +44,15 @@ def _load_recovery_candidates(connection: Any, source_code: str | None) -> list[
                        ep.source_code,
                        ep.market,
                        ep.selection,
-                       coalesce(
-                           (
-                               SELECT ce.original_selection
-                               FROM football.external_prediction_capture_evidence ce
-                               JOIN football.external_prediction_captures c USING (capture_id)
-                               WHERE c.prediction_id = ep.prediction_id
-                                 AND ce.original_selection IS NOT NULL
-                               ORDER BY c.observed_at DESC, ce.capture_id DESC
-                               LIMIT 1
-                           ),
-                           ep.selection
-                       ) AS raw_label,
+                       (
+                           SELECT ce.original_selection
+                           FROM football.external_prediction_capture_evidence ce
+                           JOIN football.external_prediction_captures c USING (capture_id)
+                           WHERE c.prediction_id = ep.prediction_id
+                             AND ce.original_selection IS NOT NULL
+                           ORDER BY c.observed_at DESC, ce.capture_id DESC
+                           LIMIT 1
+                       ) AS original_selection,
                        coalesce(res.approved_immutable, false) AS approved_immutable,
                        coalesce(curr.settlement_state, 'PENDING') AS settlement_state,
                        curr.evidence->>'blocker' AS blocker
@@ -86,6 +84,35 @@ _DATA_BLOCKERS = frozenset(
 )
 
 
+def _interpret_candidate(
+    row: dict[str, Any],
+    overrides: dict[str, tuple[str, str]],
+) -> tuple[str, Any] | None:
+    """Return (raw_label_used, MarketInterpretation) or None if already valid."""
+    src = row["source_code"]
+    orig = row.get("original_selection")
+    sel = row["selection"]
+
+    if row["market"] == "UNMAPPED":
+        first = interpret_market(sel, provider_code=src, alias_overrides=overrides)
+        if first.recognized:
+            return sel, first
+        if orig and orig != sel:
+            second = interpret_market(orig, provider_code=src, alias_overrides=overrides)
+            return orig, second
+        return sel, first
+
+    if get_market_spec(row["market"]) is None:
+        raw = orig or sel
+        return raw, interpret_market(raw, provider_code=src, alias_overrides=overrides)
+
+    if orig:
+        recheck = interpret_market(orig, provider_code=src, alias_overrides=overrides)
+        if recheck.recognized and (recheck.market_id, recheck.selection) != (row["market"], sel):
+            return orig, recheck
+    return None
+
+
 def _apply_row_recovery(
     connection: Any,
     row: dict[str, Any],
@@ -97,11 +124,11 @@ def _apply_row_recovery(
     if row["approved_immutable"]:
         return "SKIPPED_IMMUTABLE", False
 
-    interpreted = interpret_market(
-        row["raw_label"],
-        provider_code=row["source_code"],
-        alias_overrides=overrides,
-    )
+    candidate = _interpret_candidate(row, overrides)
+    if candidate is None:
+        return "UNCHANGED", False
+
+    raw_label, interpreted = candidate
     if not interpreted.recognized:
         return "STILL_UNSUPPORTED", False
 
@@ -121,7 +148,7 @@ def _apply_row_recovery(
         basis=basis,
         reason=f"Historical recovery via {interpreted.matched_rule}",
         evidence={
-            "raw_label": row["raw_label"],
+            "raw_label": raw_label,
             "matched_rule": interpreted.matched_rule,
         },
     )

@@ -264,3 +264,90 @@ def test_16_to_20_full_pipeline_from_providers_and_idempotency() -> None:
     )
     assert (mo_rows[0].market, mo_rows[0].selection) == ("TOTAL_GOALS", "TOTAL_UNDER_4_5")
     assert uuid.uuid5(uuid.NAMESPACE_DNS, "idempotent") is not None
+
+
+@pytest.mark.parametrize(
+    ("line_key", "goals_half_win", "goals_half_loss"),
+    [
+        ("0_25", (1, 0), (0, 0)),
+        ("0_75", (1, 0), (0, 0)),
+        ("2_25", (2, 1), (1, 1)),
+        ("2_75", (2, 1), (1, 1)),
+        ("3_25", (3, 1), (2, 1)),
+        ("3_75", (3, 1), (2, 1)),
+    ],
+)
+def test_asian_quarter_lines_full_matrix(
+    line_key: str,
+    goals_half_win: tuple[int, int],
+    goals_half_loss: tuple[int, int],
+) -> None:
+    sel = f"TOTAL_OVER_{line_key}"
+    win_res = settle_market("TOTAL_GOALS", sel, _finished(*goals_half_win))
+    assert win_res.state == "WON"
+    loss_res = settle_market("TOTAL_GOALS", sel, _finished(*goals_half_loss))
+    assert loss_res.state == "LOST"
+
+
+@pytest.mark.parametrize(
+    ("market_id", "selection", "expected_blocker"),
+    [
+        ("FIRST_TEAM_TO_SCORE", "HOME", "EVENT_DATA_UNAVAILABLE"),
+        ("LAST_TEAM_TO_SCORE", "AWAY", "EVENT_DATA_UNAVAILABLE"),
+        ("PENALTY_AWARDED", "YES", "EVENT_DATA_UNAVAILABLE"),
+        ("PLAYER_GOALSCORER", "ANYTIME_1", "EVENT_DATA_UNAVAILABLE"),
+        ("PLAYER_ASSISTS", "ANYTIME_1", "EVENT_DATA_UNAVAILABLE"),
+        ("PLAYER_CARDS", "PLAYER_1", "EVENT_DATA_UNAVAILABLE"),
+        ("CORNER_RACE", "FIRST_HOME", "EVENT_DATA_UNAVAILABLE"),
+        ("FIRST_CARD", "FIRST_HOME", "EVENT_DATA_UNAVAILABLE"),
+        ("TEAM_SHOTS", "OVER_9_5", "STATISTIC_DATA_UNAVAILABLE"),
+        ("TEAM_SHOTS_ON_TARGET", "OVER_4_5", "STATISTIC_DATA_UNAVAILABLE"),
+        ("TEAM_OFFSIDES", "OVER_3_5", "STATISTIC_DATA_UNAVAILABLE"),
+        ("TEAM_FOULS", "OVER_20_5", "STATISTIC_DATA_UNAVAILABLE"),
+    ],
+)
+def test_awaiting_data_markets_stay_pending_with_explicit_blocker(
+    market_id: str, selection: str, expected_blocker: str
+) -> None:
+    res = settle_market(market_id, selection, _finished(2, 1))
+    assert (res.state, res.blocker) == ("PENDING", expected_blocker)
+
+
+def test_soccervital_and_predictz_cross_provider_and_unmapped_retention() -> None:
+    from football.product.external_prediction_providers import parse_predictz, parse_soccervital
+
+    sv_html = """
+    <input id="date_picker" value="15-12-2026" />
+    <table class="main">
+      <tr><td class="flag">England</td><td><a href="/table-1">Premier League</a></td></tr>
+      <tr>
+        <td class="hometeam">Arsenal</td><td class="awayteam">Chelsea</td>
+        <td><a class="timegame" href="/match/1">15:00</a></td>
+        <td class="center32">1.80</td><td class="center32">3.40</td><td class="center32">4.50</td>
+        <td class="center32">1</td><td class="center32">O</td>
+        <td class="center32">Exotic SV Tip</td>
+      </tr>
+    </table>
+    """
+    sv_rows = parse_soccervital(sv_html, TARGET_DATE, "https://www.soccervital.com/")
+    assert [(r.market, r.selection, r.original_selection) for r in sv_rows] == [
+        ("RESULT_1X2", "HOME_WIN", "1"),
+        ("TOTAL_GOALS", "TOTAL_OVER_2_5", "O"),
+        ("UNMAPPED", "Exotic SV Tip", "Exotic SV Tip"),
+    ]
+
+    pz_html = """
+    <h1>15th December 2026</h1>
+    <div class="pttable">
+      <div class="ptlg"><a href="/tips">Premier League Tips</a></div>
+      <div class="pttr ptcnt">
+        <div class="ptgame"><a href="/m/1">Arsenal vs Chelsea</a></div>
+        <div class="ptpredboxsml">Home 2-1</div>
+      </div>
+    </div>
+    """
+    pz_rows = parse_predictz(pz_html, TARGET_DATE, "https://www.predictz.com/predictions/")
+    assert [(r.market, r.selection) for r in pz_rows] == [
+        ("RESULT_1X2", "HOME_WIN"),
+        ("CORRECT_SCORE", "SCORE_2_1"),
+    ]

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func (store *PostgresProductStore) marketCoverageReport(ctx context.Context, sou
 		               'QUALIFIED_SCORE_UNAVAILABLE','MATCH_NOT_FINISHED','EVENT_DATA_UNAVAILABLE'
 		           ))::int AS awaiting_data,
 		       count(DISTINCT ep.market) FILTER (WHERE ep.market <> 'UNMAPPED')::int AS distinct_markets
-		FROM football.external_prediction_effective ep
+		FROM football.external_prediction_current ep
 		LEFT JOIN football.external_prediction_current_results res USING (prediction_id)
 		WHERE ($1::text = '' OR ep.source_code = $1::text)
 		GROUP BY ep.source_code
@@ -158,7 +159,7 @@ func (store *PostgresProductStore) marketCoverageReport(ctx context.Context, sou
 		       ep.selection AS raw_label,
 		       count(*)::int AS occurrences,
 		       (ARRAY_AGG(ep.prediction_id::text ORDER BY ep.collected_at DESC))[1:5] AS sample_ids
-		FROM football.external_prediction_effective ep
+		FROM football.external_prediction_current ep
 		WHERE ep.market = 'UNMAPPED'
 		  AND ($1::text = '' OR ep.source_code = $1::text)
 		GROUP BY ep.source_code, ep.selection
@@ -184,7 +185,7 @@ func (store *PostgresProductStore) marketCoverageReport(ctx context.Context, sou
 	blockerRows, err := store.pool.Query(ctx, `
 		SELECT COALESCE(NULLIF(res.evidence->>'blocker',''), 'NONE') AS blocker,
 		       count(*)::int AS n
-		FROM football.external_prediction_effective ep
+		FROM football.external_prediction_current ep
 		LEFT JOIN football.external_prediction_current_results res USING (prediction_id)
 		WHERE COALESCE(res.settlement_state, 'PENDING') = 'PENDING'
 		  AND ($1::text = '' OR ep.source_code = $1::text)
@@ -204,6 +205,20 @@ func (store *PostgresProductStore) marketCoverageReport(ctx context.Context, sou
 	}
 	if err := blockerRows.Err(); err != nil {
 		return report, err
+	}
+
+	var errorCount int
+	if err := store.pool.QueryRow(ctx, `
+		SELECT count(*)::int
+		FROM football.external_prediction_current ep
+		JOIN football.external_prediction_refresh_work w USING (prediction_id)
+		WHERE w.failure_count > 0
+		  AND ($1::text = '' OR ep.source_code = $1::text)
+	`, sourceFilter).Scan(&errorCount); err != nil {
+		return report, productQueryError(err)
+	}
+	if report.TotalPredictions > 0 {
+		report.SettlementErrorPct = float64(errorCount) / float64(report.TotalPredictions)
 	}
 
 	recRows, err := store.pool.Query(ctx, `
@@ -226,6 +241,14 @@ func (store *PostgresProductStore) marketCoverageReport(ctx context.Context, sou
 	return report, recRows.Err()
 }
 
+func normalizeMarketAliasKey(raw string) string {
+	replacer := strings.NewReplacer(
+		"\u2010", "-", "\u2011", "-", "\u2012", "-",
+		"\u2013", "-", "\u2014", "-", "\u2015", "-", "\u2212", "-",
+	)
+	return strings.Join(strings.Fields(strings.ToLower(replacer.Replace(strings.TrimSpace(raw)))), " ")
+}
+
 func (store *PostgresProductStore) recordMarketAliasOverride(ctx context.Context, req MarketRectificationRequest) (string, error) {
 	tx, err := store.pool.Begin(ctx)
 	if err != nil {
@@ -233,7 +256,15 @@ func (store *PostgresProductStore) recordMarketAliasOverride(ctx context.Context
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	normalizedKey := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(req.RawLabel))), " ")
+	var marketExists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM football.market_catalogue WHERE market_id = $1)`, strings.TrimSpace(req.CanonicalMarketID)).Scan(&marketExists); err != nil {
+		return "", productQueryError(err)
+	}
+	if !marketExists {
+		return "", errors.New("unknown canonical_market_id")
+	}
+
+	normalizedKey := normalizeMarketAliasKey(req.RawLabel)
 	var prevID *string
 	err = tx.QueryRow(ctx, `
 		SELECT override_id::text
@@ -260,6 +291,16 @@ func (store *PostgresProductStore) recordMarketAliasOverride(ctx context.Context
 		strings.TrimSpace(req.CanonicalMarketID), strings.TrimSpace(req.CanonicalSelection),
 		strings.TrimSpace(req.Reason), prevID).Scan(&overrideID)
 	if err != nil {
+		return "", productQueryError(err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		SELECT football.enqueue_external_prediction_refresh(ep.prediction_id)
+		FROM football.external_prediction_effective ep
+		WHERE ep.market = 'UNMAPPED'
+		  AND lower(btrim(regexp_replace(ep.selection, '\s+', ' ', 'g'))) = $1
+		  AND ($2::text IS NULL OR ep.source_code = $2::text)
+	`, normalizedKey, nullableText(req.ProviderCode)); err != nil {
 		return "", productQueryError(err)
 	}
 	return overrideID, tx.Commit(ctx)
@@ -302,6 +343,10 @@ func (application *App) rectifyExternalMarketAlias(response http.ResponseWriter,
 	if strings.TrimSpace(req.RawLabel) == "" || strings.TrimSpace(req.CanonicalMarketID) == "" ||
 		strings.TrimSpace(req.CanonicalSelection) == "" || strings.TrimSpace(req.Reason) == "" {
 		application.publicError(response, http.StatusBadRequest, "raw_label, canonical_market_id, canonical_selection, and reason are required")
+		return
+	}
+	if prov := strings.TrimSpace(req.ProviderCode); prov != "" && !externalSourceCode.MatchString(prov) {
+		application.publicError(response, http.StatusBadRequest, "provider_code must be an external source code")
 		return
 	}
 	store, ok := application.product.(*PostgresProductStore)

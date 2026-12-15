@@ -39,4 +39,18 @@ func TestAdminMarketRectificationRequiresOwnerSessionAndValidPayload(t *testing.
 	if badPayload.Code != http.StatusBadRequest {
 		t.Fatalf("badPayload status = %d, want 400", badPayload.Code)
 	}
+
+	badProvReq := localAdminTestRequest(http.MethodPost, "/v1/admin/external-sources/market-rectification", strings.NewReader(`{"raw_label":"DNB 1","provider_code":"Bad Provider","canonical_market_id":"DRAW_NO_BET","canonical_selection":"HOME","reason":"test"}`))
+	badProvReq.Header.Set(ownerSessionHeader, session.Token)
+	badProv := httptest.NewRecorder()
+	handler.ServeHTTP(badProv, badProvReq)
+	if badProv.Code != http.StatusBadRequest {
+		t.Fatalf("badProv status = %d, want 400", badProv.Code)
+	}
+}
+
+func TestNormalizeMarketAliasKey(t *testing.T) {
+	if got := normalizeMarketAliasKey("  DNB\u20131  "); got != "dnb-1" {
+		t.Fatalf("normalizeMarketAliasKey = %q, want dnb-1", got)
+	}
 }
