@@ -22,46 +22,27 @@ from football.forecasting.market_catalogue import MarketDefinition, market_catal
 from football.forecasting.market_projection import Market as ProjectedMarket
 from football.forecasting.market_projection import score_markets
 from football.forecasting.runtime_models import CURRENT_CHAMPION_ID
+from football.markets.taxonomy import (
+    EXTERNAL_RECOGNITION_MARKETS,
+    MARKET_SPECS,
+    market_aliases_map,
+)
+from football.markets.taxonomy import (
+    EXTERNAL_SETTLEMENT_MARKETS as _TAXONOMY_SETTLEMENT_MARKETS,
+)
 from football.product.market_coverage import COVERAGE, CoverageEntry
 
-EXTERNAL_NORMALIZATION_MARKETS = frozenset(
-    {"RESULT_1X2", "DOUBLE_CHANCE", "BTTS", "TOTAL_GOALS", "CORRECT_SCORE"}
-)
-EXTERNAL_SETTLEMENT_MARKETS = EXTERNAL_NORMALIZATION_MARKETS
+EXTERNAL_NORMALIZATION_MARKETS = EXTERNAL_RECOGNITION_MARKETS
+EXTERNAL_SETTLEMENT_MARKETS = _TAXONOMY_SETTLEMENT_MARKETS
 
-_EXTERNAL_ALIASES: dict[str, tuple[str, ...]] = {
-    "RESULT_1X2": ("1", "X", "2", "home", "draw", "away", "home win", "away win", "1X2"),
-    "DOUBLE_CHANCE": (
-        "1X",
-        "X2",
-        "12",
-        "home win or draw",
-        "away win or draw",
-        "home or away",
-    ),
-    "TOTAL_GOALS": (
-        "over 1.5",
-        "over 2.5",
-        "ov2.5",
-        "o2.5",
-        "+2.5",
-        "under 2.5",
-        "u2.5",
-        "-2.5",
-        "under 3.5",
-    ),
-    "BTTS": ("gg", "ng", "btts", "both teams to score yes", "btts yes"),
-    "CORRECT_SCORE": ("exact score", "cs"),
-}
+_EXTERNAL_ALIASES: dict[str, tuple[str, ...]] = market_aliases_map()
 
 _KNOWN_INCONSISTENCIES: dict[str, tuple[str, ...]] = {
     "RESULT_1X2": (
         "Projection uses HOME/DRAW/AWAY selection keys while external predictions "
         "use HOME_WIN/DRAW/AWAY_WIN.",
     ),
-    "DOUBLE_CHANCE": (
-        "Projection uses AWAY_OR_DRAW while external predictions use DRAW_OR_AWAY.",
-    ),
+    "DOUBLE_CHANCE": ("Projection uses AWAY_OR_DRAW while external predictions use DRAW_OR_AWAY.",),
     "BTTS": (
         "Projection uses YES/NO while external normalization only maps BTTS_YES "
         "(BTTS_NO / NG is unmapped).",
@@ -371,14 +352,34 @@ def canonical_market_catalogue() -> tuple[CanonicalMarketEntry, ...]:
                 aliases=_merge_aliases(cov.aliases, _EXTERNAL_ALIASES.get(market_id, ())),
                 prediction_enabled=False,
                 support_status=_support_status_from_coverage(cov),
-                external_normalization_supported=False,
-                settlement_supported=False,
+                external_normalization_supported=market_id in EXTERNAL_NORMALIZATION_MARKETS,
+                settlement_supported=market_id in EXTERNAL_SETTLEMENT_MARKETS,
                 producing_models=(),
                 deprecated=False,
                 inconsistencies=(
                     "Recognized in market_coverage.py only; no statistical target in "
                     "market_catalogue.py.",
                 ),
+            )
+        )
+
+    for spec in MARKET_SPECS:
+        if spec.market_id in seen_ids:
+            continue
+        seen_ids.add(spec.market_id)
+        entries.append(
+            CanonicalMarketEntry(
+                market_id=spec.market_id,
+                display_name=spec.display_name,
+                category=spec.category.value,
+                aliases=_merge_aliases(spec.aliases),
+                prediction_enabled=False,
+                support_status="RECOGNIZED_ONLY",
+                external_normalization_supported=spec.external_recognition_supported,
+                settlement_supported=spec.external_settlement_supported,
+                producing_models=(),
+                deprecated=False,
+                inconsistencies=(),
             )
         )
 
