@@ -1,4 +1,4 @@
--- matchforge-release: {"effect": "BEHAVIOR_CHANGE", "previous_build_compatible": true, "reason": "Adds append-only football.market_alias_overrides and football.external_prediction_market_resolutions tables with CHECK/FK constraints, updates football.external_prediction_effective view to project resolved market/selection while preserving external_predictions immutability, and updates football.market_catalogue external support flags. Existing reads and writes remain compatible."}
+-- matchforge-release: {"effect": "DATA_MUTATION", "previous_build_compatible": true, "reason": "Adds append-only football.market_alias_overrides and football.external_prediction_market_resolutions tables with CHECK/FK constraints, updates football.external_prediction_effective view to project resolved market/selection while preserving external_predictions immutability, and inserts/updates football.market_catalogue external support flags. Existing reads and writes remain compatible."}
 -- +goose Up
 
 CREATE TABLE IF NOT EXISTS football.market_alias_overrides (
