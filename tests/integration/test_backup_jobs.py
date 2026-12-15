@@ -465,3 +465,55 @@ def test_job_control_turns_requests_into_one_interrupt(lab: Lab) -> None:
         lab.job()
     with pytest.raises(BackupError):
         JobControl(lab.url, str(uuid4()))
+
+
+def test_capture_excludes_post_snapshot_writes_and_does_not_block_on_long_tx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.backup_recovery import WorkMeter, capture_recovery
+
+    with isolated_database() as url:
+        monkeypatch.setenv("DATABASE_URL", url)
+        with psycopg.connect(url, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO football.backup_events(kind, actor, detail) "
+                "VALUES ('PRE_SNAPSHOT', 'test', '{}'::jsonb)"
+            )
+
+        # Hold a long-running uncommitted transaction open while capture_recovery runs.
+        long_tx = psycopg.connect(url, autocommit=False)
+        long_tx.execute(
+            "INSERT INTO football.backup_events(kind, actor, detail) "
+            "VALUES ('UNCOMMITTED_TX', 'test', '{}'::jsonb)"
+        )
+
+        # Commit a post-snapshot row as soon as capture_recovery enters its dump phase.
+        class InjectPostSnapshotWrite(WorkMeter):
+            def __init__(self) -> None:
+                self.injected = False
+
+            def sample(self, sampler: Callable[[], None]):  # type: ignore[override]
+                if not self.injected:
+                    self.injected = True
+                    with psycopg.connect(url, autocommit=True) as writer:
+                        writer.execute(
+                            "INSERT INTO football.backup_events(kind, actor, detail) "
+                            "VALUES ('POST_SNAPSHOT', 'test', '{}'::jsonb)"
+                        )
+                return super().sample(sampler)
+
+        try:
+            report = capture_recovery(
+                tmp_path / "capture",
+                tmp_path / "data",
+                meter=InjectPostSnapshotWrite(),
+            )
+        finally:
+            long_tx.rollback()
+            long_tx.close()
+
+        assert report["status"] == "CAPTURED"
+        assert report["snapshot_lsn"]
+        assert report["snapshot_xid"]
+        assert report["relations"]["football.backup_events"]["rows"] == 1
+
