@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScoreRefreshButton, useScoreRefresh } from "@/components/score-refresh-button";
-import { formatSeasonStartYear, parseScoreRefresh, scoreRefreshMessage, scoreRefreshPollDelay } from "@/lib/score-refresh";
+import { formatSeasonStartYear, parseScoreRefresh, scoreRefreshHasWarnings, scoreRefreshMessage, scoreRefreshPollDelay } from "@/lib/score-refresh";
 
 const run = (status: string, extra: Record<string, unknown> = {}) => ({ run_id: "run-1", status, date: "2026-11-29", timezone: "Africa/Lagos", reused: false, requested_at: "2026-11-29T20:00:00Z", finished_at: null, ...extra });
 const json = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
@@ -152,5 +152,35 @@ describe("score refresh", () => {
     expect(formatSeasonStartYear("2024-25")).toBe("2024");
     expect(formatSeasonStartYear("2026")).toBe("2026");
     expect(formatSeasonStartYear("Apertura 2026")).toBe("Apertura 2026");
+  });
+
+  it("separates execution success from incomplete coverage and surfaces consensus/repairs", () => {
+    const parsed = parseScoreRefresh(run("SUCCEEDED", {
+      recovered: 2,
+      execution_status: "SUCCEEDED",
+      coverage_status: "INCOMPLETE",
+      result: {
+        outcome: "COMPLETE",
+        execution_status: "SUCCEEDED",
+        coverage_status: "INCOMPLETE",
+        refreshed: 2,
+        consensus_applied: 1,
+        waiting_for_verification: 1,
+        waiting_for_repair: 1,
+      },
+      repairs: [
+        { worker: "VERIFY_RESULT_CONFLICT", status: "DISPATCHED", run_id: "r1" },
+        { worker: "COVERAGE_GAP_REPAIR", status: "ALREADY_ACTIVE", run_id: "r2" },
+      ],
+      fixture_outcomes: {
+        f1: { disposition: "CONSENSUS_APPLIED", consensus_applied: true, reason: "Majority consensus applied; awaiting verification" },
+      },
+    }));
+    expect(parsed.execution_status).toBe("SUCCEEDED");
+    expect(parsed.coverage_status).toBe("INCOMPLETE");
+    expect(scoreRefreshHasWarnings(parsed)).toBe(true);
+    expect(scoreRefreshMessage(parsed)).toBe(
+      "2 scores recovered · 1 consensus score awaiting verification · 1 background repair queued · 1 background repair active"
+    );
   });
 });

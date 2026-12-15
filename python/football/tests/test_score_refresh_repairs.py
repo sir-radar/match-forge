@@ -73,6 +73,7 @@ def _mock_conn(rows: list[tuple[object, ...]], unlinked_count: int = 0) -> Mock:
     conn.execute.side_effect = [
         Mock(fetchall=Mock(return_value=rows)),
         Mock(fetchone=Mock(return_value=(unlinked_count,))),
+        Mock(fetchall=Mock(return_value=[])),
     ]
     return conn
 
