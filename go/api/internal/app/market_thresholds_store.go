@@ -154,7 +154,7 @@ func (store *PostgresProductStore) loadEligibleFixtureForecasts(
 			  AND reg.lifecycle_state IN ('RESEARCH', 'CHALLENGER', 'RETIRED')
 		  )
 		  AND (
-			NOT EXISTS (SELECT 1 FROM football.runtime_model_registrations)
+			NOT EXISTS (SELECT 1 FROM football.runtime_model_registrations WHERE lifecycle_state = 'CHAMPION')
 			OR EXISTS (
 				SELECT 1
 				FROM football.runtime_model_registrations champ
@@ -199,7 +199,7 @@ func (store *PostgresProductStore) attachFixtureHighProbabilitySummaries(
 	fixtureIDs := make([]string, 0)
 	for _, group := range groups {
 		for _, fixture := range group.Fixtures {
-			if fixture.Forecast != nil {
+			if fixture.Forecast != nil && fixture.Visibility == "" {
 				fixtureIDs = append(fixtureIDs, fixture.ID)
 			}
 		}
@@ -240,19 +240,20 @@ func (store *PostgresProductStore) FixtureHighProbabilityMarkets(
 	ctx context.Context,
 	fixtureID string,
 ) (FixtureHighProbabilityMarkets, error) {
-	var canonicalID string
+	var canonicalIDPtr *string
 	err := store.pool.QueryRow(ctx, `
 		SELECT COALESCE(
 			(SELECT s.successor_fixture_id::text FROM football.product_fixture_successors s WHERE s.member_fixture_id = $1::uuid),
 			(SELECT pf.fixture_id::text FROM football.product_fixtures pf WHERE pf.fixture_id = $1::uuid)
 		)
-	`, fixtureID).Scan(&canonicalID)
+	`, fixtureID).Scan(&canonicalIDPtr)
 	if err != nil {
 		return FixtureHighProbabilityMarkets{}, productQueryError(err)
 	}
-	if canonicalID == "" {
+	if canonicalIDPtr == nil || *canonicalIDPtr == "" {
 		return FixtureHighProbabilityMarkets{}, errProductNotFound
 	}
+	canonicalID := *canonicalIDPtr
 
 	policy, _, catalogueMap, _, err := store.loadThresholdPolicyAndCatalogue(ctx, store.pool)
 	if err != nil {
@@ -432,12 +433,20 @@ func stageThresholdChangeProductEvents(ctx context.Context, tx pgx.Tx) error {
 		Invalidates []string `json:"invalidates"`
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT football.product_event_day_scope(pf.kickoff_at), pf.fixture_id::text
-		FROM football.product_prematch_forecasts f
-		JOIN football.product_fixtures pf ON pf.fixture_id = f.fixture_id
-		WHERE pf.kickoff_at >= now() - interval '2 days'
-		  AND pf.kickoff_at <= now() + interval '30 days'
-		LIMIT 500
+		SELECT scope, fixture_id
+		FROM (
+			SELECT DISTINCT ON (football.product_event_day_scope(pf.kickoff_at), pf.fixture_id)
+			       football.product_event_day_scope(pf.kickoff_at) AS scope,
+			       pf.fixture_id::text AS fixture_id,
+			       abs(extract(epoch from (pf.kickoff_at - now()))) AS dist_seconds
+			FROM football.product_prematch_forecasts f
+			JOIN football.product_fixtures pf ON pf.fixture_id = f.fixture_id
+			WHERE pf.kickoff_at >= now() - interval '2 days'
+			  AND pf.kickoff_at <= now() + interval '30 days'
+			ORDER BY football.product_event_day_scope(pf.kickoff_at), pf.fixture_id
+		) active
+		ORDER BY dist_seconds ASC
+		LIMIT 5000
 	`)
 	if err != nil {
 		return err
@@ -455,7 +464,7 @@ func stageThresholdChangeProductEvents(ctx context.Context, tx pgx.Tx) error {
 			EntityType:  "fixture",
 			EntityID:    fixtureID,
 			Changes:     []string{"thresholds"},
-			Invalidates: []string{"high_probability_markets"},
+			Invalidates: []string{"fixture", "high_probability_markets"},
 		})
 	}
 	if err := rows.Err(); err != nil {

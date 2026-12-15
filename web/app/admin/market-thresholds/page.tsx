@@ -27,7 +27,10 @@ export default async function MarketThresholdsPage() {
           </div>
         </header>
         {result.ok ? (
-          <MarketThresholdsConsole initialData={result.data} />
+          <MarketThresholdsConsole
+            key={`${result.data.global.version}-${result.data.history[0]?.event_id ?? "none"}`}
+            initialData={result.data}
+          />
         ) : (
           <SectionFailure failure={result.error} what="market thresholds" />
         )}

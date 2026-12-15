@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureExplorer } from "@/components/fixture-explorer";
 import { ExpandedFixture } from "@/components/expanded-fixture";
@@ -6,6 +6,7 @@ import { MarketThresholdsConsole } from "@/components/admin/market-thresholds-co
 import { OwnerSessionProvider } from "@/components/external-sources/owner-actions";
 import { parseFixtureGroups, type MarketThresholdsView } from "@/lib/contracts";
 import record from "@/lib/fixtures/forecast-interpretation-v1.json";
+import { committedChange, FakeEventSource } from "@/test-utils/fake-event-source";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
@@ -109,6 +110,8 @@ function okJson(body: unknown) {
 
 describe("High-Probability Markets Discovery UI", () => {
   beforeEach(() => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/v1/competitions")) return okJson([]);
@@ -129,6 +132,54 @@ describe("High-Probability Markets Discovery UI", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("refetches fixture markers when a committed SSE threshold invalidation event arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let callCount = 0;
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/competitions")) return okJson({ competitions: [] });
+        if (url.includes("/v1/fixtures?")) {
+          callCount += 1;
+          const count = url.includes("fixtures=fixture-qual") || callCount > 1 ? 2 : 1;
+          return okJson({
+            groups: [{
+              competition,
+              fixtures: [{
+                ...qualifyingFixtureRaw,
+                version: count,
+                high_probability_markets: { qualifying_count: count, policy_version: count },
+              }],
+            }],
+            checkpoint: `v1;fixtures:2026-12-15=${count}`,
+          });
+        }
+        return okJson({});
+      }));
+
+      await act(async () => { render(<FixtureExplorer initialDate="2026-12-15" />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.getByText("High-Probability Markets · 1")).toBeTruthy();
+      expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(1);
+
+      act(() => {
+        FakeEventSource.latest().emit("change", committedChange("fixtures:2026-12-15", 2, {
+          entity_type: "fixture",
+          entity_id: "fixture-qual",
+          version: 2,
+          previous_version: 1,
+          changes: ["thresholds"],
+          invalidates: ["high_probability_markets"],
+          payload: {},
+        }));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(screen.getByText("High-Probability Markets · 2")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders fixture marker only when qualifying markets exist without revealing market details", async () => {
@@ -252,10 +303,15 @@ describe("MarketThresholdsConsole", () => {
     expect(screen.getByText("Both Teams to Score (BTTS)")).toBeTruthy();
     expect(screen.getByText("Corners Total")).toBeTruthy();
 
-    // Search filter narrows catalogue
+    // Search filter narrows catalogue and shows Clear filters when nothing matches
     fireEvent.change(screen.getByLabelText("Search markets"), { target: { value: "BTTS" } });
     expect(screen.getByText("Both Teams to Score (BTTS)")).toBeTruthy();
     expect(screen.queryByText("Corners Total")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Search markets"), { target: { value: "NON_EXISTENT_MARKET_XYZ" } });
+    expect(screen.getByText(/No markets match the current filters/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Corners Total")).toBeTruthy();
 
     // Invalid global threshold (> 100) is rejected client-side without calling fetch
     const globalInput = screen.getByLabelText("Global default threshold percentage");

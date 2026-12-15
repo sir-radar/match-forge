@@ -330,7 +330,25 @@ export function MarketThresholdsConsole({ initialData }: { initialData: MarketTh
               </tr>
             </thead>
             <tbody>
-              {filteredMarkets.map((item) => (
+              {filteredMarkets.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-6 text-center text-sm text-mf-muted">
+                    No markets match the current filters.{" "}
+                    <button
+                      type="button"
+                      className="underline text-mf-ink hover:text-mf-primary"
+                      onClick={() => {
+                        setSearch("");
+                        setCategoryFilter("ALL");
+                        setSupportFilter("ALL");
+                        setSourceFilter("ALL");
+                      }}
+                    >
+                      Clear filters
+                    </button>
+                  </td>
+                </tr>
+              ) : filteredMarkets.map((item) => (
                 <tr key={item.market_id} className="border-b border-mf-high/60 align-middle">
                   <td className="py-2 pr-3">
                     <div className="font-medium text-mf-ink">{item.display_name}</div>
