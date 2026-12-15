@@ -38,7 +38,7 @@ RESULT_OVERDUE_AFTER = timedelta(hours=4)
 LIVE_WINDOW_FUTURE = timedelta(minutes=15)
 IMMINENT_WINDOW = timedelta(hours=48)
 SETTLE_GRACE = timedelta(hours=3)
-OBSERVATION_TOLERANCE = timedelta(minutes=15)
+OBSERVATION_TOLERANCE = timedelta(minutes=30)
 
 TERMINAL_OR_NOT_PLAYED = frozenset({"FINISHED", "AWARDED", "POSTPONED", "CANCELLED", "ABANDONED"})
 LIVE_STATUSES = frozenset({"LIVE", "HALF_TIME"})
@@ -185,15 +185,47 @@ ORDER BY mp.match_id, o.provider_code, o.provider_match_id,
          o.observed_at DESC, o.observation_id DESC
 """
 
+_BATCH_FEED_ORIGIN_OBS = """
+SELECT DISTINCT ON (mp.match_id, o.provider_code, o.provider_match_id)
+       mp.match_id, o.provider_code, o.provider_match_id, o.kickoff_at,
+       o.canonical_status, o.home_score, o.away_score, o.result_score_basis,
+       o.observed_at, o.source_snapshot_id,
+       o.provider_home_team_name, o.provider_away_team_name,
+       ao.provider_home_team_name, ao.provider_away_team_name, ao.kickoff_at
+FROM football.match_provider_mappings mp
+JOIN football.providers p ON p.id = mp.provider_id AND p.code = %(origin)s
+JOIN football.product_fixtures f ON f.fixture_id = mp.match_id
+  AND f.identity_status = 'VERIFIED'
+JOIN football.product_provider_fixture_observations o
+  ON o.provider_code = %(provider)s AND o.provider_match_id = mp.provider_match_id
+JOIN LATERAL (
+    SELECT provider_home_team_name, provider_away_team_name, kickoff_at
+    FROM football.product_provider_fixture_observations
+    WHERE provider_code = %(origin)s AND provider_match_id = mp.provider_match_id
+    ORDER BY observed_at DESC, observation_id DESC LIMIT 1
+) ao ON true
+WHERE mp.match_id = ANY(%(match_ids)s::uuid[])
+  AND mp.valid_to IS NULL AND mp.mapping_confidence = 1
+  AND mp.mapping_method IN ('explicit_crosswalk', 'manual', 'deterministic', 'provider_native')
+ORDER BY mp.match_id, o.provider_code, o.provider_match_id,
+         o.observed_at DESC, o.observation_id DESC
+"""
+
 
 def _idle(connection: Connection[Any]) -> None:
     if connection.info.transaction_status != TransactionStatus.IDLE:
         connection.commit()
 
 
-def is_awaiting_result(status: str, kickoff_at: datetime, now: datetime) -> bool:
+def is_awaiting_result(
+    status: str, kickoff_at: datetime, now: datetime, *, score_missing: bool = False
+) -> bool:
     """Authoritative backend Awaiting Results classification matching product.go."""
-    if status in TERMINAL_OR_NOT_PLAYED or kickoff_at > now:
+    if kickoff_at > now:
+        return False
+    if status in {"FINISHED", "AWARDED"}:
+        return score_missing
+    if status in NON_PLAYED_STATUSES:
         return False
     return not (status in LIVE_STATUSES and (now - kickoff_at) <= RESULT_OVERDUE_AFTER)
 
@@ -575,7 +607,9 @@ def _apply_retained_observation(
                     """UPDATE football.product_fixtures
                        SET status = 'FINISHED', home_score = %s, away_score = %s,
                            result_score_basis = %s, updated_at = clock_timestamp()
-                       WHERE fixture_id = %s AND status NOT IN ('FINISHED', 'AWARDED')""",
+                       WHERE fixture_id = %s
+                         AND (status NOT IN ('FINISHED', 'AWARDED')
+                              OR home_score IS NULL OR away_score IS NULL)""",
                     (chosen[5], chosen[6], chosen[7], fid),
                 ).rowcount
             if not updated:
@@ -597,6 +631,35 @@ def _apply_retained_observation(
                 return 0, 0
         return 0, 1
     return 0, 0
+
+
+def _feed_origin_observations(
+    connection: Connection[Any],
+    all_ids: Sequence[UUID],
+    seen_pairs: set[tuple[Any, str, str]],
+) -> list[tuple[Any, ...]]:
+    from football.product.shared_feed_identity import FEED_ORIGIN, same_published_name
+
+    extra: list[tuple[Any, ...]] = []
+    for feed_provider, origin_provider in FEED_ORIGIN.items():
+        origin_rows = connection.execute(
+            _BATCH_FEED_ORIGIN_OBS,
+            {"provider": feed_provider, "origin": origin_provider, "match_ids": list(all_ids)},
+        ).fetchall()
+        for item in origin_rows:
+            key = (item[0], str(item[1]), str(item[2]))
+            if key in seen_pairs:
+                continue
+            if (
+                same_published_name(item[10], item[12])
+                and same_published_name(item[11], item[13])
+                and item[3] is not None
+                and item[14] is not None
+                and abs(item[3] - item[14]) <= OBSERVATION_TOLERANCE
+            ):
+                extra.append(item[:10])
+                seen_pairs.add(key)
+    return extra
 
 
 def recover_retained_observations(
@@ -622,6 +685,8 @@ def recover_retained_observations(
             return {"scores_recovered": 0, "statuses_corrected": 0, "fixture_ids": []}
         all_ids = [fid for r in eligible for fid in (r["fixture_id"], *(r["absorbed"] or ()))]
         obs_rows = connection.execute(_BATCH_LATEST_OBS, (all_ids,)).fetchall()
+        seen_pairs = {(row[0], str(row[1]), str(row[2])) for row in obs_rows}
+        obs_rows.extend(_feed_origin_observations(connection, all_ids, seen_pairs))
         denied = kickoff_authority._denied_canonical_providers(
             connection, [str(item[1]) for item in obs_rows]
         )

@@ -507,3 +507,103 @@ def test_statistics_recovery_enqueue_drain_and_run(
     monkeypatch.setattr(sr, "backlog", lambda _c: {})
     summary = sr.run(conn, tmp_path, sr.RecoveryLimits(live_limit=10))
     assert summary["status"] == "COMPLETED"
+
+
+def test_score_refresh_excludes_fotmob_and_keeps_api_football_last_with_90_10_reserve(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from football.product import cli, matchday_integrity
+
+    monkeypatch.setenv("MATCHFORGE_FOTMOB_ENABLED", "true")
+    monkeypatch.setenv("MATCHFORGE_PITCHAPI_ENABLED", "true")
+    monkeypatch.setenv("MATCHFORGE_SOCCERWAY_ENABLED", "true")
+    monkeypatch.setenv("MATCHFORGE_SOCCERVITAL_ENABLED", "true")
+    monkeypatch.setenv("API_FOOTBALL_API_KEY", "test-key")
+    monkeypatch.delenv("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", raising=False)
+
+    args = SimpleNamespace(
+        limit=10,
+        date=None,
+        fixture_id=None,
+        data_root=tmp_path,
+        database_url="postgresql://unused",
+        soccerway_route=(),
+    )
+    score_refresh_names = [name for name, _ in cli._recovery_steps(args, None, score_only=True)]
+    full_recovery_names = [name for name, _ in cli._recovery_steps(args, None, score_only=False)]
+
+    assert "fotmob" not in score_refresh_names
+    assert "fotmob" in full_recovery_names
+    assert score_refresh_names[-1] == "api_football"
+    assert cli._api_football_recovery_reserve() == 10
+    monkeypatch.setenv("MATCHFORGE_API_FOOTBALL_RECOVERY_RESERVE", "25")
+    assert cli._api_football_recovery_reserve() == 25
+
+    assert timedelta(minutes=30) == matchday_integrity.OBSERVATION_TOLERANCE
+    assert matchday_integrity.is_awaiting_result(
+        "FINISHED", NOW - timedelta(hours=5), NOW, score_missing=True
+    )
+    assert not matchday_integrity.is_awaiting_result(
+        "FINISHED", NOW - timedelta(hours=5), NOW, score_missing=False
+    )
+
+
+def test_pitchapi_scoped_league_lookup_and_fallback() -> None:
+    from football.product import cli
+
+    comp_root = UUID("00000000-0000-0000-0000-000000000010")
+    conn = Mock()
+    conn.execute.return_value.fetchall.return_value = [("l_abc123",)]
+    assert cli._pitchapi_scoped_league_id(conn, comp_root) == "l_abc123"
+    conn.execute.return_value.fetchall.return_value = [("l_abc123",), ("l_def456",)]
+    assert cli._pitchapi_scoped_league_id(conn, comp_root) is None
+    conn.execute.return_value.fetchall.return_value = []
+    assert cli._pitchapi_scoped_league_id(conn, comp_root) is None
+
+
+def test_operational_sync_score_only_skips_mapping_insert_for_feed_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from football.product.operational_provider_sync import OperationalProviderSync
+    from football.providers.pitchapi import PitchApiFixture
+
+    fixture_id = UUID("00000000-0000-0000-0000-000000000021")
+    snapshot_id = UUID("00000000-0000-0000-0000-000000000022")
+    conn = Mock()
+    sync = OperationalProviderSync(
+        conn, tmp_path, provider_code="soccervital", score_only=True
+    )
+    monkeypatch.setattr(
+        "football.product.operational_provider_sync.origin_fixture",
+        lambda *_a, **_kw: (fixture_id, "api_football match ID, both team names and kickoff agree"),
+    )
+    monkeypatch.setattr(
+        "football.product.operational_provider_sync.provider_permission",
+        lambda *_a, **_kw: SimpleNamespace(allows=lambda _lvl: True),
+    )
+    row = PitchApiFixture(
+        provider_match_id="1552257",
+        provider_competition_id="eredivisie",
+        provider_competition_name="Eredivisie",
+        provider_home_team_id="t1",
+        provider_away_team_id="t2",
+        home_team_name="Twente",
+        away_team_name="Sparta Rotterdam",
+        kickoff_at=NOW,
+        status="FINISHED",
+        provider_status="FT",
+        home_score=2,
+        away_score=1,
+        minute=None,
+        added_time=None,
+        period=None,
+        result_score_basis="REGULATION_90",
+        source_updated_at=NOW,
+        observed_at=NOW,
+    )
+    assert sync._resolve_republished_fixture(row, snapshot_id) == fixture_id
+    conn.execute.assert_not_called()

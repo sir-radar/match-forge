@@ -279,9 +279,11 @@ class OperationalProviderSyncBase:
         minimum_interval_seconds: float = 1.0,
         kickoff_tolerance_minutes: int = 30,
         season_calendar_inference: bool | None = None,
+        score_only: bool = False,
     ) -> None:
         if stale_after_seconds <= 0 or not 0 <= kickoff_tolerance_minutes <= 60:
             raise ValueError("invalid operational provider sync limits")
+        self.score_only = score_only
         # Gate 5: inferring a missing season from a verified competition's dated
         # calendar admits fixtures, so it stays off until the owner approves it.
         self.season_calendar_inference = (

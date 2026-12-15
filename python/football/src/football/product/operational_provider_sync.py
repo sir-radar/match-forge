@@ -51,6 +51,8 @@ class OperationalProviderSync(
             return fixture_id
         if not provider_permission(self.connection, self.provider_code, "CANONICAL").allows("FULL"):
             return None  # Staging only: keep the observation, bind nothing.
+        if self.score_only:
+            return fixture_id
         provider: Any = self.connection.execute(
             "SELECT id FROM football.providers WHERE code = %s", (self.provider_code,)
         ).fetchone()
