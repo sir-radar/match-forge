@@ -346,6 +346,25 @@ describe("release Admin", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("tells targeted points from complete ones and shows what each rehearsal proved", () => {
+    const base = { destination: "internal-ssd", scope_note: "", captured_at: "2026-12-15T08:00:00Z", verified_at: "2026-12-15T08:02:00Z", bytes: 52_000_000 };
+    const targeted = { ...base, snapshot_id: "a".repeat(64), scope: "TARGETED_TABLES", target_tables: ["football.fixtures", "football.teams", "public.goose_db_version"],
+      restore_rehearsal: { status: "PASS", duration_seconds: 41, mode: "TARGETED_DATA_INTO_SCHEMA", sequences_checked: 2, foreign_keys_checked: 1, views_checked: 3 },
+      timings: { dump_and_upload_seconds: 12, checksum_read_seconds: 3, rehearsal_restore_seconds: 20 } };
+    const latest = { ...blocked, state: "SUCCEEDED", blocked_reason: null, outcome: "Started and verified API and web.", added_migrations: [202612150100], backup_requirement: "TARGETED_OR_REUSED",
+      backup_point: targeted, restore_comparison: { status: "NO_COMPARABLE_BASELINE", current: { sha: next, bytes: base.bytes, seconds: 41 } } };
+    const legacy = { ...latest, release_id: "r1", sha: "d".repeat(40), backup_point: { ...targeted, snapshot_id: "b".repeat(64), target_tables: ["football.fixtures"], restore_rehearsal: null }, restore_comparison: { status: "CURRENT_UNAVAILABLE" } };
+    const complete = { ...latest, release_id: "r0", sha: "c".repeat(40), backup_point: { ...base, snapshot_id: "c".repeat(64), scope: "DATABASE_ONLY", restore_rehearsal: { status: "PASS", duration_seconds: 700 } }, restore_comparison: { status: "CURRENT_UNAVAILABLE" } };
+    render(<ReleaseAdmin initial={parseReleaseView({ ...view(), latest_merged: latest, releases: [legacy, complete], pagination: { page: 1, page_size: 20, total_items: 2, total_pages: 1 } })} createSource={() => fakeSource().source} />);
+    const details = within(screen.getByRole("region", { name: /Latest release/ }));
+    expect(details.getByText(/Targeted · 3 tables · Restore rehearsal passed/)).toHaveTextContent("football.fixtures, football.teams, public.goose_db_version");
+    expect(details.getByText(/A complete point is still needed to recover the whole database/)).toBeVisible();
+    expect(details.getByText(/2 owned sequence\(s\), 1 foreign key\(s\), 3 dependent view\(s\)/)).toBeVisible();
+    expect(details.getByText(/41 s · Targeted rows restored into the operating schema/)).toBeVisible();
+    expect(screen.getAllByText("Targeted · 1 table · Restore not rehearsed").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Complete · whole database · Restore rehearsal passed").length).toBeGreaterThan(0);
+  });
+
   it("shows the server comparison on another page and updates it over SSE", () => {
     const point = { destination: "internal-ssd", snapshot_id: "e".repeat(64), scope: "DATABASE_ONLY", scope_note: "", captured_at: "2026-11-17T15:06:50Z", verified_at: "2026-11-17T15:16:32Z", bytes: 30_341_515_266 };
     const comparison = {

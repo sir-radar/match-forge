@@ -896,6 +896,112 @@ class IncompleteTargets(Exception):
 TABLE_DATA = re.compile(r"^\d+; \d+ \d+ TABLE DATA (\S+) (\S+) ", re.MULTILINE)
 
 
+# A targeted rehearsal restores at most the targeted tables; this bounds each step.
+REHEARSAL_TIMEOUT = 3 * 3600
+SNAPSHOT_COUNT_TIMEOUT = 3600
+# Sequences owned by (serial) or attached to (identity) the targeted tables.
+OWNED_SEQUENCES = """
+SELECT 'sequence|' || sn.nspname || '.' || s.relname || '|' || tn.nspname || '.' || t.relname
+    || '|' || a.attname
+FROM pg_depend d
+JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+JOIN pg_namespace sn ON sn.oid = s.relnamespace
+JOIN pg_class t ON t.oid = d.refobjid
+JOIN pg_namespace tn ON tn.oid = t.relnamespace
+JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+    AND d.deptype IN ('a', 'i') AND tn.nspname || '.' || t.relname = ANY(%(tables)s)
+ORDER BY 1;
+"""
+# Foreign keys whose both sides were restored.
+TARGETED_FOREIGN_KEYS = """
+SELECT n.nspname || '.' || c.relname || '|' || k.conname || '|' || pg_get_constraintdef(k.oid)
+FROM pg_constraint k
+JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class f ON f.oid = k.confrelid JOIN pg_namespace fn ON fn.oid = f.relnamespace
+WHERE k.contype = 'f' AND n.nspname || '.' || c.relname = ANY(%(tables)s)
+    AND fn.nspname || '.' || f.relname = ANY(%(tables)s)
+ORDER BY 1;
+"""
+# Views and materialized views that read the restored tables, directly or through
+# other views, innermost first.
+TARGETED_VIEWS = """
+WITH RECURSIVE base(oid) AS (
+    SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname || '.' || c.relname = ANY(%(tables)s)
+), dependent(oid, depth) AS (
+    SELECT r.ev_class, 1 FROM pg_rewrite r
+    JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass
+        AND d.refclassid = 'pg_class'::regclass
+    WHERE d.refobjid IN (SELECT oid FROM base) AND r.ev_class NOT IN (SELECT oid FROM base)
+    UNION
+    SELECT r.ev_class, dependent.depth + 1 FROM pg_rewrite r
+    JOIN pg_depend d ON d.objid = r.oid AND d.classid = 'pg_rewrite'::regclass
+        AND d.refclassid = 'pg_class'::regclass
+    JOIN dependent ON d.refobjid = dependent.oid
+    WHERE r.ev_class <> dependent.oid AND dependent.depth < 20
+)
+SELECT c.relkind::text || '|' || n.nspname || '.' || c.relname
+FROM dependent JOIN pg_class c ON c.oid = dependent.oid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('v', 'm')
+GROUP BY c.relkind, n.nspname, c.relname
+ORDER BY max(dependent.depth), 1;
+"""
+
+
+def quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def quote_table(name: str) -> str:
+    schema, _, table = name.partition(".")
+    return f"{quote_ident(schema)}.{quote_ident(table)}"
+
+
+def sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def sql_array(values: Iterable[str]) -> str:
+    return "ARRAY[" + ",".join(sql_literal(v) for v in values) + "]::text[]"
+
+
+def snapshot_script(tables: list[str]) -> str:
+    """psql input that exports a snapshot and reads every fact the rehearsal checks in it."""
+    counts = "".join(
+        f"SELECT 'rows|' || {sql_literal(t)} || '|' || count(*) FROM {quote_table(t)};\n"
+        for t in tables
+    )
+    return (
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+        "SET LOCAL statement_timeout = 0;\n"
+        "SELECT 'snapshot|' || pg_export_snapshot();\n"
+        + counts
+        + OWNED_SEQUENCES.replace("%(tables)s", sql_array(tables))
+        + "SELECT 'end';\n"
+    )
+
+
+def parse_snapshot(lines: list[str], tables: list[str]) -> dict[str, Any]:
+    facts: dict[str, Any] = {"snapshot": "", "rows": {}, "sequences": []}
+    for line in lines:
+        kind, _, rest = line.partition("|")
+        if kind == "snapshot":
+            facts["snapshot"] = rest
+        elif kind == "rows":
+            table, _, count = rest.rpartition("|")
+            facts["rows"][table] = int(count)
+        elif kind == "sequence":
+            sequence, table, column = rest.split("|", 2)
+            facts["sequences"].append((sequence, table, column))
+    if not re.fullmatch(r"[0-9A-F]+-[0-9A-F]+-[0-9]+", facts["snapshot"]):
+        raise Retry("The operating database did not export a snapshot.")
+    if missing := sorted(set(tables) - set(facts["rows"])):
+        raise Retry(f"Rows of {', '.join(missing)} were not counted in the snapshot.")
+    return facts
+
+
 def missing_table_data(listing: str, expected: Iterable[str]) -> list[str]:
     """Tables in ``expected`` whose rows ``pg_restore --list`` does not show."""
     stored = {f"{schema}.{table}" for schema, table in TABLE_DATA.findall(listing)}
@@ -1893,7 +1999,14 @@ class ResticBackups:
         tables: list[str],
         progress: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Capture and verify a targeted table-level backup for moderate-risk migrations."""
+        """Capture a targeted table-level backup for moderate-risk migrations, and record
+        it only after it has been restored in isolation and checked.
+
+        The dump, the row counts and a schema-only dump share one exported snapshot, so
+        concurrent writes cannot make them disagree. Raises ``IncompleteTargets`` when the
+        tables cannot all be named or the restore rehearsal fails, so the caller takes a
+        full backup instead; nothing is added to the catalogue in that case.
+        """
         phase = progress or (lambda _: None)
         dump_tables = sorted({"public.goose_db_version", *self.database.backup_tables(tables)})
         target, skipped = self.available()
@@ -1901,28 +2014,69 @@ class ResticBackups:
         phase("CLEANUP")
         self.clean_up(target)
         timings: dict[str, Any] = {"cleanup_seconds": elapsed(started)}
-        table_args = ["--strict-names"]
-        for table in dump_tables:
-            table_args.extend(["--table", table])
         filename = f"matchforge-targeted-{record['release_id']}.dump"
         database = self.environment.get("POSTGRES_DB", "football")
         applied = self.database.applied()
-        captured_at = utcnow()
-        started = time.monotonic()
-        phase("DUMP_AND_UPLOAD")
-        digest, size, snapshot = self.capture(
-            target,
-            database,
-            filename,
-            record["release_id"],
-            extra_dump_args=tuple(table_args),
-            extra_tags=("scope:targeted",),
+        name = f"matchforge-release-rehearsal-{secrets.token_hex(4)}"
+        try:
+            started = time.monotonic()
+            phase("REHEARSAL_START")
+            if not self.launch_rehearsal(name, self.rehearsal_image(), []):
+                raise Retry("The isolated restore container could not start.")
+            timings["rehearsal_start_seconds"] = elapsed(started)
+            captured_at = utcnow()
+            with self.exported_snapshot(database, dump_tables) as (snapshot_id, facts):
+                table_args = ["--strict-names", f"--snapshot={snapshot_id}"]
+                for table in dump_tables:
+                    table_args.extend(["--table", table])
+                timings["snapshot_count_seconds"] = facts["seconds"]
+                started = time.monotonic()
+                phase("DUMP_AND_UPLOAD")
+                digest, size, snapshot = self.capture(
+                    target,
+                    database,
+                    filename,
+                    record["release_id"],
+                    extra_dump_args=tuple(table_args),
+                    extra_tags=("scope:targeted",),
+                )
+                timings["dump_and_upload_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_SCHEMA")
+                self.load_rehearsal_schema(name, database, snapshot_id)
+                timings["rehearsal_schema_seconds"] = elapsed(started)
+            try:
+                started = time.monotonic()
+                phase("CHECKSUM_READ")
+                toc_entries = self.verify(target, snapshot, filename, digest, dump_tables)
+                timings["checksum_read_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_RESTORE")
+                self.restore_targeted(name, target, snapshot, filename, database)
+                timings["rehearsal_restore_seconds"] = elapsed(started)
+                started = time.monotonic()
+                phase("REHEARSAL_VERIFY")
+                checked = self.check_targeted(name, database, dump_tables, facts, applied)
+                timings["rehearsal_verify_seconds"] = elapsed(started)
+            except (Retry, Block, OSError, subprocess.SubprocessError, ValueError) as error:
+                with contextlib.suppress(Retry, Block, OSError, subprocess.SubprocessError):
+                    self.run(target, "forget", snapshot, timeout=300)
+                raise IncompleteTargets(
+                    f"The targeted backup did not pass its restore rehearsal: {str(error)[:300]}"
+                ) from error
+        finally:
+            subprocess.run(
+                ["docker", "rm", "-f", "--volumes", name], capture_output=True, check=False
+            )
+        rehearsal_seconds = sum(
+            timings[key]
+            for key in (
+                "rehearsal_start_seconds",
+                "rehearsal_schema_seconds",
+                "rehearsal_restore_seconds",
+                "rehearsal_verify_seconds",
+            )
         )
-        timings["dump_and_upload_seconds"] = elapsed(started)
-        started = time.monotonic()
-        phase("CHECKSUM_READ")
-        toc_entries = self.verify(target, snapshot, filename, digest, dump_tables)
-        timings["checksum_read_seconds"] = elapsed(started)
         point: dict[str, Any] = {
             "kind": "RELEASE",
             "destination": target.name,
@@ -1943,7 +2097,14 @@ class ResticBackups:
             "captured_at": iso(captured_at),
             "verified_at": iso(utcnow()),
             "toc_entries": toc_entries,
-            "restore_rehearsal": None,
+            "restore_rehearsal": {
+                "status": "PASS",
+                "mode": "TARGETED_DATA_INTO_SCHEMA",
+                "network_isolated": True,
+                "applied_migrations_match": True,
+                "duration_seconds": round(rehearsal_seconds, 3),
+                **checked,
+            },
             "retention": "POLICY_PROTECTS_NEWEST_VERIFIED"
             if target.policy
             else "NO_AUTOMATIC_EXPIRY",
@@ -1954,6 +2115,203 @@ class ResticBackups:
         catalog["points"].append({**point, "release_id": record["release_id"], "copies": {}})
         self.save_catalog(catalog)
         return point
+
+    @contextlib.contextmanager
+    def exported_snapshot(
+        self, database: str, tables: list[str]
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Hold a read-only REPEATABLE READ transaction on the operating database and
+        export its snapshot. Yields the snapshot id and, read in that snapshot, each
+        table's row count and the sequences the tables own."""
+        command, environment = self.database_command(
+            "psql",
+            ("--dbname", database, "--no-psqlrc", "--quiet", "--tuples-only", "--no-align",
+             "--set", "ON_ERROR_STOP=1"),
+        )  # fmt: skip
+        started = time.monotonic()
+        with self.scratch() as errors:
+            session = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                env=environment,
+                text=True,
+                start_new_session=True,
+            )
+            assert session.stdin is not None and session.stdout is not None
+            # A count that never returns must not hold the release forever.
+            deadline = threading.Timer(SNAPSHOT_COUNT_TIMEOUT, session.kill)
+            deadline.start()
+            try:
+                session.stdin.write(snapshot_script(tables))
+                session.stdin.flush()
+                lines = []
+                for line in session.stdout:
+                    if line.strip() == "end":
+                        break
+                    lines.append(line.rstrip("\n"))
+                else:
+                    errors.seek(0)
+                    reason = errors.read().decode(errors="replace").strip()[-300:]
+                    raise Retry(f"Could not export a snapshot of the release tables. {reason}")
+                deadline.cancel()
+                facts = parse_snapshot(lines, tables)
+                facts["seconds"] = elapsed(started)
+                yield facts.pop("snapshot"), facts
+            finally:
+                deadline.cancel()
+                with contextlib.suppress(OSError, ValueError):
+                    session.stdin.write("COMMIT;\n")
+                    session.stdin.close()
+                try:
+                    session.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    session.kill()
+                    session.wait(timeout=60)
+
+    def load_rehearsal_schema(self, name: str, database: str, snapshot_id: str) -> None:
+        """Copy the operating database's schema, read in the dump's snapshot, into the
+        rehearsal server: the targeted data is restored into it as a rollback would."""
+        dump_command, dump_environment = self.release_dump(
+            database, extra_dump_args=("--schema-only", f"--snapshot={snapshot_id}")
+        )
+        user = self.environment["POSTGRES_USER"]
+        restore = [
+            "docker", "exec", "-i", name, "pg_restore", "--username", user,
+            "--dbname", "postgres", "--create", "--no-owner", "--no-acl", "--exit-on-error",
+        ]  # fmt: skip
+        with self.scratch() as dump_errors, self.scratch() as restore_errors:
+            dump = subprocess.Popen(
+                dump_command,
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                stderr=dump_errors,
+                env=dump_environment,
+                start_new_session=True,
+            )
+            loaded = subprocess.run(
+                restore, stdin=dump.stdout, stdout=subprocess.DEVNULL, stderr=restore_errors,
+                timeout=1800, check=False,
+            )  # fmt: skip
+            if dump.stdout is not None:
+                dump.stdout.close()
+            dumped = dump.wait(timeout=600)
+            if dumped != 0 or loaded.returncode != 0:
+                restore_errors.seek(0)
+                dump_errors.seek(0)
+                reason = (restore_errors.read() or dump_errors.read()).decode(errors="replace")
+                raise Retry(f"The schema did not load into the rehearsal: {reason.strip()[-300:]}")
+
+    def restore_targeted(
+        self, name: str, target: ResticDestination, snapshot: str, filename: str, database: str
+    ) -> None:
+        """Restore the stored targeted archive's rows, read back from Restic, into the
+        rehearsal schema. Triggers are off as in a rollback restore; foreign keys are
+        checked afterwards."""
+        user = self.environment["POSTGRES_USER"]
+        reader = self.read_back(target, snapshot, filename)
+        with self.scratch() as errors:
+            try:
+                loaded = subprocess.run(
+                    [
+                        "docker", "exec", "-i", name, "pg_restore", "--username", user,
+                        "--dbname", database, "--data-only", "--disable-triggers",
+                        "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction",
+                    ],
+                    stdin=reader.stdout, stdout=subprocess.DEVNULL, stderr=errors,
+                    timeout=REHEARSAL_TIMEOUT, check=False,
+                )  # fmt: skip
+            finally:
+                if reader.stdout is not None:
+                    reader.stdout.close()
+                if reader.poll() is None:
+                    reader.kill()
+                reader.wait(timeout=60)
+            if loaded.returncode != 0:
+                errors.seek(0)
+                reason = errors.read().decode(errors="replace").strip()[-300:]
+                raise Retry(f"The targeted rows did not restore: {reason}")
+
+    def check_targeted(
+        self,
+        name: str,
+        database: str,
+        tables: list[str],
+        facts: dict[str, Any],
+        applied: list[int],
+    ) -> dict[str, Any]:
+        """Compare the rehearsal with the snapshot: rows, the migration ledger, owned
+        sequences, foreign keys among the restored tables, and dependent views."""
+        user = self.environment["POSTGRES_USER"]
+
+        def sql(query: str) -> list[str]:
+            result = subprocess.run(
+                ["docker", "exec", "-i", name, "psql", "-X", "-q", "-At", "-v",
+                 "ON_ERROR_STOP=1", "-U", user, "-d", database],
+                input=query, capture_output=True, text=True, timeout=REHEARSAL_TIMEOUT,
+                check=False,
+            )  # fmt: skip
+            if result.returncode != 0:
+                raise Retry(f"Rehearsal check failed: {result.stderr.strip()[-300:]}")
+            return [line for line in result.stdout.splitlines() if line]
+
+        self.require_rehearsal_cluster(name, user, database)
+        restored = dict(
+            line.split("|", 1)
+            for line in sql(
+                "".join(
+                    f"SELECT {sql_literal(t)} || '|' || count(*) FROM {quote_table(t)};\n"
+                    for t in tables
+                )
+            )
+        )
+        rows = {t: int(restored[t]) for t in tables}
+        if differ := sorted(t for t in tables if rows[t] != facts["rows"][t]):
+            raise Retry(
+                "Restored rows differ from the snapshot: "
+                + ", ".join(f"{t} {rows[t]} != {facts['rows'][t]}" for t in differ[:5])
+            )
+        ledger = sql(
+            "SELECT version_id FROM (SELECT DISTINCT ON (version_id) version_id, is_applied"
+            " FROM public.goose_db_version ORDER BY version_id, id DESC) v"
+            " WHERE is_applied AND version_id <> 0 ORDER BY version_id;"
+        )
+        if [int(v) for v in ledger] != applied:
+            raise Retry("The restored migration ledger differs from the operating database.")
+        for sequence, table, column in facts["sequences"]:
+            value, called, highest = sql(
+                f"SELECT last_value, is_called, coalesce((SELECT max({quote_ident(column)})"
+                f" FROM {quote_table(table)})::text, '') FROM {quote_table(sequence)};"
+            )[0].split("|")
+            if highest and (called != "t" or int(value) < int(highest)):
+                raise Retry(
+                    f"Sequence {sequence} restored at {value} below {table}.{column}"
+                    f" maximum {highest}."
+                )
+        keys = sql(TARGETED_FOREIGN_KEYS.replace("%(tables)s", sql_array(tables)))
+        for key in keys:
+            table, constraint, definition = key.split("|", 2)
+            # Rows were loaded with triggers off: re-adding the constraint checks every row.
+            relation, key_name = quote_table(table), quote_ident(constraint)
+            sql(
+                f"BEGIN; ALTER TABLE {relation} DROP CONSTRAINT {key_name};"
+                f" ALTER TABLE {relation} ADD CONSTRAINT {key_name} {definition}; ROLLBACK;"
+            )
+        views = sql(TARGETED_VIEWS.replace("%(tables)s", sql_array(tables)))
+        for view in views:
+            kind, relation = view.split("|", 1)
+            if kind == "m":
+                sql(f"REFRESH MATERIALIZED VIEW {quote_table(relation)};")
+            else:
+                sql(f"SELECT count(*) FROM (SELECT * FROM {quote_table(relation)} LIMIT 1) v;")
+        return {
+            "rows": rows,
+            "sequences_checked": len(facts["sequences"]),
+            "foreign_keys_checked": len(keys),
+            "views_checked": len(views),
+        }
 
     # -- restore rehearsal -----------------------------------------------------
 
@@ -2803,6 +3161,55 @@ class ResticBackups:
             "migrations": rehearsed,
         }
 
+    def launch_rehearsal(self, name: str, image: str, volume: list[str]) -> bool:
+        """Start a disposable, network-less rehearsal server and wait for it to accept
+        TCP connections. False when Docker refuses to start it."""
+        user = self.environment["POSTGRES_USER"]
+        started_container = subprocess.run(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--network",
+                "none",
+                "--label",
+                self.rehearsal_label,
+                "--name",
+                name,
+                *volume,
+                "-e",
+                f"POSTGRES_USER={user}",
+                "-e",
+                # Only the maintenance database exists, so --create restores the original.
+                "POSTGRES_DB=postgres",
+                "-e",
+                f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+                "--shm-size",
+                REHEARSAL_SHM,
+                image,
+                *REHEARSAL_SERVER_SETTINGS,
+            ],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if started_container.returncode != 0:
+            return False
+        # The image's initialization server listens only on its Unix socket.
+        # Wait for the final server so it cannot shut down during pg_restore.
+        for _ in range(60):
+            if (
+                subprocess.run(
+                    ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
+                    capture_output=True,
+                ).returncode
+                == 0
+            ):
+                return True
+            time.sleep(2)
+        raise Retry("The isolated restore database did not become ready.")
+
     def rehearse_once(
         self,
         target: ResticDestination,
@@ -2820,53 +3227,10 @@ class ResticBackups:
         mounted = "/rehearsal/archive.dump"
         volume = ["--volume", f"{archive}:{mounted}:ro"] if parallel else []
         try:
-            started_container = subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "--rm",
-                    "--network",
-                    "none",
-                    "--label",
-                    self.rehearsal_label,
-                    "--name",
-                    name,
-                    *volume,
-                    "-e",
-                    f"POSTGRES_USER={user}",
-                    "-e",
-                    # Only the maintenance database exists, so --create restores the original.
-                    "POSTGRES_DB=postgres",
-                    "-e",
-                    f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
-                    "--shm-size",
-                    REHEARSAL_SHM,
-                    image,
-                    *REHEARSAL_SERVER_SETTINGS,
-                ],
-                capture_output=True,
-                timeout=120,
-                check=False,
-            )
-            if started_container.returncode != 0:
+            if not self.launch_rehearsal(name, image, volume):
                 if parallel:
                     raise ParallelRestoreFailed("Docker refused parallel restore startup.")
                 raise Retry("The isolated restore container could not start.")
-            # The image's initialization server listens only on its Unix socket.
-            # Wait for the final server so it cannot shut down during pg_restore.
-            for _ in range(60):
-                if (
-                    subprocess.run(
-                        ["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", user],
-                        capture_output=True,
-                    ).returncode
-                    == 0
-                ):
-                    break
-                time.sleep(2)
-            else:
-                raise Retry("The isolated restore database did not become ready.")
             free = container_free_bytes(name)
             needed = int(observed["database_bytes"]) + REHEARSAL_WAL_BYTES
             if free is not None and free < needed:

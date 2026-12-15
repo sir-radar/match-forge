@@ -9,6 +9,7 @@ never touches the operating database or services.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -429,7 +430,7 @@ def check_targeted_point(
             backups.verify(*proof, [*named, "football.t2"])
         points = backups.catalog()["points"]
         patch.setattr(backups, "database", TargetDatabase(["football.of"]))
-        with pytest.raises(Retry, match="dump"):
+        with pytest.raises(Retry, match="snapshot"):
             backups.create_targeted({"release_id": "r3"}, ["of"])
         assert backups.catalog()["points"] == points
 
@@ -653,3 +654,171 @@ def test_rehearsal_refuses_a_container_on_the_operating_cluster(
         backups.rehearse_migrations("c", "u", "football", [tmp_path / "1_x.sql"])
     monkeypatch.setattr("scripts.release_agent.subprocess.run", completed("2\n"))
     backups.require_rehearsal_cluster("c", "u", "football")
+
+
+TARGETED_SEED = """
+CREATE SCHEMA football;
+CREATE TABLE public.goose_db_version (id serial PRIMARY KEY, version_id bigint,
+    is_applied boolean, tstamp timestamp DEFAULT now());
+INSERT INTO public.goose_db_version (version_id, is_applied)
+    VALUES (0, true), (202611170001, true), (202611170002, true);
+CREATE TABLE football.teams (id serial PRIMARY KEY, name text NOT NULL);
+CREATE TABLE football.fixtures (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    team_id int NOT NULL REFERENCES football.teams (id), status text);
+CREATE TABLE football.audit (id serial PRIMARY KEY, note text);
+CREATE FUNCTION football.audit_fixture() RETURNS trigger LANGUAGE plpgsql AS
+    $$BEGIN INSERT INTO football.audit (note) VALUES ('fixture'); RETURN NEW; END$$;
+CREATE TRIGGER audited AFTER INSERT ON football.fixtures
+    FOR EACH ROW EXECUTE FUNCTION football.audit_fixture();
+INSERT INTO football.teams (name) SELECT 'team ' || g FROM generate_series(1, 500) g;
+INSERT INTO football.fixtures (team_id, status)
+    SELECT 1 + g % 500, 'NS' FROM generate_series(1, 20000) g;
+CREATE VIEW football.fixture_teams AS
+    SELECT f.id, t.name FROM football.fixtures f JOIN football.teams t ON t.id = f.team_id;
+CREATE VIEW football.fixture_total AS SELECT count(*) AS n FROM football.fixture_teams;
+CREATE MATERIALIZED VIEW football.team_fixtures AS
+    SELECT team_id, count(*) AS n FROM football.fixtures GROUP BY team_id;
+"""
+# Rows keep arriving while the targeted point is taken, as in production.
+WRITER = (
+    "DO $$ BEGIN FOR i IN 1..400 LOOP"
+    " INSERT INTO football.fixtures (team_id, status) VALUES (1 + i % 500, 'NS');"
+    " COMMIT; PERFORM pg_sleep(0.01); END LOOP; END $$"
+)
+
+
+def start_source(label: str) -> str:
+    source = f"matchforge-release-test-{secrets.token_hex(4)}"
+    docker(
+        "run", "-d", "--rm", "--network", "none", "--label", label, "--name", source,
+        "-e", "POSTGRES_USER=matchforge", "-e", "POSTGRES_DB=football",
+        "-e", f"POSTGRES_PASSWORD={secrets.token_hex(8)}", IMAGE, check=True,
+    )  # fmt: skip
+    for _ in range(60):
+        ready = docker(
+            "exec", source, "pg_isready", "-h", "127.0.0.1", "-U", "matchforge", "-d", "football"
+        )
+        if ready.returncode == 0:
+            return source
+        time.sleep(1)
+    pytest.fail("The disposable source database did not become ready.")
+
+
+@pytest.mark.skipif(not (REAL and RESTIC.exists()), reason="set MATCHFORGE_RELEASE_REAL_TESTS=1")
+def test_real_targeted_point_is_recorded_only_after_its_restore_rehearsal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows, owned sequences, foreign keys and dependent views survive a real targeted
+    restore under concurrent writes; every failed rehearsal leaves no verified point."""
+    from scripts import release_agent
+    from scripts.release_agent import IncompleteTargets
+
+    reap_orphaned_containers()
+    source_label, rehearsal_label = (f"{key}={os.getpid()}" for key in TEST_PID_LABELS)
+    source = start_source(source_label)
+    try:
+        psql = ["exec", "-i", source, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "matchforge",
+                "-d", "football"]  # fmt: skip
+        docker(*psql, input=TARGETED_SEED, check=True)
+        backups, _, repo, password = setup(tmp_path, database_system_identifier="1")
+        restic(repo, password, "init")
+        identity = json.loads(restic(repo, password, "cat", "config"))["id"]
+        backups.config.state_dir.mkdir(parents=True)
+        target = ResticDestination(
+            "local", str(repo), {"RESTIC_PASSWORD_FILE": str(password)}, identity
+        )
+        monkeypatch.setattr(
+            backups,
+            "compose",
+            lambda program, *args: [
+                "docker",
+                "exec",
+                "-i",
+                source,
+                program,
+                "--username",
+                "matchforge",
+                *args,
+            ],  # fmt: skip
+        )
+        monkeypatch.setattr(backups, "rehearsal_image", lambda: IMAGE)
+        monkeypatch.setattr(type(backups), "rehearsal_label", property(lambda _: rehearsal_label))
+        monkeypatch.setattr(backups, "available", lambda: (target, []))
+        tables = ["football.audit", "football.fixtures", "football.teams"]
+        monkeypatch.setattr(backups, "database", TargetDatabase(tables))
+
+        def targeted_snapshots() -> int:
+            listed = restic(repo, password, "snapshots", "--json", "--tag", "scope:targeted")
+            return len(json.loads(listed or "[]"))
+
+        def leftovers() -> str:
+            return docker("ps", "-aq", "--filter", f"label={rehearsal_label}").stdout
+
+        writer = subprocess.Popen(["docker", *psql, "-c", WRITER])
+        try:
+            point = backups.create_targeted({"release_id": "r1"}, ["football.fixtures"])
+        finally:
+            writer.wait(timeout=120)
+        rehearsal = point["restore_rehearsal"]
+        assert rehearsal["status"] == "PASS" and rehearsal["mode"] == "TARGETED_DATA_INTO_SCHEMA"
+        # The trigger did not fire on restore: audit rows equal the snapshot's.
+        assert rehearsal["rows"]["football.audit"] == rehearsal["rows"]["football.fixtures"]
+        assert rehearsal["rows"]["football.teams"] == 500
+        assert rehearsal["sequences_checked"] == 4  # three serial, one identity
+        assert rehearsal["foreign_keys_checked"] == 1
+        assert rehearsal["views_checked"] == 3
+        assert (
+            point["verified_at"]
+            and backups.catalog()["points"][-1]["snapshot_id"] == point["snapshot_id"]
+        )
+        assert targeted_snapshots() == 1 and leftovers() == ""
+        print(json.dumps({"bytes": point["bytes"], **point["timings"]}, sort_keys=True))
+
+        recorded = backups.catalog()["points"]
+        # Rows that differ from the snapshot.
+        parse = release_agent.parse_snapshot
+
+        def miscounted(lines: list[str], names: list[str]) -> dict[str, Any]:
+            facts = parse(lines, names)
+            facts["rows"]["football.teams"] += 1
+            return facts
+
+        with monkeypatch.context() as patch:
+            patch.setattr(release_agent, "parse_snapshot", miscounted)
+            with pytest.raises(IncompleteTargets, match="Restored rows differ"):
+                backups.create_targeted({"release_id": "r2"}, ["football.fixtures"])
+        # An owned sequence behind its column's values.
+        docker(*psql, "-c", "SELECT setval('football.teams_id_seq', 3)", check=True)
+        with pytest.raises(IncompleteTargets, match="Sequence football.teams_id_seq"):
+            backups.create_targeted({"release_id": "r3"}, ["football.fixtures"])
+        docker(*psql, "-c", "SELECT setval('football.teams_id_seq', 500)", check=True)
+        # A view the restored schema cannot query.
+        docker(*psql, "-c", "CREATE FUNCTION football.boom() RETURNS int LANGUAGE sql"
+               " AS 'SELECT 1/0'; CREATE VIEW football.broken AS SELECT football.boom()"
+               " FROM football.teams", check=True)  # fmt: skip
+        with pytest.raises(IncompleteTargets, match="division by zero"):
+            backups.create_targeted({"release_id": "r4"}, ["football.fixtures"])
+        docker(*psql, "-c", "DROP VIEW football.broken", check=True)
+        # An interrupted restore leaves no container and no point.
+        with monkeypatch.context() as patch:
+
+            def interrupted(*_: Any) -> None:
+                raise KeyboardInterrupt
+
+            patch.setattr(backups, "restore_targeted", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                backups.create_targeted({"release_id": "r5"}, ["football.fixtures"])
+        assert leftovers() == ""
+        assert backups.catalog()["points"] == recorded
+        # Failed rehearsals forget their archive; the interrupted one is left to retention.
+        assert targeted_snapshots() == 2
+        # The guard refuses a rehearsal server that is the operating cluster.
+        operating = docker(
+            *psql, "-Atc", "SELECT system_identifier FROM pg_control_system()", check=True
+        ).stdout.strip()
+        backups.config = dataclasses.replace(backups.config, database_system_identifier=operating)
+        with pytest.raises(Block, match="reaches the operating cluster"):
+            backups.require_rehearsal_cluster(source, "matchforge", "football")
+    finally:
+        docker("rm", "-f", "--volumes", source)

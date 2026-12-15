@@ -67,6 +67,10 @@ type ReleaseBackupTimings struct {
 	RetentionSeconds        *float64            `json:"retention_seconds,omitempty"`
 	RetentionAndCopySeconds *float64            `json:"retention_and_copy_seconds,omitempty"`
 	RestorePlan             *ReleaseRestorePlan `json:"restore_plan,omitempty"`
+	// A targeted point's rehearsal: rows restored into the operating schema.
+	RehearsalSchemaSeconds  *float64 `json:"rehearsal_schema_seconds,omitempty"`
+	RehearsalRestoreSeconds *float64 `json:"rehearsal_restore_seconds,omitempty"`
+	RehearsalVerifySeconds  *float64 `json:"rehearsal_verify_seconds,omitempty"`
 }
 
 // ReleaseRestoreSample describes a completed restore of a verified backup point.
@@ -85,22 +89,26 @@ type ReleaseRestoreComparison struct {
 }
 
 type ReleaseBackupPoint struct {
-	Destination      string `json:"destination"`
-	SnapshotID       string `json:"snapshot_id"`
-	SHA256           string `json:"sha256"`
-	Bytes            int64  `json:"bytes"`
-	Scope            string `json:"scope"`
-	ScopeNote        string `json:"scope_note"`
-	CapturedAt       string `json:"captured_at"`
-	VerifiedAt       string `json:"verified_at"`
-	TOCEntries       *int   `json:"toc_entries,omitempty"`
+	Destination      string   `json:"destination"`
+	SnapshotID       string   `json:"snapshot_id"`
+	SHA256           string   `json:"sha256"`
+	Bytes            int64    `json:"bytes"`
+	Scope            string   `json:"scope"`
+	ScopeNote        string   `json:"scope_note"`
+	CapturedAt       string   `json:"captured_at"`
+	VerifiedAt       string   `json:"verified_at"`
+	TOCEntries       *int     `json:"toc_entries,omitempty"`
+	TargetTables     []string `json:"target_tables,omitempty"`
 	RestoreRehearsal *struct {
-		Status          string  `json:"status"`
-		DurationSeconds float64 `json:"duration_seconds"`
-		Mode            string  `json:"mode,omitempty"`
-		Jobs            int     `json:"jobs,omitempty"`
-		Fallback        *string `json:"fallback,omitempty"`
-		ServerSettings  string  `json:"server_settings,omitempty"`
+		Status             string  `json:"status"`
+		DurationSeconds    float64 `json:"duration_seconds"`
+		Mode               string  `json:"mode,omitempty"`
+		Jobs               int     `json:"jobs,omitempty"`
+		Fallback           *string `json:"fallback,omitempty"`
+		ServerSettings     string  `json:"server_settings,omitempty"`
+		SequencesChecked   *int    `json:"sequences_checked,omitempty"`
+		ForeignKeysChecked *int    `json:"foreign_keys_checked,omitempty"`
+		ViewsChecked       *int    `json:"views_checked,omitempty"`
 	} `json:"restore_rehearsal"`
 	Timings *ReleaseBackupTimings `json:"timings,omitempty"`
 }

@@ -550,3 +550,47 @@ func TestReleaseProjectionIncludesAccelerationAndBackupDecision(t *testing.T) {
 		t.Fatalf("expected >80%% improvement: %+v", view.PerformanceComparison.DurationImprovementPct)
 	}
 }
+
+func TestReleaseProjectionCarriesTargetedScopeAndRehearsalChecks(t *testing.T) {
+	serving := strings.Repeat("b", 40)
+	raw := fmt.Sprintf(`{
+  "updated_at": "2026-12-15T08:00:00Z",
+  "running": {"sha": "%[1]s", "release_id": "r1", "verified": true},
+  "agent": {"last_cycle_at": "2026-12-15T08:00:00Z", "remote": "AVAILABLE", "message": ""},
+  "releases": [{
+    "release_id": "r1", "sha": "%[1]s", "kind": "MERGE", "state": "SUCCEEDED", "step": "VERIFY",
+    "gates": {"ci": "PASS", "backup": "PASS", "migration": "PASS", "service": "PASS"},
+    "backup_point": {"destination": "internal-ssd", "snapshot_id": "s", "bytes": 52000000,
+      "scope": "TARGETED_TABLES", "target_tables": ["football.fixtures", "public.goose_db_version"],
+      "captured_at": "2026-12-15T07:58:00Z", "verified_at": "2026-12-15T07:59:00Z",
+      "restore_rehearsal": {"status": "PASS", "duration_seconds": 41.0, "mode": "TARGETED_DATA_INTO_SCHEMA",
+        "sequences_checked": 2, "foreign_keys_checked": 1, "views_checked": 3, "rows": {"football.fixtures": 20000}},
+      "timings": {"rehearsal_restore_seconds": 20.5}}
+  }]
+}`, serving)
+	view := projectReleases([]byte(raw), serving, time.Date(2026, 12, 15, 8, 0, 30, 0, time.UTC))
+	point := view.LatestMerged.BackupPoint
+	if point == nil || point.Scope != "TARGETED_TABLES" || len(point.TargetTables) != 2 {
+		t.Fatalf("targeted scope not projected: %+v", point)
+	}
+	rehearsal := point.RestoreRehearsal
+	if rehearsal == nil {
+		t.Fatal("rehearsal not projected")
+	}
+	checks := map[string]*int{
+		"sequences": rehearsal.SequencesChecked, "foreign keys": rehearsal.ForeignKeysChecked, "views": rehearsal.ViewsChecked,
+	}
+	for name, want := range map[string]int{"sequences": 2, "foreign keys": 1, "views": 3} {
+		if got := checks[name]; got == nil || *got != want {
+			t.Fatalf("%s checked not projected: %v", name, got)
+		}
+	}
+	assertRehearsalRestoreSeconds(t, point.Timings, 20.5)
+}
+
+func assertRehearsalRestoreSeconds(t *testing.T, timings *ReleaseBackupTimings, want float64) {
+	t.Helper()
+	if timings == nil || timings.RehearsalRestoreSeconds == nil || *timings.RehearsalRestoreSeconds != want {
+		t.Fatalf("rehearsal timing not projected: %+v", timings)
+	}
+}
