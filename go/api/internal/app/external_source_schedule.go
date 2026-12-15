@@ -15,15 +15,24 @@ func externalCollectionEnabled() bool {
 	return mode == "" || mode == "PRIVATE_LOCAL"
 }
 
+func (application *App) enqueueExternalSourceSchedule(ctx context.Context) {
+	runner, ok := application.syncRunner.(*CommandSyncRunner)
+	if !ok || !externalCollectionEnabled() {
+		return
+	}
+	if _, err := runner.startExternalCollections(ctx, ""); err != nil && ctx.Err() == nil {
+		application.logger.Warn("enqueue external source collection", "error", err)
+	}
+}
+
 func (runner *CommandSyncRunner) nextExternalCollection(ctx context.Context, retryDate string) (SyncRequest, error) {
-	request := SyncRequest{Type: SyncExternalPredictions, Initiator: "ADMIN"}
+	request := SyncRequest{Type: SyncExternalPredictions, Initiator: "EXTERNAL_SOURCE_SCHEDULE"}
 	err := runner.pool.QueryRow(ctx, externalCollectionSchedule, time.Now(), retryDate).
 		Scan(&request.ExternalSource, &request.Date)
 	return request, err
 }
 
-// The attempt ledger names what an operator can retry; the daily Full Sync collects
-// the rest. Successful and terminal dates drop out,
+// The attempt ledger is the queue. Successful and terminal dates drop out,
 // and a restart observes the same retry times and existing lane claims.
 const externalCollectionRecovery = `WITH
 clock AS (SELECT $1::timestamptz AS now),
@@ -161,6 +170,9 @@ func (runner *CommandSyncRunner) startExternalCollections(ctx context.Context, d
 		}
 		if err != nil {
 			return runs, err
+		}
+		if day != "" {
+			request.Initiator = "ADMIN"
 		}
 		run, err := runner.Start(ctx, request)
 		if errors.Is(err, errSyncAlreadyRunning) {

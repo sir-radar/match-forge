@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-// fullSyncReads names the Full Sync step that reads what a manual fixture sync reads.
+// fullSyncReads names the Full Sync step that reads what a fixture schedule reads.
 // FotMob and PitchAPI are absent: their schedules carry live scores, so Full Sync
 // yields to them instead.
 var fullSyncReads = map[SyncType]string{SyncSoccerwayFixtures: "soccerway", SyncSoccerVital: "soccervital"}
 
 // refuseWhileFullSyncReads leaves a fixture sync to the Full Sync already reading the
-// same listings.
+// same listings; the schedule starts it again on a later tick.
 func refuseWhileFullSyncReads(ctx context.Context, db rowQuerier, kind SyncType) error {
 	step, reads := fullSyncReads[kind]
 	if !reads {

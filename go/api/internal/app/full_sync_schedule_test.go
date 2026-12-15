@@ -79,9 +79,15 @@ func TestDailyFullSyncStartsOncePerLagosDay(t *testing.T) {
 	if len(runner.runs) != 1 || runner.tried != 2 {
 		t.Fatalf("runs = %v after %d starts, want one run on the second", runner.runs, runner.tried)
 	}
-	start(time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)) // the API was down at 01:00
+	start(time.Date(2026, 12, 14, 4, 59, 0, 0, time.UTC)) // 05:59 Lagos: the API was down at 01:00
 	if len(runner.runs) != 2 {
 		t.Fatalf("a missed start was not made up: %v", runner.runs)
+	}
+	// A deployment or restart later in the day starts no bulk run.
+	start(time.Date(2026, 12, 15, 5, 1, 0, 0, time.UTC)) // 06:01 Lagos
+	start(time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC))
+	if _, started := runner.runs[fullSyncRunID("2026-12-15")]; started || len(runner.runs) != 2 {
+		t.Fatalf("a late start began a Full Sync: %v", runner.runs)
 	}
 	for _, day := range []string{"2026-12-13", "2026-12-14"} {
 		if request := runner.runs[fullSyncRunID(day)]; request.Date != day || request.Initiator != fullSyncScheduleInitiator {
@@ -117,8 +123,8 @@ func TestARetryOfAScheduledFullSyncIsANewRun(t *testing.T) {
 	}
 }
 
-// Score updates are the only provider runs on a short timer; every other provider is
-// read by the daily Full Sync or by an Admin.
+// The operational tick starts only score updates; fixtures, history, predictions and
+// official sources keep their own schedules beside the daily Full Sync.
 func TestOnlyScoreUpdatesRunOnTheShortTimer(t *testing.T) {
 	everything := Config{
 		FotMobEnabled: true, PitchAPIEnabled: true, SoccerwayLiveEnabled: true,

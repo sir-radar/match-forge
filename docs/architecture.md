@@ -1643,13 +1643,14 @@ Custom and declarative sources use the same bounded HTTPS transport with
 public DNS validation, certificate verification, robots checks and one
 short randomized retry for transient failures.
 
-The daily Full Sync collects every active source; nothing collects one on its own
-schedule. The durable attempt ledger and expired source jobs say what is still missing:
-after a transport or persistence failure a date becomes eligible again with increasing
-delays and jitter, unpublished dates after 30 minutes until their window closes, and
-access denials only after a new review. Admin Collection Activity shows the retry count
-and when a date may be collected again, with an owner action that starts up to three
-eligible failures for the selected date.
+The operational schedule derives pending work from the durable attempt ledger
+and expired source jobs. It uses the configured source timezone, starts up to
+three source jobs and skips completed dates. Transport and persistence
+failures retry with increasing delays and jitter after the source cooldown. Unpublished
+dates are checked every 30 minutes when the scheduler runs and become
+unavailable when their published window closes. Access denials wait for a
+new review. Admin Collection Activity shows the retry count and next eligible
+check, with an owner action to start eligible failures for the selected date.
 The existing event stream reports committed jobs.
 
 #### External source configuration and approval
@@ -1712,7 +1713,7 @@ event and sync run.
 | Add and activate a supported source | About 15 interactions: create draft, choose and run two sample tests, record access review, then approve; owner credential, reason and confirmation entered twice | Two submissions: **Add Source** (create, inspect, candidate mapping, preview) and **Approve & Activate** (access declaration, two fresh tests, activation) |
 | Pause, resume, collect, retry a failed job | Open details, open manager, open approval panel, enter credential, reason and confirmation, click: about 7 | One click beside the source or attempt |
 | Repair a changed page layout | Inspect, open evidence, load suggestion, open editor, save revision, test two dates, approve: about 13 | **Fix Mapping** adopts the detected mapping as the candidate and previews it; reactivating it is one **Approve & Activate** |
-| Save mapping and timezone | Separate save buttons | One **Save Changes** submission |
+| Save mapping, timezone and schedule | Separate save buttons, schedule needs owner fields | One **Save Changes** submission |
 | Change a performance period | Choose, then Apply | One preset click |
 
 Owner approval uses a short-lived owner session. The owner enters the
@@ -1741,9 +1742,8 @@ collecting until the owner approves the new one. A page that needs scripts,
 login or navigation reports **Custom adapter required**, which still needs
 a reviewed deployed adapter.
 
-New sources default to the `Africa/Lagos` timezone, which is editable under Advanced
-settings. Every active source is collected by Full Sync; a stored collection hour no longer
-starts anything. On a
+New sources default to the `Africa/Lagos` timezone and a 09:00 collection
+hour; both are editable before approval and under Advanced settings. On a
 page that lists several prediction days, rows for other days belong to their
 own day's collection and are not counted as rejected rows. Accepted rows
 must still match the target date.

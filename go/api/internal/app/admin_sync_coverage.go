@@ -62,7 +62,7 @@ func (application *App) syncCoverage(ctx context.Context, checkpoint string) (sy
 	if err = json.Unmarshal(result.Value, &coverage); err != nil {
 		return syncCoverageResult{}, err
 	}
-	calculateHistoryThroughput(coverage.ProviderHistory, time.Hour)
+	calculateHistoryThroughput(coverage.ProviderHistory, application.config.HistorySyncInterval)
 	status := coverageCurrent
 	if result.Refreshing {
 		status = coverageRefreshing

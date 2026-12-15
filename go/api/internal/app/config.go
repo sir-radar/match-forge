@@ -48,8 +48,8 @@ type Config struct {
 	IdleTimeout             time.Duration
 	ShutdownTimeout         time.Duration
 	OperationalSyncInterval time.Duration
-	// FullSyncScheduleEnabled starts the daily Full Sync at 01:00 Africa/Lagos.
-	FullSyncScheduleEnabled bool
+	HistorySyncEnabled      bool
+	HistorySyncInterval     time.Duration
 	ResultRecoveryInterval  time.Duration
 	// RivalryMaintenanceInterval is zero (off) unless configured.
 	RivalryMaintenanceInterval time.Duration
@@ -74,11 +74,16 @@ type Config struct {
 	// SoccerwayBackfillInterval is permanently 0: Soccerway historical backfill is
 	// manual-only and never scheduled automatically.
 	SoccerwayBackfillInterval time.Duration
+	// SoccerwayFixturesInterval schedules SOCCERWAY_FIXTURES (default fifteen
+	// minutes; MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL). Zero turns it off, as does
+	// disabling Soccerway; Full Sync then acquires no Soccerway fixtures.
+	SoccerwayFixturesInterval time.Duration
 	// SoccerVitalEnabled reflects MATCHFORGE_SOCCERVITAL_ENABLED (default true).
 	SoccerVitalEnabled bool
-	// SoccerVitalLiveEnabled schedules SOCCERVITAL_LIVE and the daily post-match cycle
-	// (on unless MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=false).
+	// SoccerVitalLiveEnabled schedules SOCCERVITAL_LIVE (opt-in via MATCHFORGE_SOCCERVITAL_LIVE_ENABLED=true).
 	SoccerVitalLiveEnabled bool
+	// SoccerVitalSyncInterval schedules SOCCERVITAL_SYNC (default 0 / manual-only; opt-in via MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL).
+	SoccerVitalSyncInterval time.Duration
 	// SoccerVitalDetailsLimit bounds per-run result/event detail fetches (0..100, default 10).
 	SoccerVitalDetailsLimit int
 	// EventStreamsEnabled serves committed product events over SSE. Turning it
@@ -119,15 +124,19 @@ func ConfigFromEnv(version string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	historySyncInterval, err := durationFromEnv("MATCHFORGE_HISTORY_SYNC_INTERVAL", time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
 	resultRecoveryInterval, rivalryInterval, liveSyncMaxRuntime, err := optionalScheduleIntervals()
 	if err != nil {
 		return Config{}, err
 	}
-	soccerwayLive, soccerwayBackfill, err := soccerwayScheduleFromEnv()
+	soccerwayLive, soccerwayBackfill, soccerwayFixtures, err := soccerwaySchedulesFromEnv()
 	if err != nil {
 		return Config{}, err
 	}
-	soccerVitalEnabled, soccerVitalLive, soccerVitalLimit, err := soccerVitalConfigFromEnv()
+	soccerVitalEnabled, soccerVitalLive, soccerVitalInterval, soccerVitalLimit, err := soccerVitalConfigFromEnv()
 	if err != nil {
 		return Config{}, err
 	}
@@ -156,7 +165,8 @@ func ConfigFromEnv(version string) (Config, error) {
 		ReadHeaderTimeout:          readHeaderTimeout,
 		ShutdownTimeout:            shutdownTimeout,
 		OperationalSyncInterval:    operationalSyncInterval,
-		FullSyncScheduleEnabled:    operationalSyncInterval > 0 && os.Getenv("MATCHFORGE_FULL_SYNC_SCHEDULE") != "off",
+		HistorySyncEnabled:         os.Getenv("MATCHFORGE_HISTORY_SYNC_ENABLED") == "true",
+		HistorySyncInterval:        historySyncInterval,
 		ResultRecoveryInterval:     resultRecoveryInterval,
 		RivalryMaintenanceInterval: rivalryInterval,
 		LiveSyncMaxRuntime:         liveSyncMaxRuntime,
@@ -166,8 +176,10 @@ func ConfigFromEnv(version string) (Config, error) {
 		SoccerwayEnabled:           soccerwayEnabledFromEnv(),
 		SoccerwayLiveEnabled:       soccerwayLive,
 		SoccerwayBackfillInterval:  soccerwayBackfill,
+		SoccerwayFixturesInterval:  soccerwayFixtures,
 		SoccerVitalEnabled:         soccerVitalEnabled,
 		SoccerVitalLiveEnabled:     soccerVitalLive,
+		SoccerVitalSyncInterval:    soccerVitalInterval,
 		SoccerVitalDetailsLimit:    soccerVitalLimit,
 		EventStreamsEnabled:        os.Getenv("MATCHFORGE_EVENT_STREAMS") != "off",
 	}
@@ -278,23 +290,59 @@ func soccerwayScheduleFromEnv() (bool, time.Duration, error) {
 	return live, 0, nil
 }
 
+// soccerwaySchedulesFromEnv reads the live, backfill and fixture-sync schedules.
+func soccerwaySchedulesFromEnv() (bool, time.Duration, time.Duration, error) {
+	live, backfill, err := soccerwayScheduleFromEnv()
+	if err != nil {
+		return false, 0, 0, err
+	}
+	fixtures, err := soccerwayFixturesIntervalFromEnv()
+	return live, backfill, fixtures, err
+}
+
+// soccerwayFixturesInterval is the default SOCCERWAY_FIXTURES schedule (#910).
+const soccerwayFixturesInterval = 15 * time.Minute
+
+// soccerwayFixturesIntervalFromEnv reads MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL;
+// "0" or MATCHFORGE_SOCCERWAY_ENABLED=false turns the lane off, and Full Sync and
+// SOCCERWAY_BACKFILL then acquire fixtures inline.
+func soccerwayFixturesIntervalFromEnv() (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_ENABLED")) == "false" ||
+		strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL")) == "0" {
+		return 0, nil
+	}
+	return durationFromEnv("MATCHFORGE_SOCCERWAY_FIXTURES_INTERVAL", soccerwayFixturesInterval)
+}
+
+const defaultSoccerVitalSyncInterval = 0
 const defaultSoccerVitalDetailsLimit = 10
 
-func soccerVitalConfigFromEnv() (bool, bool, int, error) {
+func soccerVitalConfigFromEnv() (bool, bool, time.Duration, int, error) {
 	enabled := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_ENABLED")) != "false"
 	if !enabled {
-		return false, false, defaultSoccerVitalDetailsLimit, nil
+		return false, false, 0, defaultSoccerVitalDetailsLimit, nil
 	}
 	live := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_LIVE_ENABLED")) != "false"
+	var interval time.Duration
+	rawInterval := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL"))
+	if rawInterval == "" || rawInterval == "0" {
+		interval = defaultSoccerVitalSyncInterval
+	} else {
+		var err error
+		interval, err = durationFromEnv("MATCHFORGE_SOCCERVITAL_SYNC_INTERVAL", defaultSoccerVitalSyncInterval)
+		if err != nil {
+			return false, false, 0, 0, err
+		}
+	}
 	limit := defaultSoccerVitalDetailsLimit
 	if raw := strings.TrimSpace(os.Getenv("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 || parsed > 100 {
-			return false, false, 0, fmt.Errorf("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT must be an integer from 0 to 100")
+			return false, false, 0, 0, fmt.Errorf("MATCHFORGE_SOCCERVITAL_DETAILS_LIMIT must be an integer from 0 to 100")
 		}
 		limit = parsed
 	}
-	return true, live, limit, nil
+	return true, live, interval, limit, nil
 }
 
 // databaseMaxConnsFromEnv reads MATCHFORGE_API_DB_MAX_CONNS, a positive pool size

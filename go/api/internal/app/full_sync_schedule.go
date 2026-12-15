@@ -19,6 +19,11 @@ const (
 	// Waiting in short steps notices a wake from sleep or a changed clock, and
 	// retries a start the lanes refused.
 	fullSyncScheduleCheck = time.Minute
+	// fullSyncCatchUp bounds how late a missed start is made up: a start missed while
+	// the API was down runs until 06:00 Lagos. A deployment or restart later in the day
+	// starts no bulk run; the next one is the following night's. An interrupted run is
+	// resumed separately (shutdown_resume.go), whatever the time.
+	fullSyncCatchUp = 5 * time.Hour
 )
 
 var fullSyncScheduleLocation = func() *time.Location {
@@ -61,11 +66,11 @@ func (application *App) runFullSyncSchedule(ctx context.Context) {
 }
 
 // startDailyFullSync starts today's run once it is due. A start missed while the API or
-// the host was down is made up later the same Lagos day. While another bulk run holds
-// the lanes the start is refused and tried again at the next check.
+// the host was down is made up within fullSyncCatchUp of the slot. While another bulk
+// run holds the lanes the start is refused and tried again at the next check.
 func (application *App) startDailyFullSync(ctx context.Context, now time.Time) {
 	slot := fullSyncSlot(now)
-	if now.Before(slot) {
+	if now.Before(slot) || now.Sub(slot) > fullSyncCatchUp {
 		return
 	}
 	day := slot.Format(time.DateOnly)
