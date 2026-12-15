@@ -551,6 +551,23 @@ class ProductStorageMixin(ProductIdentityMixin):
                     result_score_basis = EXCLUDED.result_score_basis
                 WHERE football.product_fixtures.updated_at <= EXCLUDED.updated_at
                   AND {_FIXTURE_RESULT_UPDATE_ALLOWED}
+                  AND (
+                      football.product_fixtures.competition_id
+                      IS DISTINCT FROM EXCLUDED.competition_id
+                      OR football.product_fixtures.home_team_id
+                      IS DISTINCT FROM EXCLUDED.home_team_id
+                      OR football.product_fixtures.away_team_id
+                      IS DISTINCT FROM EXCLUDED.away_team_id
+                      OR football.product_fixtures.kickoff_at
+                      IS DISTINCT FROM EXCLUDED.kickoff_at
+                      OR football.product_fixtures.status IS DISTINCT FROM EXCLUDED.status
+                      OR football.product_fixtures.home_score IS DISTINCT FROM EXCLUDED.home_score
+                      OR football.product_fixtures.away_score IS DISTINCT FROM EXCLUDED.away_score
+                      OR football.product_fixtures.venue IS DISTINCT FROM EXCLUDED.venue
+                      OR football.product_fixtures.round_name IS DISTINCT FROM EXCLUDED.round_name
+                      OR football.product_fixtures.result_score_basis
+                      IS DISTINCT FROM EXCLUDED.result_score_basis
+                  )
                 """,
                 (
                     match_id,

@@ -1523,6 +1523,7 @@ class Worker:
             operations.PROVIDER_ADMISSION_HANDLER: self.admit_assessed_provider,
             operations.GLOBAL_RECONCILIATION_HANDLER: self.reconcile_global_fixtures,
             operations.DUPLICATE_SWEEP_HANDLER: self.sweep_duplicate_history,
+            operations.API_FOOTBALL_VERIFY_HANDLER: self.verify_api_football_deployment,
         }.get(handler)
         if reviewed is not None:
             return reviewed(operation, progress, running)
@@ -1534,6 +1535,45 @@ class Worker:
         if handler == operations.EXTERNAL_FIXTURE_HANDLER:
             return self.reconcile_external_fixtures(operation, activation, progress, running)
         return self.execute_v4(operation, activation, progress, running)
+
+    def verify_api_football_deployment(
+        self,
+        operation: dict[str, Any],
+        progress: dict[str, Any],
+        running: dict[str, Any],
+    ) -> bool:
+        from scripts import verify_api_football_deployment as verifier
+
+        key = operation["id"]
+        now = self.now()
+        raw_deployed = running.get("deployed_at") or progress.setdefault(
+            "first_checked_at", iso(now)
+        )
+        deployed_at = parse_time(str(raw_deployed))
+        timeout_expired = now - deployed_at >= timedelta(hours=26)
+        with self.planning() as db:
+            report = verifier.run_with_connection(
+                db,
+                deployed_at=deployed_at,
+                now=now,
+                timeout_expired=timeout_expired,
+            )
+        audit = self.directory / "operation-evidence" / key
+        audit.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(audit / "verification-report.json", report)
+        (audit / "verification-report.md").write_text(
+            verifier.format_report_markdown(report) + "\n", encoding="utf-8"
+        )
+        progress["verification_report"] = report
+        progress["serving_sha"] = running.get("sha")
+        if report["status"] == "PENDING":
+            self.save(key, progress)
+            raise Prerequisite("Waiting for first post-deployment MVP_SYNC execution to complete.")
+        if report["status"] == "FAIL":
+            failed = [c["name"] for c in report["checks"] if c["status"] == "FAIL"]
+            self.save(key, progress)
+            raise Block(f"API-Football post-deployment verification failed: {', '.join(failed)}")
+        return True
 
     def reconcile_global_fixtures(
         self,

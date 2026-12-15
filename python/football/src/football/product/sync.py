@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, cast
@@ -12,6 +13,8 @@ from psycopg import Error as PsycopgError
 from football.product.api_football import (
     ApiFootballError,
     CapabilityStatus,
+    api_football_daily_limit,
+    api_football_daily_reserve,
 )
 from football.product.api_football_planner import (
     AcquisitionPlan,
@@ -42,6 +45,7 @@ from football.product.sync_support import (
     _history_sync_candidates,
     _league_seasons,
 )
+from football.storage.locks import lock_wait_stats
 
 __all__ = [
     "FALLBACK_PROVIDER_CODE",
@@ -80,11 +84,15 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
     ) -> dict[str, Any]:
         if history_concurrency <= 0:
             raise ValueError("history_concurrency must be positive")
+        run_started = time.perf_counter()
+        locks_before = lock_wait_stats()
+        timings_ms: dict[str, float] = {}
         require_provider_permission(self.connection, PROVIDER_CODE)
         self.connection.commit()
         fixture_dates = _fixture_sync_dates(requested_date, fixture_from_date)
         fixture_history_start = fixture_from_date or fixture_dates[0]
-        budget_before = self._read_budget_state(daily_reserve=daily_reserve or 0)
+        resolved_reserve = api_football_daily_reserve() if daily_reserve is None else daily_reserve
+        budget_before = self._read_budget_state(daily_reserve=resolved_reserve)
         plan = self._build_acquisition_plan(
             fixture_dates,
             budget_before,
@@ -92,46 +100,80 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             force_refresh=force_refresh,
         )
         self.progress("Discovering competitions")
+        stage_t0 = time.perf_counter()
         competition_count, remaining, discovery_error, competitions_cached = (
             self._sync_competitions(fetch_competitions=plan.fetch_competitions)
         )
+        timings_ms["competitions_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         if remaining is None and budget_before.remaining_day is not None:
             remaining = budget_before.remaining_day
+        stage_t0 = time.perf_counter()
         fixture_count, league_seasons, date_telemetry, mapping_stats = self._sync_fixtures(
             fixture_dates,
             plan=plan,
             persist_new_fixtures=persist_new_fixtures,
         )
+        timings_ms["fixtures_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         self.progress("Fetching pre-match context")
+        stage_t0 = time.perf_counter()
         context_observations = self.sync_context(remaining) if discovery_error is None else 0
+        timings_ms["context_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         self._recover_abandoned_history_jobs()
         self.connection.commit()
         self._enqueue_history_jobs(league_seasons)
         self.connection.commit()
         queue_result = {}
+        stage_t0 = time.perf_counter()
         if process_history:
             self.progress(f"Processing history queue ({len(league_seasons)} league seasons)")
             queue_result = _history_summary(self._process_history_queue(history_concurrency))
+        timings_ms["history_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         self.progress("Admitting provider mappings")
+        stage_t0 = time.perf_counter()
         for provider in (PROVIDER_CODE, FALLBACK_PROVIDER_CODE):
             admit_provider_mappings(self.connection, self.data_root, provider, commit_each=True)
+        timings_ms["admission_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         completed_at = self._database_now()
         self.progress("Backfilling fixtures from history")
+        stage_t0 = time.perf_counter()
         history_fixture_count = self.backfill_fixtures_from_history(
             fixture_history_start, requested_date, completed_at
         )
+        timings_ms["backfill_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         self.progress("Settling external predictions")
-        settled_count = self._settle_external_predictions(completed_at)
-        self.connection.commit()
+        stage_t0 = time.perf_counter()
+        try:
+            settled_count = self._settle_external_predictions(completed_at)
+            self.connection.commit()
+        except PsycopgError as error:
+            if error.sqlstate != "42501":
+                raise
+            logger.warning("Skipping automatic external prediction settlement (42501): %s", error)
+            self.connection.rollback()
+            settled_count = 0
+        timings_ms["settlement_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
         if refresh:
             self.progress("Refreshing forecasts")
+        stage_t0 = time.perf_counter()
         forecast_count = (
             self.refresh_forecasts(completed_at, admit_mappings=False, commit_batches=True)
             if refresh
             else 0
         )
         self.connection.commit()
-        budget_after = self._read_budget_state(daily_reserve=daily_reserve or 0)
+        timings_ms["forecasts_ms"] = round((time.perf_counter() - stage_t0) * 1000.0, 2)
+        timings_ms["total_ms"] = round((time.perf_counter() - run_started) * 1000.0, 2)
+        locks_after = lock_wait_stats()
+        timings_ms["lock_wait_ms"] = round(
+            float(locks_after["lock_wait_ms"]) - float(locks_before["lock_wait_ms"]), 2
+        )
+        timings_ms["lock_acquisitions"] = int(locks_after["lock_acquisitions"]) - int(
+            locks_before["lock_acquisitions"]
+        )
+        budget_after = self._read_budget_state(daily_reserve=resolved_reserve)
+        telemetry_snapshot = (
+            self.client.telemetry_snapshot() if hasattr(self.client, "telemetry_snapshot") else {}
+        )
         result: dict[str, Any] = {
             "competitions": competition_count,
             "competitions_cached": competitions_cached,
@@ -142,6 +184,8 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             "settled_external_predictions": settled_count,
             **queue_result,
             "budget": {
+                "daily_limit": api_football_daily_limit(),
+                "daily_reserve": resolved_reserve,
                 "requests_used_before": budget_before.requests_used,
                 "requests_used_after": budget_after.requests_used,
                 "requests_consumed": max(
@@ -159,6 +203,8 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
                 **date_telemetry,
             },
             "mapping_coverage": mapping_stats.to_dict(),
+            "timings_ms": timings_ms,
+            "telemetry": telemetry_snapshot,
         }
         if discovery_error is not None:
             result["competition_discovery_error"] = discovery_error
@@ -554,6 +600,19 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
             rows = retained_fixture_rows(self.data_root, path, sha256)
         except (OSError, ValueError):
             return 0, []
+        try:
+            already_applied = (
+                self.connection.execute(
+                    """SELECT 1 FROM football.product_provider_fixture_observations
+                       WHERE source_snapshot_id = %s LIMIT 1""",
+                    (snapshot_id,),
+                ).fetchone()
+                is not None
+            )
+        except (PsycopgError, AttributeError):
+            already_applied = False
+        if already_applied:
+            return len(rows), _league_seasons(rows)
         fixtures: list[Mapping[str, Any]] = []
         for start in range(0, len(rows), FIXTURE_COMMIT_CHUNK):
             chunk = rows[start : start + FIXTURE_COMMIT_CHUNK]
@@ -578,7 +637,7 @@ class ProductSync(ProductHistoryMixin, ProductForecastMixin):
         mapping_stats: MappingStats | None = None,
     ) -> tuple[int, list[tuple[int, int]]]:
         try:
-            response = self.client.fixtures_for_date(requested_date)
+            response = self.client.fixtures_for_date(requested_date, paginate=True)
         except ApiFootballError as error:
             if (
                 error.capability_status is CapabilityStatus.PLAN_RESTRICTION

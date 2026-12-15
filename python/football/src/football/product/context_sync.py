@@ -19,7 +19,7 @@ class ContextSyncConfig:
     injury_enabled: bool = False
     lineup_enabled: bool = False
     request_cap: int = 100
-    daily_reserve: int = 20
+    daily_reserve: int = 10
 
     @classmethod
     def from_environ(cls, environ: Mapping[str, str]) -> ContextSyncConfig:
@@ -28,7 +28,7 @@ class ContextSyncConfig:
             _enabled(environ.get("MATCHFORGE_INJURY_SYNC_ENABLED", "false")),
             _enabled(environ.get("MATCHFORGE_LINEUP_SYNC_ENABLED", "false")),
             _positive_int(environ.get("MATCHFORGE_CONTEXT_REQUEST_CAP", "100")),
-            _nonnegative_int(environ.get("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", "20")),
+            _nonnegative_int(environ.get("MATCHFORGE_API_FOOTBALL_DAILY_RESERVE", "10")),
         )
 
 

@@ -44,8 +44,16 @@ class ProductIdentityMixin(ProductSyncBase):
         )
 
     def _competition_id(self, provider_competition_id: str, snapshot_id: UUID) -> UUID:
+        cache: dict[str, UUID] | None = getattr(self, "_competition_id_cache", None)
+        if cache is None:
+            cache = {}
+            self._competition_id_cache = cache
+        cached = cache.get(provider_competition_id)
+        if cached is not None:
+            return cached
         found = self._mapped_competition_id(provider_competition_id)
         if found is not None:
+            cache[provider_competition_id] = found
             return found
         existing = self._existing_competition_id(provider_competition_id)
         competition_id = (
@@ -71,7 +79,9 @@ class ProductIdentityMixin(ProductSyncBase):
                 (competition_id, provider_competition_id, snapshot_id, PROVIDER_CODE),
             )
         # A concurrent first-seen admission may have won the provider-scope constraint.
-        return self._mapped_competition_id(provider_competition_id) or competition_id
+        resolved = self._mapped_competition_id(provider_competition_id) or competition_id
+        cache[provider_competition_id] = resolved
+        return resolved
 
     def _team_id(
         self,
@@ -84,6 +94,14 @@ class ProductIdentityMixin(ProductSyncBase):
     ) -> UUID | None:
         provider_team_id = str(_integer(row, "id"))
         normalized_name = normalize_team_name(str(row["name"]))
+        team_cache: dict[tuple[str, str], UUID] | None = getattr(self, "_team_id_cache", None)
+        if team_cache is None:
+            team_cache = {}
+            self._team_id_cache = team_cache
+        cache_key = (provider_team_id, normalized_name)
+        cached = team_cache.get(cache_key)
+        if cached is not None:
+            return cached
         origin = stable_id("team", PROVIDER_CODE, provider_team_id)
         found = (
             IdentityResolver(self.connection)
@@ -125,6 +143,7 @@ class ProductIdentityMixin(ProductSyncBase):
                 (PROVIDER_CODE, provider_team_id, normalized_name, country or None, team_id),
             )
         self._reconcile_team_provider_mapping(team_id, provider_team_id, snapshot_id, observed_at)
+        team_cache[cache_key] = team_id
         return team_id
 
     def _reconcile_team_provider_mapping(

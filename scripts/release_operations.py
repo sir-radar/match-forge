@@ -52,6 +52,7 @@ DUPLICATE_SWEEP_HANDLER = "duplicate-history-sweep@1"
 PROVIDER_KICKOFF_HANDLER = "provider-kickoff-corrections@1"
 # The owner's decision on a new provider, in config/provider-integrity/<operation id>.json.
 PROVIDER_ADMISSION_HANDLER = "provider-assessed-admission@1"
+API_FOOTBALL_VERIFY_HANDLER = "verify-api-football-deployment@1"
 
 # Exact origins of the two merged declarations that used a read-only handler
 # for reviewed writes. Keep their registration and checkpoint IDs intact.
@@ -391,6 +392,23 @@ HANDLERS = {
         needs_migrations=False,
         follows_release=True,
         execution="COOPERATIVE",
+    ),
+    API_FOOTBALL_VERIFY_HANDLER: Handler(
+        frozenset({"AUTOMATIC"}),
+        (),
+        "football",
+        (
+            "python/football/src/football/product/api_football.py",
+            "python/football/src/football/product/sync.py",
+        ),
+        1,
+        "Post-deployment MVP_SYNC completed with 100/90/10 quota limits, 10/min cap,"
+        " VPN telemetry, stage timings, lock-wait timings, and baseline comparison.",
+        "Inspect the recorded verification report; fix any quota, telemetry, or sync"
+        " failure without mutating production quotas, then retry from Admin.",
+        needs_migrations=False,
+        follows_release=True,
+        execution="BOUNDED_STEP",
     ),
 }
 
